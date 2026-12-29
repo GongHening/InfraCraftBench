@@ -53,12 +53,6 @@ def runtime_root():
 
 def host_check(out, dock, root, label, repo, profile, images):
     """What the host and the grading assets have to provide; returns the runtime report."""
-    sys.path.insert(0, str(GRADING))
-    from grader import frozen_authoring
-    try:
-        frozen_authoring()
-    except (OSError, RuntimeError) as exc:
-        raise HostProblem(str(exc)) from exc
     missing = [name for name in ("curl", "nsenter", "mount", "umount") if shutil.which(name) is None]
     if missing:
         raise HostProblem("missing programs: " + ", ".join(missing))

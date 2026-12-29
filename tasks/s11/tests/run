@@ -134,7 +134,7 @@ if ! { "${elevate[@]}" chmod 0755 "$scratch" &&
     unfit "the scratch directory $scratch cannot be prepared"
 fi
 if ! "$here/prepare-evaluator" "$scratch/grading" --paced > "$output/evaluator-overlay.log" 2>&1; then
-    unfit "the grading sources do not match their digests, see evaluator-overlay.log"
+    unfit "the grading sources could not be prepared, see evaluator-overlay.log"
 fi
 if [[ -z "${CB_S11_BUILD_IMAGE:-}" ]] && ! "${engine[@]}" image inspect "$build_image" >/dev/null 2>&1; then
     build_image=infracraftbench-build:dev

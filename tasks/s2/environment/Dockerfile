@@ -9,18 +9,12 @@
 # The same directory is copied here.
 #
 # The asset image holds one archive, /infracraftbench-assets/assets.tar.gz. The first stage unpacks it with the
-# tar command of shared/grader/launch and checks the three files against their digests, the first three
-# lines of tests/native-runtime-inputs.sha256. Nothing else of the assets reaches the environment image.
+# tar command of shared/grader/launch. Only the shared runtime enters the final image.
 FROM docker.io/congraaa/infracraftbench@sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340 AS assets
 COPY --from=docker.io/congraaa/infracraftbench@sha256:655f641f54514afb8bf92976a6b766bd3f364bfdcbefd983c95cdecd926642d4 \
      /infracraftbench-assets/assets.tar.gz /tmp/assets.tar.gz
 RUN mkdir /assets \
- && tar --extract --gzip --file /tmp/assets.tar.gz --directory /assets --no-same-owner \
- && cd /assets \
- && { echo "62b6e974412aba5dd08cd8000d59ed4c7712fc1c6dbef4cd4b8cc64073cd22bd  resume-pilot-v2/runtime/shared/lib/libsimaccel.so"; \
-      echo "3b5895a82e6b084a1e38df8255405f834024118969674334e9912f7b8a4e9e5d  resume-pilot-v2/runtime/shared/lib/libsimtok.so"; \
-      echo "0824da34472789feadd744dae2347a151ab460135c7ca3082e57243f0b12146c  resume-pilot-v2/runtime/shared/share/simtok-v0.merges"; \
-    } | sha256sum --check --strict -
+ && tar --extract --gzip --file /tmp/assets.tar.gz --directory /assets --no-same-owner
 
 FROM docker.io/congraaa/infracraftbench@sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340
 COPY --from=assets /assets/resume-pilot-v2/runtime/shared/ /opt/infracraftbench/

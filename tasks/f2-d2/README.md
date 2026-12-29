@@ -28,7 +28,7 @@ This task is level 2 of the F2 inference ladder; the next level is F2-D3. The ta
 | `tests/result.py` | After the evaluator container ends, writes the native grader's ledger out as `result.json` and determines the adapter's exit code. |
 | `tests/test_rules.py` | Offline unit tests of the criteria in `result.py`, `evaluate.py` and `verifier-rules.patch`; they start no containers. |
 | `tests/trace-pins.json` | The SHA-256 of `AzureLLMInferenceTrace_conv.csv`, the conversation trace file used in grading. |
-| `tests/verifier-rules.patch`, `tests/verifier-rules.sha256` | This task's changes to the shared grading library `shared/cbtools` (7 modules), and the SHA-256 of those 7 modules after the changes. |
+| `tests/verifier-rules.patch` | This task's changes to the shared grading library `shared/cbtools`. |
 | `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, thresholds, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (thresholds) and `environment/manifest.yaml`. The grader does not read the other 4 files; they are kept unchanged with the grading package (see "Checks"). |
 | `tests/build-kit` | The build script for the grading kit. It does not run during grading. |
 
@@ -60,7 +60,7 @@ The two images the adapter uses are the local tags `infracraftbench-build:dev` (
 3. Copy the Docker client it uses itself to `evaluator-tools/` for the evaluator container; record the IDs of the two images in `images.jsonl`.
 4. Stage `shared/cbtools`, `shared/simaccel`, this task's `tests/evaluate.py` and `tests/profile.json`, and `tasks/f1-d2/tests/native_coverage.py` into `source/`, keeping the original directory structure.
 5. Save `tests/trace-pins.json` as `trace-pins.json` in the output directory and compare it byte for byte with `runtime/traces/manifest.json` in the kit.
-6. Apply `tests/verifier-rules.patch` to `source/`, then verify the 8 modified modules against `tests/verifier-rules.sha256`.
+6. Apply `tests/verifier-rules.patch` to `source/` with exact context.
 7. Assemble the grading package `package/`: copy `tests/package/`, copy `environment/task/` to `package/task/`, copy `instruction.md` in as well, then set all file modes to 0644 and directory modes to 0755.
 8. When `--submission` is not given, create `reference/` and run `solution/solve.sh` to put the reference solution in it, then copy the directory `CB_F2_VENDOR` points to as `reference/vendor/`.
 9. Create an internal Docker network labeled with this run, and copy the kit's two oracle libraries to `source/shared/simaccel/oracle/build/`. In a container whose role is `preflight`, run `evaluate.py --preflight` to verify the number of CPUs, that the check plan agrees with `profile.json`, that the oracle can run, and that Docker is reachable from inside the container. The output is saved as `preflight.log`.

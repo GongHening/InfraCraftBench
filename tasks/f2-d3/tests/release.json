@@ -1,7 +1,6 @@
 {
   "repository": "docker.io/congraaa/infracraftbench",
   "platform": "linux/amd64",
-  "profile_sha256": "284dbade2f2231d9739a9792e61bb97b37962045d516c7a9c2d05f090dc3773a",
   "images": {
     "toolchain-1f02c236": {
       "manifest": "sha256:1f02c23605d9636a81661571da7f7ad67d6149448b27955a1d16f953cfd7c20b"

@@ -41,7 +41,7 @@ def check_assets(runtime, dataset, lock_file, grading):
         raise RuntimeError(f"installed runtime versions differ from the lock: {installed}")
     # The native grader runs under this interpreter and imports these packages only when a check needs them.
     run([assets.interpreter(runtime), "-B", "-c",
-         "import sys; sys.path.insert(0, sys.argv[1]); import grader; grader.frozen_authoring(); "
+         "import sys; sys.path.insert(0, sys.argv[1]); import grader; "
          "import jsonschema, yaml, safetensors.torch", grading], timeout=300)
 
 

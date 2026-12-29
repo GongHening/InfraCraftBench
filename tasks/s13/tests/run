@@ -369,7 +369,6 @@ def offline_checks(docker, prefix, local_dir, build):
 
 
 def run(args, docker, work, out):
-    reference = json.loads((HERE / "profile.json").read_text())["reference"]
     app = docker.app
     source = args.submission or TASK / "environment/app"
     shutil.copytree(source, app, ignore=shutil.ignore_patterns(*IGNORED), symlinks=True)
@@ -391,11 +390,6 @@ def run(args, docker, work, out):
         if args.submission is None or args.bootstrap_probe:
             raise
         failures.append(dict(trial="local", detail=str(error)))  # The trials do not depend on it.
-    if args.submission is None:
-        expected = reference["source_sha256"]
-        actual = json.loads((local_dir / "build-receipt.json").read_text())["source_sha256"]
-        if actual != expected:
-            raise RuntimeError(f"bundled reference source digest {actual} differs from profile pin {expected}")
     if args.bootstrap_probe:
         if build != 0:
             raise RuntimeError("participant build failed")

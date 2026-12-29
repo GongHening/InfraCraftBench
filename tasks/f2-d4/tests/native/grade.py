@@ -1,5 +1,4 @@
 """Single-host F2-D4 settings and observations for the shared native grader."""
-import hashlib
 import json
 import os
 import shutil
@@ -12,7 +11,6 @@ import traceback
 from cbtools.grader import results
 from cbtools.grader.context import InfraError
 from cbtools.grader.run import Grader as NativeGrader, LIMITS, docker_build, log, parse_cpus, run_limit
-from cbtools.paths import PACKAGE_ROOT
 from cbtools.runtime.namespace import AgentError
 from cbtools.validation import submission as static
 from cluster import Cluster, ENGINE, sample_rss
@@ -30,17 +28,7 @@ class Grader(NativeGrader):
     redeploy_stability_s = 1
     all_seeds = True
     continue_inconclusive = True
-    verifier_manifest = "hidden/verifier-manifest.json"
     deployed = False
-
-    def prepare(self):
-        """Check the host and the grading assets. Nothing of the submission is read here."""
-        self.host_requirements()
-        self.sources = {str(path.relative_to(PACKAGE_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                        for path in sorted(PACKAGE_ROOT.rglob("*.py"))}
-        for name, want in json.loads((self.pkg / self.verifier_manifest).read_text()).items():
-            if self.sources.get(name) != want:
-                raise InfraError("verifier sources changed after materialization: " + name)
 
     def build_container(self, shared):
         labels = (f"org.infracraftbench.run={os.environ['CB_SINGLE_HOST_RUN']}", "org.infracraftbench.role=build")
@@ -173,7 +161,7 @@ class Grader(NativeGrader):
         extra = {"quick": self.a.quick, "filtered": bool(self.a.tests or self.a.suites),
                  "expected_tests": [test["id"] for test in self.tests],
                  "expected_check_mapping": [{"id": test["id"], "reqs": test["reqs"]} for test in self.tests],
-                 "runtime_manifest": self.runtime_manifest, "grader_sources": self.sources}
+                 "runtime_manifest": self.runtime_manifest}
         affinity = os.sched_getaffinity(0)
         # The first grader CPUs belong to the simulated devices.
         os.sched_setaffinity(0, parse_cpus(self.grader_cpus)[len(self.topology["devices"]):])

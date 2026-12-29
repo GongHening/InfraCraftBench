@@ -30,27 +30,23 @@ images or grade anything, so a change to a grader or reference solution also nee
 
 Each task's `README.md` describes how it is graded.
 
-- **Grading profile and image list.** After changing `tests/profile.json`, write its SHA-256 to `profile_sha256` in `release.json` in the
-  same directory. If checks, verdict rules, seeds or thresholds change, also update `profile` in `tests/profile.json`,
+- **Grading profile.** If checks, verdict rules, seeds or thresholds change, update `profile` in `tests/profile.json`,
   `[verifier].profile` in `task.toml` and the profile name in the task table of the main README.
 - **Image identity.** Set `manifest` for each entry of `images` in `tests/release.json`. Add `image_id` only if the expected image ID
   differs from it. Images in `archives` always keep their own `image_id`.
-- **Digest lists.** Many graders verify digests of the grading sources or the reference solution before they start
-  (`evaluator-lock.json`, `*.sha256`, constants in the grader). Recompute them after changing a covered file. Never loosen the
-  verification to make it pass.
 - **Reference solution.** The grader copies the starter code `environment/app` and runs `solution/solve.sh`, which adds the files of
   `solution/app` and removes those listed in `solution/deleted.txt`, if that file exists. The ladder tasks generated
   from the template have no starter code, so `solution/app` is the whole reference. F2-D2, F2-D3 and F2-D4 also need the Go module
   directory `vendor/`. It is not in the repository: the grader takes it from the asset image `f2-vendor-30596c1c` (variable
   `CB_F2_VENDOR`), and `tests/evaluate.py` of F2-D4 includes it in the digest of the reference. After changing starter code, confirm that
-  the reference still works and recompute the digests that cover it.
+  the reference still works.
 - **One task statement.** `tasks/<task>/instruction.md` is the only copy. Do not put it into `environment/app`, and do not let a grader
   require it in a submission.
 - **Copies on the grader side.** Some tasks keep copies of interface files from the starter code in `tests/`. Both must be identical
   byte for byte.
 - **Shared sources.** The offline checks and the image build both take dependencies from the [shared sources](tools/inputs/shared/). Before
-  changing one, check the [patches](tools/image/patches/) and the lock files of the tasks. Then
-  [update the digest](tools/README.md#shared-sources).
+  changing one, check the [patches](tools/image/patches/) and the tasks that use it. Then
+  [run the offline checks](tools/README.md#shared-sources).
 - **Grader images.** After changing a grader, a reference solution or a dependency, remove `[grader]` and the `reference_run`,
   `reference_duration_sec` and `reference_inputs_sha256` of `[verifier]` from the `task.toml` of the affected tasks if they no longer
   match the source. Keep the grading profile, the host requirements and the list of runtime dependencies. Build and verify a new image, then

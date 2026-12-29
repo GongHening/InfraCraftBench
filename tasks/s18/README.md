@@ -34,7 +34,7 @@ When a job sets `checkpoint.parity = "xor-v1"`, all saves use osprey-ckpt-v3 ins
 | `tests/test_stripes.py` | Positive and negative regression cases for the grader's parity checker. They cover uneven tail blocks, read-only reconstruction, cancelling double corruption, verification order, tampering with the parity file, whole-shard digests, version isolation, and an import fixture with two bad blocks in the same stripe. |
 | `tests/test_checks.py`, `tests/test_driver.py`, `tests/test_observations.py`, `tests/test_performance.py` | Offline tests of the verdicts, grading procedure, observations and performance metrics. |
 | `tests/image/` | The build recipe of the runtime image: `Dockerfile`, and `corpus.py`, which generates the corpus and the runtime lock. |
-| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage requirements); the digests of the published images and the digest of `profile.json`. |
+| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage requirements); the digests of the published images. |
 
 ## Grading
 

@@ -150,7 +150,7 @@ def sha(path):
 
 def runtime(assets):
     lock_file = HERE / "runtime-lock.json"
-    if sha(assets / "runtime-lock.json") != sha(lock_file):
+    if (assets / "runtime-lock.json").read_bytes() != lock_file.read_bytes():
         raise ValueError("Provided runtime lock differs from the original replay lock")
     lock = json.loads(lock_file.read_text())
     root = assets / PYTHON

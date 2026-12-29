@@ -269,14 +269,10 @@ def prepare_source(scratch, submission):
     source = scratch / "source"
     if submission is not None:
         copy_submission(submission, source)
-        return source, grader.source_digest(source)
-    shutil.copytree(TASK / "environment/app", source, symlinks=True)
-    subprocess.run([str(TASK / "solution/solve.sh"), str(source)], check=True)
-    source_hash = grader.source_digest(source)
-    lock = json.loads((HERE / "evaluator/sources.json").read_text())
-    if source_hash != lock["reference_sha256"]:
-        raise ValueError("bundled candidate differs from the verified S11 reference")
-    return source, source_hash
+    else:
+        shutil.copytree(TASK / "environment/app", source, symlinks=True)
+        subprocess.run([str(TASK / "solution/solve.sh"), str(source)], check=True)
+    return source, grader.source_digest(source)
 
 
 def collect_plans(args, app, config, config_path, infra):

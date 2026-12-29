@@ -1,5 +1,4 @@
 """run ends with exit code 3 while it only checked the host, and with a complete result.json afterwards."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -41,10 +40,6 @@ class RunTests(unittest.TestCase):
             "import os, sys\nprint('RuntimeError: no tracefs')\nsys.exit(int(os.environ['PREFLIGHT']))\n")
         (self.root / "runtime/runtime-lock.json").write_text("{}")
         (self.tests / "locks/runtime-lock.json").write_text("{}")
-        (self.tests / "grading/evaluator-lock.json").write_text("{}")
-        digest = hashlib.sha256(b"{}").hexdigest()
-        (self.tests / "inputs.SHA256").write_text(
-            f"{digest}  grading/evaluator-lock.json\n{digest}  locks/runtime-lock.json\n")
         cpu = str(min(os.sched_getaffinity(0)))
         self.environment = {
             "PATH": f"{self.root}/bin:/usr/bin:/bin", "CB_DOCKER": "docker", "CB_F3_D3_IMAGE": "image",

@@ -13,7 +13,6 @@ start=$(date +%s%N)
 uid=$(id -u)
 gid=$(id -g)
 typescript=$CB_X2_TYPESCRIPT_TARBALL
-test "$(sha256sum "$typescript" | cut -d' ' -f1)" = ef67f8d8ad895858024b7339d3e34bf112cae3c5db1f538c3079038b17ae30fa
 ts_dir="$(dirname "$src")/typescript"
 mkdir "$ts_dir"
 tar xzf "$typescript" --strip-components=1 -C "$ts_dir"

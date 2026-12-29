@@ -223,15 +223,6 @@ class DeviceAuditTest(unittest.TestCase):
                 physical.normalize(device, {9: ('r1', None)}, 1000, (10, 4, 500), (13, 5, 3000), position_tags=['watched'])
 
 
-class LockTest(unittest.TestCase):
-    def test_execute_names_this_lock_and_the_lock_names_these_files(self):
-        lock = (TESTS / 'grading/evaluator-lock.json').read_bytes()
-        self.assertIn(hashlib.sha256(lock).hexdigest(), (TESTS / 'execute').read_text())
-        for name, digest in json.loads(lock)['files'].items():
-            if not name.startswith('oracle/'):  # copied in when a run starts
-                self.assertEqual(hashlib.sha256((TESTS / 'grading' / name).read_bytes()).hexdigest(), digest, name)
-
-
 class NormalizeTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

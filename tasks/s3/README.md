@@ -40,7 +40,7 @@ The grading profile is `juniper-single-host-v5`. The value `juniper-single-host-
 | `tests/baseline_idtrain.py`, `tests/comparison_idtrain.py` | Two `idtrain` implementations for comparison: a baseline that writes no checkpoints, and a control that writes both storage tiers synchronously. |
 | `tests/score.py` | Computes the 17 checks and the verdict from the collected records. |
 | `tests/profile.json` | The grading profile: name, seeds, roles, checks and the identifier of every case. |
-| `tests/release.json` | The digests of the images used by this task and the SHA-256 of `profile.json`. |
+| `tests/release.json` | The digests of the images used by this task. |
 | `tests/runtime-lock.json` | The lock of the training runtime: the versions of Python, torch, numpy and safetensors, the SHA-256 of the three wheels, and the SHA-256 of the corpus manifest. |
 | `tests/checks.json` | A prose description of the 17 checks, with step numbers written at the original scale of the task statement, and the requirements each one maps to. No program reads it. What is actually verified at the grading scale is in the table of checks below. |
 | `tests/performance.json` | The 9 performance metrics with their checks and comparison directions. |
@@ -219,4 +219,4 @@ The starter code has 9 registered defects and 1 unrelated distraction. The list 
 
 - After changing the interfaces, statement or plan in `task/`, update the SHA-256 values in `environment/app/task/immutable.json` by relative path. `tests/oracle_workload/`, used by the numerical replay, and `codebase/workload/` of the starter code must stay byte-for-byte identical.
 - The public plan `task/faults/plans.json` agrees with the original-scale cases in `tests/plan.py`. The reduced cases are still written to `tests/profile.json` under these identifiers. Changing a check also requires updating `task/requirements.json`, `STATUS.yaml`, `tests/checks.json` and the verdict entry point.
-- `inputs` in `tests/profile.json` includes the replay program of F3-D3. After changing the profile, recompute `profile_sha256` in `tests/release.json`. During grading, `provenance.json` stores the per-file digests of the reference solution's overlay files and of the code under test.
+- `inputs` in `tests/profile.json` includes the replay program of F3-D3. During grading, `provenance.json` stores the per-file digests of the reference solution's overlay files and of the code under test.

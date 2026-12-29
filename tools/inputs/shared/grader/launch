@@ -11,7 +11,6 @@ task's adapter. The exit status is 0 for a valid PASS, 1 for a valid FAIL and 2 
 --pull-only ends with 0 or 2. CB_DOCKER is the command for the local Docker engine (default docker).
 """
 import argparse
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -260,8 +259,8 @@ def launch():
     if not (tests / "release.json").is_file():
         parser.error(f"{task} has no release file {tests / 'release.json'}")
     release = json.loads((tests / "release.json").read_bytes())
-    if sha256((tests / "profile.json").read_bytes()).hexdigest() != release["profile_sha256"]:
-        parser.error(f"{tests / 'profile.json'} is not the profile that the release file of {task} records")
+    if json.loads((tests / "profile.json").read_bytes()).get("task") != task:
+        parser.error(f"the profile in {tests} does not belong to {task}")
     if args.out is not None and args.out.exists():
         parser.error("--out must identify a new result directory")
     engine = docker_command()

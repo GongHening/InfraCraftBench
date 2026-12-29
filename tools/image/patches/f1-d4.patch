@@ -66,15 +66,14 @@
                                           for _, v in self.services()), timeout=15, interval=0.05)
 --- a/shared/cbtools/grader/run.py
 +++ b/shared/cbtools/grader/run.py
-@@ -195,6 +195,7 @@
+@@ -195,5 +195,6 @@
      inference_cluster = None
      redeploy_stability_s = 3
      all_seeds = False
 +    continue_inconclusive = False
-     verifier_manifest = None
 
      @property
-@@ -564,7 +565,9 @@
+@@ -563,7 +564,9 @@
                      (self.out / "tests" / t["id"] / f"traceback-{i + 1}.txt").write_text(traceback.format_exc())
                      outcome = results.VERIFIER_BUG
                      break

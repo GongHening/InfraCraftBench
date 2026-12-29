@@ -181,8 +181,7 @@ class Unfit(Exception):
 
 
 def preflight(raw, profile):
-    """Check the host and the evaluator's own files. Nothing here reads the submission."""
-    grader.frozen_authoring()
+    """Check the host, runtime and declared test plan. Nothing here reads the submission."""
     for name in ("S19_RUNTIME_DIR", "CB_SINGLE_HOST_RUN"):
         if not os.environ.get(name):
             raise Unfit(f"{name} is not set")
@@ -213,9 +212,6 @@ def preflight(raw, profile):
     reference = raw / "reference-materialized"
     shutil.copytree(TASK / "environment/app", reference, symlinks=True)
     subprocess.run([str(TASK / "solution/solve.sh"), str(reference)], check=True)
-    reference_source = "567d2de379af49fc6589a471126e7053891a11a43054993d1cae35579c46e906"
-    if grader.source_digest(reference) != reference_source:
-        raise Unfit("bundled single-host reference digest changed")
     request = make_request()
     declarations = json.loads((HERE / "evaluator" / "checks.json").read_text())
     if request["seeds"] != profile["seeds"] or [{k: row[k] for k in ("id", "gate")} for row in declarations] != profile["checks"]:

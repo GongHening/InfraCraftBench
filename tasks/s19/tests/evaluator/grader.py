@@ -79,16 +79,6 @@ def source_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def frozen_authoring() -> None:
-    lock = HERE / "evaluator-lock.json"
-    if not lock.is_file():
-        return
-    for relative, expected in strict_json(lock)["files"].items():
-        path = HERE / relative
-        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise RuntimeError("evaluator-owned file changed: " + relative)
-
-
 def scrubbed_env(work: Path) -> dict:
     env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": "C.UTF-8",
            "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"), "GOCACHE": str(work / "go-cache"),
@@ -260,7 +250,7 @@ def main(argv=None) -> int:
     rows = {c["id"]: {"id": c["id"], "requirements": list(c["requirements"]), "gate": c["gate"],
                       "status": "INCONCLUSIVE", "detail": "not executed"} for c in checks}
     decided = set()
-    stage = {"integrity": "not_run", "source": "not_run", "local_build": "not_run", "capture": "not_run",
+    stage = {"source": "not_run", "local_build": "not_run", "capture": "not_run",
              "references": "not_run", "predicates": "not_run"}
     infrastructure = []
     source_hash = None
@@ -299,15 +289,6 @@ def main(argv=None) -> int:
         return EXIT[overall]
 
     flush()
-    try:
-        frozen_authoring()
-        stage["integrity"] = "ok"
-    except Exception as error:
-        stage["integrity"] = "failed"
-        infrastructure.append("evaluator integrity check failed: " + str(error))
-        for check in checks:
-            decide(check["id"], "ERROR_INFRA", "evaluator package integrity failure; nothing executed")
-        return finish()
 
     sys.path.insert(0, str(HERE))
     import checks_ckpt

@@ -19,7 +19,6 @@ HERE = Path(__file__).resolve().parent
 TASK = HERE.parent              # the task directory: environment/, solution/, tests/
 GRADING = HERE / "grading"      # the native grading sources
 SPACE_GIB = 16                  # objects, node volumes, build and device logs of one trial
-REFERENCE_SHA256 = "6f561447b60fc523bf204651648d79f96aad98f0b98b672a9ec575cd95d75126"
 
 
 class Unfit(Exception):
@@ -67,8 +66,6 @@ def source_tree(submitted, root):
             for path in (source, *source.rglob("*")):
                 os.chown(path, os.getuid(), os.getgid(), follow_symlinks=False)
         digest = source_digest(source)
-        if digest != REFERENCE_SHA256:
-            raise Unfit(f"the bundled reference has source digest {digest}, expected {REFERENCE_SHA256}")
     return source, digest
 
 

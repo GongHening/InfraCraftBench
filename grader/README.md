@@ -60,7 +60,7 @@ For a pair, the supervisor clears any `ICB_PAIR_*` variables passed in from outs
 
 ### Image manifest
 
-`launch` reads `tests/release.json`. `repository`, `platform`, `images` and `profile_sha256` are mandatory. The launcher first checks the digest of `tests/profile.json`, then pulls each image in `images` by its `manifest` and checks the local image ID.
+`launch` reads `tests/release.json`. `repository`, `platform` and `images` are mandatory. The launcher checks the task ID in `tests/profile.json`, then pulls each image in `images` by its `manifest` and checks the local image ID.
 
 - For an ordinary image, `manifest` is the expected image ID by default; `image_id` is written separately only when the two differ. The local tags named in `tags` must point to this ID as well.
 - `archives` names the archives that need `docker image load`. The images in an archive have their own `image_id`, checked separately from the asset image that carries the archive.
@@ -70,9 +70,9 @@ The adapters of F1-D2, F1-D3, F2-D2 and F2-D3 verify the `manifest.sha256` at th
 
 ### F1 load generator
 
-When the grader image of F1-D2, F1-D3 or F1-D4 is built, [build-idload](../tools/image/build-idload) compiles the `linux/amd64` version of `idload` on the build host with **Go 1.27.3**. `GO` can name the executable of that version. If you already have a binary of this version, set `ICB_IDLOAD_BINARY` to its absolute path before building to avoid compiling locally. Both paths must pass the check against the SHA-256 pinned in `shared/f1-tools/idload.sha256` of the assembly directory; the list is in the [load generator patch](../tools/image/patches/paired-idload.patch).
+When the grader image of F1-D2, F1-D3 or F1-D4 is built, [build-idload](../tools/image/build-idload) compiles the `linux/amd64` version of `idload` on the build host with **Go 1.27.3**. `GO` can name the executable of that version. If you already have a binary of this version, set `ICB_IDLOAD_BINARY` to its absolute path before building to avoid compiling locally. The [load generator patch](../tools/image/patches/paired-idload.patch) provides the source changes and the installer.
 
-At run time the adapter automatically replaces the program of the same name from the old kit with the new `idload`, in a separate tool directory, and checks the digest. The original asset is left unchanged. F1-D2/D3 save the digests of the tools actually used in `paired-tools.sha256` in the output directory; F1-D4 writes them to `tools.sha256`. Running an already built grader image does not require Go on the host. F1-D5 uses its own load driver instead.
+At run time the adapter automatically replaces the program of the same name from the old kit with the new `idload`, in a separate tool directory. The original asset is left unchanged. F1-D2/D3 save the digests of the tools actually used in `paired-tools.sha256` in the output directory; F1-D4 writes them to `tools.sha256`. Running an already built grader image does not require Go on the host. F1-D5 uses its own load driver instead.
 
 ### Process isolation for local checks
 

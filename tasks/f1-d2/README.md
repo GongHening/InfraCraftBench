@@ -4,7 +4,7 @@ This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading
 
 From the repository root, run `tools/image/build --worktree F1-D2` to build the local image `infracraftbench-grader:f1-d2`, then run `tasks/f1-d2/tests/test.sh --out NEW_DIR`.
 
-Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY` to the absolute path of this version's `idload`. The [build script](../../tools/image/build-idload) checks a pinned SHA-256 for either source. At run time the adapter automatically replaces the old load generator in its copy of the kit with the new one; the original asset is left unchanged. See [the grader entry point](../../grader/README.md#f1-load-generator) for details.
+Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY` to the absolute path of this version's `idload`. The [build script](../../tools/image/build-idload) installs the selected binary in the grader image. At run time the adapter automatically replaces the old load generator in its copy of the kit with the new one; the original asset is left unchanged. See [the grader entry point](../../grader/README.md#f1-load-generator) for details.
 
 ## Task
 

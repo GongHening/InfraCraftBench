@@ -32,7 +32,7 @@ The deliverables are source code that builds offline and deploys according to th
 | `tests/finish.py` | Verifies the evidence of every trial and reduces it to the conclusions of all checks. |
 | `tests/performance.json`, `tests/grading/performance.py` | Declare the required check and the direction of comparison of each duration, and collect the durations of each run. |
 | `tests/profile.json` | The profile, that is, a fixed set of seeds, role names, checks (including whether each is required) and coverage requirements; the source profile is named `single-host-v4`. |
-| `tests/release.json` | The published images this task uses (by digest) and the digest of `profile.json`. |
+| `tests/release.json` | The published images this task uses (by digest). |
 | `tests/grading/` | The native grader, that is, the grading source code that comes with the task. `scenarios.py` holds the local plans; `cluster.py` holds the local deployment, the client of the engine host, and the directory watcher; `large_file.py` serves a sparse file larger than 2^31 bytes through a stand-in daemon; `proxies.py` holds the grader's own proxies, webhook collector and fault injection; `oracle.py` independently implements the generation of release content, manifests and Merkle roots; `local_checks.py` and `topology_checks.py` are the criteria; `engine_host.py` is the engine host program that imports the loader library under test; `common.py` holds the constants and the rules for reducing conclusions; `evidence.py` gives the adapter constants such as node names, plan names and the origin limits, and functions that count bytes by bin; `checks.json` is the check catalog. `grader.py` is the main program of the native grader. The adapter calls only a few of its functions, such as the one that computes the source digest, and does not run its command-line entry point. That entry point reads an evidence bundle collected on several machines from `--topology-evidence`, which `load` and `validate` in `evidence.py` and `evidence.schema.json` verify against release content of 4,294,968,709 bytes and 1,025 chunks. The `capture.json` of a single-host trial uses another format and is verified by `finish.py`. `requirements.json` (identical to the requirement table in the starter code tree) and `evidence.schema.json` are read only by this entry point. |
 
 ## Grading
@@ -41,7 +41,7 @@ The deliverables are source code that builds offline and deploys according to th
 
 `tests/test.sh --out NEW_DIR [--submission DIR]` calls `grader/grade --task S9`, which starts the local grader image by default. The supervisor in the grader image runs the adapter. The adapter starts the containers of this task through the host's Docker engine and observes them from outside.
 
-Without `--submission`, the bundled reference solution is graded. The adapter copies `environment/app` into the output directory, runs `solution/solve.sh` on this copy, and hands it to `stage.py` as the submission. `stage.py` verifies that the source digest of this tree equals the value written in `tests/run`; if it does not, grading does not start.
+Without `--submission`, the bundled reference solution is graded. The adapter copies `environment/app` into the output directory, runs `solution/solve.sh` on this copy, and hands it to `stage.py` as the submission.
 
 All containers of this task use the same toolchain image (`toolchain-1f02c236` in `tests/release.json`). The launcher pulls it by digest and then applies the local tag `infracraftbench-build:dev` given by `tags` in `release.json`. By default `run`, `build-idfs` and `roles.py` find the image by this tag; the environment variable `CB_S9_IMAGE` can name another equivalent image. The adapter writes the details of the image actually used to `image.json` in the output directory.
 
@@ -229,6 +229,6 @@ The starter code tree deliberately contains 13 defects and 1 set of legacy trace
 
 ## Reference solution
 
-The grading profile of this task is `single-host-v4`. The profile digest is in `tests/release.json`, and the digest of the reference source is in `tests/run`.
+The grading profile of this task is `single-host-v4`.
 
 The reference solution keeps transfer rate statistics for the last 30 seconds. If earlier fast samples have already expired when a slow request returns, a node can still adjust its preferences from the rate of the most recent successfully verified transfer of each source in the current download. When several sources are available, the controller also prefers a source that is not sending other chunks to that node at the same time. If all preferred sources are transferring or all sources have been demoted, the controller compares the measured rates provided by the receiving node, and bounds the rate estimate of unfinished requests by dividing the chunk size limit by the time in flight. Rate samples use the actual receiving time and enter the statistics only after successful verification. Even when the rates of the available peers are all low, a source can still be chosen from among them; blacklisted peers are always excluded.

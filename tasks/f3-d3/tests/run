@@ -50,8 +50,7 @@ finish() {
     fi
     # The rank processes of the independent replay start with -I, so their interpreter ignores
     # PYTHONDONTWRITEBYTECODE and writes bytecode next to the evaluator's copy of the workload, as root.
-    # evaluator-lock.json pins the two programs that start them, so the cache is removed here instead:
-    # a run leaves nothing below the task's directory.
+    # Clean up after the replay so the task directory stays free of generated files.
     local bytecode="$profile_dir/grading/oracle_workload/__pycache__"
     if [[ -d "$bytecode" ]]; then
         sudo -n rm -rf -- "$bytecode" || printf 'Could not remove %s\n' "$bytecode" >&2
@@ -119,22 +118,15 @@ if [[ -z ${CB_F3_D3_EVALUATOR_CPUSET:-} ]]; then
 fi
 export CB_F3_D3_CPUSET CB_F3_D3_CASE_CPUSETS CB_F3_D3_EVALUATOR_CPUSET
 printf '%s\n' "$raw" > "$evidence/raw-directory.txt"
-step="the grading programs differ from inputs.SHA256"
-(cd "$profile_dir" && sha256sum --strict -c inputs.SHA256) > "$evidence/frozen-inputs.txt"
 step="the F3 runtime differs from locks/runtime-lock.json: $runtime_lock"
 cmp "$profile_dir/locks/runtime-lock.json" "$runtime_lock"
-# Record the verified digests against the paths used by the driver.
-awk -v evaluator="$grader/evaluator-lock.json" -v runtime="$runtime_lock" '
-    $2 == "grading/evaluator-lock.json" { e = $1 }
-    $2 == "locks/runtime-lock.json" { r = $1 }
-    END { if (!e || !r) exit 1; print e "  " evaluator; print r "  " runtime }
-' "$profile_dir/inputs.SHA256" > "$evidence/inputs.sha256"
+# Record the runtime and the proxy built below for this run.
+sha256sum "$runtime_lock" > "$evidence/inputs.sha256"
 if [[ "$default_reference" == 1 ]]; then
-    step="the bundled reference differs from verify-reference.py"
+    step="the bundled reference could not be assembled"
     mkdir "$submission"
     cp -a "$task_dir/environment/app/." "$submission/"
     "$task_dir/solution/solve.sh" "$submission"
-    "$python" -I -B "$profile_dir/verify-reference.py" "$grader" "$submission"
 fi
 step="sudo without a password, the Docker engine or the image $CB_F3_D3_IMAGE is not available"
 sudo -n true

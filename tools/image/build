@@ -7,7 +7,7 @@
 #
 # Task images start from the published base named in base.ref; CB_GRADER_BASE names another one, for
 # example the local tag of a base that is not published yet. The build stages the checkout with
-# the verified sources under tools/inputs. No historical checkout is required. A Git work
+# the shared sources under tools/inputs. No historical checkout is required. A Git work
 # tree by default is exported at HEAD and has to be clean. A tree without Git (an exported copy) is used as it is,
 # without what the file dockerignore in this directory lists (local environments, caches, local data,
 # build output, and the run output and model configuration of an agent harness); it may name the commit

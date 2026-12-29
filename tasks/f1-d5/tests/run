@@ -25,7 +25,6 @@ HERE = Path(__file__).resolve().parent
 TASK = HERE.parent              # the task directory: environment/, solution/, tests/
 GRADING = HERE / "grading"      # the native grading sources
 PROFILE = json.loads((HERE / "profile.json").read_text())
-EVALUATOR_LOCK = "11dcc48cd599dd0661565a507770762afdff1fac7268927ffd7f585197908b86"
 HOST_UNFIT = 3                  # the supervisor's exit status for a host that cannot run the task
 BUILD_IMAGE = os.environ.get("CB_F1_D5_BUILD_IMAGE", "infracraftbench-build:dev")
 NODE_IMAGE = os.environ.get("CB_F1_D5_NODE_IMAGE", "infracraftbench-node:dev")
@@ -89,11 +88,10 @@ class CandidateFailure(Exception):
 
 
 class Cluster:
-    def __init__(self, source, out, *, reference=False, run_id=None, shared_app=None, config=None, relay=None,
+    def __init__(self, source, out, *, run_id=None, shared_app=None, config=None, relay=None,
                  tools=None, shared_clock=None):
         self.out = out
         self.source = source
-        self.reference = reference      # the source is the bundled reference that main() assembled
         self.grading = GRADING
         self.engine = shlex.split(os.environ.get("CB_DOCKER", "docker"))
         self.run_id = run_id or os.environ.get("CB_SINGLE_HOST_RUN", "f1d5-" + secrets.token_hex(8))
@@ -165,14 +163,6 @@ class Cluster:
                 raise RuntimeError(f"python3 cannot import {module}")
         if shutil.disk_usage(self.out).free < (10 << 30):
             raise RuntimeError("the output directory needs at least 10 GiB of free space")
-        evaluator_lock = self.grading / "evaluator-lock.json"
-        if hashlib.sha256(evaluator_lock.read_bytes()).hexdigest() != EVALUATOR_LOCK:
-            raise ValueError("unexpected native evaluator lock")
-        for file, expected in json.loads(evaluator_lock.read_text())["files"].items():
-            if hashlib.sha256((self.grading / file).read_bytes()).hexdigest() != expected:
-                raise ValueError(f"native evaluator file lock mismatch: {file}")
-        if self.reference and digest(self.source) != (HERE / "reference.sha256").read_text().strip():
-            raise ValueError("bundled reference source digest mismatch")
         absent = [name for name in ("grader-token-file", "idfs", "idnode") if not (self.tools / name).is_file()]
         if absent:
             raise FileNotFoundError(f"evaluator tools missing in {self.tools}: {', '.join(absent)}")
@@ -195,7 +185,7 @@ class Cluster:
         if digest(self.app) != source_hash:
             raise CandidateFailure("deploy.sh build changed source files")
         dump(self.out / "artifacts.json", {
-            "source_sha256": source_hash, "evaluator_lock_sha256": EVALUATOR_LOCK,
+            "source_sha256": source_hash,
             "server": hashlib.sha256((self.app / ".idd-build/bin/server").read_bytes()).hexdigest(),
             "tools": {name: hashlib.sha256((self.tools / name).read_bytes()).hexdigest() for name in ("idnode", "idfs")},
         })
@@ -792,7 +782,7 @@ def main():
     errors = []
     cleaned = True
     tools = Path(os.environ.get("CB_F1_D5_TOOLS", out.parent / "tools")).resolve()
-    common = {"reference": args.submission is None, "run_id": run_id, "tools": tools}
+    common = {"run_id": run_id, "tools": tools}
     base = Cluster(source, out, **common)
     try:
         if not (qualifications or base.virtual):

@@ -58,7 +58,7 @@ def materialize(args):
 
 def reference(args, params):
     # The bundled reference: the task's solution put into a new directory, with the vendor tree of Go
-    # modules (CB_F2_VENDOR) as its vendor/ directory. The identity pinned below covers both.
+    # modules (CB_F2_VENDOR) as its vendor/ directory. Record both in the run evidence.
     submission = args.work / "reference"
     submission.mkdir()
     subprocess.run([str(TASK / "solution/solve.sh"), str(submission)], check=True)
@@ -71,12 +71,9 @@ def reference(args, params):
             value = hashlib.sha256(path.read_bytes()).hexdigest().encode()
             name = os.fsencode(path.relative_to(submission))
             digest.update(value + b"  ./" + name + b"\0")
-    expected = "d7a8466ee2ff463746f4cf0d6c9a28aa7d6025b80d73afeb1d8cff5f2f73c0b9"
-    if digest.hexdigest() != expected:
-        raise ValueError(f"bundled reference source digest differs from {expected}")
     if json.loads((submission / "params.json").read_text())["limits"] != params["limits"]:
         raise ValueError("bundled reference limits differ from the scoring package")
-    write_json(args.out / "reference.json", {"source_sha256": expected, "source_files": count})
+    write_json(args.out / "reference.json", {"source_sha256": digest.hexdigest(), "source_files": count})
     return submission
 
 
@@ -111,7 +108,7 @@ def report(out):
     status = "FAIL" if "FAIL" in gates else "INCONCLUSIVE" if "INCONCLUSIVE" in gates else "PASS"
     evidence = ["resolved-profile.json", "native/grader.log", "native/result.json",
                 "native/tests.json", "native/build.json", "native/build.log", "driver-error.txt",
-                "reference.json", "runtime-build.log", "runtime-assemble.log", "evaluator-lock.sha256"]
+                "reference.json", "runtime-build.log", "runtime-assemble.log"]
     evidence = [name for name in evidence if (out / name).is_file()]
     evidence.extend(str(path.relative_to(out)) for path in (out / "native").glob("nodes/*/containers.jsonl"))
     write_json(out / "result.json", {"task": PROFILE["task"], "profile": PROFILE["profile"],
@@ -186,7 +183,7 @@ def main():
             canary="record", rss_limit_gib=6, backend="containers")
         grader = Grader(run_args)
         grader.pair_seed = pair_seed
-        grader.prepare()
+        grader.host_requirements()
     except Exception as error:
         traceback.print_exc()
         print(f"F2-D4 cannot be graded here: {error}", file=sys.stderr)

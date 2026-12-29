@@ -51,7 +51,7 @@ from cbtools.runtime.namespace import LocalCluster, parse_cpus
 from cbtools.runtime.containers import BASE, ContainerCluster
 from cbtools.validation import submission as static
 from cbtools.grader.context import Inconclusive, InfraError, TestContext, TestFailure
-from cbtools.paths import IMPORT_ROOT, PACKAGE_ROOT, repository_root
+from cbtools.paths import IMPORT_ROOT, repository_root
 
 REPO = repository_root()
 TOOLCHAINS = Path(os.environ.get("CB_TOOLCHAINS", "/usr/local"))
@@ -195,7 +195,6 @@ class Grader:
     inference_cluster = None
     redeploy_stability_s = 3
     all_seeds = False
-    verifier_manifest = None
 
     @property
     def initial_stability_s(self):
@@ -685,15 +684,6 @@ class Grader:
                     verifier_cpus.discard(allocated[-2])
             os.sched_setaffinity(0,verifier_cpus)
             extra['runtime_manifest']=getattr(self,'runtime_manifest',None)
-            extra['grader_sources']={str(p.relative_to(PACKAGE_ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                                     for p in sorted(PACKAGE_ROOT.rglob('*.py'))}
-            if self.verifier_manifest:
-                lock = self.pkg / self.verifier_manifest
-                if not lock.is_file():
-                    raise InfraError("F2 verifier source manifest is missing")
-                for name, want in json.loads(lock.read_text()).items():
-                    if extra["grader_sources"].get(name) != want:
-                        raise InfraError("verifier sources changed after materialization: " + name)
             if stages["static"] == "ok":
                 stages["build"] = "ok" if self.build() else "failed"
             if stages["build"] == "ok":

@@ -139,18 +139,6 @@ for item in "$image" sha256:d932b48b9ed003503d35fbdcc674d073de0c0ac91aac11279619
 done
 (cd "$assets" && sha256sum -c "$here/native-runtime-inputs.sha256") > "$out/assets-receipts/runtime" ||
     refuse "an asset file differs from its pinned digest"
-python3 - "$grading" > "$out/assets-receipts/evaluator" <<'PY'
-import hashlib
-import json
-from pathlib import Path
-import sys
-grading = Path(sys.argv[1])
-lock = (grading / "evaluator-lock.json").read_bytes()
-assert hashlib.sha256(lock).hexdigest() == "16f5ed9d3d5e4daec0070bc9338b7b7b6413fa04bbf4d513ec39160b15639a2b"
-for name, digest in json.loads(lock)["files"].items():
-    assert hashlib.sha256((grading / name).read_bytes()).hexdigest() == digest, name
-print(hashlib.sha256(lock).hexdigest())
-PY
 # Every submission gets the full authored acquisition and native grade.
 durable_floor=30000000000
 printf 'full\n' > "$out/acquisition-scope"

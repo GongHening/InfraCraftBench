@@ -114,7 +114,7 @@ cp "$adapter/"{evaluate.py,acquisition.py,scenarios.py,profile.json,performance.
 # The checks of this task differ from the shared library in eight modules; the staged copy is patched.
 # The patch also holds the change of the simulator that the kit is built with (tests/build-kit); in the
 # stage that hunk changes a source file that nothing reads.
-patch -s -d "$out/source" -p1 < "$adapter/native.patch"
+patch --batch --forward --fuzz=0 -s -d "$out/source" -p1 < "$adapter/native.patch"
 mkdir -p "$out/source/shared/simaccel/oracle/build"
 cp "$kit"/oracle/lib*.so "$out/source/shared/simaccel/oracle/build/"
 # The package the evaluator checks: the grading files of the task, and the statement and the documents

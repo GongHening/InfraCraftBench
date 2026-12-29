@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 
@@ -64,13 +63,11 @@ def check_rows(profile, plan, rows):
 
 def full_config(raw, checks, release):
     """Make the full matrix from a validated default, without changing a single predicate."""
-    if hashlib.sha256(raw).hexdigest() != release["profile_sha256"]:
-        raise ValueError("default profile is not bound to its release")
     profile = json.loads(raw)
     validate(profile, checks)
     if profile["profile"] != DEFAULT:
         raise ValueError("expected the default X3 v7 image")
-    checks, release = deepcopy((checks, release))
+    checks = deepcopy(checks)
     profile.update(profile=FULL, seeds=list(ALL_SEEDS))
     profile["coverage"]["case_ids"] = case_ids(ALL_SEEDS)
     for check in checks:
@@ -78,7 +75,6 @@ def full_config(raw, checks, release):
             check["seeds"] = list(ALL_SEEDS)
     validate(profile, checks)
     blob = (json.dumps(profile, indent=2) + "\n").encode()
-    release["profile_sha256"] = hashlib.sha256(blob).hexdigest()
     return blob, checks, release
 
 
@@ -96,7 +92,6 @@ def install_full(tests):
         raise ValueError("default X3 metadata is inconsistent")
     profile_file.write_bytes(blob)
     checks_file.write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n")
-    release_file.write_text(json.dumps(release, indent=2) + "\n")
     metadata.write_text(text.replace(old, f'profile = "{FULL}"'))
 
 

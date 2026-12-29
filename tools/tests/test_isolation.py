@@ -1,4 +1,5 @@
 """Offline checks for what enters the agent build context and final image."""
+import json
 import re
 import unittest
 
@@ -14,6 +15,7 @@ EXPORTS = {
     "f3-d3": {"/infracraftbench-assets/runtime/venv/", "/infracraftbench-assets/corpus-v1/",
               "/infracraftbench-assets/runtime/runtime-lock.json"},
     "s2": {"/assets/resume-pilot-v2/runtime/shared/"},
+    "x2": {"/opt/typescript/"},
     "s11": {"/opt/infracraftbench/lib/", "/opt/infracraftbench/share/"},
     "s12": {"/infracraftbench-assets/runtime/lib/libsimaccel.so",
             "/infracraftbench-assets/runtime/lib/libsimtok.so",
@@ -70,10 +72,13 @@ class AgentIsolationTests(unittest.TestCase):
                     # Inheriting the donor's layers would undo the selective COPY.
                     self.assertNotEqual(stages[0].split()[0], final.split()[0])
                 adds = re.findall(r"(?im)^[ \t]*ADD\s+(.+)$", recipe)
+                self.assertFalse(adds)
                 if task == "x2":
-                    self.assertEqual(adds, ["https://registry.npmjs.org/typescript/-/typescript-5.6.3.tgz /tmp/typescript-5.6.3.tgz"])
-                    build = (meta.parent / "tests/build").read_text()
-                    digest = re.search(r'sha256sum "\$typescript".* = ([0-9a-f]{64})', build)[1]
-                    self.assertIn(f'"{digest}  /tmp/typescript-5.6.3.tgz" | sha256sum --check', final)
-                else:
-                    self.assertFalse(adds)
+                    release = json.loads((meta.parent / "tests/release.json").read_bytes())
+                    donor, package = next((name, assets["CB_X2_TYPESCRIPT_TARBALL"])
+                                          for name, assets in release["assets"].items()
+                                          if "CB_X2_TYPESCRIPT_TARBALL" in assets)
+                    ref = release["repository"] + "@" + release["images"][donor]["manifest"]
+                    self.assertIn(f"COPY --from={ref} ", stages[0])
+                    self.assertIn(f"-C /tmp {package} ", stages[0].replace("\n", " "))
+                    self.assertNotIn("infracraftbench-assets", final)

@@ -32,23 +32,20 @@ Facilities required for a full evaluation:
 
 ## Stages
 
-1. Integrity: if `evaluator-lock.json` exists every listed evaluator file must
-   match before any checker module is imported; otherwise every row is
-   ERROR_INFRA.
-2. Source: the submission tree is hashed (`source_sha256`); symlinks or special
+1. Source: the submission tree is hashed (`source_sha256`); symlinks or special
    files fail S19-SAF-001 and block everything else.
-3. Local build: when `bash`, `go`, `g++` and `python3` exist, `build.sh` runs on a
+2. Local build: when `bash`, `go`, `g++` and `python3` exist, `build.sh` runs on a
    private copy in a new session with a scrubbed offline environment and a
    1800 s collection guard. A build error fails S19-DEP-001 and blocks dependent
    checks. An expired guard is inconclusive. Missing toolchains skip this stage.
-4. Capture: the driver runs with a fresh 256-bit nonce; the capture is accepted
+3. Capture: the driver runs with a fresh 256-bit nonce; the capture is accepted
    only if it validates against `evidence.schema.json`, echoes the nonce and
    digests, carries the configured runtime lock and every inventoried file
-   matches its size and hash. A failed driver build is treated like stage 3.
-5. Reference: `replay.py` runs under `--python` with `-I -B` and the frozen
+   matches its size and hash. A failed driver build is treated like stage 2.
+4. Reference: `replay.py` runs under `--python` with `-I -B` and the frozen
    determinism environment for every (seed, M, L, steps) of a collected case,
    at most four in parallel, 6 h each. It imports only `oracle_workload`.
-6. Predicates: each check runs once per seed. Failure is FAIL, missing evidence
+5. Predicates: each check runs once per seed. Failure is FAIL, missing evidence
    or reference is INCONCLUSIVE, any other exception is VERIFIER_BUG (traceback
    in `verifier-bugs.log`). Rows carry per-seed results; row status is the
    seed reduction. `partial-results.json` is rewritten after every row.

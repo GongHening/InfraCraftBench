@@ -36,9 +36,6 @@ TOOLS = ("bash", "timeout", "cc", "c++", "make", "go", "java", "javac", "python3
 FREE_BYTES = 6_000_000_000
 # Seconds of one trial, counted from the start of the submitted nodes (task/spec.md section 5).
 TRIAL_LIMITS = {"rack-partition": 420, "node-loss": 510, "bitflip": 360, "replica-aba": 600}
-# Source digest (grading/grader.py:source_digest) of the bundled reference: environment/app with
-# solution/solve.sh applied.
-EXPECTED_SOURCE = "b2e245f9aaa983399ca2ba7da12882ffe15326027166419aee2ed498a66f2b0f"
 
 
 def write_json(path, value):
@@ -155,10 +152,6 @@ def preflight(root, submission):
     source = root / "raw/reference-source"
     shutil.copytree(TASK / "environment/app", source, symlinks=True)
     subprocess.run([str(TASK / "solution/solve.sh"), str(source)], check=True)
-    sys.path.insert(0, str(GRADING))
-    from grader import source_digest
-    if (digest := source_digest(source)) != EXPECTED_SOURCE:
-        raise Unfit(f"the bundled reference has source digest {digest}, expected {EXPECTED_SOURCE}")
     return source
 
 

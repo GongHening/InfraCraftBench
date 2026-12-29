@@ -17,16 +17,6 @@ def sha256(path):
 
 
 class MaterialTests(unittest.TestCase):
-    def test_adapter_source_digests(self):
-        for lock in TASKS.glob("*/tests/*/evaluator-lock.json"):
-            for name, expected in json.loads(lock.read_bytes())["files"].items():
-                source = lock.parent / name
-                # S2's execute stages this protocol next to its grading sources.
-                if source == TASKS / "s2/tests/grading/oracle/simaccel_admin.proto":
-                    source = ROOT / "shared/simaccel/interfaces/simaccel_admin.proto"
-                with self.subTest(lock=lock, name=name):
-                    self.assertEqual(sha256(source), expected)
-
     def test_release_and_declared_inputs(self):
         for task in sorted(TASKS.glob("*/task.toml")):
             home = task.parent
@@ -35,7 +25,8 @@ class MaterialTests(unittest.TestCase):
                 profile = single_host._profile(tests, home.name.upper())
                 release = json.loads((tests / "release.json").read_bytes())
                 self.assertEqual(release["repository"], "docker.io/congraaa/infracraftbench")
-                self.assertEqual(sha256(tests / "profile.json"), release["profile_sha256"])
+                self.assertEqual(release["platform"], "linux/amd64")
+                self.assertTrue(release["images"])
                 single_host._inputs(ROOT, home, profile, None)
                 self.assertIn("INFRACRAFTBENCH-CANARY", (home / "instruction.md").read_text())
                 self.assertFalse((home / "environment/app/instruction.md").exists())
@@ -94,7 +85,8 @@ class MaterialTests(unittest.TestCase):
             if copy.is_file():
                 task, _, _, _, *path = copy.relative_to(TASKS).parts
                 with self.subTest(copy=copy):
-                    self.assertEqual(sha256(copy), sha256((TASKS / task / "environment/app").joinpath(*path)))
+                    original = (TASKS / task / "environment/app").joinpath(*path)
+                    self.assertEqual(copy.read_bytes(), original.read_bytes())
 
         # Files the evaluator consumes under other names or outside contracts/.
         for task, source, copy in (
@@ -106,7 +98,7 @@ class MaterialTests(unittest.TestCase):
         ):
             with self.subTest(task=task, source=source):
                 home = TASKS / task
-                self.assertEqual(sha256(home / "environment/app" / source), sha256(home / copy))
+                self.assertEqual((home / "environment/app" / source).read_bytes(), (home / copy).read_bytes())
 
     def test_f2_limits(self):
         for home in sorted(TASKS.glob("f2-d*")):

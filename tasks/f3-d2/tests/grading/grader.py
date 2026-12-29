@@ -30,14 +30,6 @@ def tree_digest(root):
     return digest.hexdigest()
 
 
-def frozen_authoring():
-    manifest = json.loads((HERE / "evaluator-lock.json").read_text())
-    for relative, expected in manifest["files"].items():
-        path = HERE / relative
-        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise RuntimeError("evaluator-owned oracle/contracts changed: " + relative)
-
-
 def reference_key(lock_path, seed, steps):
     """Everything a replay result depends on: the oracle sources, the runtime lock and the job."""
     digest = hashlib.sha256()

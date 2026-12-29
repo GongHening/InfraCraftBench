@@ -90,7 +90,7 @@ node_image=${CB_NODE_IMAGE:-infracraftbench-node:dev}
 build_image=${CB_BUILD_IMAGE:-infracraftbench-build:dev}
 need="a Docker engine with the images $node_image and $build_image"
 "${engine[@]}" image inspect --format '{{json .Id}}' "$node_image" "$build_image" > "$out/images.jsonl"
-need='grading sources and trace pins that match the kit and the recorded digests'
+need='grading sources and a trace manifest matching the kit'
 # What the evaluator container runs, staged below the output directory in the layout of the checkout:
 # the shared grading library, the simulator tree with its oracle, the evaluator of this adapter with its
 # profile, and the native coverage recorder from the F1-D2 adapter.
@@ -101,13 +101,13 @@ cp "$adapter/"{evaluate.py,profile.json} "$out/source/tasks/f2-d2/tests/"
 cp "$repo/tasks/f1-d2/tests/native_coverage.py" "$out/source/tasks/f1-d2/tests/"
 cp "$adapter/trace-pins.json" "$out/trace-pins.json"
 cmp "$out/trace-pins.json" "$kit/runtime/traces/manifest.json"
-# The checks of this task differ from the shared library in eight modules. The staged copy is patched,
-# and the patched modules are compared with their recorded digests.
-patch -s -d "$out/source" -p1 < "$adapter/verifier-rules.patch"
-(cd "$out/source" && sha256sum --quiet -c "$adapter/verifier-rules.sha256")
+# Apply task-specific checks to the staged library using the same patch policy as the offline tests.
+need='a compatible patch for the staged grading library'
+patch --batch --forward --fuzz=0 -s -d "$out/source" -p1 < "$adapter/verifier-rules.patch"
 # The package the evaluator checks: the grading files of the task, and the statement and the documents
 # the agent is given, copied as they are. File modes are set to those the package was verified with
 # (0644, directories 0755), whatever umask the checkout was made with.
+need='a complete grading package and source tree'
 mkdir "$out/package"
 cp -a "$task/tests/package/." "$out/package/"
 cp -a "$task/environment/task" "$out/package/task"

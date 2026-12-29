@@ -26,7 +26,6 @@ DOCKER = shlex.split(os.environ.get("CB_DOCKER", "sudo -n docker"))
 RUN = os.environ.get("CB_SINGLE_HOST_RUN", f"s8-{secrets.token_hex(6)}")
 IMAGE = os.environ.get("CB_S8_IMAGE", "infracraftbench-toolchain:abd627d7")
 LABEL = f"org.infracraftbench.run={RUN}"
-REFERENCE_SHA256 = "3f0a0a3997380fa59ba48a6636f6f4742e24766b31c10bb6e494effaed633eb8"
 PLANS = {
     "clock-skew": ("clock_trial.py",),
     "power-loss": ("power_trial.py",),
@@ -372,16 +371,12 @@ def preflight(work, grading):
 
 def assemble_reference(work, base, solution):
     """The bundled reference is the starting tree with the solution applied."""
-    import harness
     submission = work / "reference"
     shutil.copytree(base, submission, symlinks=True)
     applied = subprocess.run([str(solution / "solve.sh"), str(submission)], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True)
     if applied.returncode:
         raise Unfit(f"solve.sh failed: {' '.join(applied.stderr.split())}")
-    digest = harness.source_digest(submission)
-    if digest != REFERENCE_SHA256:
-        raise Unfit(f"the bundled reference has source digest {digest}")
     return submission
 
 

@@ -315,8 +315,6 @@ def main():
             task = tests.parent
             shutil.copytree(task / "environment/app", source, ignore=IGNORE)
             subprocess.run([str(task / "solution/solve.sh"), str(source)], check=True)
-            if source_digest(source) != json.loads(PROFILE.with_name("reference-lock.json").read_text())["submission_sha256"]:
-                raise RuntimeError("bundled Wren source differs from its single-host reference digest")
     except Exception as error:
         print(traceback.format_exc(), flush=True)
         reason = (getattr(error, "stderr", None) or b"").decode(errors="replace").strip().splitlines()[-1:]

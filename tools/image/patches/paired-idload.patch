@@ -925,7 +925,7 @@ diff --git a/shared/f1-tools/install-paired-idload b/shared/f1-tools/install-pai
 new file mode 100755
 --- /dev/null
 +++ b/shared/f1-tools/install-paired-idload
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,12 @@
 +#!/usr/bin/env bash
 +# Preserve the released storage tools and kit. Only idload comes from the paired grader.
 +set -euo pipefail
@@ -938,10 +938,3 @@ new file mode 100755
 +    install -m 0755 "$src/$tool" "$dest/$tool"
 +done
 +install -m 0755 "$here/paired-bin/idload" "$dest/idload"
-+(cd "$dest" && sha256sum --strict --quiet --check "$here/idload.sha256")
-diff --git a/shared/f1-tools/idload.sha256 b/shared/f1-tools/idload.sha256
-new file mode 100644
---- /dev/null
-+++ b/shared/f1-tools/idload.sha256
-@@ -0,0 +1 @@
-+1ea2eed6ca747e42c3488e203b87e80dc320fa28f7055da31c4ce6064e758d6f  idload

@@ -45,7 +45,7 @@ the shard-write kill restore a checkpoint containing the earlier evaluation's RN
 
 `artifacts.py` reads only safe tensor/JSON files, rehashes bytes and independently
 evaluates the final model. oracle_workload/ and contracts/ are evaluator-owned
-copies, pinned in evaluator-lock.json along with checker/plan/replay sources. The
+copies. The
 base tree may be packaged elsewhere without changing any evaluator import path.
 
 The default plan uses seed 17 and has 13 scenarios. Clean runs use W=1, 2 and 4.
@@ -73,8 +73,3 @@ security certification.
 The `--python` launcher is made absolute without resolving its executable symlink. It
 must belong to the interpreter environment that runs grader.py. `tests/run` starts both
 from the runtime whose versions the preflight compared with the lock.
-
-Evaluator integrity is checked before importing checker/oracle modules or reading
-grading contracts. If the locked evaluator files cannot be verified, the grader
-writes INCONCLUSIVE with empty check/requirement lists and exits 2; no verdict is
-derived from the unavailable evaluator package.

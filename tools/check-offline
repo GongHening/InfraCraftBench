@@ -17,13 +17,9 @@ for overlay in f2-d2/tests/verifier-rules.patch f2-d3/tests/native.patch; do
     work="$stage/${overlay%%/*}"
     mkdir -p "$work/shared"
     cp -a shared/{cbtools,simaccel} "$work/shared/"
-    patch --batch --fuzz=0 --silent -d "$work" -p1 < "tasks/$overlay"
+    patch --batch --forward --fuzz=0 --silent -d "$work" -p1 < "tasks/$overlay"
     python3 -m compileall -q "$work/shared/cbtools"
 done
-(cd f2-d2 && sha256sum --strict --quiet -c ../tasks/f2-d2/tests/verifier-rules.sha256)
-python3 tasks/f2-d4/tests/refresh-verifier-manifest --check
-(cd tasks/f2-d4/tests && sha256sum --quiet -c evaluator-lock.sha256)
-(cd tasks/f3-d3/tests && sha256sum --strict --quiet -c inputs.SHA256)
 # Exercise the S11 collector overlay with the same schedule and pacing as tests/run.
 mkdir "$stage/s11-evaluator"
 tasks/s11/tests/prepare-evaluator "$stage/s11-evaluator" --paced

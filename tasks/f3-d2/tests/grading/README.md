@@ -37,8 +37,8 @@ and derives the expected trajectory and full state at every step. `artifacts.py`
 loads actual safe-tensor files and verifies their content independently of the
 platform's manifest/digest claims. The final model is also evaluated directly.
 Oracle/model/sampler code is an evaluator-owned copy in `oracle_workload/`;
-schemas and immutable hashes are in `contracts/`. `evaluator-lock.json` pins those
-copies. Neither source of truth is imported from `--submission` or its neighboring
+schemas and immutable hashes are in `contracts/`.
+Neither source of truth is imported from `--submission` or its neighboring
 participant base directory. The model definition is deliberately the same frozen
 workload; the platform implementation is entirely independent.
 
@@ -79,6 +79,5 @@ evidence that does not pass through that client.
 The `--python` launcher, which runs the replay, is made absolute without resolving its
 executable symlink. A replay that fails or exceeds 1800 s is started once more.
 
-`frozen_authoring()` compares this directory with `evaluator-lock.json`. The adapter
-`tests/run` calls it, and verifies the runtime with `tests/verify_runtime.py`, before it
-touches a submission.
+The adapter `tests/run` checks the runtime with `tests/verify_runtime.py` before
+it touches a submission.

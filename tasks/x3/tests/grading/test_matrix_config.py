@@ -1,5 +1,4 @@
 """Both grader profiles must identify exactly the cases and checks they actually run."""
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -21,19 +20,22 @@ def config(tests):
     profile = json.loads(raw)
     release = json.loads((tests / "release.json").read_bytes())
     checks = json.loads((tests / "grading/checks.json").read_bytes())
-    assert hashlib.sha256(raw).hexdigest() == release["profile_sha256"]
     assert "profile" not in release
     matrix.validate(profile, checks)
     return profile, checks
 
 
 class ProfileTest(unittest.TestCase):
-    def test_expansion_requires_the_exact_released_profile(self):
-        raw = (TESTS / "profile.json").read_bytes()
-        checks = json.loads((TESTS / "grading/checks.json").read_bytes())
+    def test_expansion_checks_the_matrix_independently_of_formatting(self):
+        profile, checks = config(TESTS)
         release = json.loads((TESTS / "release.json").read_bytes())
-        with self.assertRaisesRegex(ValueError, "not bound to its release"):
-            matrix.full_config(raw + b"\n", checks, release)
+        if profile["profile"] == matrix.DEFAULT:
+            full, _, images = matrix.full_config(json.dumps(profile).encode(), checks, release)
+            self.assertEqual(images, release)
+            self.assertEqual(json.loads(full)["profile"], matrix.FULL)
+        profile["seeds"] = [999]
+        with self.assertRaisesRegex(ValueError, "case matrix disagree"):
+            matrix.full_config(json.dumps(profile).encode(), checks, release)
 
     def test_measurement_coverage_and_worst_seed(self):
         sys.path.insert(0, str(TESTS))

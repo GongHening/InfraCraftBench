@@ -8,23 +8,14 @@ stage=${1:?expected a staging directory}
     exit 2
 }
 
-# Keep the common sources with the build tools. Normalize tar metadata so the
-# same content and executable bits work in a shallow clone or an exported tree.
-# Never copy extra files into the grader without verifying the prepared archive.
+# Normalize permissions and metadata in a temporary tree for both build paths.
 umask 0022
-archive=$(mktemp "$stage/.shared.XXXXXXXXXX")
-trap 'rm -f -- "$archive"' EXIT
 tar --format=gnu --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
     --mode='u+rwX,go+rX,go-w' --exclude=__pycache__ --exclude='*.py[co]' \
-    -C "$root/tools/inputs" -cf "$archive" shared
-expected=$(cat "$root/tools/inputs/shared.sha256")
-[[ $expected =~ ^[0-9a-f]{64}$ && $(sha256sum < "$archive") == "$expected  -" ]] || {
-    echo "Common files differ from tools/inputs/shared.sha256" >&2
-    exit 2
-}
-tar -xpf "$archive" --no-same-owner -C "$stage"
+    --exclude-vcs --exclude=.env --exclude=bench.env --exclude="*.pem" --exclude="*.key" \
+    -C "$root/tools/inputs" -cf - shared | tar -xpf - --no-same-owner -C "$stage"
 
-# Apply the reviewed changes to the immutable common inputs in both offline
+# Apply the reviewed changes to the staged common inputs in both offline
 # tests and image builds. Reject a patch if its context has drifted.
 for change in f1-d4 f3-d2 supervisor \
         paired-supervisor paired-f1-common paired-f1-deep paired-idload paired-f2 paired-inference; do

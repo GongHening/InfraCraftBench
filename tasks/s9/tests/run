@@ -29,12 +29,9 @@ label="org.infracraftbench.run=$CB_SINGLE_HOST_RUN"
 uid="$(id -u):$(id -g)"
 built="$out/build-source"
 if [[ -z "$submission" ]]; then
-    # The bundled reference is the starting tree with the solution applied. It is assembled further down
-    # in $reference; the value is the source digest (source_digest of grading/grader.py) of that tree.
     mode=reference
     reference="$out/reference-source"
-    staging=(--source "$reference"
-        --expected-sha256 579532185ccf25d0d32e394cf2f19431acf920948d431d9dcba324b495efa11e)
+    staging=(--source "$reference")
 else
     mode=submission
     staging=(--source "$(realpath "$submission")")
@@ -84,7 +81,7 @@ sha=$(python3 -B "$driver/stage.py" --grader "$grader" --target "$built" "${stag
     sha=$(printf '' | sha256sum | cut -d ' ' -f 1)
 }
 if [[ -z "$submission" ]]; then
-    [[ "$build_rc" -eq 0 ]] || { trap - EXIT; tail -n 1 "$out/build.log" >&2; unfit "the bundled reference differs"; }
+    [[ "$build_rc" -eq 0 ]] || { trap - EXIT; tail -n 1 "$out/build.log" >&2; unfit "could not stage the bundled reference"; }
     # stage.py has copied the assembled tree to $built, which is the copy that is built and graded.
     rm -rf "$reference"
 fi

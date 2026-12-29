@@ -31,7 +31,7 @@ The grading profile of this task is `single-host-v1.3`.
 | `tests/test_deployment.py` | Needs no containers; verifies that the start commands, environment variables and configuration fields written in `deploy.md` §8 match `launch` in `driver.py`. |
 | `tests/performance.json` | 11 performance metrics with their required checks and directions of comparison. |
 | `tests/profile.json` | The grading profile: seeds, roles, checks, coverage rules, and the paths outside this directory that grading reads. |
-| `tests/release.json` | The digests of the published runtime images and the digest of `profile.json`. |
+| `tests/release.json` | The digests of the published runtime images. |
 | `tests/image/` | The build recipe of the runtime image; see the "Runtime images" section. |
 
 ## Grading

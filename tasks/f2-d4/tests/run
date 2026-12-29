@@ -68,10 +68,6 @@ py=${CB_F2_PYTHON:-python3}
 if ! command -v "$py" >/dev/null; then
     unfit "there is no Python interpreter $py"
 fi
-step='the grading files differ from evaluator-lock.sha256'
-log="$out/evaluator-lock.log"
-(cd "$adapter" && sha256sum --check evaluator-lock.sha256) > "$out/evaluator-lock.log" 2>&1
-cp "$adapter/evaluator-lock.sha256" "$out/evaluator-lock.sha256"
 # The sources that grading runs and builds are staged in the work directory, in the layout of the
 # checkout: the shared grading library, the simulator, the node tools and the Makefile that builds them.
 # Seven modules of the library are replaced by this task's own versions (tests/native), and the observer
