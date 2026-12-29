@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use InfraCraftBench in your work, please cite it using this metadata."
+type: software
+title: "InfraCraftBench: Benchmarking AI Agents on Infrastructure Engineering"
+authors:
+  - family-names: Gong
+    given-names: Hening
+    email: ghnupupup@gmail.com
+    affiliation: "Peking University"
+repository-code: "https://github.com/GongHening/InfraCraftBench"
+license:
+  - Apache-2.0
+  - CC-BY-4.0
+keywords:
+  - benchmark
+  - AI agents
+  - distributed storage
+  - inference serving
+  - distributed training
