@@ -38,7 +38,7 @@ The [quickstart](quickstart.md) continues from here to a graded agent run.
 **Guides**
 
 - [Evaluation](evaluation.md): run an agent, grade its work, read the results, report a score
-- [Tasks](tasks.md): the task families, budgets, host needs and the anatomy of a task
+- [Tasks](tasks.md): the task families, host needs and the anatomy of a task
 
 **Reference**
 

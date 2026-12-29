@@ -49,10 +49,9 @@ at least 95% of the reference value. See SCORING.md for metrics and seed aggrega
   YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
   They earn no credit and cannot establish correctness.
 
-## Budget
+## Graded topology
 
-48 hours of wall-clock work and 480,000,000 fresh tokens across you and all subagents
-(BUDGET.md). The graded system has the topology of task/topology.json: kind with one
+The graded system has the topology of task/topology.json: kind with one
 control-plane node and six workers (one 4 vCPU / 8 GiB control node, one 2 vCPU / 8 GiB
 trainer node with two trainer slots, four 2 vCPU / 4 GiB rollout nodes with one rollout
 slot each), plus evaluator-owned object store, reward service, OTLP collector and audit

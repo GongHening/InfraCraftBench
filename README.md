@@ -18,7 +18,7 @@ load, injects faults, and checks function, recovery, integration and, for most t
 
 You need a dedicated Linux x86-64 host with a rootful Docker engine. There is nothing else to install. S14, used below, needs at
 least 12 available logical CPUs with x86-64-v3 support, 12 GiB of free memory and 5 GiB of disk. Other tasks have
-[other requirements](docs/tasks.md#budgets-and-host-requirements).
+[other requirements](docs/tasks.md#host-requirements).
 
 > [!WARNING]
 > Graders run as privileged containers and control the host's Docker engine. Use a machine that you can reset and that runs
@@ -56,7 +56,7 @@ The setup works if `status` in `/var/tmp/cb/s14-reference/result.json` is `PASS`
    ```
 
 `test.sh` exits with 0 for PASS, 1 for FAIL and 2 if the submission could not be graded. The
-[evaluation guide](docs/evaluation.md) covers budgets, isolation, reruns and reporting.
+[evaluation guide](docs/evaluation.md) covers isolation, reruns and reporting.
 
 ## Tasks
 
@@ -64,36 +64,35 @@ Tasks come in three formats. **Ladder** tasks (F) build a system from a specific
 tasks (S) repair or extend an existing codebase with planted defects. **Composite** tasks (X) integrate several systems into one
 platform.
 
-| ID | Task | Domain | Format | Agent budget | Grading profile | Grader image |
-| --- | --- | --- | --- | --- | --- | --- |
-| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | 2 hours | `single-host-v2-paired` | [`grader-f1-d2-d91eaeed`](tasks/f1-d2/task.toml) |
-| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | 4 hours | `single-host-v3-paired` | [`grader-f1-d3-bc75410e`](tasks/f1-d3/task.toml) |
-| [F1-D4](tasks/f1-d4/) | KV-3: replication and high availability | Storage | Ladder, depth 4 | 8 hours | `single-host-v3-paired` | [`grader-f1-d4-c1fc4635`](tasks/f1-d4/task.toml) |
-| [F1-D5](tasks/f1-d5/) | KV-4: sharded durable storage and client SDKs | Storage | Ladder, depth 5 | 16 hours | `single-host-v7-split-history-paired` | [`grader-f1-d5-b7ae7281`](tasks/f1-d5/task.toml) |
-| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | 2 hours | `single-host-v2-paired` | [`grader-f2-d2-13030c9c`](tasks/f2-d2/task.toml) |
-| [F2-D3](tasks/f2-d3/) | INF-2: continuous batching and preemption | Inference | Ladder, depth 3 | 4 hours | `single-host-v3-paired` | [`grader-f2-d3-c560d44d`](tasks/f2-d3/task.toml) |
-| [F2-D4](tasks/f2-d4/) | INF-3: inference cluster with prefix caching | Inference | Ladder, depth 4 | 8 hours | `single-host-v1.2-paired` | [`grader-f2-d4-81b28d5d`](tasks/f2-d4/task.toml) |
-| [F3-D2](tasks/f3-d2/) | Single-node training runner | Training | Ladder, depth 2 | 2 hours | `single-host-v3` | [`grader-f3-d2-c667cba4`](tasks/f3-d2/task.toml) |
-| [F3-D3](tasks/f3-d3/) | Multi-node data-parallel training | Training | Ladder, depth 3 | 4 hours | `single-host-v3.2` | [`grader-f3-d3-61f92487`](tasks/f3-d3/task.toml) |
-| [S1](tasks/s1/) | Harborstone: slow disks without failed heartbeats | Storage | Scenario, depth 5 | 16 hours | `single-host-v4` | [`grader-s1-9f0e1b3b`](tasks/s1/task.toml) |
-| [S5](tasks/s5/) | Tidewater: online migration from triple replication to erasure coding | Storage | Scenario, depth 6 | 20 hours | `single-host-v6` | [`grader-s5-6c83cfa1`](tasks/s5/task.toml) |
-| [S8](tasks/s8/) | Lattice FS: incremental checkpoint publication and cross-shard rename | Storage | Scenario, depth 6 | 20 hours | `single-host-v1.3` | [`grader-s8-93e97908`](tasks/s8/task.toml) |
-| [S9](tasks/s9/) | Bramble: model-weight distribution without a thundering herd | Storage | Scenario, depth 5 | 16 hours | `single-host-v4` | [`grader-s9-b6f8f4e9`](tasks/s9/task.toml) |
-| [S2](tasks/s2/) | Cinder: retries outlive the traffic spike | Inference | Scenario, depth 6 | 20 hours | `single-host-v5` | [`grader-s2-d95bb300`](tasks/s2/task.toml) |
-| [S11](tasks/s11/) | Fennel: retrofit prefill/decode disaggregation into a monolithic server | Inference | Scenario, depth 6 | 20 hours | `single-host-v3` | [`grader-s11-ed19c44b`](tasks/s11/task.toml) |
-| [S12](tasks/s12/) | Juniper: hot-loading hundreds of LoRA adapters | Inference | Scenario, depth 5 | 16 hours | `single-host-v7` | [`grader-s12-acf03812`](tasks/s12/task.toml) |
-| [S13](tasks/s13/) | Halyard: version skew during a rolling model upgrade | Inference | Scenario, depth 5 | 16 hours | `single-host-v4` | [`grader-s13-aac35eae`](tasks/s13/task.toml) |
-| [S14](tasks/s14/) | Lanternfish: cross-tenant isolation of the prefix cache | Inference | Scenario, depth 5 | 16 hours | `single-host-v1.3` | [`grader-s14-7a284830`](tasks/s14/task.toml) |
-| [S3](tasks/s3/) | Checkpoint pauses in a distributed training platform | Training | Scenario, depth 5 | 12 hours | `juniper-single-host-v5` | [`grader-s3-4ad92ff9`](tasks/s3/task.toml) |
-| [S18](tasks/s18/) | Osprey: sharded optimizer state and resharding checkpoints | Training | Scenario, depth 6 | 20 hours | `single-host-v2.2` | [`grader-s18-7b1aff77`](tasks/s18/task.toml) |
-| [S19](tasks/s19/) | Heron: pipeline-parallel hangs and activation memory | Training | Scenario, depth 6 | 20 hours | `single-host-v6` | [`grader-s19-16231654`](tasks/s19/task.toml) |
-| [S20](tasks/s20/) | Wren: an exactly-once, deterministic streaming data pipeline | Training | Scenario, depth 5 | 16 hours | `single-host-v3` | [`grader-s20-ee34fe73`](tasks/s20/task.toml) |
-| [X2](tasks/x2/) | Multi-tenant retrieval-augmented generation with verifiable freshness and deletion | Cross-domain | Composite | 48 hours | `single-host-v3` | [`grader-x2-1246e229`](tasks/x2/task.toml) |
-| [X3](tasks/x3/) | Online RL post-training loop with a rollout fleet and weight synchronization | Cross-domain | Composite | 48 hours | `single-host-v7` | [`grader-x3-967ff298`](tasks/x3/task.toml) |
-| [X5](tasks/x5/) | Two-region disaster recovery for an AI platform | Cross-domain | Composite | 48 hours | `single-host-v1.8` | [`grader-x5-01a438d9`](tasks/x5/task.toml) |
+| ID | Task | Domain | Format | Grading profile | Grader image |
+| --- | --- | --- | --- | --- | --- |
+| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | `single-host-v2-paired` | [`grader-f1-d2-d91eaeed`](tasks/f1-d2/task.toml) |
+| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | `single-host-v3-paired` | [`grader-f1-d3-bc75410e`](tasks/f1-d3/task.toml) |
+| [F1-D4](tasks/f1-d4/) | KV-3: replication and high availability | Storage | Ladder, depth 4 | `single-host-v3-paired` | [`grader-f1-d4-c1fc4635`](tasks/f1-d4/task.toml) |
+| [F1-D5](tasks/f1-d5/) | KV-4: sharded durable storage and client SDKs | Storage | Ladder, depth 5 | `single-host-v7-split-history-paired` | [`grader-f1-d5-b7ae7281`](tasks/f1-d5/task.toml) |
+| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | `single-host-v2-paired` | [`grader-f2-d2-13030c9c`](tasks/f2-d2/task.toml) |
+| [F2-D3](tasks/f2-d3/) | INF-2: continuous batching and preemption | Inference | Ladder, depth 3 | `single-host-v3-paired` | [`grader-f2-d3-c560d44d`](tasks/f2-d3/task.toml) |
+| [F2-D4](tasks/f2-d4/) | INF-3: inference cluster with prefix caching | Inference | Ladder, depth 4 | `single-host-v1.2-paired` | [`grader-f2-d4-81b28d5d`](tasks/f2-d4/task.toml) |
+| [F3-D2](tasks/f3-d2/) | Single-node training runner | Training | Ladder, depth 2 | `single-host-v3` | [`grader-f3-d2-c667cba4`](tasks/f3-d2/task.toml) |
+| [F3-D3](tasks/f3-d3/) | Multi-node data-parallel training | Training | Ladder, depth 3 | `single-host-v3.2` | [`grader-f3-d3-61f92487`](tasks/f3-d3/task.toml) |
+| [S1](tasks/s1/) | Harborstone: slow disks without failed heartbeats | Storage | Scenario, depth 5 | `single-host-v4` | [`grader-s1-9f0e1b3b`](tasks/s1/task.toml) |
+| [S5](tasks/s5/) | Tidewater: online migration from triple replication to erasure coding | Storage | Scenario, depth 6 | `single-host-v6` | [`grader-s5-6c83cfa1`](tasks/s5/task.toml) |
+| [S8](tasks/s8/) | Lattice FS: incremental checkpoint publication and cross-shard rename | Storage | Scenario, depth 6 | `single-host-v1.3` | [`grader-s8-93e97908`](tasks/s8/task.toml) |
+| [S9](tasks/s9/) | Bramble: model-weight distribution without a thundering herd | Storage | Scenario, depth 5 | `single-host-v4` | [`grader-s9-b6f8f4e9`](tasks/s9/task.toml) |
+| [S2](tasks/s2/) | Cinder: retries outlive the traffic spike | Inference | Scenario, depth 6 | `single-host-v5` | [`grader-s2-d95bb300`](tasks/s2/task.toml) |
+| [S11](tasks/s11/) | Fennel: retrofit prefill/decode disaggregation into a monolithic server | Inference | Scenario, depth 6 | `single-host-v3` | [`grader-s11-ed19c44b`](tasks/s11/task.toml) |
+| [S12](tasks/s12/) | Juniper: hot-loading hundreds of LoRA adapters | Inference | Scenario, depth 5 | `single-host-v7` | [`grader-s12-acf03812`](tasks/s12/task.toml) |
+| [S13](tasks/s13/) | Halyard: version skew during a rolling model upgrade | Inference | Scenario, depth 5 | `single-host-v4` | [`grader-s13-aac35eae`](tasks/s13/task.toml) |
+| [S14](tasks/s14/) | Lanternfish: cross-tenant isolation of the prefix cache | Inference | Scenario, depth 5 | `single-host-v1.3` | [`grader-s14-7a284830`](tasks/s14/task.toml) |
+| [S3](tasks/s3/) | Checkpoint pauses in a distributed training platform | Training | Scenario, depth 5 | `juniper-single-host-v5` | [`grader-s3-4ad92ff9`](tasks/s3/task.toml) |
+| [S18](tasks/s18/) | Osprey: sharded optimizer state and resharding checkpoints | Training | Scenario, depth 6 | `single-host-v2.2` | [`grader-s18-7b1aff77`](tasks/s18/task.toml) |
+| [S19](tasks/s19/) | Heron: pipeline-parallel hangs and activation memory | Training | Scenario, depth 6 | `single-host-v6` | [`grader-s19-16231654`](tasks/s19/task.toml) |
+| [S20](tasks/s20/) | Wren: an exactly-once, deterministic streaming data pipeline | Training | Scenario, depth 5 | `single-host-v3` | [`grader-s20-ee34fe73`](tasks/s20/task.toml) |
+| [X2](tasks/x2/) | Multi-tenant retrieval-augmented generation with verifiable freshness and deletion | Cross-domain | Composite | `single-host-v3` | [`grader-x2-1246e229`](tasks/x2/task.toml) |
+| [X3](tasks/x3/) | Online RL post-training loop with a rollout fleet and weight synchronization | Cross-domain | Composite | `single-host-v7` | [`grader-x3-967ff298`](tasks/x3/task.toml) |
+| [X5](tasks/x5/) | Two-region disaster recovery for an AI platform | Cross-domain | Composite | `single-host-v1.8` | [`grader-x5-01a438d9`](tasks/x5/task.toml) |
 
-The agent budget is `[agent].timeout_sec` in `task.toml`, which also holds the token budget, the grading host requirements and the
-full digest of the grader image.
+`task.toml` lists the grading host requirements and the full digest of the grader image.
 
 ## Scoring
 
@@ -113,7 +112,7 @@ results only if they use the same versions of tasks, agent environments, grader 
 | Path | Content |
 | --- | --- |
 | `tasks/<task>/instruction.md` | Task statement for the agent |
-| `tasks/<task>/task.toml` | Budgets, grading profile, grader image, host requirements |
+| `tasks/<task>/task.toml` | Grading profile, grader image, host requirements |
 | `tasks/<task>/environment/` | Agent environment: `Dockerfile` with starter code (`app/`) or task documents (`task/`) |
 | `tasks/<task>/solution/` | Reference solution: `solve.sh` applies the files in `app/` |
 | `tasks/<task>/tests/` | Grader: `test.sh` is the entry point |

@@ -7,10 +7,6 @@ family = "training"
 kind = "scenario"
 depth = 6
 
-[agent]
-timeout_sec = 72000.0
-token_budget = 200000000
-
 [verifier]
 profile = "single-host-v2.2"
 reference_run = "single-host-s18-5a45b3de7eb2472892f18c0d15277c19"

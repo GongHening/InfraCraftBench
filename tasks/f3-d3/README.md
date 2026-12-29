@@ -12,14 +12,14 @@ The agent implements a multi-node data-parallel training platform: one controlle
 
 A job consists of W training processes. W is called the world size, and a process's number within the group is its rank, from 0 to W-1. A job specification may set W to 1, 2, 4 or 8. The four worker nodes can run 1, 2 and 4; a job with W=8 should be accepted and then fail because the full set of processes cannot be assembled. The platform must get the whole gang of processes ready within the time limit, give each rank its prescribed data shard, and write the state of all ranks at the same step as one checkpoint. When a training process or the controller daemon receives SIGKILL, TCP between worker nodes is cut, checkpoint bytes are flipped, or the shared volume fills up, the platform must recover as specified, and the training trajectory after recovery must match an independent replay bit for bit.
 
-The task statement is `instruction.md`. The full requirements are in `task/spec.md` of the starter code: 18 MUST requirements, of which 12 keep their F3-D2 numbers and 6 are new for multi-node operation. The platform and `idtrain` in the starter code are unimplemented stubs, with no planted defects. The budget is 4 hours and 40 million tokens (`[agent]` in `task.toml`).
+The task statement is `instruction.md`. The full requirements are in `task/spec.md` of the starter code: 18 MUST requirements, of which 12 keep their F3-D2 numbers and 6 are new for multi-node operation. The platform and `idtrain` in the starter code are unimplemented stubs, with no planted defects.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, and the only copy in the repository. Its relative links are relative to `/app`. |
-| `task.toml` | Metadata: budget, profile name, and the requirements for the agent environment and the grading host. |
+| `task.toml` | Metadata: profile name, and the requirements for the agent environment and the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment. It is based on the published toolchain image, copies the frozen interpreter, corpus and runtime lock from the asset image, and places the starter code in `/app`. |
 | `environment/app/` | The starter code, 35 files: `codebase/` (stubs for the platform, `idtrain` and `trainctl`, an HTTP client, a sample job, and the 8 immutable files of `workload/`), `task/` (`spec.md`, 11 interface cards and schemas under `interfaces/`, `requirements.json`, `immutable.json`, `inheritance.json`, `topology.json`, `public_tests/check_contract.py`), `README.md`, `SCORING.md`, `deploy.sh`, `selftest.sh`, and the `STATUS.yaml` mentioned in the task statement (every requirement is `not_done`). |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solution/app/` has 17 files: the 10 modules of `codebase/trainplat/`, `codebase/idtrain.py`, `codebase/trainctl`, `codebase/platform/main.py`, `deploy.sh`, `selftest.sh`, `PLAN.yaml` and `STATUS.yaml`. `solve.sh` overlays them on the starter code. |

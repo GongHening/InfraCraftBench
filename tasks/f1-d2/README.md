@@ -10,7 +10,7 @@ Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY
 
 The agent implements KV-1, a shared low-latency key-value service with a single node that keeps its data only in memory. Clients reach it over long-lived connections with the binary protocol KVP, and can send several requests in a row on one connection without waiting for the previous answer. The service must provide versioned keys, conditional writes, keys with an expiry time, and ordered, paginated range scans. It must keep memory use within the configured capacity, keep misbehaving clients from slowing down the others, and meet its latency targets under the given workload. It must also provide health checks, readiness checks, Prometheus metrics, graceful shutdown and scripted deployment.
 
-The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 34 requirements (33 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language. The budget is 2 hours and 20 million tokens (`[agent]` in `task.toml`).
+The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 34 requirements (33 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
 
 This task is level 2 of the F1 storage ladder; the next level is F1-D3. The task statement and the grading files are written for variant p000. A variant is one set of the replaceable values: the protocol's magic number, opcodes and status codes, the metric prefix and the reserved ports. The repository contains only the p000 set.
 
@@ -19,7 +19,7 @@ This task is level 2 of the F1 storage ladder; the next level is F1-D3. The task
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published build image, with the task documents in `/task`, the empty working directory at `/workspace`, and `/app` as a symbolic link to it. |
 | `environment/task/` | The task documents, 23 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, the interface descriptions and JSON schemas under `interfaces/`, the two workload definitions under `workload/`, and the public tests under `public_tests/`. The grader reads this directory too. |
 | `solution/solve.sh`, `solution/app/` | The reference solution, 58 files, implemented in Go. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. |

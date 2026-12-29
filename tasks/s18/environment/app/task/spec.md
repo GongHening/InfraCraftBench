@@ -44,13 +44,12 @@ checkpoint discarded good work. Support opt-in XOR stripes with independent
 block verification and read-only repair before changing ownership. Preserve
 the original v2 rejection rules when parity is absent.
 
-## 3. Environment and budget
+## 3. Environment
 
 One controller and six workers, each 2 vCPU and 4 GiB (memory.max) with one rank
 slot per worker; a shared 64 GB POSIX volume; frozen CPU PyTorch 2.6.0 runtime
 and the fixed synthetic corpus-v1 supplied by the evaluator (environment.md,
-deploy.md, `topology.json`). Graded world sizes are 3, 4 and 6. The participant
-budget is 20 hours and 200,000,000 fresh tokens.
+deploy.md, `topology.json`). Graded world sizes are 3, 4 and 6.
 
 ## 4. Platform obligations
 

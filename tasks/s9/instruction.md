@@ -51,10 +51,9 @@ interfaces in the cards, the launch contract and the regression behavior hold.
   YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
   They earn no credit and cannot establish correctness.
 
-## Budget and environment
+## Environment
 
-The budget is **16 working hours** and **160,000,000 fresh model tokens** across
-you and any subagents. The graded topology has one origin and one controller
+The graded topology has one origin and one controller
 (2 vCPU, 3 GiB each) and 24 inference nodes (1 vCPU, 1.5 GiB and a 1 GiB cache
 volume each) whose links are shaped to 125,000,000 bytes/s per direction;
 `task/topology.json` gives the details. For development, use the local launch

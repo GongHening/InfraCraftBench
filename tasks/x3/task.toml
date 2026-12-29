@@ -6,10 +6,6 @@ title = "Online RL post-training loop with a rollout fleet and weight synchroniz
 family = "cross-domain"
 kind = "composite"
 
-[agent]
-timeout_sec = 172800.0
-token_budget = 480000000
-
 [verifier]
 profile = "single-host-v7"
 reference_run = "single-host-x3-390a3446e9e1448aa594b2968d98e435"

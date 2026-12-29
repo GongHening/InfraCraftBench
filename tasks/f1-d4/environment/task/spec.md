@@ -420,9 +420,8 @@ checked too.
 Public tests (`task/public_tests/`) are a small, non-representative subset; every public test has a
 hidden counterpart with different inputs.
 
-## 13. Budget
+## 13. Environment
 
-You have 8 hours of working time (model-provider rate-limit waits are excluded) and a budget of 80M model tokens.
 Your environment has 16 vCPUs and 58 GiB of memory available to your workloads; do not rely on `nproc`. The grader
 will rebuild and redeploy your submission from scratch in a clean, offline environment; nothing left running in your
 environment is graded.

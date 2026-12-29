@@ -61,11 +61,6 @@ evaluator starts trainer ranks with W in {1, 2, 4} through `bin/wren-trainer`
 and injects the fault classes of `task/faults/plans.json`. See
 `task/topology.json` and `task/interfaces/deploy.md`.
 
-## Budget
-
-16 hours of work and 160,000,000 fresh tokens across you and all your subagents
-(fresh tokens: uncached input, cache writes and output).
-
 ## Rules
 
 * Keep every file in `task/immutable.json` byte-identical (the trainer, model,

@@ -60,7 +60,7 @@ The script copies the current tasks, grading tools and tests to a temporary dire
 
 | File | What it covers |
 | --- | --- |
-| `test_materials.py` | The task table, budgets, grading profiles, cross-task dependency paths, files that must not be changed, grader-side copies and the F2 concurrency parameters |
+| `test_materials.py` | The task table, grading profiles, cross-task dependency paths, files that must not be changed, grader-side copies and the F2 concurrency parameters |
 | `test_isolation.py` | The hidden marker in the agent's material, symbolic links, what is copied across image build stages, and the verification of external dependencies |
 | `test_image_build.py` | The file scope and source digest of worktree builds |
 | `test_grade.py` | Selection of the grader image, version checks and the full mode of X3 |

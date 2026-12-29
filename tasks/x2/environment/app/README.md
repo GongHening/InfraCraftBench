@@ -8,7 +8,6 @@ indexed in a sharded, replicated vector index; questions are answered by a simul
 within seconds, deletions disappear from results within 2 s and from all storage within 600 s,
 and everything is metered once. Historical evidence views pin version membership and the
 embedding generation across follow-up questions. Deletion and purge still take precedence. Start with the accompanying assignment (`instruction.md`), `task/spec.md` and `SCORING.md`.
-Budget: 48 hours, 480 million tokens.
 
 ## Honest status
 

@@ -10,7 +10,7 @@ Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY
 
 The agent adds durability to KV-1, the key-value service of F1-D2, to make KV-2. There is still a single node, and the protocol KVP and all behavior of KV-1 stay the same, but acknowledged writes must reach disk. Specifically: when `config.sync` is `always`, acknowledged writes must survive the killing of all service processes and a power loss of the node. After a crash the service recovers within a time limit, rejects requests until recovery is complete, and refuses to start on corrupted data rather than serving bad data. It bounds disk use with snapshots and log truncation without stalling writes, and handles a full disk and fsync failures as specified.
 
-The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 51 requirements (49 MUST, 2 SHOULD), 34 of them carried over from F1-D2 and 17 new in this task, listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language. The budget is 4 hours and 40 million tokens (`[agent]` in `task.toml`).
+The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 51 requirements (49 MUST, 2 SHOULD), 34 of them carried over from F1-D2 and 17 new in this task, listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
 
 This task is level 3 of the F1 storage ladder. The task statement and the grading files are written for variant p000. A variant is one set of the replaceable values: the protocol's magic number, opcodes and status codes, the metric prefix and the reserved ports. The repository contains only the p000 set.
 
@@ -19,7 +19,7 @@ This task is level 3 of the F1 storage ladder. The task statement and the gradin
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published build image, with the task documents in `/task`, the empty working directory at `/workspace`, and `/app` as a symbolic link to it. |
 | `environment/task/` | The task documents, 24 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, the interface descriptions and JSON schemas under `interfaces/`, the three workload definitions under `workload/`, and the public tests under `public_tests/`. The grader reads this directory too. |
 | `solution/solve.sh`, `solution/app/` | The reference solution, 58 files, implemented in Go. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. It is the same implementation as the F1-D2 reference solution; only the three files `STATUS.yaml`, `kvp.json` and `params.json` differ. |

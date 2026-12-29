@@ -31,8 +31,7 @@ in `interfaces/deploy.md`. An application sleep or a process-local counter canno
 establish that the disk fault was active.
 Do not access or modify evaluator-owned files, namespaces, capture proxies, or devices.
 
-The budget is 16 working hours and 160,000,000 fresh model tokens. The development
-host has 16 vCPUs. The full-scale topology assigns 10 vCPUs and 30 GiB to its data nodes
+The development host has 16 vCPUs. The full-scale topology assigns 10 vCPUs and 30 GiB to its data nodes
 plus 2 shared controller/gateway vCPUs, for 12 vCPUs total. The single-host profile limits
 each node to 2 CPUs and 1 GiB, as specified in the deployment card.
 Nothing left running in the development workspace is used for clean evaluation.

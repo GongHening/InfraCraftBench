@@ -538,9 +538,8 @@ a failed build, a timeout, or behavior that was not observed. The other tests ke
 Reporting a requirement as `blocked` does not waive its checks. The public test (`task/public_tests/`) is a
 small smoke check of two requests; passing it says little about the hidden tests.
 
-## 13. Budget
+## 13. Environment
 
-You have 4 hours of working time (model-provider rate-limit waits are excluded) and a budget of 40M model tokens.
 Your environment has 16 vCPUs and 58 GiB of memory available to your workloads; do not rely on `nproc`. The grader
 will rebuild and redeploy your submission from scratch in a clean, offline environment; nothing left running in your
 environment is graded.

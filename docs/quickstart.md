@@ -36,8 +36,7 @@ $CB_DOCKER run -d --name icb-s14 icb-agent-s14 sleep infinity
 ## 3. Run your agent
 
 Give the agent the text of [`tasks/s14/instruction.md`](../tasks/s14/instruction.md) and let it work in `/app` inside the
-container. InfraCraftBench does not include an agent runner: use the one you already have, and make it enforce the time and
-token budgets in `task.toml`.
+container. InfraCraftBench does not include an agent runner: use the one you already have.
 
 > [!IMPORTANT]
 > Do not mount this repository into the agent's container. `tests/`, `solution/` and the task's `README.md` contain the
@@ -93,5 +92,5 @@ verdicts and adds the ranking score.
 ## Next steps
 
 - [Evaluation](evaluation.md) covers all 25 tasks, reruns, cleanup and reporting.
-- [Tasks](tasks.md) helps you choose tasks that fit your host and budget.
+- [Tasks](tasks.md) helps you choose tasks that fit your host.
 - [Scoring](scoring.md) explains where every point comes from.

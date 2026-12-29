@@ -6,10 +6,6 @@ title = "Two-region disaster recovery for an AI platform"
 family = "cross-domain"
 kind = "composite"
 
-[agent]
-timeout_sec = 172800.0
-token_budget = 480000000
-
 [verifier]
 profile = "single-host-v1.8"
 reference_run = "single-host-x5-a92ca25daec44a638a65a6ba4ab8d07d"

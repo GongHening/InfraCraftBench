@@ -10,7 +10,7 @@ Tidewater is an object store for AI datasets and checkpoints. Objects are split 
 
 The text below uses several Tidewater terms. After migration, every 6 chunks form a stripe, for which 3 parity fragments are computed; every piece in a stripe is called a fragment. One replica or one fragment is stored on a node as a file with a header and a CRC table, called a data container below to distinguish it from a Docker container. A layout is the metadata record of which nodes hold the chunks and fragments of an object. A generation is the number of each encoding attempt of a stripe. The scrub is the chunk service's periodic background verification of data containers.
 
-The deliverables are source code that builds and deploys offline (the C++ chunk service, the Go metadata service, the Python and Java SDKs, and the command-line tool `tidectl`) and a `STATUS.yaml` filled in requirement by requirement according to `task/requirements.json`. The budget is 20 hours and 200 million tokens (`[agent]` in `task.toml`).
+The deliverables are source code that builds and deploys offline (the C++ chunk service, the Go metadata service, the Python and Java SDKs, and the command-line tool `tidectl`) and a `STATUS.yaml` filled in requirement by requirement according to `task/requirements.json`.
 
 The task also covers replicas deleted by mistake within a single primary term. A chunk is first reclaimed, then written back to its original node after a rollback. At that point the old DELETE still names the same object, chunk number and node, and the primary's term has not changed. `REQ-S5-RBK-003` requires the two written replicas to be distinguished. A late old delete request must be refused even after a restart, while the next normal reclamation must be allowed.
 
@@ -19,7 +19,7 @@ The task also covers replicas deleted by mistake within a single primary term. A
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Metadata: budget, profile version name, and the requirements for the environment and the grading host. A profile is a fixed set of seeds, role names, checks and coverage requirements. |
+| `task.toml` | Metadata: profile version name, and the requirements for the environment and the grading host. A profile is a fixed set of seeds, role names, checks and coverage requirements. |
 | `environment/Dockerfile` | The agent's working image: the toolchain image used to build and run submissions during grading, plus the starter code tree under `/app`. |
 | `environment/app/` | The starter code tree, which is what the agent sees at `/app`: `chunkserver/` (C++17 chunk service), `meta/` (Go metadata service and witness), `sdk/python/` and `sdk/java/`, `tools/tidectl/`, `scripts/local_cluster.py` (a development cluster of 15 processes on the local machine), `tests/public_test.py` (public regression tests), `task/` (change request, requirements table, interface cards, topology, workload and fault plans), and `STATUS.yaml` (the initial declaration with all 41 requirements set to `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Places the reference solution on the starter code tree. |

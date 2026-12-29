@@ -57,10 +57,6 @@ direction. Device limits on exports and imports are set for this task and may be
 SimAccel defaults; read every limit and `block_tokens` from `GetDeviceInfo`. Daemons, the fabric,
 the BlobStore and the evaluator's clients run on separate evaluator cores (`task/topology.json`).
 
-## Budget
-
-20 hours of work and 200,000,000 fresh tokens for you and all of your subagents together.
-
 ## Rules
 
 - No access to evaluator-owned material: admin sockets, fault controllers, salts, raw evidence,

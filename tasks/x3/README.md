@@ -8,16 +8,16 @@ The agent implements `rlpost`: a multi-tenant platform on kind (Kubernetes clust
 
 The default grading profile of this task is `single-host-v7`, in which every scenario uses seed 29. With `--full`, `single-host-v7-full` uses the three seeds 13, 29 and 71 for every scenario. Both modes check a job that first prefetches and is billed, after which the tenant decides whether to tighten the staleness bound, and they verify the training trajectory, the recovered version and the reward ledger.
 
-In the starter code, neither the platform nor the runtime library `rlrt` is implemented, and `build.sh all` and `deploy.sh` exit with status 2. The workload scripts under `codebase/workload/` must not be modified. The budget is 48 hours and 480 million new tokens.
+In the starter code, neither the platform nor the runtime library `rlrt` is implemented, and `build.sh all` and `deploy.sh` exit with status 2. The workload scripts under `codebase/workload/` must not be modified.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Task metadata: time and token budgets, grading profile, Dockerfile of the environment image, and the requirements for the grading host. |
+| `task.toml` | Task metadata: grading profile, Dockerfile of the environment image, and the requirements for the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment: the builder image used to build submissions during grading, plus the starter code under `/app`. |
-| `environment/app/` | The starter code, that is, all files the agent sees at `/app`. `codebase/` has the immutable workload scripts, the unimplemented `rlrt` and platform, an object store and a reward service for local development, and early versions of the SDKs in three languages and of the command-line tool. `task/` has the specification, requirements, interface descriptions, topology, workload generator and vectors, and the public fault plan. There are also the public tests in `tests/`, `BUDGET.md`, and a `STATUS.yaml` that lists every requirement as `not_done`. |
+| `environment/app/` | The starter code, that is, all files the agent sees at `/app`. `codebase/` has the immutable workload scripts, the unimplemented `rlrt` and platform, an object store and a reward service for local development, and early versions of the SDKs in three languages and of the command-line tool. `task/` has the specification, requirements, interface descriptions, topology, workload generator and vectors, and the public fault plan. There are also the public tests in `tests/` and a `STATUS.yaml` that lists every requirement as `not_done`. |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solve.sh` copies the 19 files of `solution/app/` over the starter code: controller regression tests, the platform (`codebase/platform/`), `rlrt`, the corrected three SDKs and command-line tool, `build.sh`, `deploy.sh`, `selftest.sh` and a completed `STATUS.yaml`. The reference solution deletes no files of the starter code. |
 | `tests/test.sh` | Checks a submission or the bundled reference solution with this task's grader image; supports `--full`. |
 | `tests/run`, `setup.sh`, `preflight.py`, `prepare.py`, `normalize.py`, `docker` | The grading entry point and its helpers; see "Grading". |

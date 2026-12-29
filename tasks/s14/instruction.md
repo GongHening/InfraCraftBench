@@ -47,9 +47,8 @@ implementation languages, provided the build, deployment, API, SDK testee and ex
    YAML, so the same structure written as a JSON object is accepted. The single-host grader
    does not read `STATUS.yaml`. Submit it as a self-assessment for review.
 
-## Budget and resources
+## Resources
 
-- 16 hours of work and 160,000,000 fresh tokens across you and all your subagents (`BUDGET.md`).
 - Node-agent deployment target (`task/topology.json`): front nodes c1, c2, c3 (2 vCPU, 4 GiB each), device
   nodes n1, n2, n3 (2 vCPU, 6 GiB each) with one SimAccel 0.3 device of 24 GiB HBM each,
   `sim-7b-v1` from `/models/sim-7b-v1`. Devices, capture proxies, probes and fault injection run

@@ -21,7 +21,7 @@ timing. No GPU is needed. Training tasks run real PyTorch on CPUs.
   ones, so results show how far up an agent gets. Storage goes from D2 to D5, inference from D2 to D4, training from D2 to D3.
 - **Scenario (S).** Repair or extend an existing multi-component codebase with planted defects. The agent has to find causes that
   cross component boundaries while clients and stored data keep working.
-- **Composite (X).** Build a platform that integrates several systems, with a budget of 48 hours.
+- **Composite (X).** Build a platform that integrates several systems.
 
 The *depth* in `task.toml` rates difficulty from 2 to 6. Composite tasks have no rating.
 
@@ -55,42 +55,40 @@ The *depth* in `task.toml` rates difficulty from 2 to 6. Composite tasks have no
 | [X3](../tasks/x3/) | Build an online RL post-training loop with rollouts and weight synchronization |
 | [X5](../tasks/x5/) | Build disaster recovery for an AI platform across two regions |
 
-## Budgets and host requirements
+## Host requirements
 
-The agent budget is working time and fresh tokens, summed over the agent and its subagents. Each instruction has the exact wording.
-Those of F1-D2 to F1-D4 and F2-D2 to F2-D4, for example, exclude waiting time caused by rate limits of the model provider. Host
-figures are for grading and come from `[verifier.host]` in `task.toml`. A dash means that this table has no such key, not that the need
+Host figures are for grading and come from `[verifier.host]` in `task.toml`. A dash means that this table has no such key, not that the need
 is zero. For several tasks the CPU figure means physical cores, as comments and `requires` in `task.toml` explain. "Reference
 run" is the duration of the registered run of the reference solution. A paired grading run takes longer, because the submission
 and the reference both run.
 
-| Task | Depth | Agent time | Agent tokens | Host CPUs | Host memory | Host disk | Reference run |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| F1-D2 | 2 | 2 h | 20 M | 12 | – | – | 44 min |
-| F1-D3 | 3 | 4 h | 40 M | 12 | – | – | 78 min |
-| F1-D4 | 4 | 8 h | 80 M | 18 | – | – | 52 min |
-| F1-D5 | 5 | 16 h | 160 M | – | – | 10 GB | 42 min |
-| F2-D2 | 2 | 2 h | 20 M | 12 | – | – | 47 min |
-| F2-D3 | 3 | 4 h | 40 M | 8 | – | – | 50 min |
-| F2-D4 | 4 | 8 h | 80 M | 14 | 16 GB | 5 GB | 79 min |
-| F3-D2 | 2 | 2 h | 20 M | 20 | – | 35 GB | 10 min |
-| F3-D3 | 3 | 4 h | 40 M | 20 | – | 40 GB | 19 min |
-| S1 | 5 | 16 h | 160 M | 9 | 30 GB | 4 GB | 22 min |
-| S2 | 6 | 20 h | 200 M | 40 | 150 GB | 30 GB | 33 min |
-| S3 | 5 | 12 h | 120 M | 15 | – | 3 GB | 30 min |
-| S5 | 6 | 20 h | 200 M | – | – | 6 GB | 23 min |
-| S8 | 6 | 20 h | 200 M | 23 | – | 48 GB | 41 min |
-| S9 | 5 | 16 h | 160 M | – | 30 GB | 10 GB | 27 min |
-| S11 | 6 | 20 h | 200 M | 20 | – | – | 43 min |
-| S12 | 5 | 16 h | 160 M | 16 | – | – | 27 min |
-| S13 | 5 | 16 h | 160 M | 8 | – | – | 32 min |
-| S14 | 5 | 16 h | 160 M | 12 | 12 GB | 5 GB | 12 min |
-| S18 | 6 | 20 h | 200 M | 14 | – | – | 40 min |
-| S19 | 6 | 20 h | 200 M | 30 | – | – | 45 min |
-| S20 | 5 | 16 h | 160 M | 10 | – | 30 GB | 42 min |
-| X2 | – | 48 h | 480 M | 4 | – | 8 GB | 14 min |
-| X3 | – | 48 h | 480 M | 16 | 36 GB | 40 GB | 38 min |
-| X5 | – | 48 h | 480 M | 36 | – | 80 GB | 20 min |
+| Task | Depth | Host CPUs | Host memory | Host disk | Reference run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| F1-D2 | 2 | 12 | – | – | 44 min |
+| F1-D3 | 3 | 12 | – | – | 78 min |
+| F1-D4 | 4 | 18 | – | – | 52 min |
+| F1-D5 | 5 | – | – | 10 GB | 42 min |
+| F2-D2 | 2 | 12 | – | – | 47 min |
+| F2-D3 | 3 | 8 | – | – | 50 min |
+| F2-D4 | 4 | 14 | 16 GB | 5 GB | 79 min |
+| F3-D2 | 2 | 20 | – | 35 GB | 10 min |
+| F3-D3 | 3 | 20 | – | 40 GB | 19 min |
+| S1 | 5 | 9 | 30 GB | 4 GB | 22 min |
+| S2 | 6 | 40 | 150 GB | 30 GB | 33 min |
+| S3 | 5 | 15 | – | 3 GB | 30 min |
+| S5 | 6 | – | – | 6 GB | 23 min |
+| S8 | 6 | 23 | – | 48 GB | 41 min |
+| S9 | 5 | – | 30 GB | 10 GB | 27 min |
+| S11 | 6 | 20 | – | – | 43 min |
+| S12 | 5 | 16 | – | – | 27 min |
+| S13 | 5 | 8 | – | – | 32 min |
+| S14 | 5 | 12 | 12 GB | 5 GB | 12 min |
+| S18 | 6 | 14 | – | – | 40 min |
+| S19 | 6 | 30 | – | – | 45 min |
+| S20 | 5 | 10 | – | 30 GB | 42 min |
+| X2 | – | 4 | – | 8 GB | 14 min |
+| X3 | – | 16 | 36 GB | 40 GB | 38 min |
+| X5 | – | 36 | – | 80 GB | 20 min |
 
 Read the whole `[verifier.host]` table before you grade a task for the first time. `kernel` sets a minimum kernel version for some
 tasks. `requires` lists other needs, such as FUSE, cgroup v2, free subnets, physical cores, a tmpfs, or free space that the columns
@@ -103,7 +101,7 @@ The layout follows [Terminal-Bench 2.1](https://github.com/harbor-framework/term
 ```text
 tasks/s14/
 ├── instruction.md      task statement, the only prompt the agent needs
-├── task.toml           metadata, budgets, grading profile, grader image, host requirements
+├── task.toml           metadata, grading profile, grader image, host requirements
 ├── environment/        build context of the agent image
 │   ├── Dockerfile
 │   └── app/            starter code and task documents (task/ in some ladder tasks)

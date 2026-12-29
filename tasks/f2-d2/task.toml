@@ -7,10 +7,6 @@ family = "inference"
 kind = "ladder"
 depth = 2
 
-[agent]
-timeout_sec = 7200.0
-token_budget = 20000000
-
 [verifier]
 profile = "single-host-v2-paired"
 reference_run = "single-host-f2-d2-4ae0f6105fab4be38aaa3a936e39601b"

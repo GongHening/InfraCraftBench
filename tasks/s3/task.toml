@@ -7,10 +7,6 @@ family = "training"
 kind = "scenario"
 depth = 5
 
-[agent]
-timeout_sec = 43200.0
-token_budget = 120000000
-
 [verifier]
 profile = "juniper-single-host-v5"
 reference_run = "single-host-s3-afdee93eb65b466d92c3260a22edc6e8"

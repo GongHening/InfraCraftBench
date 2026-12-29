@@ -74,10 +74,6 @@ Use ordinary file I/O for checkpoints and imports. This mount does not
 support memory mapping, special files or links. Report `writer_pid` in the deployment status
 when using a checkpoint writer daemon.
 
-## Budget
-
-20 hours of work and 200,000,000 fresh tokens (participant plus all subagents).
-
 ## Rules
 
 * Do not consult evaluator code, captures or reference outputs while solving the task.

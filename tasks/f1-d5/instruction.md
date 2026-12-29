@@ -15,10 +15,6 @@ lists every requirement as `not_done`. Replace the claims with your self-assessm
 Claims earn no credit and cannot establish correctness, but the file must be present
 and well-formed.
 
-## Budget
-
-16 hours of work and 160,000,000 fresh tokens across you and all subagents.
-
 ## Single-host grading
 
 The offline build must produce `.idd-build/bin/server` and an SDK manifest

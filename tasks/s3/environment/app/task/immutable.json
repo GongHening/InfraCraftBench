@@ -12,7 +12,7 @@
     "task/interfaces/runtime-lock.schema.json": "b8a872e4e43802ff2f280e4900efe420c12fdca2ed5da903862e6b33c6e48cc4",
     "task/interfaces/single-host.md": "3a6cd3ec51d20b68dcd9c32d240c95e088b1ddae9d67da97c4ad0dc553c6d354",
     "task/requirements.json": "06c4197c4ed7ad884526a95dcc98d526bd72045e50f95ca1c81fcf02c45325af",
-    "task/spec.md": "593e693fd0caa65273c13428a6207a4a969bdcda28eaba2dad886a0ffaf8f18b",
+    "task/spec.md": "e44323bd2c7ba6e7e94ff86786d38164b4d9e7f6d1727822559497e27d448ce1",
     "task/topology.json": "f76907a44feea92fbdcea6353ca1b91b97aac054f5a822b9beeafeffba0ebf42",
     "task/workload/incident.csv": "12e5480fb9eabb80a7b32776f9c61f1e77a55dce006a54883743ea161045049a",
     "task/workload/metadata.json": "b123c90fd2745d5c6d8b7b8f68f8583613eaaefd55d6e10f3c46ed08d748e1ad",

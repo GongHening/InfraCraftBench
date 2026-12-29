@@ -8,14 +8,14 @@ In the repository root, run `tools/image/build --worktree F3-D2` to build the lo
 
 The agent implements a single-node training job runner that turns a job description into a supervised, observable training job with durable checkpoints. The training program itself (the four-layer GPT training loop in `codebase/workload/` of the starter code) is provided by the task and must not be changed. What is to be delivered is the platform around it: job submission and state management, the `idtrain` Python library, the `trainctl` command line, a read-only HTTP interface, metrics and events, and the two entry points `deploy.sh` and `selftest.sh`. The platform runs on one node with 2 vCPUs, 8 GiB of memory and a 32 GiB data volume. It must recover as specified when a training process or the runner daemon is killed with SIGKILL, when checkpoint bytes are flipped and when the disk fills up, and the training trajectory after recovery must be bit-for-bit identical to an independent replay.
 
-The task statement is `instruction.md`, and the full requirements are in `task/spec.md` of the starter code, 12 MUST requirements in all. The platform and `idtrain` in the starter code are unimplemented stubs, with no planted defects. The budget is 2 hours and 20 million tokens (`[agent]` in `task.toml`).
+The task statement is `instruction.md`, and the full requirements are in `task/spec.md` of the starter code, 12 MUST requirements in all. The platform and `idtrain` in the starter code are unimplemented stubs, with no planted defects.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. Relative links in it are relative to `/app`. |
-| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published F3 runtime image, with the starter code in `/app`. |
 | `environment/app/` | The starter code, 32 files: `codebase/` (stubs of the platform and `idtrain`, an HTTP client, and `workload/`, which must not be changed), `task/` (`spec.md`, 11 interface cards and schemas under `interfaces/`, `requirements.json`, `immutable.json`, `topology.json`, `public_tests/check_contract.py`), `README.md`, `SCORING.md`, `deploy.sh`, `selftest.sh`, and the `STATUS.yaml` mentioned in the task statement (every requirement is `not_done`). |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solution/app/` has 15 files: the 8 modules of `codebase/trainplat/`, `codebase/idtrain.py`, `codebase/trainctl`, `codebase/platform/main.py`, `deploy.sh`, `selftest.sh`, `PLAN.yaml` and `STATUS.yaml`. `solve.sh` overlays them on the starter code. |

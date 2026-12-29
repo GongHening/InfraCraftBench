@@ -7,10 +7,6 @@ family = "training"
 kind = "ladder"
 depth = 2
 
-[agent]
-timeout_sec = 7200.0
-token_budget = 20000000
-
 [verifier]
 profile = "single-host-v3"
 reference_run = "single-host-f3-d2-6cbd6591aa5b43d394bcae1f66aee4a4"

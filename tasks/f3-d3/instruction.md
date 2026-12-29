@@ -18,10 +18,6 @@ the requirement satisfied), `evidence` (a list of tests, files or commands) and,
 Replace the claims with your self-assessment. Claims earn no credit and cannot
 establish correctness.
 
-## Budget
-
-4 hours of work and 40,000,000 fresh tokens across you and all subagents.
-
 ## Single-host grading
 
 Preserve these interfaces, which the evaluator observes from outside your

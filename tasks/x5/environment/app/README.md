@@ -7,7 +7,7 @@ versions through a registry, trains a small GPT, serves SimAccel inference and b
 doing so through planned switchovers, region loss, partitions, clock faults and rolling upgrades.
 
 **Nothing of the platform exists yet. Building it is the task.** Start with the accompanying assignment (`instruction.md`),
-[task/spec.md](task/spec.md) and [SCORING.md](SCORING.md). Budget: 48 hours and 480 million fresh tokens.
+[task/spec.md](task/spec.md) and [SCORING.md](SCORING.md).
 
 ## What is in this repository
 

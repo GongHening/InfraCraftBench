@@ -54,9 +54,8 @@ ordering rules still apply.
    YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
    They earn no credit and cannot establish correctness.
 
-## Budget and resources
+## Resources
 
-* 20 working hours and 200,000,000 fresh model tokens for you and all subagents.
 * The graded system runs as 15 containers on one host: 12 chunk nodes in three racks, two metadata
   members and one witness. Each container has 2 CPUs, 512 MiB of memory, at most 160 processes and
   threads, at most 384 MiB of files under its `data_dir`, at most 64 MiB per file, a 32 MiB `noexec`

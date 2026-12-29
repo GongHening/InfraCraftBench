@@ -10,7 +10,7 @@ The current grading profile is in `tests/profile.json`. The reference solution i
 
 Juniper provides inference for the base model `sim-7b-v1` and its LoRA adapters on simulated accelerator devices (SimAccel). The starter code serves only four adapters of one tenant, and every engine loads the same set of adapters at startup. The task is to rework the existing components according to the change request in `task/spec.md`. There are 240 adapters across 12 tenants, while each of the four devices has only 8 adapter slots, so adapters must be loaded and unloaded on demand. The work covers: tenant-isolated immutable versions and a movable `latest` alias; deletion; routing by adapter affinity; slot eviction that does not harm admitted requests; operator pins; load scheduling that limits decode stalls; batches with mixed adapters; a verified and crash-consistent weight cache; recovery after a device Reset, an engine restart and a node Wipe; per-adapter usage that agrees with the devices; metrics; and Python and Java SDKs that behave identically.
 
-The system under grading runs on five nodes, `ctl` and `d1` to `d4`, each with 2 vCPUs, 6 GiB of memory and an 8 GiB data volume. Each of `d1` to `d4` has one SimAccel 0.3 device (24 GiB of HBM, 8 adapter slots). `task/requirements.json` lists 40 requirements, 38 of them MUST and 2 SHOULD. The working budget is 16 hours and 160 million new tokens.
+The system under grading runs on five nodes, `ctl` and `d1` to `d4`, each with 2 vCPUs, 6 GiB of memory and an 8 GiB data volume. Each of `d1` to `d4` has one SimAccel 0.3 device (24 GiB of HBM, 8 adapter slots). `task/requirements.json` lists 40 requirements, 38 of them MUST and 2 SHOULD.
 
 ## Layout
 

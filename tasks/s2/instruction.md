@@ -40,7 +40,3 @@ the requirement satisfied), `evidence` (a list of tests, files or commands) and,
 `blocked` claim, a `reason`. The packaged file lists every requirement as `not_done`.
 Replace the claims with your self-assessment. Claims earn no credit and cannot
 establish correctness.
-
-## Budget
-
-20 hours of work and 200,000,000 fresh tokens across you and all subagents.

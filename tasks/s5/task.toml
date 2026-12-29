@@ -7,10 +7,6 @@ family = "storage"
 kind = "scenario"
 depth = 6
 
-[agent]
-timeout_sec = 72000.0
-token_budget = 200000000
-
 [verifier]
 profile = "single-host-v6"
 reference_run = "single-host-s5-a29bdd9f6d0f4b1b940d7a636c968beb"

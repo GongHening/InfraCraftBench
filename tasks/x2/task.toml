@@ -6,10 +6,6 @@ title = "Multi-tenant retrieval-augmented generation with verifiable freshness a
 family = "cross-domain"
 kind = "composite"
 
-[agent]
-timeout_sec = 172800.0
-token_budget = 480000000
-
 [verifier]
 profile = "single-host-v3"
 reference_run = "single-host-x2-8c633b7d630a46f38771b71ea3847970"

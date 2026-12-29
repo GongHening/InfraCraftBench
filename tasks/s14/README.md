@@ -6,7 +6,7 @@ From the repository root, run `tools/image/build --worktree S14` to build the lo
 
 ## Task
 
-Lanternfish is a multi-tenant inference platform. It consists of three Go gateway replicas, one engine per device written in Rust and C, a control service and a billing service in Python, and two SDKs, one in Python and one in TypeScript. The underlying devices are the simulated accelerator SimAccel. The task statement presents the security report LF-SEC-2026-031: the prefix cache leaks between tenants, revoked API keys still work, and the discount for cache hits is credited to other tenants. The agent must modify the existing components according to the change request `task/spec.md` so that the 37 requirements of `task/requirements.json` (34 MUST, 3 SHOULD) hold, while keeping cache reuse within a tenant. Administrators may update a tenant's sharing authorization and prices while requests are running. A request that has been admitted must keep the configuration it was admitted with, even if newer requests complete first. The budget is 16 hours and 160 million new tokens.
+Lanternfish is a multi-tenant inference platform. It consists of three Go gateway replicas, one engine per device written in Rust and C, a control service and a billing service in Python, and two SDKs, one in Python and one in TypeScript. The underlying devices are the simulated accelerator SimAccel. The task statement presents the security report LF-SEC-2026-031: the prefix cache leaks between tenants, revoked API keys still work, and the discount for cache hits is credited to other tenants. The agent must modify the existing components according to the change request `task/spec.md` so that the 37 requirements of `task/requirements.json` (34 MUST, 3 SHOULD) hold, while keeping cache reuse within a tenant. Administrators may update a tenant's sharing authorization and prices while requests are running. A request that has been admitted must keep the configuration it was admitted with, even if newer requests complete first.
 
 The grading profile of this task is `single-host-v1.3`.
 
@@ -15,12 +15,12 @@ The grading profile of this task is `single-host-v1.3`.
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The relative paths in it start from `/app`. |
-| `task.toml` | Metadata: budget, grading profile name, host requirements. |
+| `task.toml` | Metadata: grading profile name, host requirements. |
 | `environment/Dockerfile` | The image recipe of the working environment. It is based on the toolchain image, copies the two client libraries and the vocabulary of the runtime, and places the starter code in `/app`. |
-| `environment/app/` | The starter code. `lanternfish/` holds the components and the deployment scripts, `tests/` the bundled tests, and `task/` the change request, requirement list, topology, fault plans, workload generator and interface descriptions. The top level also has `build.sh`, `deploy.sh`, `selftest.sh`, `README.md`, `SCORING.md`, and the `STATUS.yaml` (with `not_done` for every requirement) and `BUDGET.md` mentioned in the task statement. The source paths recorded in `task/interfaces/upstream.json` do not exist in the repository. |
+| `environment/app/` | The starter code. `lanternfish/` holds the components and the deployment scripts, `tests/` the bundled tests, and `task/` the change request, requirement list, topology, fault plans, workload generator and interface descriptions. The top level also has `build.sh`, `deploy.sh`, `selftest.sh`, `README.md`, `SCORING.md`, and the `STATUS.yaml` (with `not_done` for every requirement) mentioned in the task statement. The source paths recorded in `task/interfaces/upstream.json` do not exist in the repository. |
 | `solution/solve.sh` | Places the reference solution on the starter code. |
 | `solution/app/` | The 25 files of the reference solution relative to the starter code; 23 of them replace original files and 2 are new. |
-| `solution/deleted.txt` | The files that the reference solution removes from the starter code: `BUDGET.md` and `STATUS.yaml`. |
+| `solution/deleted.txt` | The reference solution removes `STATUS.yaml` from the starter code. |
 | `tests/test.sh` | The grading entry point. It grades the submission given with `--submission`, or the reference solution when that is omitted. |
 | `tests/run`, `tests/driver.py` | The grading entry point and the program on the host side: assembles the reference solution, builds, starts the containers, performs the fault operations and aggregates the results. |
 | `tests/evaluator.py` | The program that runs in the evaluator container: sends all requests, reads the device records and gives the verdict of each check. |

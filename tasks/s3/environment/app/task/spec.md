@@ -61,5 +61,5 @@ torch.distributed.checkpoint, DeepSpeed, Horovod, Ray Train, Accelerate or anoth
 ready-made training/checkpoint platform to solve the task.
 
 Submissions must pass all functional checks and meet each relative performance
-requirement. Reference runs check correctness only. The task budget is 12 h
-and 120M tokens. Grading does not start without the evaluator assets.
+requirement. Reference runs check correctness only.
+Grading does not start without the evaluator assets.

@@ -13,7 +13,7 @@ This guide is for reviewers of pull requests that add or change a task. The crit
    submission.
 4. **Read `solution/`.** It should solve the problem in general, without knowledge of seeds, requests or fault times.
 5. **Check `environment/`.** Look for leaks: test names, hints in comments, expected values, history that names the defect.
-6. **Check `task.toml`.** Budgets, host requirements and the profile name must match reality and the table in the main README.
+6. **Check `task.toml`.** Host requirements and the profile name must match reality and the table in the main README.
 7. **Ask for grading evidence.** The offline checks cannot replace a real run. See below.
 
 ## What evidence to ask for

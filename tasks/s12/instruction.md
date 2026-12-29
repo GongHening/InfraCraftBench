@@ -65,10 +65,9 @@ languages, process structure and internal protocols as long as the public contra
    They earn no credit and cannot establish correctness, but a missing file, a requirement without a
    claim or one with two claims fails the build check.
 
-## Budget and resources
+## Resources
 
-16 hours of work and 160,000,000 fresh tokens across you and all your subagents. The graded system
-runs on five nodes of 2 vCPU and 6 GiB each (`ctl` plus `d1`..`d4` with one SimAccel 0.3 device of
+The graded system runs on five nodes of 2 vCPU and 6 GiB each (`ctl` plus `d1`..`d4` with one SimAccel 0.3 device of
 24 GiB HBM and 8 adapter slots each), an 8 GiB data volume per node and a BlobStore of 100 MB/s per
 connection (`task/topology.json`, `task/interfaces/deploy.md`). Device daemons, the BlobStore and the
 evaluator's clients run outside these limits.

@@ -8,7 +8,7 @@ The agent implements the inference service INF-1. Internal company teams access 
 
 The service's output must match the oracle token for token, and its usage counts must be exact. Many requests share one device, and new requests are rejected once the number of in-flight requests exceeds the limit. Device memory must not leak after device faults or client disconnects. The service must also provide health checks, readiness checks, Prometheus metrics, graceful shutdown and scripted deployment.
 
-The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 28 requirements (27 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language. The budget is 2 hours and 20 million tokens (`[agent]` in `task.toml`).
+The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 28 requirements (27 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
 
 This task is level 2 of the F2 inference ladder; the next level is F2-D3. The task statement and the grading files are written for variant p000. A variant is one set of values for the replaceable settings: the in-flight limit, the metric prefix, the request header names, the error type names and the reserved ports. Grading uses only the p000 set.
 
@@ -17,7 +17,7 @@ This task is level 2 of the F2 inference ladder; the next level is F2-D3. The ta
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
 | `environment/Dockerfile` | The image of the agent's working environment. It is based on the published build image, with the task documents in `/task`; the working directory is `/workspace`, and `/app` is a symbolic link to it. The working directory comes with a `vendor/` directory already in place (see "Go modules"). |
 | `environment/task/` | The task documents, 32 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml` and `models.yaml`; 21 files under `interfaces/`, which are interface descriptions, JSON schemas, the SimAccel proto and header files, and the tokenizer's vocabulary and test vectors; two workload definitions and a description under `workload/`; and the public tests under `public_tests/`. The grader reads this directory too. |
 | `solution/solve.sh`, `solution/app/` | The Go reference solution. `solution/app/` is the complete reference solution except for the `vendor/` directory (see "Go modules"); `solve.sh` copies it to the target directory. |

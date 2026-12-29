@@ -7,10 +7,6 @@ family = "storage"
 kind = "ladder"
 depth = 2
 
-[agent]
-timeout_sec = 7200.0
-token_budget = 20000000
-
 [verifier]
 profile = "single-host-v2-paired"
 reference_run = "single-host-f1-d2-b27ac1d5711648df8d14599c7bf0cfeb"

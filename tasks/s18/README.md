@@ -10,7 +10,7 @@ Osprey is a platform for data-parallel training on CPU nodes with PyTorch and Gl
 
 The task is to shard the optimizer state and the reduced gradients by rank, while guaranteeing that training results at world sizes (the number of ranks in a job) 3, 4 and 6 are all bit-for-bit identical to the canonical definition; to write the sharded checkpoint format osprey-ckpt-v2 (per-block checksums, atomic commit, asynchronous saves, retention by count), and to reject corrupted checkpoints and fall back to the previous one; to support changing a running job from 4 ranks to 3 and then to 6; to import old v1 checkpoints; and to keep `osprey-inspect`, metrics and events consistent with the behavior of the platform.
 
-The grading environment has one controller node and six worker nodes, each with 2 vCPUs and 4 GiB of memory, and each worker node runs one rank. The agent's budget is 20 hours and 200 million tokens.
+The grading environment has one controller node and six worker nodes, each with 2 vCPUs and 4 GiB of memory, and each worker node runs one rank.
 
 When a job sets `checkpoint.parity = "xor-v1"`, all saves use osprey-ckpt-v3 instead. v3 keeps the v2 shard binary, additionally stores the digest of each shard's header and index in the manifest, and stores one cross-rank XOR parity block for every block index within the shard, for each of the parameters, the first moments and the second moments. Each stripe can recover one bad block read-only, and missing positions at the end of a short shard are treated as zero. After recovery, the digest of the whole shard must also be verified. When two shards have the same bit flip in the same stripe, the XOR result may still be correct, so the per-block digests must detect both corruptions and trigger a fallback. Default v2 jobs still reject corrupted snapshots under the original rules.
 
@@ -19,7 +19,7 @@ When a job sets `checkpoint.parity = "xor-v1"`, all saves use osprey-ckpt-v3 ins
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent. The paths it refers to, such as `task/spec.md`, are relative to `/app`. |
-| `task.toml` | Metadata: budget, name of the grading profile (called the profile below), and grading host requirements. |
+| `task.toml` | Metadata: name of the grading profile (called the profile below), and grading host requirements. |
 | `environment/Dockerfile` | The agent's image reuses the toolchain base of the runtime image, copies the Python environment, corpus and runtime lock from the runtime image, then places the starter code in `/app`. |
 | `environment/app/` | The starter code tree. `codebase/` is the source of Osprey 0.9, in which `codebase/workload/` is the training workload that must not be changed; `task/` holds the specification, the requirement table, the interface cards (files under `task/interfaces/` that define the interfaces item by item) and the public fault plan; there are also `build.sh`, `deploy.sh`, `selftest.sh` and `STATUS.yaml` (the initial declaration that marks every requirement as `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Places the reference solution on top of the starter code tree. |

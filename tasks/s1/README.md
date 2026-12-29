@@ -8,14 +8,14 @@ In the repository root, run `tools/image/build --worktree S1` to build the local
 
 Harborstone is a sharded key-value and object storage service with five data nodes, three control nodes and a gateway; each shard has three replicas. The server is a Go program. The data nodes call a storage engine written in Rust through cgo, and the engine persists data with RocksDB. There are also two client SDKs, in Python and Java. The task hands this existing code to the agent and asks it to handle one kind of fault: the disk of a data node becomes slow without reporting errors, and heartbeats keep succeeding. The submission must detect and isolate the slow node from device latency, limit the extra reads caused by retries and hedged reads (sending the same read request to another replica as well), rate-limit repair traffic and raise alerts, while preserving the external interfaces, the data already on disk and the behavior of the two SDKs.
 
-The full requirements are in `instruction.md` and `environment/app/task/spec.md`: 15 requirements, of which 13 must be met (MUST) and 2 are recommendations (SHOULD). The budget is 16 hours and 160 million tokens.
+The full requirements are in `instruction.md` and `environment/app/task/spec.md`: 15 requirements, of which 13 must be met (MUST) and 2 are recommendations (SHOULD).
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it start from `/app`. |
-| `task.toml` | Metadata: budget, name of the grading profile, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Metadata: name of the grading profile, and the requirements on the agent environment and the grading host. |
 | `environment/Dockerfile` | The agent's working environment: puts the starter code in `/app` on top of this task's toolchain image. The toolchain image is a published image, and submissions are also built in it during grading. |
 | `environment/app/` | The starter code, 40 files: the Go service (`cmd/`, `internal/`), the Rust engine (`engine/`), the two SDKs (`sdk/`), the interface descriptions (`interfaces/`), the task description and the workloads and fault plans for development (`task/`), the public tests (`tests/public_test.py`), the build and deployment scripts, and the `STATUS.yaml` promised in the task statement (all 15 requirements marked `not_done`). |
 | `solution/` | The reference solution. `app/` has only the 16 files that differ from the starter code: 11 replaced and 5 added. `solve.sh` copies them over the starter code. |

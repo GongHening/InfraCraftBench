@@ -46,10 +46,9 @@ comparison rules and the distinction between measurement windows and elapsed tim
    YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
    They earn no credit and cannot establish correctness; only the form of the file is checked.
 
-## Budget and environment
+## Environment
 
-48 hours of work and 480,000,000 fresh tokens across you and all your subagents (uncached input, cache writes and
-output; cache reads are recorded but not counted). The deployment target is two kind clusters (one control-plane
+The deployment target is two kind clusters (one control-plane
 node and four 2-vCPU/8-GiB workers each; two SimAccel devices and two training slots per region), an evaluator
 WAN proxy (baseline 40 ms RTT, 50 MB/s), an evaluator witness, OTLP collectors and the frozen training runtime
 (`task/topology.json`, `task/interfaces/deploy.md`, `task/interfaces/environment.md`). Graded runs use one container

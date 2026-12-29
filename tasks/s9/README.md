@@ -10,14 +10,14 @@ Bramble distributes model weights from one origin to 24 inference nodes. It has 
 
 The task asks the agent to rework this system according to the change request `task/spec.md` so that the 30 MUST requirements in `task/requirements.json` hold (there are also 3 SHOULD requirements), while the behavior of the existing interfaces is preserved. The main points are as follows. Immutable release content is identified by a Merkle root (an identifier computed from the digests of all 4 MiB chunks), and the controller pins this root when it accepts a rollout. Nodes download by chunk, verify every chunk, and may fetch chunks from other nodes. A release directory appears only through a single rename. The loader library verifies content and protects open releases with leases. Cache eviction does not touch protected releases. Origin egress has both a total limit and a per-second limit. Retries use exponential backoff with jitter and have a budget of attempts. Downloads resume after a process is killed or a node loses power. Canary rollouts (releasing to a few nodes first and waiting for health reports), rollback and abort are supported, and two models can share the same root while each decides its own rollout progress and rollback. The controller's status, the metrics and the events agree with what actually happened.
 
-The deliverables are source code that builds offline and deploys according to the interface cards (`build.sh`, `deploy.sh`, `stop.sh`, `selftest.sh`), and a `STATUS.yaml` filled in requirement by requirement. The budget is 16 hours and 160 million tokens (`[agent]` in `task.toml`).
+The deliverables are source code that builds offline and deploys according to the interface cards (`build.sh`, `deploy.sh`, `stop.sh`, `selftest.sh`), and a `STATUS.yaml` filled in requirement by requirement.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Metadata: budget, profile name, environment, and the requirements for the grading host. |
+| `task.toml` | Metadata: profile name, environment, and the requirements for the grading host. |
 | `environment/Dockerfile` | The agent's working image: the toolchain image used to build and run submissions during grading, plus the starter code tree under `/app`. |
 | `environment/app/` | The starter code tree, that is, what the agent sees at `/app`: `cmd/` and `internal/` (the origin and the controller, in Go), `daemon/` (the node daemon, in Rust), `loader/bramble_loader/` and `native/` (the Python loader library and the C helper library), `scripts/` (configuration rendering and a local development cluster), `tools/bramblectl.py` (the operations command line), `tests/` (public regression tests and unit tests of the loader library), `task/` (change request, requirement table, interface cards, topology, fault plans and workloads), and `STATUS.yaml` (the initial declaration with all 33 requirements set to `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Puts the reference solution onto the starter code tree. |

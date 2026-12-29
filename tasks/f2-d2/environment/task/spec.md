@@ -447,9 +447,8 @@ links that leave it, dangling links, sockets, or device files; such a tree score
 (`task/public_tests/`) is a small smoke check of two requests; passing it says little about the hidden
 tests.
 
-## 13. Budget
+## 13. Environment
 
-You have 2 hours of working time (model-provider rate-limit waits are excluded) and a budget of 20M model tokens.
 Your environment has 16 vCPUs and 58 GiB of memory available to your workloads; do not rely on `nproc`. The grader
 will rebuild and redeploy your submission from scratch in a clean, offline environment; nothing left running in your
 environment is graded.

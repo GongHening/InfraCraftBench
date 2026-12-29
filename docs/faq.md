@@ -11,8 +11,8 @@ in most tasks its performance.
 ### How is it different from SWE-bench and Terminal-Bench?
 
 SWE-bench asks for a patch that resolves a GitHub issue and runs the repository's tests. Terminal-Bench covers a wide range of
-tasks in a terminal. InfraCraftBench is narrower and deeper: each task is a whole system with budgets from 2 to 48 hours, and
-grading includes deployment, load and injected faults. The task layout follows Terminal-Bench 2.1.
+tasks in a terminal. InfraCraftBench is narrower and deeper: each task is a whole system, and grading includes
+deployment, load and injected faults. The task layout follows Terminal-Bench 2.1.
 
 ### Do I need a GPU?
 
@@ -25,8 +25,7 @@ results](evaluation.md#report-your-results) lists what to publish with it.
 
 ### Which tasks should I start with?
 
-S14 has the shortest registered reference run apart from F3-D2 and moderate host needs. For a first agent run, F1-D2 and F2-D2
-have small budgets of 2 hours and 20 million tokens.
+S14 has the shortest registered reference run apart from F3-D2 and moderate host needs.
 
 ## Running an evaluation
 
@@ -50,7 +49,7 @@ It should. The image has the toolchains that the offline build uses, and the ins
 ### How long does grading take?
 
 Registered reference runs take between 10 and 80 minutes. Grading a submission takes up to about twice as long when the reference is
-run for comparison, and longer if that run has to be repeated. The [host table](tasks.md#budgets-and-host-requirements) has the
+run for comparison, and longer if that run has to be repeated. The [host table](tasks.md#host-requirements) has the
 figures for each task.
 
 ## Results

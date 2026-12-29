@@ -51,8 +51,6 @@ class MaterialTests(unittest.TestCase):
                     image = meta["grader"]["image"]
                     self.assertRegex(image, r"^docker\.io/congraaa/infracraftbench@sha256:[a-f0-9]{64}$")
                     self.assertIn(f"`grader-{directory}-{image.split(':')[-1][:8]}`", row)
-                hours = meta["agent"]["timeout_sec"] / 3600
-                self.assertIn(f"| {hours:g} hours |", row)
 
     def test_rubric_covers_every_task(self):
         tasks = {p.parent for p in TASKS.glob("*/task.toml")}

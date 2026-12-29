@@ -49,10 +49,6 @@ causes.
   YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
   They earn no credit and cannot establish correctness.
 
-## Budget
-
-16 hours of work and 160,000,000 fresh tokens across you and all your subagents.
-
 ## Graded topology and resources
 
 One edge node (4 vCPU, 8 GiB) for router, controller and billing; four replicas (2 vCPU, 6 GiB),

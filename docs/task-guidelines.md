@@ -72,7 +72,7 @@ feed the verdict code with correct and defective observations. `tools/check-offl
 ## Checklist
 
 - [ ] `instruction.md` is complete and starts with the public canary
-- [ ] `task.toml` has metadata, budgets, the profile name and honest host requirements
+- [ ] `task.toml` has metadata, the profile name and honest host requirements
 - [ ] Base images are pinned by digest, and builds of a submission work offline
 - [ ] `profile.json` lists every check, seed and coverage rule, and `release.json` pins the runtime images
 - [ ] `tests/rubric.json` gives every required check a group and points, and `grader/ranking.json` weights each group

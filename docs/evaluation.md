@@ -7,8 +7,8 @@ report the outcome. If you have not graded anything yet, start with the [quickst
 
 Evaluating one task has two separate halves:
 
-1. **The agent run.** The agent gets `instruction.md` and a container built from `environment/`. It works until it finishes or
-   runs out of budget. You provide the runner.
+1. **The agent run.** The agent gets `instruction.md` and a container built from `environment/`.
+   You provide the runner.
 2. **The grading run.** The grader copies the submission, builds it offline, starts the system it describes, applies load and
    faults, and writes `result.json` and a receipt. Nothing that was still running in the agent's container is graded.
 
@@ -27,8 +27,6 @@ paths in the instruction start at the image's working directory:
 
 Your runner is responsible for the following:
 
-- **Budgets.** `[agent]` in `task.toml` sets `timeout_sec` and `token_budget`. The budget table is in
-  [Tasks](tasks.md#budgets-and-host-requirements).
 - **Resources.** Give the container the `cpus` and `memory` of `[environment]` in `task.toml` where they are set. The F1 and F2 ladder
   tasks with `/workspace` promise the agent 16 vCPUs and 58 GiB.
 - **Isolation.** Expose only the instruction and the agent image. Do not mount the checkout, a build cache, the Docker socket or
@@ -146,7 +144,7 @@ InfraCraftBench has no hosted leaderboard. To make a result comparable and repro
 - the commit of this repository and the grader image digests
 - `ranking_score`, `mean_partial_score` and `strict_pass_rate`, with the number of valid tasks and the X3 mode
 - how many trials you ran per task, and how you chose the reported one
-- the budgets you enforced and the network access the agent had
+- the network access the agent had
 - whether the agent, the model or its developers had seen the task statements, graders or reference solutions
 
 A score obtained after exposure to the grading material is not evidence of independent problem solving. Compare results only

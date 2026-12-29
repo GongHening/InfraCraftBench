@@ -54,10 +54,9 @@ itself is judged on correctness. The scheduled load is fixed for both runs.
   They earn no credit and cannot establish correctness.
 * Optional `DESIGN.md` explaining your transaction, session and collection designs.
 
-## Budget and environment
+## Environment
 
-You have 20 hours of working time and 200,000,000 fresh model tokens across yourself
-and any subagents. Your development host has the toolchains listed in
+Your development host has the toolchains listed in
 `toolchains.lock.json` and no network access. The graded topology
 (`task/topology.json`) has 15 SUT vCPUs: three metadata nodes (2 vCPU, 4 GiB memory,
 4 GiB data volume) each running one replica of every KV shard and one `latmeta`, four

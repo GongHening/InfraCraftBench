@@ -54,11 +54,6 @@ exact scoring.
    YAML, so the same structure written as a JSON object is accepted. Claims are self-assessments.
    They earn no credit and cannot establish correctness.
 
-## Budget
-
-48 hours of work and 480,000,000 fresh tokens across you and all your subagents (uncached input,
-cache writes and output; cache reads do not count). Evaluator execution time is separate.
-
 ## Performance
 
 The evaluator measures durations on the same host as the reference. The reference must pass

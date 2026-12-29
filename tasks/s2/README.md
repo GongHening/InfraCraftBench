@@ -10,14 +10,12 @@ This is the maintainer documentation. The agent receives the task statement in [
 
 Cinder is an inference service. It consists of a gateway written in Go, a continuous-batching engine written in Rust (which calls SimAccel, the simulated accelerator shipped with this repository, through a C bridge), a billing service in Python and SQLite, and two client SDKs in Python and TypeScript. After a short traffic burst coincides with one replica slowing down, the retries at every layer keep the system pinned in overload, and users see timeouts and duplicate charges. The agent must fix this within the existing component boundaries: satisfy the 19 MUST requirements in `task/requirements.json` (there is also 1 SHOULD), preserve the behavior of the existing interfaces, and declare the completion status of each requirement in `STATUS.yaml`.
 
-The agent's budget is 20 hours and 200 million tokens (`[agent]` in [task.toml](task.toml)).
-
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository |
-| `task.toml` | Metadata: budget, profile name, and requirements for the environment and the grading host |
+| `task.toml` | Metadata: profile name, and requirements for the environment and the grading host |
 | `environment/Dockerfile` | The image of the agent's working environment: the toolchain image, plus the directory of the asset image that is mounted at `/opt/infracraftbench` during grading, plus the starter code tree. The starter tree's `build.sh` uses cargo, rustc, cc, ar, go, node, tsc and python3, and also reads the SimAccel client library, the tokenizer library and the vocabulary under `/opt/infracraftbench`. The grader checks the runtime files against `tests/native-runtime-inputs.sha256` when it starts. |
 | `environment/app` | The starter code tree, which the agent sees at `/app`. `task/codebase` is the service and SDK source that may be modified; `task/spec.md`, `task/requirements.json`, `task/interfaces`, `task/faults` and `task/workload` are the specification, the interface descriptions and the public workload fixtures; `build.sh`, `deploy.sh` and `selftest.sh` are the build, deployment and self-test entry points; `STATUS.yaml` is the declaration table for the agent to rewrite |
 | `solution/solve.sh`, `solution/app`, `solution/deleted.txt` | The reference solution: `solve.sh` overlays the 10 files of `solution/app` onto the starter code tree. They include a `STATUS.yaml` with static declarations; `deleted.txt` is empty. The grader checks only the format of `STATUS.yaml`; the declared conclusions do not affect the verdicts |

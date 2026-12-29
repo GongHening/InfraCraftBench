@@ -18,7 +18,3 @@ the requirement satisfied), `evidence` (a list of tests, files or commands) and,
 Replace the claims with your self-assessment. The file must have this form, and
 `PLAN.yaml` must be a YAML mapping. Claims earn no credit and cannot establish
 correctness.
-
-## Budget
-
-2 hours of work and 20,000,000 fresh tokens across you and all subagents.

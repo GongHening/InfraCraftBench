@@ -7,10 +7,6 @@ family = "inference"
 kind = "scenario"
 depth = 6
 
-[agent]
-timeout_sec = 72000.0
-token_budget = 200000000
-
 [verifier]
 profile = "single-host-v5"
 reference_run = "single-host-s2-4d3396781bdc49bea48872eaae605d30"

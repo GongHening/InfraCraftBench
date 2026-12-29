@@ -54,10 +54,6 @@ This rule supersedes the corresponding exception in `SCORING.md`.
    They earn no credit and cannot establish correctness. The evaluator only checks that the file names task
    S19 and has exactly one claim with a valid status for each requirement (S19-REG-001).
 
-## Budget
-
-20 hours of work and 200,000,000 fresh tokens across you and all your subagents.
-
 ## Graded topology and resources
 
 One controller node (2 vCPU, 4 GiB) and four worker nodes `worker-0`..`worker-3`

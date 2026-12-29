@@ -15,7 +15,7 @@ engine and Bash.
 | Python 3.11 or newer, PyYAML, jsonschema 4, Git, GNU patch, a C compiler | Offline checks | Only for contributors. See [unit tests](../tools/README.md#unit-tests) |
 
 CPU, memory, disk and kernel needs differ a lot between tasks. S14 runs on 12 logical CPUs, while X5 asks for 36 CPUs and
-80 GB of disk. Look at the [host table](tasks.md#budgets-and-host-requirements) before you choose a machine.
+80 GB of disk. Look at the [host table](tasks.md#host-requirements) before you choose a machine.
 
 > [!WARNING]
 > The grader container is privileged and shares the host's PID, network and IPC namespaces. Use a dedicated machine that you
