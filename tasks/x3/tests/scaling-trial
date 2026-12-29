@@ -1,0 +1,27 @@
+#!/bin/bash
+# Operator-only experiment. The ordinary evaluator never invokes this file.
+set -euo pipefail
+tests=$(cd "$(dirname "$0")" && pwd -P)
+trial="$tests/grading/scaling_trial.py"
+if [[ $# == 1 && $1 == --plan-only ]]; then
+    exec python3 -B "$trial" --plan-only
+fi
+unfit() { printf '%s\n' "$*" >&2; exit 3; }
+[[ $# -ge 1 ]] || unfit 'usage: scaling-trial NEW_OUT [--submission DIR] [--candidate-first] [--single-first]'
+out=$(realpath -m -- "$1")
+shift
+[[ $EUID == 0 && -d ${CB_X3_ASSETS-} ]] || unfit 'requires a prepared root X3 evaluator and CB_X3_ASSETS'
+assets=$(realpath -- "$CB_X3_ASSETS")
+for opt in "$@"; do
+    case "$opt" in
+        --out*|--dataset*|--plan*|--validate*) unfit 'unexpected internal option' ;;
+    esac
+done
+python3 -B "$trial" --validate-only --out "$out" --dataset "$assets/dataset" "$@"
+mkdir -m 700 -- "$out"
+export CB_SINGLE_HOST_RUN="${CB_SINGLE_HOST_RUN:-cbx3-trial-$(date -u +%s)-$$}"
+export CB_DOCKER="${CB_DOCKER:-docker}"
+source "$tests/setup.sh" "$out" "$assets"
+python3 -B "$tests/preflight.py" "$out" > "$out/preflight.log" 2>&1 || unfit "$(tail -n 1 "$out/preflight.log")"
+python3 -B "$tests/prepare.py" "$assets" "$out" > "$out/prepare.log" 2>&1 || unfit "$(tail -n 1 "$out/prepare.log")"
+exec python3 -B "$trial" --out "$out" --dataset "$assets/dataset" "$@"

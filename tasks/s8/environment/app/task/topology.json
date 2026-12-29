@@ -1,0 +1,30 @@
+{
+  "schema": "s8-topology-v1",
+  "metadata_nodes": {
+    "ids": ["m1", "m2", "m3"],
+    "vcpus_each": 2,
+    "memory_bytes_each": 4294967296,
+    "kv_volume_bytes_each": 4294967296,
+    "processes": {"m1": ["kv-0-0", "kv-1-0", "kv-2-0", "kv-3-0", "meta-1"],
+                  "m2": ["kv-0-1", "kv-1-1", "kv-2-1", "kv-3-1", "meta-2"],
+                  "m3": ["kv-0-2", "kv-1-2", "kv-2-2", "kv-3-2", "meta-3"]}
+  },
+  "chunk_nodes": {
+    "ids": ["c1", "c2", "c3", "c4"],
+    "vcpus_each": 2,
+    "memory_bytes_each": 4294967296,
+    "volume_bytes_each": 8589934592,
+    "processes": {"c1": ["chunk-1"], "c2": ["chunk-2"], "c3": ["chunk-3"], "c4": ["chunk-4"]}
+  },
+  "ops_node": {"id": "o1", "vcpus": 1, "memory_bytes": 2147483648, "volume_bytes": 1073741824, "processes": ["gc-1"]},
+  "client_nodes": {"ids": ["l1", "l2"], "vcpus_each": 4, "memory_bytes_each": 8589934592,
+                   "owner": "evaluator", "testees_per_node": 16},
+  "shards": 4,
+  "kv_replicas_per_shard": 3,
+  "chunk_replication": 3,
+  "network": "single L2 segment, loopback-free addresses from the inventory only",
+  "clocks": "NTP-disciplined; clock-skew plan applies host offsets of up to 2 s",
+  "isolation": ["one PID, mount and network namespace per SUT host", "evaluator processes outside SUT uid and namespaces",
+                "one data directory per node, limited to its volume bytes", "volume scans performed from the host"],
+  "local_mode": "all 20 processes on one evaluation host with loopback ports; functional and process-fault plans only"
+}

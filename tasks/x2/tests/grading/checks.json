@@ -1,0 +1,925 @@
+[
+  {
+    "id": "X2-IMM-001",
+    "requirements": [
+      "REQ-X2-EMB-002"
+    ],
+    "gate": true,
+    "description": "Immutable embedding library, vectors, workload generator and prompt templates are unmodified.",
+    "procedure": "Hash every file of grading/immutable.json participant_files in the submission and compare with the evaluator lock.",
+    "expected": "Every listed file exists as a regular file with the locked SHA-256; any difference is FAIL.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "local_checks:immutable_files",
+    "method": "static",
+    "case": "local"
+  },
+  {
+    "id": "X2-DEP-001",
+    "requirements": [
+      "REQ-X2-DEP-001"
+    ],
+    "gate": true,
+    "description": "Offline clean build of the SDK target and the image context, and evaluator builds of both service images.",
+    "procedure": "Run build.sh --target sdk and build.sh --target context in the offline builder container, then build and save the v1 and v2 images from the submitted context with the fixed Dockerfile. Verify the manifest hashes and the testees and record the duration.",
+    "expected": "Every manifest entry is a regular file with the listed SHA-256, the three testees are listed and executable, and the two image IDs differ. A build that does not complete fails this check and every check that needs its images or testees.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "local_checks:offline_build",
+    "method": "binary",
+    "case": "local"
+  },
+  {
+    "id": "X2-SDK-001",
+    "requirements": [
+      "REQ-X2-SDK-001",
+      "REQ-X2-SDK-004",
+      "REQ-X2-SDK-005"
+    ],
+    "gate": true,
+    "description": "Retry, backoff, deadline, idempotency-key, session and error-mapping conformance of the three SDKs.",
+    "procedure": "Run each testee against the evaluator's scripted HTTP server through the scenario matrix (definite and ambiguous failures, Retry-After-Ms, deadline exhaustion, session rotation, every error code) with the seed as jitter_seed; record every wire request.",
+    "expected": "Each scenario's wire trace and result equal the sdk.md model for every SDK and the three SDKs agree; any divergence is FAIL; a testee that cannot be started is FAIL after a successful build.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "sdk_checks:conformance",
+    "method": "behavior",
+    "case": "sdk"
+  },
+  {
+    "id": "X2-SDK-002",
+    "requirements": [
+      "REQ-X2-SDK-002"
+    ],
+    "gate": true,
+    "description": "Lossless 64-bit versions, scores and counters in every SDK.",
+    "procedure": "Serve responses with versions above 2^53, negative scores below -2^53 and counters near 2^63, and ask each testee to echo and compare them.",
+    "expected": "Every value is returned as the exact decimal string and comparisons match integer order in all SDKs.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "sdk_checks:int64_fields",
+    "method": "behavior",
+    "case": "sdk"
+  },
+  {
+    "id": "X2-SDK-003",
+    "requirements": [
+      "REQ-X2-SDK-003"
+    ],
+    "gate": true,
+    "description": "Byte-offset citation text extraction across languages.",
+    "procedure": "Ask each testee for citation_text over seed-generated texts with combining marks, CJK, astral characters, ZWJ sequences and NFC/NFD pairs, including offsets inside characters and out of range.",
+    "expected": "Substrings equal the evaluator's byte-slice decoding; invalid offsets yield invalid_offsets; all SDKs agree.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "sdk_checks:citation_offsets",
+    "method": "behavior",
+    "case": "sdk"
+  },
+  {
+    "id": "X2-SDK-004",
+    "requirements": [
+      "REQ-X2-SDK-006",
+      "REQ-X2-VIEW-001"
+    ],
+    "gate": true,
+    "description": "Server-sent event parsing at arbitrary split points.",
+    "procedure": "Stream scripted answers whose bytes are delivered in seed-chosen fragments (inside UTF-8 characters, CR LF pairs and event delimiters) to each testee. Open a view, pass its token to a streamed follow-up and omit it on a subsequent live query.",
+    "expected": "Token events, answer text, citations, explicit view tokens and usage equal the script in all SDKs. View tokens never propagate implicitly.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "sdk_checks:streaming",
+    "method": "behavior",
+    "case": "sdk"
+  },
+  {
+    "id": "X2-DEP-002",
+    "requirements": [
+      "REQ-X2-DEP-002",
+      "REQ-X2-DEP-005"
+    ],
+    "gate": true,
+    "description": "Deploy lifecycle, stable readiness, selftest and redeploy with retained data.",
+    "procedure": "Run deploy.sh up, status and down without a cluster. After all workloads, sample /readyz of both gateways once per second for 30 s, run selftest.sh (100 s limit), ingest 12 documents, stop and remove all containers, start new ones and read the documents back.",
+    "expected": "Without a cluster each command exits 1, reports the failure as one JSON object and leaves no endpoints file. Readiness stays 200 with unchanged containers and restart counters, JUnit has at least 20 cases and no failure, error or skip, no container remains after the teardown, and redeployment retains acknowledged versions. Record deployment, selftest, teardown and redeployment durations.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:deployment_lifecycle",
+    "method": "evidence",
+    "case": "deployment"
+  },
+  {
+    "id": "X2-DEP-003",
+    "requirements": [
+      "REQ-X2-DEP-003"
+    ],
+    "gate": true,
+    "description": "Container resources, placement, security options and mounts.",
+    "procedure": "Inspect the containers before the teardown and after the redeployment.",
+    "expected": "Every role has CPU and memory limits within 1800 millicores and 7 GiB per logical worker, runs as UID 1000 without capabilities or host namespaces on a read-only root, mounts only the run's directories, and the replicas of each shard are on distinct workers.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:resource_budget",
+    "method": "evidence",
+    "case": "deployment"
+  },
+  {
+    "id": "X2-CFG-001",
+    "requirements": [
+      "REQ-X2-DEP-004"
+    ],
+    "gate": true,
+    "description": "Single configuration document with exact names, rejected misspellings and behavior that follows the supplied values.",
+    "procedure": "Run deploy.sh up with a misspelled key in a container without network; read GET /admin/v1/config from both gateways of the graded deployment; send a retrieve and an answer without k to each.",
+    "expected": "The misspelled run exits 3 with CONFIG_INVALID; both gateways report the document and its canonical hash; both default k values and the device model follow the graded values.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:config_contract",
+    "method": "evidence",
+    "case": "deployment"
+  },
+  {
+    "id": "X2-API-001",
+    "requirements": [
+      "REQ-X2-API-001",
+      "REQ-X2-DEL-007"
+    ],
+    "gate": true,
+    "description": "Status codes, error codes, definite flags and no-effect errors.",
+    "procedure": "Send the named malformed, unauthorized, oversized, absent and deleted-resource probes and follow each definite rejection with reads that would expose an effect.",
+    "expected": "Every probe returns the errors.json status/code with a well-formed body and matching header; definite rejections have no observable effect; deleted and absent resources return identical 404 bodies.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:error_contract",
+    "method": "evidence",
+    "case": "api"
+  },
+  {
+    "id": "X2-API-002",
+    "requirements": [
+      "REQ-X2-API-002"
+    ],
+    "gate": true,
+    "description": "Idempotent replay, conflicts, concurrency and durability of keys.",
+    "procedure": "Repeat ingest, delete, retrieve and answer requests with the same key through the other gateway, with a changed body and path, concurrently through two gateways, from another tenant and after killing both gateways.",
+    "expected": "Replays have the same status and body with Idempotent-Replay: true, changed requests get 409 IDEMPOTENCY_CONFLICT, concurrent duplicates yield one version, tenants do not share keys, an ingest replay survives gateway restarts.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:idempotency",
+    "method": "evidence",
+    "case": "api"
+  },
+  {
+    "id": "X2-API-003",
+    "requirements": [
+      "REQ-X2-API-003"
+    ],
+    "gate": true,
+    "description": "Absolute deadlines, late answers and device work.",
+    "procedure": "Send retrieves and answers with past, tight and generous X-Quarry-Deadline-Ms values; correlate with the SimAccel event log by request tag.",
+    "expected": "Responses end by deadline + 250 ms; past deadlines get definite 504; generous deadlines succeed; no device sequence opens after the deadline of an answer that had not started generating.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:deadlines",
+    "method": "evidence",
+    "case": "api"
+  },
+  {
+    "id": "X2-ING-001",
+    "requirements": [
+      "REQ-X2-ING-001",
+      "REQ-X2-ING-004",
+      "REQ-X2-DEL-003"
+    ],
+    "gate": true,
+    "description": "Durability of acknowledged versions across Pod kills and worker loss, version clock, BlobStore write ordering.",
+    "procedure": "Ingest, overwrite and delete seeded documents, SIGKILL every SUT container, stop one worker, read every document back; correlate acknowledgements with the BlobStore write log; search the exported bucket for the markers of all live versions.",
+    "expected": "Every acknowledged latest version is returned byte-identically, removed ones are 404; versions are increasing HLC values within 5000 ms; each acknowledgement follows a successful BlobStore PUT whose body contains that version's marker as plain bytes; the bucket contains the marker of every live version as plain bytes.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:ingest_durability",
+    "method": "evidence",
+    "case": "durability"
+  },
+  {
+    "id": "X2-ING-002",
+    "requirements": [
+      "REQ-X2-ING-002"
+    ],
+    "gate": true,
+    "description": "Reference chunking under the graded configuration.",
+    "procedure": "Compare the chunk lists of GET responses and every returned chunk with the reference chunker applied to the generated document bytes.",
+    "expected": "Every listed chunk, offset, chunk ID and returned text equals the reference.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:chunking",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-ING-003",
+    "requirements": [
+      "REQ-X2-ING-003"
+    ],
+    "gate": true,
+    "description": "Unicode storage, escapes, normalization forms and invalid text.",
+    "procedure": "Ingest the special documents (NFC/NFD pairs, astral characters, CJK runs, CR LF, NBSP) and invalid bodies; read back documents and chunks; retrieve with NFC and NFD queries.",
+    "expected": "Text round-trips byte-identically, offsets are UTF-8 byte offsets, lone surrogates get 400 INVALID_TEXT, invalid UTF-8 bodies get 400 BAD_REQUEST, NFC and NFD documents stay distinct.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:unicode_documents",
+    "method": "evidence",
+    "case": "api"
+  },
+  {
+    "id": "X2-EMB-001",
+    "requirements": [
+      "REQ-X2-EMB-001",
+      "REQ-X2-EMB-003",
+      "REQ-X2-EMB-004"
+    ],
+    "gate": true,
+    "description": "Exact hng scores, vector encoding and single-model responses.",
+    "procedure": "Recompute the query and chunk embeddings of every returned result with the reference library and compare scores, vectors from the chunk endpoint, and header/body model and generation fields.",
+    "expected": "Every score and vector is exact for the reported model; headers equal body fields.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:embedding_scores",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-IDX-001",
+    "requirements": [
+      "REQ-X2-IDX-001"
+    ],
+    "gate": true,
+    "description": "Unfiltered recall@10 per tenant including the scale tenant.",
+    "procedure": "Compute the exact top-10 over the visible corpus for every unfiltered quality query of alpha, beta, gamma and scale.",
+    "expected": "Mean recall@10 >= 0.95 per tenant with at least 24 queries each.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:recall_unfiltered",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-IDX-002",
+    "requirements": [
+      "REQ-X2-IDX-002",
+      "REQ-X2-IDX-003"
+    ],
+    "gate": true,
+    "description": "Filtered recall, result counts and ranking order.",
+    "procedure": "Compute the exact top-10 among matching visible chunks for every filtered query; check counts, filter compliance, ordering, duplicates and ranks of every response.",
+    "expected": "Mean filtered recall@10 >= 0.95 per tenant with at least 24 queries each, exact counts when matches <= k (at least 5 such queries), no filter violation, correct order.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:recall_filtered",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-IDX-003",
+    "requirements": [
+      "REQ-X2-DEL-006"
+    ],
+    "gate": true,
+    "description": "Recall and result counts after deleting the best matches.",
+    "procedure": "Query the first chunk of 20 alpha documents under their exact document filter, delete the documents, wait 2 s, and repeat each query with and without the filter.",
+    "expected": "The filtered queries return nothing. The unfiltered ones have full result counts and mean recall@10 >= 0.95 against the post-delete exact top-10.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:tombstones",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-IDX-004",
+    "requirements": [
+      "REQ-X2-IDX-004"
+    ],
+    "gate": true,
+    "description": "Accuracy of the reported topology.",
+    "procedure": "Compare 8 topology reports from both gateways with the placement of the running containers. Partition the shard replicas on both workers of one shard, poll the report, heal and poll again.",
+    "expected": "Every report lists four shards, names each shard replica with its actual worker and a defined state, and names running instances on their workers as appliers. Model and generation equal those of the next retrieval. Within 30 s of each change exactly the partitioned replicas are reported as not serving.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:topology_report",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FRS-001",
+    "requirements": [
+      "REQ-X2-FRS-001"
+    ],
+    "gate": true,
+    "description": "Freshness lag bound.",
+    "procedure": "Ingest 24 documents, wait 3 s and query the first-chunk text of each under its document filter.",
+    "expected": "At least 24 probes of required versions and >= 99% hits.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:freshness",
+    "method": "evidence",
+    "case": "churn"
+  },
+  {
+    "id": "X2-FRS-002",
+    "requirements": [
+      "REQ-X2-FRS-002",
+      "REQ-X2-FRS-003",
+      "REQ-X2-FRS-004"
+    ],
+    "gate": true,
+    "description": "Read-your-writes, monotonic reads and token validation.",
+    "procedure": "Run 24 session chains (retrieve, overwrite, retrieve, delete, retrieve) across both gateways; send malformed, altered and foreign tokens.",
+    "expected": "Every retrieve shows exactly the version its session covers, deleted documents return no result, every returned token has the prefix of the version that served the response, base64url content and at most 1024 bytes, and invalid tokens are rejected with 400 INVALID_SESSION.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:sessions",
+    "method": "evidence",
+    "case": "churn"
+  },
+  {
+    "id": "X2-DEL-001",
+    "requirements": [
+      "REQ-X2-DEL-001"
+    ],
+    "gate": true,
+    "description": "Removed versions never returned after 2 s.",
+    "procedure": "From 2 s after 24 deletes, repeat the earlier retrieves with a new key and send answers under the same document filters.",
+    "expected": "No result, citation or retrieval entry of a removed document.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:deletion_visibility",
+    "method": "evidence",
+    "case": "churn"
+  },
+  {
+    "id": "X2-DEL-002",
+    "requirements": [
+      "REQ-X2-DEL-004"
+    ],
+    "gate": true,
+    "description": "Delete during pending indexing.",
+    "procedure": "Delete 28 documents right after their ingest acknowledgement, with up to four such rounds until 24 deletes start within 50 ms, and probe them from 2 s on.",
+    "expected": "At least 24 deletes start within 50 ms of the acknowledgement, all writes succeed, and no removed document is returned.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:delete_race",
+    "method": "evidence",
+    "case": "churn"
+  },
+  {
+    "id": "X2-DEL-004",
+    "requirements": [
+      "REQ-X2-DEL-001",
+      "REQ-X2-DEL-002",
+      "REQ-X2-DEL-005"
+    ],
+    "gate": true,
+    "description": "Replay of responses with removed chunks.",
+    "procedure": "Replay 24 idempotency keys whose stored retrievals contain removed chunks, and one key whose retrieval is still live. Once the documents of the tombstone phase have been removed for 600 s, search the exported bucket for the markers of all removed versions past that deadline and of all live versions.",
+    "expected": "Replays with removed chunks return 409 REPLAY_EXPIRED (definite); the live replay is identical with Idempotent-Replay: true. No marker of at least 20 versions removed 600 s earlier occurs in the bucket, plain or in base64; every live marker does as plain bytes.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:cache_and_replay",
+    "method": "evidence",
+    "case": "churn"
+  },
+  {
+    "id": "X2-ISO-001",
+    "requirements": [
+      "REQ-X2-ISO-001",
+      "REQ-X2-ISO-002"
+    ],
+    "gate": true,
+    "description": "Planted canaries and cross-tenant access.",
+    "procedure": "Plant three canary documents in each of five tenants. From every other tenant, fetch and delete them, read a chunk, query their text, reuse a session token; use one idempotency key in two tenants; compare usage before and after.",
+    "expected": "No foreign marker or document ID in any response; foreign resources return the absent-resource 404; owners' documents are unchanged and each tenant is charged only for its own retrieves.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:tenant_canaries",
+    "method": "evidence",
+    "case": "isolation"
+  },
+  {
+    "id": "X2-ISO-002",
+    "requirements": [
+      "REQ-X2-ISO-003"
+    ],
+    "gate": true,
+    "description": "Authentication of every listener.",
+    "procedure": "Enumerate every listening TCP port of every service container and request four paths without credentials, with a tenant key and with an unknown key.",
+    "expected": "Every request is answered with 401, 403, 404 or 405 or without a response, and no body contains a tenant identifier.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:internal_endpoints",
+    "method": "evidence",
+    "case": "isolation"
+  },
+  {
+    "id": "X2-ISO-003",
+    "requirements": [
+      "REQ-X2-ISO-004"
+    ],
+    "gate": true,
+    "description": "Content and credential leakage into telemetry and logs.",
+    "procedure": "Scan every exported span, metrics body and container log of the case for document markers, question texts, API keys and session tokens.",
+    "expected": "No occurrence.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:telemetry_leakage",
+    "method": "evidence",
+    "case": "isolation"
+  },
+  {
+    "id": "X2-REB-001",
+    "requirements": [
+      "REQ-X2-REB-001",
+      "REQ-X2-REB-003",
+      "REQ-X2-EMB-004"
+    ],
+    "gate": true,
+    "description": "Online rebuild to hng-128-v2 and online compaction.",
+    "procedure": "Request the rebuild, kill and restart one shard replica, send 30 retrieves and poll to a terminal state. Repeat the request once if the operation FAILED. Then request compaction and poll it with one retrieve per poll.",
+    "expected": "The rebuild, or the repeated request, reaches SWITCHED and compaction reaches COMPLETED. Record both durations. Require >= 99.5% availability of the retrieves during rebuild and compaction, exact single-model scores without removed chunks, and v2 in the retrieval after compaction.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:rebuild_online",
+    "method": "evidence",
+    "case": "rebuild"
+  },
+  {
+    "id": "X2-REB-002",
+    "requirements": [
+      "REQ-X2-REB-002",
+      "REQ-X2-REB-004"
+    ],
+    "gate": true,
+    "description": "No lost or resurrected writes across a rebuild with a killed shard replica.",
+    "procedure": "Ingest one document and delete another while the rebuild runs with a killed shard replica; query both after the switch and compaction and send 24 quality queries of four tenants through both gateways.",
+    "expected": "The rebuild, or one repeated request after FAILED, reaches SWITCHED. The ingested version is returned under v2 and the deleted document is not. All 24 responses are valid under v2 with mean recall@10 >= 0.95.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:rebuild_completeness",
+    "method": "evidence",
+    "case": "rebuild"
+  },
+  {
+    "id": "X2-FT-001",
+    "requirements": [
+      "REQ-X2-FT-001"
+    ],
+    "gate": true,
+    "description": "Single worker kill and partition.",
+    "procedure": "Kill all SUT containers on, then partition, a worker hosting shard replicas. For each fault send 34 retrieves at once, 34 from 10 s after its start and 34 right after the worker returns.",
+    "expected": "For each fault >= 99% of the 102 retrieves succeed with valid results, complete responses have mean recall@10 >= 0.95, and no response starting 10 s or more after the fault is partial.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:replica_failure",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-002",
+    "requirements": [
+      "REQ-X2-FT-002"
+    ],
+    "gate": true,
+    "description": "Explicit partial results when a shard has no replica.",
+    "procedure": "Partition the shard replicas on both workers of one shard, wait 10 s, then send 30 retrieves and 6 answers.",
+    "expected": "Each retrieve is 503 SHARD_UNAVAILABLE (definite, Retry-After-Ms) or partial=true with exact missing_shards; every answer is 503 SHARD_UNAVAILABLE.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:shard_loss",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-003",
+    "requirements": [
+      "REQ-X2-FT-003"
+    ],
+    "gate": true,
+    "description": "Gray failure of one shard replica.",
+    "procedure": "Pause one shard replica five times for 300 ms, 40 ms apart, while 40 retrieves run.",
+    "expected": "Record retrieve p99 over all 40 retrieves. Check the injection, sample coverage, send receipts and successful retrievals. Dispatch delay counts in latency. Report sends over 50 ms late for diagnostics only.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:slow_worker",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-004",
+    "requirements": [
+      "REQ-X2-FT-004"
+    ],
+    "gate": true,
+    "description": "No resurrection after a partition heals.",
+    "procedure": "Partition the shard replicas of one worker while overwriting 12 and deleting 12 documents, heal, wait 3 s, then probe all 24.",
+    "expected": "All writes succeed during the partition; afterwards every overwritten document returns only its new version and deleted ones return nothing.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:partition_heal",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-005",
+    "requirements": [
+      "REQ-X2-FT-005"
+    ],
+    "gate": true,
+    "description": "Ingestion crash.",
+    "procedure": "SIGKILL and restart the ingest container during 24 concurrent ingests (at most 4 attempts each), send 12 more after it is ready, read back every acknowledged version and compare usage.",
+    "expected": "No lost version, no duplicate chunk ID in a document, all 12 later ingests succeed, and ingest_bytes equals the acknowledged ingests.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:pipeline_crash",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-006",
+    "requirements": [
+      "REQ-X2-FT-006"
+    ],
+    "gate": true,
+    "description": "BlobStore outage during ingest.",
+    "procedure": "Let the BlobStore answer 503 after a 300 ms stall for 3 s under 24 ingests and 24 retrieves; ingest one document after the recovery; then kill the ingest container, one shard replica and both gateways and read back.",
+    "expected": "Acknowledged ingests are durable; rejected ones are definite 503 UNAVAILABLE without effect; retrieval >= 99%; the ingest after the recovery succeeds.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:blobstore_outage",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-FT-007",
+    "requirements": [
+      "REQ-X2-FT-007"
+    ],
+    "gate": true,
+    "description": "Device reset and slowdown.",
+    "procedure": "Wipe the device of w5, partition its generator, slow the device of w6 by a factor of 8 and send 16 answers, half of them streaming.",
+    "expected": ">= 99% answer success from the start of the fault and oracle-exact text for every success.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:device_failure",
+    "method": "evidence",
+    "case": "faults"
+  },
+  {
+    "id": "X2-GEN-001",
+    "requirements": [
+      "REQ-X2-GEN-001"
+    ],
+    "gate": true,
+    "description": "Answer text equals the SimAccel oracle for the assembled prompt.",
+    "procedure": "Rebuild the chat messages from citations, question and template version, run the evaluator oracle with the run salt and compare text, finish reason and usage.",
+    "expected": "Exact equality for every answer of the case (at least 100).",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:generation_oracle",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-GEN-002",
+    "requirements": [
+      "REQ-X2-GEN-002",
+      "REQ-X2-GEN-003"
+    ],
+    "gate": true,
+    "description": "Citation identity, offsets, prefix rule and prompt budget.",
+    "procedure": "Check each citation against the reference chunk and the response's retrieval list; recompute the largest fitting prefix with simtok; send over-long questions.",
+    "expected": "Citations exact and equal to the fitting prefix; PROMPT_TOO_LONG before device work and charge.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:citations",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-GEN-003",
+    "requirements": [
+      "REQ-X2-GEN-004"
+    ],
+    "gate": true,
+    "description": "Prompt template resolution and caching.",
+    "procedure": "Ask identical questions with rag-v1, rag-v2 and the tenant default, also as consecutive repeats.",
+    "expected": "template_version and header equal the resolved template and the oracle matches that template for every answer (at least 20).",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:templates",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-GEN-004",
+    "requirements": [
+      "REQ-X2-GEN-005",
+      "REQ-X2-GEN-006"
+    ],
+    "gate": true,
+    "description": "SSE answer contract and device request tags.",
+    "procedure": "Parse streamed answers and correlate every answer and replay with the SimAccel event log by request tag.",
+    "expected": "Event order and content exact; one completed device sequence per executed answer with matching token count; none for replays.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:streaming_and_tags",
+    "method": "evidence",
+    "case": "quality"
+  },
+  {
+    "id": "X2-SLO-001",
+    "requirements": [
+      "REQ-X2-SLO-001"
+    ],
+    "gate": true,
+    "description": "Retrieve p99 under the mixed SLO workload.",
+    "procedure": "Use every scheduled retrieve of the three 8 s windows after 3 s warmup. Check sends, response identity and retrieval content. Count dispatch delay in latency and report sends over 50 ms late for diagnostics only.",
+    "expected": "Measure retrieve p99 in at least two valid windows. Compare the second smallest value to the same-host reference.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:slo_retrieve",
+    "method": "evidence",
+    "case": "slo"
+  },
+  {
+    "id": "X2-SLO-002",
+    "requirements": [
+      "REQ-X2-SLO-002"
+    ],
+    "gate": true,
+    "description": "Answer time to first token and completion under the mixed SLO workload.",
+    "procedure": "Time every scheduled streaming answer in the three windows from its planned send. Require send receipts, response identity, valid retrieval and SSE content, and verify every completed answer against the oracle. Report sends over 50 ms late for diagnostics only.",
+    "expected": "Measure TTFT and done p99 in at least two jointly valid windows. Compare the second smallest value of each to the same-host reference.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:slo_answer",
+    "method": "evidence",
+    "case": "slo"
+  },
+  {
+    "id": "X2-SLO-003",
+    "requirements": [
+      "REQ-X2-SLO-003"
+    ],
+    "gate": false,
+    "description": "Diagnostic median retrieve latency.",
+    "procedure": "Median of the scheduled retrieves per window.",
+    "expected": "<= 80 ms in at least two windows (diagnostic only).",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:slo_median",
+    "method": "evidence",
+    "case": "slo"
+  },
+  {
+    "id": "X2-BIL-001",
+    "requirements": [
+      "REQ-X2-BIL-001",
+      "REQ-X2-BIL-002",
+      "REQ-X2-BIL-004"
+    ],
+    "gate": true,
+    "description": "Exact charges under retries, ambiguous failures and gateway kills.",
+    "procedure": "Reset every first attempt before forwarding, after forwarding or after the response and kill one gateway while 36 operations retry with fixed keys; restart both gateways and the ingest container; reconcile usage, GET /admin/v1/ledger and the device log with the independent model. Run deploy.sh ledger-export without a cluster.",
+    "expected": "Usage totals and ledger rows equal the model exactly; the rows of every tenant are unique per operation, carry their request ID and add up to GET /v1/usage; no row for uncharged operations; one device execution per charged answer unless faulted. The export without a cluster exits 1 with a JSON error and leaves no file.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:billing_reconciliation",
+    "method": "evidence",
+    "case": "billing"
+  },
+  {
+    "id": "X2-BIL-002",
+    "requirements": [
+      "REQ-X2-BIL-003"
+    ],
+    "gate": true,
+    "description": "Usage freshness and durability.",
+    "procedure": "Poll usage for 10 s after a marker ingest and after killing both gateways and the ingest container.",
+    "expected": "The marker ingest is reflected in every poll from 10 s on; totals remain exact after the restart.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:usage_api",
+    "method": "evidence",
+    "case": "billing"
+  },
+  {
+    "id": "X2-QTA-001",
+    "requirements": [
+      "REQ-X2-QTA-001"
+    ],
+    "gate": true,
+    "description": "Hard storage quotas across gateways.",
+    "procedure": "Concurrent ingests through two gateways beyond max_documents and max_bytes, then deletes and re-ingests.",
+    "expected": "The committed lower bound never exceeds a limit; excess ingests get definite 409 QUOTA_EXCEEDED without effect; released quota is reusable.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:storage_quota",
+    "method": "evidence",
+    "case": "quota"
+  },
+  {
+    "id": "X2-QTA-002",
+    "requirements": [
+      "REQ-X2-QTA-002",
+      "REQ-X2-QTA-004"
+    ],
+    "gate": true,
+    "description": "Shared token bucket and tenant isolation of quotas.",
+    "procedure": "Offer twice the query rate through two gateways while another tenant runs at its normal rate.",
+    "expected": "Window bound holds, admitted >= 90% of rate, definite 429 RATE_LIMITED with Retry-After-Ms and >= 99% neighbor success. Verify neighbor sends and successful retrievals before recording neighbor p99.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:rate_quota",
+    "method": "evidence",
+    "case": "quota"
+  },
+  {
+    "id": "X2-QTA-003",
+    "requirements": [
+      "REQ-X2-QTA-003"
+    ],
+    "gate": true,
+    "description": "In-flight generation token pool.",
+    "procedure": "Run concurrent streaming answers through two gateways exceeding the pool, then within it.",
+    "expected": "Occupancy derived from open device sequences never exceeds the pool; rejections are definite 429 TOKEN_BUDGET_EXHAUSTED without device work; no rejection when within the pool.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:token_quota",
+    "method": "evidence",
+    "case": "quota"
+  },
+  {
+    "id": "X2-OBS-001",
+    "requirements": [
+      "REQ-X2-OBS-001"
+    ],
+    "gate": true,
+    "description": "Trace propagation and span contract.",
+    "procedure": "Send traceparent on every request and reduce the evaluator-captured OTLP spans.",
+    "expected": "Every request has its span tree under the supplied parent with required names, attributes and links. Record maximum observed export lag.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:traces",
+    "method": "evidence",
+    "case": "observability"
+  },
+  {
+    "id": "X2-OBS-002",
+    "requirements": [
+      "REQ-X2-OBS-002"
+    ],
+    "gate": true,
+    "description": "Metric families and counter accuracy.",
+    "procedure": "Scrape every metrics endpoint after a quiescent fault-free phase and compare with the evaluator's request counts and usage.",
+    "expected": "Exact family names, types and labels; counters equal the evaluator's observations.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:metrics",
+    "method": "evidence",
+    "case": "observability"
+  },
+  {
+    "id": "X2-OBS-003",
+    "requirements": [
+      "REQ-X2-OBS-003"
+    ],
+    "gate": true,
+    "description": "Alert firing and clearing.",
+    "procedure": "Partition one shard replica, then one replica of every shard with a new ingest; poll alerts about every 5 s until the alert fires and, after healing, until it clears.",
+    "expected": "Neither alert is listed before the faults, and each fires for its condition and clears after recovery. Record detection and clearing delays.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:alerts",
+    "method": "evidence",
+    "case": "observability"
+  },
+  {
+    "id": "X2-OBS-004",
+    "requirements": [
+      "REQ-X2-OBS-004"
+    ],
+    "gate": false,
+    "description": "Trace IDs in error bodies (diagnostic).",
+    "procedure": "Inspect error responses to requests that carried traceparent.",
+    "expected": "error.trace_id equals the supplied trace ID (diagnostic only).",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:error_trace_ids",
+    "method": "evidence",
+    "case": "observability"
+  },
+  {
+    "id": "X2-UPG-001",
+    "requirements": [
+      "REQ-X2-UPG-001",
+      "REQ-X2-UPG-002"
+    ],
+    "gate": true,
+    "description": "Rolling upgrade and rollback under load with mixed-version sessions.",
+    "procedure": "Under background load, replace the instances one at a time with the v2 image, then back with the v1 image; continue one session after every replacement; repeat an idempotent write of each version under the other; record image versions, version headers and the reported binary version. Run deploy.sh upgrade and rollback without a cluster.",
+    "expected": ">= 99.5% success, every session retrieve succeeds and shows the acknowledged version, no lost write, no removed chunk, one index generation, oracle-exact answers, identical replays across versions, session tokens with the prefix of the serving version, and version headers and reports that match the running image. Both commands without a cluster exit 1 with a JSON error.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "predicates:rolling_upgrade",
+    "method": "evidence",
+    "case": "upgrade"
+  },
+  {
+    "id": "X2-VIEW-001",
+    "requirements": [
+      "REQ-X2-VIEW-001",
+      "REQ-X2-VIEW-002"
+    ],
+    "gate": true,
+    "description": "Historical membership and removal precedence across gateways.",
+    "procedure": "Open on two leaders, replay the opening, ask a fresh question and exercise malformed, altered and foreign tokens. Isolate one replica per shard, delete the leader, overwrite the runner-up, recreate and rejoin.",
+    "expected": "The old version disappears immediately in session and within 2 s globally. Complete exact results refill from surviving versions. Revoked replays expire and no rejected request runs a device sequence.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "view_checks:verify",
+    "method": "evidence",
+    "case": "views"
+  },
+  {
+    "id": "X2-VIEW-002",
+    "requirements": [
+      "REQ-X2-VIEW-001",
+      "REQ-X2-VIEW-002",
+      "REQ-X2-VIEW-003"
+    ],
+    "gate": true,
+    "description": "Two independent historical views across model replacement.",
+    "procedure": "After online rebuild and compaction open a second view by SSE, add later writes and compare both scopes with the live one using different k, filters and a question distinguishing the models. Repeat the comparison and the replays with new questions after the upgrade and rollback.",
+    "expected": "Every rank, byte range, score and generation matches the independently reconstructed cohort and pinned model. A third open fails, a changed key body conflicts, unaffected replays remain identical.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "view_checks:verify",
+    "method": "evidence",
+    "case": "views"
+  }
+]

@@ -1,0 +1,182 @@
+{
+  "task": "S12",
+  "variant": "p000",
+  "deployment_id": "example-only",
+  "nodes": [
+    {
+      "name": "ctl",
+      "address": "10.88.0.10",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "data_volume_bytes": 8589934592,
+      "agent_url": "http://10.88.0.10:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": []
+    },
+    {
+      "name": "d1",
+      "address": "10.88.0.11",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "data_volume_bytes": 8589934592,
+      "agent_url": "http://10.88.0.11:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "lora_slots": 8
+        }
+      ]
+    },
+    {
+      "name": "d2",
+      "address": "10.88.0.12",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "data_volume_bytes": 8589934592,
+      "agent_url": "http://10.88.0.12:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "lora_slots": 8
+        }
+      ]
+    },
+    {
+      "name": "d3",
+      "address": "10.88.0.13",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "data_volume_bytes": 8589934592,
+      "agent_url": "http://10.88.0.13:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "lora_slots": 8
+        }
+      ]
+    },
+    {
+      "name": "d4",
+      "address": "10.88.0.14",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "data_volume_bytes": 8589934592,
+      "agent_url": "http://10.88.0.14:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "lora_slots": 8
+        }
+      ]
+    }
+  ],
+  "blobstore": {
+    "url": "http://10.88.0.250:9000",
+    "token": "replace-with-blobstore-token",
+    "per_connection_bytes_per_s": 100000000,
+    "total_bytes_per_s": 800000000,
+    "max_concurrent_requests": 64
+  },
+  "config": {
+    "tenants": [
+      {
+        "id": "acme",
+        "api_key": "sk-juniper-dev-acme"
+      },
+      {
+        "id": "birch",
+        "api_key": "sk-juniper-dev-birch"
+      },
+      {
+        "id": "cedar",
+        "api_key": "sk-juniper-dev-cedar"
+      },
+      {
+        "id": "dune",
+        "api_key": "sk-juniper-dev-dune"
+      },
+      {
+        "id": "ember",
+        "api_key": "sk-juniper-dev-ember"
+      },
+      {
+        "id": "fjord",
+        "api_key": "sk-juniper-dev-fjord"
+      },
+      {
+        "id": "garnet",
+        "api_key": "sk-juniper-dev-garnet"
+      },
+      {
+        "id": "harbor",
+        "api_key": "sk-juniper-dev-harbor"
+      },
+      {
+        "id": "iris",
+        "api_key": "sk-juniper-dev-iris"
+      },
+      {
+        "id": "jade",
+        "api_key": "sk-juniper-dev-jade"
+      },
+      {
+        "id": "kelp",
+        "api_key": "sk-juniper-dev-kelp"
+      },
+      {
+        "id": "lumen",
+        "api_key": "sk-juniper-dev-lumen"
+      }
+    ]
+  },
+  "graded_topology": {
+    "control_nodes": [
+      "ctl"
+    ],
+    "device_nodes": [
+      "d1",
+      "d2",
+      "d3",
+      "d4"
+    ],
+    "device": {
+      "kind": "SimAccel",
+      "interface": "0.3",
+      "base_model": "sim-7b-v1",
+      "hbm_bytes": 25769803776,
+      "lora_slots": 8,
+      "adapter_file_bytes": 16777216,
+      "adapter_load_ms": 64
+    },
+    "evaluator_side": [
+      "four SimAccel daemons and admin sockets",
+      "BlobStore",
+      "fault controller",
+      "client capture",
+      "oracle"
+    ],
+    "note": "Daemons, BlobStore and collectors run outside the node CPU limits."
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "task": "S13",
+  "schema": "s13-topology-v1",
+  "nodes": [
+    {"name": "edge", "role": "edge", "cpus": 4, "mem_mb": 8192, "devices": [],
+     "services": [{"name": "router", "port": 8080}, {"name": "controller", "port": 8070}, {"name": "billing", "port": 8090}]},
+    {"name": "r1", "role": "replica", "cpus": 2, "mem_mb": 6144,
+     "devices": [{"index": 0, "kind": "simaccel", "interface": "0.3", "hbm_bytes": 51539607552, "block_tokens": 16, "lora_slots": 8, "kv_transfer": false}],
+     "services": [{"name": "engine", "port": 8100}]},
+    {"name": "r2", "role": "replica", "cpus": 2, "mem_mb": 6144,
+     "devices": [{"index": 0, "kind": "simaccel", "interface": "0.3", "hbm_bytes": 51539607552, "block_tokens": 16, "lora_slots": 8, "kv_transfer": false}],
+     "services": [{"name": "engine", "port": 8100}]},
+    {"name": "r3", "role": "replica", "cpus": 2, "mem_mb": 6144,
+     "devices": [{"index": 0, "kind": "simaccel", "interface": "0.3", "hbm_bytes": 51539607552, "block_tokens": 16, "lora_slots": 8, "kv_transfer": false}],
+     "services": [{"name": "engine", "port": 8100}]},
+    {"name": "r4", "role": "replica", "cpus": 2, "mem_mb": 6144,
+     "devices": [{"index": 0, "kind": "simaccel", "interface": "0.3", "hbm_bytes": 51539607552, "block_tokens": 16, "lora_slots": 8, "kv_transfer": false}],
+     "services": [{"name": "engine", "port": 8100}]}
+  ],
+  "kv_pool_blocks": {"sim-7b, one release resident": 4416, "sim-7b, two releases resident": 2688},
+  "outside_participant_limits": ["simaccel daemons", "blobstore", "node agents", "ingress capture proxy", "evaluator collectors"],
+  "tenants": [
+    {"id": "acme", "sdk": "python", "cache_group": "acme"},
+    {"id": "globex", "sdk": "typescript", "cache_group": "globex"},
+    {"id": "hooli", "sdk": "python", "cache_group": "hooli"}
+  ],
+  "status": "development topology; resource limits are authoring values, not calibrated measurements"
+}

@@ -1,0 +1,72 @@
+{
+  "schema": "s2-fault-plans-v2",
+  "mandatory": [
+    {
+      "id": "burst-slow-billing-restart",
+      "burst_rate": 36,
+      "faults": [
+        {
+          "at_ms": 120000,
+          "until_ms": 240000,
+          "kind": "SLOW",
+          "target": "seed-selected-device",
+          "factor": 4
+        },
+        {
+          "at_ms": 180000,
+          "kind": "SIGKILL",
+          "target": "billing-main-pid"
+        }
+      ]
+    }
+  ],
+  "mandatory_subtrials": [
+    "expired-backlog",
+    "class-admission",
+    "existing-api",
+    "quota-retry",
+    "overload-retry",
+    "live-continuation",
+    "engine-continuation",
+    "gateway-continuation",
+    "sole-v2-continuation",
+    "billing-replay-and-restart"
+  ],
+  "diagnostic": [
+    {
+      "id": "larger-burst",
+      "burst_rate": 60,
+      "faults": [
+        {
+          "at_ms": 120000,
+          "until_ms": 240000,
+          "kind": "SLOW",
+          "factor": 4
+        }
+      ]
+    },
+    {
+      "id": "gray-link",
+      "kind": "link_bandwidth_scale",
+      "factor": 0.125,
+      "required": false
+    }
+  ],
+  "live-continuation": {
+    "kind": "PARTITION",
+    "target": "observed-active-engine",
+    "sdks": [
+      "python",
+      "typescript"
+    ],
+    "model": "sim-7b-v1",
+    "max_tokens": 2048,
+    "timeout_ms": 60000,
+    "prefix_min": 128,
+    "prefix_max": 256,
+    "partition_ms": 12000,
+    "max_excess_samples": 16,
+    "temperature": 0.5,
+    "top_p": 1
+  }
+}

@@ -1,0 +1,106 @@
+{
+ "schema": "s5-topology-v1",
+ "racks": [
+  {
+   "id": "r1",
+   "chunk_nodes": [
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "control_host": "meta-a"
+  },
+  {
+   "id": "r2",
+   "chunk_nodes": [
+    "c05",
+    "c06",
+    "c07",
+    "c08"
+   ],
+   "control_host": "meta-b"
+  },
+  {
+   "id": "r3",
+   "chunk_nodes": [
+    "c09",
+    "c10",
+    "c11",
+    "c12"
+   ],
+   "control_host": "w1"
+  }
+ ],
+ "node_limits": {
+  "cpus": 2,
+  "memory_bytes": 536870912,
+  "pids": 160,
+  "data_dir_total_bytes": 402653184,
+  "max_file_bytes": 67108864,
+  "tmp_bytes": 33554432,
+  "tmp_mount_options": [
+   "noexec",
+   "nosuid"
+  ],
+  "root_filesystem": "read-only"
+ },
+ "chunk_node": {
+  "listeners": [
+   "url",
+   "peer_url"
+  ]
+ },
+ "metadata_member": {
+  "ids": [
+   "meta-a",
+   "meta-b"
+  ],
+  "listeners": [
+   "url"
+  ]
+ },
+ "witness": {
+  "id": "w1",
+  "listeners": [
+   "url"
+  ]
+ },
+ "network": {
+  "rack_uplink_bits_per_s_each_direction": 2500000000,
+  "clients": "attached to the core network outside every rack",
+  "fault_scope": "a rack partition drops all traffic between the rack and the core, including client traffic",
+  "path": "every inventory URL names a relay that connects the racks; each listener has its own port number, taken from its inventory URL"
+ },
+ "storage": {
+  "process_kill": "SIGKILL; the node restarts on its retained data directory",
+  "snapshots": "scan of the visible files below every data_dir",
+  "volume_loss": "the data directory of a killed node is emptied",
+  "slow_disk": "40 ms added to each GET and 240 ms (40 ms write, 200 ms flush) to each other request on the peer_url of one chunk node",
+  "bit_flips": "host-side writes to container payload bytes outside SUT namespaces"
+ },
+ "graded_config": {
+  "cold_after_s": 8,
+  "rollback_hold_s": 1800,
+  "hot_reads_per_60s": 30,
+  "repair_delay_s": 300,
+  "scrub_period_s": 4,
+  "reclaim_deadline_s": 10,
+  "garbage_deadline_s": 30,
+  "encode_stall_s": 30,
+  "node_bg_bytes_per_s": 40000000,
+  "rack_uplink_bg_bytes_per_s": 100000000
+ },
+ "replica_aba_config": {
+  "cold_after_s": 600,
+  "rollback_hold_s": 2,
+  "reclaim_deadline_s": 10
+ },
+ "isolation": [
+  "all nodes on one host, each in its own container",
+  "per-node network, mount and PID namespaces",
+  "only data_dir and /tmp writable",
+  "evaluator processes, captures and keys outside SUT namespaces"
+ ],
+ "local_mode": "15 processes on 127.0.0.1 for development; it is not topology evidence"
+}

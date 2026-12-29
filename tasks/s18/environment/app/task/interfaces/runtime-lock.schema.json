@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "cpu_isa",
+    "base_image_id",
+    "python_version",
+    "torch_version",
+    "numpy_version",
+    "safetensors_version",
+    "dataset_manifest_sha256"
+  ],
+  "properties": {
+    "format": {
+      "const": "f3-runtime-v1"
+    },
+    "cpu_isa": {
+      "const": "x86-64-v3"
+    },
+    "base_image_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ID of the toolchain image the runtime was built from"
+    },
+    "python_version": {
+      "type": "string"
+    },
+    "torch_version": {
+      "const": "2.6.0+cpu"
+    },
+    "numpy_version": {
+      "const": "2.2.6"
+    },
+    "safetensors_version": {
+      "const": "0.5.3"
+    },
+    "dataset_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$id": "https://infracraftbench.local/s18/runtime-lock.schema.json",
+  "title": "f3-runtime-v1 frozen tensor runtime of S18"
+}

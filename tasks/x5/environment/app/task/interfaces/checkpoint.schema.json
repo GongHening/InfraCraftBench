@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Twinlake checkpoint manifest (manifest.json member of a checkpoint group)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "job_id", "attempt_id", "generation", "step", "world_size", "epoch", "region", "files"],
+  "properties": {
+    "format": {"const": "twl-checkpoint-v1"},
+    "job_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,96}$"},
+    "attempt_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,96}$"},
+    "generation": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+    "step": {"type": "integer", "minimum": 0},
+    "world_size": {"const": 2},
+    "epoch": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "region": {"enum": ["east", "west"]},
+    "files": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "bytes"],
+        "properties": {
+          "path": {"enum": ["model.safetensors", "optim.safetensors", "extra.json"]},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "bytes": {"type": "integer", "minimum": 1}
+        }
+      }
+    }
+  }
+}

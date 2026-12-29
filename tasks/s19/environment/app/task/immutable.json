@@ -1,0 +1,33 @@
+{
+  "files": {
+    "codebase/workload/heron_workload/__init__.py": "8f87740ba825b604b29370dbe7533804636d8150c1e6382531b3406c770c9f9c",
+    "codebase/workload/heron_workload/audit.py": "ebae123ae203db2572d82467f90f43b34c0a476e43e2a69b4013bc9051207200",
+    "codebase/workload/heron_workload/corpus.py": "bec3a9b9730ba854f1c28b99a12cafb4f64aa24be20e749026a4183d8b7cfb76",
+    "codebase/workload/heron_workload/model.py": "56c125d34663dbd50d4f8f420eb2e3bbed531b9b5feeeecd57e397ba86bbc19d",
+    "codebase/workload/heron_workload/numerics.py": "706fe6104d26561aebca83cd35d83b1dd914139d2312eba0d975017cad52f06e",
+    "codebase/workload/heron_workload/runtime.py": "ecde822385842045db927318a8818e285b643ac774f1d7d6967910c6cee5e3b8",
+    "codebase/workload/heron_workload/sampling.py": "07e7e8dcf61e1be7d6b25a15b9a076929c8425d02fe2aeed714dfd33c187c1e9",
+    "codebase/workload/heron_workload/state.py": "98185073fa02109f2609b58b84f36622e84c67404c3b1631e0cf987d76aa6292",
+    "task/faults/plans.json": "80ad5a7efdd926bfa22911bc723abfc1ac404e03320446e72781af3113dc63d7",
+    "task/interfaces/audit.md": "a2e545ff93319f1c832b464b73e0e39e3eb5c54985f5a44242454e6a760ba0c8",
+    "task/interfaces/audit.schema.json": "57c7e1bb55561e9bdde6026ab57901034b5f9e66aab475717efccbf5a09d0524",
+    "task/interfaces/checkpoint-manifest.schema.json": "10ebdd571e29990575f9b05035e375c77d72889dee0c4cbcaa6bc0a7c235a84a",
+    "task/interfaces/checkpoint.md": "e756d0ef495dc1de5b11f9e0d6fbb3e495162af5aee39b3af6eaadd76df71892",
+    "task/interfaces/deploy.md": "5a62cdbe140a10b3c8e6c29090c88c3f817bd0aee5431acae2f6751122d3b010",
+    "task/interfaces/environment.md": "e33fc003bc3acd2da82c4334ebb481b2e1363ca829ea9e77d3564d7153689c37",
+    "task/interfaces/events.schema.json": "82170dbee305ce4b7841926e02c04808557bc2f0f8dd707ffc3ec7771d172889",
+    "task/interfaces/job-api.md": "37528bbd78749c6c69713168c156c18efc0c0aef52306d862dd23f045f922d68",
+    "task/interfaces/job-status.schema.json": "fffcef2f20293add798426d6b6b3cf9044cc1d139ca33da67dd8037001363ec0",
+    "task/interfaces/job-v1.schema.json": "6484950bf208814163188bf6b8c9f4357882607f4a7836840216a9544826640c",
+    "task/interfaces/job-v2.schema.json": "822ba799f551f501158027a6e1561d016540bfacf16469a61a7b8bc725f32796",
+    "task/interfaces/metrics.md": "f638921926ebe69f8ac78a1175dfc3c88e1aff89499187a6130db5abc5da63ee",
+    "task/interfaces/pipeline.md": "d4b8ed519de04d2aeedfb210c1cfec5b452cc269e38f5b93c794ac14cdad2aaa",
+    "task/interfaces/recovery.md": "219cb9a57bfc0f5c8927c3ae437b3ae5fec3a088ce8ab3a4f3e86e9949699a19",
+    "task/interfaces/runtime-lock.schema.json": "b8a872e4e43802ff2f280e4900efe420c12fdca2ed5da903862e6b33c6e48cc4",
+    "task/requirements.json": "b4529ff6b1bc200723f020ccd1532705795f0bba84a0846be3d0def4a14a7968",
+    "task/spec.md": "08982888349b09e1257356219661f5567682b7ab8273b1c56e55e3754575257e",
+    "task/topology.json": "9292385dbe01360c5089bbe11d0117a8412536cf5880913bc51779e5079f4445",
+    "task/workload/README.md": "61b58a4e23d81f0adc9595ad6ac26f8a05f39cf51885e2599fab82ea2b9f9df5",
+    "task/workload/generate_jobs.py": "348b493e5529cf0abdff791e1df8d9217445dd8cf53019197f186c52dbaab0ff"
+  }
+}

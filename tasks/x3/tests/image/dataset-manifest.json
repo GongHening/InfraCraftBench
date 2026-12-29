@@ -1,0 +1,14 @@
+{
+  "eos_token_id": 0,
+  "files": {
+    "index.bin": "db4b6fa2316cee3fadf7c27ed9dd93b647feaae6c06e145a3c4b4936ba03387a",
+    "init_policy.safetensors": "84868ffdad762449da9115589727eea2a06c81d877c3262bc9681df5fcb7466e",
+    "prompts.bin": "0f9d78b0011b0fce622ed0c591d424f1dc89329b151cfea378a9fae6b1189131",
+    "rules.jsonl": "3416640ecb62857ac491a28a56e79033d0d7fae5acbcc8cb1db06e49cf098390"
+  },
+  "format": "rlprompts-v1",
+  "init_param_sha256": "4dc67c0a641c6b08f89e2c33cf1e4cf8fda89fcdddefae67d2bc4454f503a3df",
+  "prompt_count": 8192,
+  "provenance": "corpus-v1 eval windows (corpus manifest d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7), policy 84868ffdad762449da9115589727eea2a06c81d877c3262bc9681df5fcb7466e, seed 20261109",
+  "vocab_size": 4096
+}

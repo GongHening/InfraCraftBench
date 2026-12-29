@@ -1,0 +1,83 @@
+{
+  "schema": "quarry-config-v1",
+  "chunk": {
+    "max_bytes": 1024,
+    "overlap_bytes": 128
+  },
+  "embedding": {
+    "model": "hng-128-v1"
+  },
+  "index": {
+    "shards": 4,
+    "replicas": 2
+  },
+  "retrieval": {
+    "default_k": 10,
+    "max_k": 50
+  },
+  "generation": {
+    "model": "sim-1b-v1",
+    "max_prompt_tokens": 1536,
+    "default_k": 4,
+    "default_max_tokens": 64,
+    "max_tokens_limit": 256
+  },
+  "ingest": {
+    "max_document_bytes": 262144
+  },
+  "idempotency": {
+    "retention_s": 3600
+  },
+  "tenants": {
+    "alpha": {
+      "default_template": "rag-v1",
+      "quota": {
+        "max_documents": 1000000,
+        "max_bytes": 17179869184,
+        "queries_per_second": 500,
+        "burst": 1000,
+        "max_inflight_tokens": 65536
+      }
+    },
+    "beta": {
+      "default_template": "rag-v1",
+      "quota": {
+        "max_documents": 1000000,
+        "max_bytes": 17179869184,
+        "queries_per_second": 500,
+        "burst": 1000,
+        "max_inflight_tokens": 65536
+      }
+    },
+    "gamma": {
+      "default_template": "rag-v1",
+      "quota": {
+        "max_documents": 1000000,
+        "max_bytes": 17179869184,
+        "queries_per_second": 500,
+        "burst": 1000,
+        "max_inflight_tokens": 65536
+      }
+    },
+    "scale": {
+      "default_template": "rag-v1",
+      "quota": {
+        "max_documents": 1000000,
+        "max_bytes": 17179869184,
+        "queries_per_second": 500,
+        "burst": 1000,
+        "max_inflight_tokens": 65536
+      }
+    },
+    "delta": {
+      "default_template": "rag-v1",
+      "quota": {
+        "max_documents": 1000,
+        "max_bytes": 8388608,
+        "queries_per_second": 50,
+        "burst": 100,
+        "max_inflight_tokens": 4096
+      }
+    }
+  }
+}

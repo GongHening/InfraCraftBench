@@ -1,0 +1,41 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-EARLYSTOP: requests that ask for far more tokens than they generate. It is used by
+# REQ-F2-KV-001. Field meanings: README.md.
+name: WL-F2-EARLYSTOP
+since: 3
+description: >-
+  Streaming requests, sent in waves of concurrent requests, with a short prompt, a large max_tokens and a stop string that ends
+  the generation after 16 to 64 completion tokens. The requests in flight together ask for at least
+  20480 tokens of max_tokens (four times the KV capacity of
+  5120 tokens) but use at most 4096 tokens of KV.
+loop: closed
+arrival: closed-loop              # a wave of one request per client is sent when every response of the previous wave has ended
+clients: from-requirement         # REQ-F2-KV-001: 16
+think_time_ms: 0
+connections: "HTTP/1.1, one connection per request"
+request:
+  model: "sim-7b-v1"
+  messages: "one message with role user"
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8.
+  prompt_tokens: {min: 64, max: 192, distribution: uniform, note: "counted with the chat template, tokenizer.md"}
+  max_tokens: {min: 1280, max: 1536, distribution: uniform}
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5, temperature: 0}
+  - {share: 0.5, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+stop:
+  share: 1.0                      # every request carries the member stop
+  strings: >-
+    One string, taken from the expected output of the request: the grader runs the oracle for the
+    run's salt with the request's own sampling parameters and seed, and picks a substring of the
+    expected text (it may start or end inside the text of a token) that first completes at completion
+    token 16 to 64, so that the generation ends with finish_reason stop within 64 completion tokens.
+statuses: >-
+  A response with status 503 fails REQ-F2-KV-001, whatever the load.
+warmup_s: 0
+requests: 464                     # 29 waves of 16
+seed: per-run                     # the fixed seed of the check
+

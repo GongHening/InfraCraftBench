@@ -1,0 +1,15 @@
+{
+  "format": "s3-workload-v1",
+  "origin": "synthetic scenario; real GPT/Gloo/corpus required",
+  "seeds": [
+    31,
+    73,
+    127
+  ],
+  "clean_steps": 600,
+  "fault_steps": 220,
+  "state_pad_mb": 1536,
+  "measured": false,
+  "incident_values": "qualitative only",
+  "dataset_asset": "externally provisioned licensed corpus-v1, no substitute"
+}

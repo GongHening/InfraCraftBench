@@ -1,0 +1,53 @@
+{
+  "schema": "s13-fault-plans-v1",
+  "status": "initial authoring values; uncalibrated",
+  "mandatory": [
+    {
+      "id": "canary-rollback",
+      "duration_ms": 720000,
+      "control": [
+        {"at_ms": 120000, "action": "create", "to_release": "sim-7b-v2", "weight": 20},
+        {"at_ms": 240000, "action": "weight", "weight": 50},
+        {"at_ms": 420000, "action": "rollback"}
+      ],
+      "faults": [
+        {"at_ms": 300000, "kind": "SIGKILL", "target": "engine main process of one evaluator-selected replica"}
+      ],
+      "windows_ms": {"baseline": [60000, 120000], "canary": [150000, 420000], "rollback_recovery": [420000, 720000]}
+    },
+    {
+      "id": "full-rollout-slow",
+      "duration_ms": 600000,
+      "control": [
+        {"at_ms": 120000, "action": "create", "to_release": "sim-7b-v2", "weight": 25},
+        {"at_ms": 240000, "action": "weight", "weight": 100},
+        {"at_ms": 360000, "action": "finalize"}
+      ],
+      "faults": [
+        {"at_ms": 180000, "until_ms": 360000, "kind": "SLOW", "factor": 4, "target": "device of one evaluator-selected replica"}
+      ],
+      "windows_ms": {"baseline": [60000, 120000], "canary": [150000, 360000], "slow_share": [210000, 360000]}
+    }
+  ],
+  "mandatory_probes": ["control-api: invalid, conflicting and repeated rollout commands during the main trial"],
+  "mandatory_subtrials": ["existing-api", "template-edge", "tenant-scope", "stop-strings", "billing-retry"],
+  "durable_replay": {
+    "plan": "canary-rollback",
+    "after": "billing-retry",
+    "same_deployment": true,
+    "steps": [
+      {"action": "create", "rollout": "A", "to_release": "sim-7b-v2", "weight": 100},
+      {"phase": "rpl-original", "then": "settle and snapshot records"},
+      {"action": "rollback", "rollout": "A", "until": "rolled_back", "unloaded_before_terminal": true},
+      {"kind": "SIGKILL", "target": "router main process", "preserve_data": true, "require_new_ready_pid": true},
+      {"phase": "rpl-offline", "new_device_sequences": 0, "sampled_tokens": 0},
+      {"action": "create", "rollout": "B", "to_release": "sim-7b-v2", "weight": 0},
+      {"phase": "rpl-bind"},
+      {"action": "weight", "rollout": "B", "weight": 100},
+      {"phase": "rpl-replay"},
+      {"phase": "rpl-route"}
+    ],
+    "quiescent_scrapes": ["pre-replay", "post-retired", "post-replay"]
+  },
+  "billing_retry": {"faults": [{"kind": "SIGKILL", "target": "billing main process", "during": "billing-retry subtrial"}]}
+}

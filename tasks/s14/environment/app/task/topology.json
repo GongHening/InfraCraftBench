@@ -1,0 +1,134 @@
+{
+  "task": "S14",
+  "deploy_mode": "nodes",
+  "nodes": [
+    {
+      "name": "c1",
+      "role": "front",
+      "cpus": 2,
+      "mem_mb": 4096,
+      "address_example": "10.88.0.11",
+      "hosts": [
+        "gateway",
+        "control"
+      ],
+      "devices": []
+    },
+    {
+      "name": "c2",
+      "role": "front",
+      "cpus": 2,
+      "mem_mb": 4096,
+      "address_example": "10.88.0.12",
+      "hosts": [
+        "gateway",
+        "billing"
+      ],
+      "devices": []
+    },
+    {
+      "name": "c3",
+      "role": "front",
+      "cpus": 2,
+      "mem_mb": 4096,
+      "address_example": "10.88.0.13",
+      "hosts": [
+        "gateway"
+      ],
+      "devices": []
+    },
+    {
+      "name": "n1",
+      "role": "device",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "address_example": "10.88.0.21",
+      "hosts": [
+        "engine"
+      ],
+      "devices": [
+        {
+          "index": 0,
+          "kind": "simaccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    },
+    {
+      "name": "n2",
+      "role": "device",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "address_example": "10.88.0.22",
+      "hosts": [
+        "engine"
+      ],
+      "devices": [
+        {
+          "index": 0,
+          "kind": "simaccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    },
+    {
+      "name": "n3",
+      "role": "device",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "address_example": "10.88.0.23",
+      "hosts": [
+        "engine"
+      ],
+      "devices": [
+        {
+          "index": 0,
+          "kind": "simaccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    }
+  ],
+  "model": {
+    "model_id": "sim-7b",
+    "version": "v1",
+    "path": "/models/sim-7b-v1",
+    "nodes": [
+      "n1",
+      "n2",
+      "n3"
+    ]
+  },
+  "device_parameters_initial": {
+    "block_tokens": 16,
+    "kv_blocks_total": 1344,
+    "max_context": 8192,
+    "note": "read the actual values from GetDeviceInfo"
+  },
+  "sut_total": {
+    "cpus": 12,
+    "mem_mb": 30720
+  },
+  "evaluator_outside_sut": [
+    "SimAccel daemons and their admin plane",
+    "capture proxies on the gateway/engine leg",
+    "evaluator clients and timing probes",
+    "fault injection (partition, SIGKILL)"
+  ],
+  "ports": {
+    "node_agent": 7070,
+    "reference": {
+      "gateway": 8080,
+      "control": 8300,
+      "billing": 8400,
+      "engine": 8100
+    }
+  },
+  "faults": "faults/plans.json"
+}

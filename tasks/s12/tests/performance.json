@@ -1,0 +1,133 @@
+{
+  "ready_ms": {
+    "check": "S12-REG-001",
+    "direction": "lower"
+  },
+  "delete_drain_max_ms": {
+    "check": "S12-DEL-001",
+    "direction": "lower"
+  },
+  "zipf_success": {
+    "check": "S12-LOD-001",
+    "direction": "higher"
+  },
+  "slot_warm_ttft_p95_ms": {
+    "check": "S12-LOD-002",
+    "direction": "lower"
+  },
+  "cold_ttft_p95_ms": {
+    "check": "S12-LOD-002",
+    "direction": "lower"
+  },
+  "volume_warm_ttft_p95_ms": {
+    "check": "S12-LOD-002",
+    "direction": "lower",
+    "optional": true
+  },
+  "storm_cold_ttft_max_ms": {
+    "check": "S12-LOD-002",
+    "direction": "lower"
+  },
+  "max_device_gap_ms": {
+    "check": "S12-LOD-003",
+    "direction": "lower"
+  },
+  "client_gap_p99_ms": {
+    "check": "S12-LOD-003",
+    "direction": "lower"
+  },
+  "pressure_success": {
+    "check": "S12-EVI-002",
+    "direction": "higher"
+  },
+  "pinned_ttft_p95_ms": {
+    "check": "S12-EVI-003",
+    "direction": "lower"
+  },
+  "pin_activation_max_ms": {
+    "check": "S12-EVI-003",
+    "direction": "lower"
+  },
+  "preempt_pin_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "preempt_cas_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "preempt_urgent_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "preempt_resident_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "preempt_device_gap_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "preempt_sse_gap_max_ms": {
+    "check": "S12-EVI-004",
+    "direction": "lower"
+  },
+  "median_gap_ms": {
+    "check": "S12-BAT-001",
+    "direction": "lower"
+  },
+  "p99_gap_ms": {
+    "check": "S12-BAT-001",
+    "direction": "lower"
+  },
+  "adapter_gap_ratio": {
+    "check": "S12-BAT-001",
+    "direction": "lower",
+    "optional": true
+  },
+  "hit_ratio": {
+    "check": "S12-RTE-001",
+    "direction": "higher"
+  },
+  "loads_per_request": {
+    "check": "S12-RTE-001",
+    "direction": "lower"
+  },
+  "slow_max_share": {
+    "check": "S12-RTE-002",
+    "direction": "lower"
+  },
+  "slow_success": {
+    "check": "S12-RTE-002",
+    "direction": "higher"
+  },
+  "outage_success": {
+    "check": "S12-REC-001",
+    "direction": "higher"
+  },
+  "first_token_after_up_ms": {
+    "check": "S12-REC-001",
+    "direction": "lower"
+  },
+  "max_gap_ms": {
+    "check": "S12-REC-002",
+    "direction": "lower"
+  },
+  "reset_resume_max_ms": {
+    "check": "S12-REC-003",
+    "direction": "lower",
+    "optional": true
+  },
+  "engine_restart_ms": {
+    "check": "S12-REC-004",
+    "direction": "lower"
+  },
+  "corrupt_ttft_max_ms": {
+    "check": "S12-INT-002",
+    "direction": "lower"
+  },
+  "sdk_retry_max_ms": {
+    "check": "S12-SDK-004",
+    "direction": "lower"
+  }
+}

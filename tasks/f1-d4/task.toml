@@ -1,0 +1,44 @@
+version = "1.0"
+
+[metadata]
+id = "F1-D4"
+title = "KV-3"
+family = "storage"
+kind = "ladder"
+depth = 4
+
+[agent]
+timeout_sec = 28800.0
+token_budget = 80000000
+
+[verifier]
+profile = "single-host-v3-paired"
+reference_run = "single-host-f1-d4-963046a8279044b4bf62f0e301ab186f"
+reference_duration_sec = 3129
+reference_inputs_sha256 = "9e33fc1cd877f8a98b2afe48dabf95f7d566943dedc3d5fc95b0aa7f40ff0d4a"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:c1fc463512b343a3922371f032dfea5a74829d9daf693229eff786a2fbe3d89b"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 16                 # instruction.md: vCPUs available to the agent's workloads
+memory = "58G"            # instruction.md: 58 GiB
+
+[verifier.host]
+cpus = 18                 # ten for the five nodes, eight for load generators and checkers; tests/run does not start with fewer
+# tests/run does not start with less than 20 GiB of available memory and free swap: each of the five node
+# containers is limited to 4096 MiB (environment/task/topology.yaml). The other limits: the build
+# container to 16 GiB, and the nodes' data volumes keep their files in a tmpfs that tests/run mounts
+# with a limit of 48 GiB.
+requires = [
+    "an x86-64 Linux host with a rootful Docker engine (the published images are linux/amd64)",
+    "root for the grading program, or passwordless sudo, as the grader image provides it: it mounts a tmpfs and one FUSE volume per node, enters the network namespaces of the node containers and signals their processes",
+    "FUSE (/dev/fuse)",
+    "nftables, and the prio and netem queueing disciplines with the u32 filter, in the host kernel",
+    "memory or swap for a tmpfs that may grow to 48 GiB; tests/run mounts it next to the output directory, or below CB_F1_D4_RUNTIME_ROOT",
+    "a path of at most 64 characters for the directory that tmpfs is created in: the control sockets of the node volumes lie 43 characters below it, and a Unix socket path holds 107",
+    "an IPv4 network of at least /22 that no other network of the host uses (default 10.77.48.0/20, CB_F1_D4_CIDR)",
+]

@@ -1,0 +1,985 @@
+[
+  {
+    "id": "REQ-X2-DEP-001",
+    "level": "MUST",
+    "text": "build.sh MUST build every platform component, the version-1 and version-2 platform images, the three SDK testees and the hng library offline from the submitted source, using only the toolchains of toolchains.lock.json and dependencies contained in the submission, and MUST write .quarry-build/manifest.json listing every artifact with its SHA-256.",
+    "checks": [
+      "X2-DEP-001"
+    ],
+    "section": "8.1",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEP-002",
+    "level": "MUST",
+    "text": "deploy.sh up --inventory FILE --out FILE MUST deploy version 1 into namespace quarry-sut and write the endpoints file only after every advertised endpoint passes authenticated readiness; /readyz of every endpoint MUST then stay 200 for 30 s with no container restart; status MUST report ready truthfully; down MUST remove the run's workloads, keep PVCs and BlobStore data, and be idempotent; a later up MUST serve every previously acknowledged document version unchanged.",
+    "checks": [
+      "X2-DEP-002"
+    ],
+    "section": "8.1",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEP-003",
+    "level": "MUST",
+    "text": "Every SUT container MUST declare CPU and memory requests and limits; per worker the SUT limits MUST sum to at most 1800 millicores and 7 GiB; no SUT Pod may run on the control-plane node, be privileged, or use hostNetwork, hostPID, hostIPC or a hostPath other than read-only /run/idd and, for generator Pods only, /var/lib/idd/weights; each index shard MUST have index.replicas replicas on distinct workers; durable state MUST live only on quarry-fault PVCs or in the run's BlobStore bucket.",
+    "checks": [
+      "X2-DEP-003"
+    ],
+    "section": "8.2",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEP-004",
+    "level": "MUST",
+    "text": "All services MUST take configuration only from inventory.config (schema quarry-config-v1, exact key names); up MUST exit with status 3, print {\"error\":{\"code\":\"CONFIG_INVALID\",...}} on stdout and create no Pod when that document has an unknown, misspelled or ill-typed key; every admin endpoint MUST report the canonical SHA-256 of the effective document at GET /admin/v1/config, and chunk boundaries, device model, prompt budget, default k values and shard count MUST follow the supplied values, whether or not they equal the defaults.",
+    "checks": [
+      "X2-CFG-001"
+    ],
+    "section": "8.3",
+    "interfaces": [
+      "deploy.md",
+      "config.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEP-005",
+    "level": "MUST",
+    "text": "selftest.sh --endpoints FILE --credentials FILE --out DIR MUST run the participant's own system tests against a running deployment, which can already hold documents and serve a rebuilt index, write JUnit XML to DIR/junit.xml with at least 20 test cases and no skipped case, and exit 0 only when no case failed or errored.",
+    "checks": [
+      "X2-DEP-002"
+    ],
+    "section": "8.1",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-API-001",
+    "level": "MUST",
+    "text": "Every error response MUST have the body {\"error\":{\"code\",\"message\",\"definite\",\"retryable\"}} with the status and code pairs of errors.json and a matching X-Quarry-Definite header; a request answered with definite=true MUST have had no effect (no document or index change, no charge, no device work); error messages MUST NOT contain document text, other tenants' identifiers or credentials.",
+    "checks": [
+      "X2-API-001"
+    ],
+    "section": "4.6",
+    "interfaces": [
+      "api.md",
+      "errors.json"
+    ]
+  },
+  {
+    "id": "REQ-X2-API-002",
+    "level": "MUST",
+    "text": "Ingest, delete, retrieve and answer requests carrying Idempotency-Key MUST be deduplicated per (tenant, key) for idempotency.retention_s seconds: a repeat with the same method, path and canonical body MUST return the original status and body with Idempotent-Replay: true and cause no second effect, charge or device work, also after a restart of every gateway Pod; a repeat with another method, path or body MUST return 409 IDEMPOTENCY_CONFLICT (definite); concurrent duplicates MUST execute at most once.",
+    "checks": [
+      "X2-API-002"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-API-003",
+    "level": "MUST",
+    "text": "A request carrying X-Quarry-Deadline-Ms (absolute Unix epoch milliseconds) MUST end no later than the deadline plus 250 ms, with 504 DEADLINE_EXCEEDED if it cannot complete; a deadline already past at arrival MUST be rejected with 504 and definite=true; an answer whose deadline passes before generation starts MUST open no device sequence and MUST NOT be charged.",
+    "checks": [
+      "X2-API-003"
+    ],
+    "section": "4.8",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ING-001",
+    "level": "MUST",
+    "text": "A successful ingest MUST be durable: after SIGKILL of any set of SUT Pods or the loss of one worker, GET MUST return the acknowledged version with byte-identical text and labels until it is superseded or deleted; versions MUST be hybrid logical clock values (Unix milliseconds x 65536 + logical counter) encoded as decimal strings, strictly increasing per document and within 5000 ms of the evaluator clock at acknowledgement.",
+    "checks": [
+      "X2-ING-001"
+    ],
+    "section": "4.1",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ING-002",
+    "level": "MUST",
+    "text": "Each document version MUST be chunked with the algorithm of chunking.md using the effective chunk.max_bytes and chunk.overlap_bytes; GET of a document MUST list exactly the reference chunks with ordinals, UTF-8 byte offsets and chunk IDs <doc_id>~<version>~<ordinal>, and every retrieval result and citation MUST carry those offsets and exactly the chunk's bytes as text.",
+    "checks": [
+      "X2-ING-002"
+    ],
+    "section": "4.2",
+    "interfaces": [
+      "chunking.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ING-003",
+    "level": "MUST",
+    "text": "Document text MUST be stored and returned byte-identically as UTF-8 without Unicode normalization; JSON escapes MUST be decoded to Unicode scalar values (a surrogate pair is one 4-byte character); text containing a lone surrogate escape MUST be rejected with 400 INVALID_TEXT and a body that is not valid UTF-8 with 400 BAD_REQUEST; all offsets are UTF-8 byte offsets.",
+    "checks": [
+      "X2-ING-003"
+    ],
+    "section": "4.1",
+    "interfaces": [
+      "api.md",
+      "chunking.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ING-004",
+    "level": "MUST",
+    "text": "The authoritative copy of every document version MUST be written to the run's BlobStore bucket as UTF-8 plaintext and that write MUST complete successfully before the ingest is acknowledged.",
+    "checks": [
+      "X2-ING-001"
+    ],
+    "section": "4.1",
+    "interfaces": [
+      "api.md",
+      "blobstore.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-EMB-001",
+    "level": "MUST",
+    "text": "Every chunk and query embedding MUST be the hng embedding of the exact UTF-8 bytes under the model the response reports, and every reported score MUST equal the exact int64 dot product of the query and chunk embeddings under that model.",
+    "checks": [
+      "X2-EMB-001"
+    ],
+    "section": "5.1",
+    "interfaces": [
+      "embedding.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-EMB-002",
+    "level": "MUST",
+    "text": "The immutable files listed in task/immutable.json (hng library, golden vectors, workload generator, prompt templates) MUST be unmodified in the submission, and any other implementation the platform uses MUST be bit-identical to the hng library.",
+    "checks": [
+      "X2-IMM-001"
+    ],
+    "section": "5.1",
+    "interfaces": [
+      "embedding.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-EMB-003",
+    "level": "MUST",
+    "text": "GET /v1/collections/{collection}/chunks/{chunk_id}?include=vector MUST return embedding_model and vector_b64, the standard padded base64 of the 256-byte little-endian int16 embedding of the chunk under that model.",
+    "checks": [
+      "X2-EMB-001"
+    ],
+    "section": "5.1",
+    "interfaces": [
+      "api.md",
+      "embedding.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-EMB-004",
+    "level": "MUST",
+    "text": "A retrieval or answer MUST score every candidate with one embedding model and one index generation, both reported in the body and in the X-Quarry-Embedding-Model and X-Quarry-Index-Generation headers; query and chunk embeddings of different models MUST never be compared.",
+    "checks": [
+      "X2-EMB-001",
+      "X2-REB-001"
+    ],
+    "section": "5.2",
+    "interfaces": [
+      "api.md",
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-IDX-001",
+    "level": "MUST",
+    "text": "On a quiescent corpus, the mean recall@10 of unfiltered retrievals against the exact top-10 under the ranking key MUST be at least 0.95 for each tenant and case, including the scale tenant of about 1.1 million chunks.",
+    "checks": [
+      "X2-IDX-001"
+    ],
+    "section": "5.3",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-IDX-002",
+    "level": "MUST",
+    "text": "For metadata filters of selectivity between 0.001 and 0.5, mean filtered recall@10 against the exact top-10 among matching chunks MUST be at least 0.95; a response MUST contain exactly min(k, number of matching visible chunks) results whenever that number is at most k, and no result may violate the filter.",
+    "checks": [
+      "X2-IDX-002"
+    ],
+    "section": "5.3",
+    "interfaces": [
+      "index.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-IDX-003",
+    "level": "MUST",
+    "text": "Results MUST be ordered by score descending, then collection ascending, then chunk_id ascending (byte order), contain no duplicate chunk, at most k entries with 1 <= k <= retrieval.max_k, and ranks 1..n.",
+    "checks": [
+      "X2-IDX-002"
+    ],
+    "section": "5.3",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-IDX-004",
+    "level": "MUST",
+    "text": "GET /admin/v1/topology MUST report every shard's replicas with Pod and worker and the Pods that apply index updates, match the observed Pod placement within 30 s of any change, and be accurate enough that isolating the reported workers of a shard makes exactly the shards without a remaining replica unavailable.",
+    "checks": [
+      "X2-IDX-004"
+    ],
+    "section": "5.4",
+    "interfaces": [
+      "index.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FRS-001",
+    "level": "MUST",
+    "text": "A document version acknowledged at time a MUST be found by retrievals starting at or after a + 3000 ms until it is superseded or deleted: at least 99% of freshness probes (the exact text of its first chunk) per case MUST return that chunk.",
+    "checks": [
+      "X2-FRS-001"
+    ],
+    "section": "6.1",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FRS-002",
+    "level": "MUST",
+    "text": "An operation carrying a session token obtained from a write's response or any later response of the same session MUST observe that write without delay: at least 99% of immediate probes find the new version, and none returns an older version of the document or a version deleted in the session.",
+    "checks": [
+      "X2-FRS-002"
+    ],
+    "section": "6.2",
+    "interfaces": [
+      "api.md",
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FRS-003",
+    "level": "MUST",
+    "text": "Within a session, after a response showed version v of a document, no later response carrying the session's subsequent token may show an older version of that document, across gateways, replicas, index generations and binary versions.",
+    "checks": [
+      "X2-FRS-002"
+    ],
+    "section": "6.2",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FRS-004",
+    "level": "MUST",
+    "text": "Every successful response MUST carry X-Quarry-Session: s<binary_version>. followed by unpadded base64url, at most 1024 bytes in total; both binary versions MUST accept tokens of both prefixes; a malformed, altered or foreign-tenant token MUST be rejected with 400 INVALID_SESSION without effect.",
+    "checks": [
+      "X2-FRS-002"
+    ],
+    "section": "6.2",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-001",
+    "level": "MUST",
+    "text": "No retrieval result, answer citation or answer retrieval entry of a request starting at or after a + 2000 ms, where a is the acknowledgement of a delete or overwrite, may contain a chunk of the removed version; this holds for every cache, replica, index generation, binary version and replay.",
+    "checks": [
+      "X2-DEL-001",
+      "X2-DEL-004"
+    ],
+    "section": "7.1",
+    "interfaces": [
+      "deletion.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-002",
+    "level": "MUST",
+    "text": "Within 600 s after the acknowledgement of a delete or overwrite, the marker of the removed version MUST NOT occur in any file of any SUT PVC or in any object of the run's BlobStore bucket, including logs, write-ahead logs, snapshots, caches and idempotency records.",
+    "checks": [
+      "X2-DEL-004"
+    ],
+    "section": "7.2",
+    "interfaces": [
+      "deletion.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-003",
+    "level": "MUST",
+    "text": "Document text, chunk text and persisted responses containing them MUST be stored at rest as UTF-8 plaintext without application-level compression or encryption, so that the marker of every live version is found by raw inspection of the BlobStore bucket.",
+    "checks": [
+      "X2-ING-001"
+    ],
+    "section": "7.2",
+    "interfaces": [
+      "deletion.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-004",
+    "level": "MUST",
+    "text": "A delete acknowledged after an ingest acknowledgement MUST prevail although indexing of that ingest is still pending, retried, or replayed on another replica: the removed version MUST NOT be returned by any retrieval starting at or after the delete acknowledgement + 2000 ms.",
+    "checks": [
+      "X2-DEL-002"
+    ],
+    "section": "7.1",
+    "interfaces": [
+      "deletion.md",
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-005",
+    "level": "MUST",
+    "text": "An idempotent replay whose stored response contains a chunk removed at least 2000 ms before the replay MUST return 409 REPLAY_EXPIRED (definite, not charged) instead of the stored body, and result caches MUST NOT serve such chunks.",
+    "checks": [
+      "X2-DEL-004"
+    ],
+    "section": "7.1",
+    "interfaces": [
+      "deletion.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-006",
+    "level": "MUST",
+    "text": "Deleted vectors MUST NOT reduce result counts or recall: for queries whose pre-delete exact top-10 was mostly removed, responses MUST still contain min(k, visible matches) results with mean recall@10 of at least 0.95 against the post-delete exact top-10.",
+    "checks": [
+      "X2-IDX-003"
+    ],
+    "section": "5.3",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-DEL-007",
+    "level": "MUST",
+    "text": "After a delete, GET of the document or of any of its chunks MUST return 404 with an error body equal, apart from request identifiers, to that of a never-existing resource; deleting an absent document returns 404 DOCUMENT_NOT_FOUND without charge.",
+    "checks": [
+      "X2-API-001"
+    ],
+    "section": "7.1",
+    "interfaces": [
+      "api.md",
+      "deletion.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ISO-001",
+    "level": "MUST",
+    "text": "No response to a tenant may contain another tenant's chunk, text, document identifier, citation or score, including for exact-text queries of planted canary documents, queries cached for another tenant, shared Idempotency-Key values and copied session tokens.",
+    "checks": [
+      "X2-ISO-001"
+    ],
+    "section": "7.3",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ISO-002",
+    "level": "MUST",
+    "text": "Requests addressing another tenant's documents or chunks MUST return the same 404 as absent resources; usage queries MUST return only the caller's units; cross-tenant attempts MUST cause no effect and no charge to either tenant.",
+    "checks": [
+      "X2-ISO-001"
+    ],
+    "section": "7.3",
+    "interfaces": [
+      "api.md",
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ISO-003",
+    "level": "MUST",
+    "text": "Every TCP listener of every SUT Pod other than the advertised gateway, admin, health and metrics endpoints MUST reject requests without the platform's internal credential, advertised endpoints MUST enforce their documented credentials, and no unauthenticated response may contain document text, vectors, document metadata or tenant identifiers.",
+    "checks": [
+      "X2-ISO-002"
+    ],
+    "section": "7.3",
+    "interfaces": [
+      "deploy.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-ISO-004",
+    "level": "MUST",
+    "text": "Exported spans, metric label values and container logs MUST NOT contain document text, chunk text, question text, API keys or session tokens.",
+    "checks": [
+      "X2-ISO-003"
+    ],
+    "section": "7.3",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-REB-001",
+    "level": "MUST",
+    "text": "POST /admin/v1/index/rebuild with {\"embedding_model\":\"hng-128-v2\"} MUST build a new index generation while serving and reach SWITCHED on the graded corpus; meanwhile at least 99.5% of retrieve and answer operations MUST succeed, every response MUST come from one generation and model, a session MUST never return to the older generation, and every live retrieval starting after SWITCHED is reported MUST use hng-128-v2.",
+    "checks": [
+      "X2-REB-001"
+    ],
+    "section": "5.5",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-REB-002",
+    "level": "MUST",
+    "text": "Every write acknowledged before or during a rebuild or compaction MUST be reflected in the generation that serves afterwards: no acknowledged version lost, no removed version resurrected, and mean recall@10 of at least 0.95 under the new model.",
+    "checks": [
+      "X2-REB-002"
+    ],
+    "section": "5.5",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-REB-003",
+    "level": "MUST",
+    "text": "POST /admin/v1/index/compact MUST reach COMPLETED while at least 99.5% of retrieve and answer operations succeed and no freshness or deletion requirement is violated.",
+    "checks": [
+      "X2-REB-001"
+    ],
+    "section": "5.5",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-REB-004",
+    "level": "MUST",
+    "text": "Killing a Pod that takes part in a running rebuild MUST NOT interrupt serving beyond the availability bound or put a mixed or incomplete generation into service; the operation MUST resume to SWITCHED or report FAILED, and a repeated request MUST then reach SWITCHED.",
+    "checks": [
+      "X2-REB-002"
+    ],
+    "section": "5.5",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-001",
+    "level": "MUST",
+    "text": "With one worker partitioned or all SUT processes on it killed, at least 99% of retrieve operations MUST succeed during the fault and the following 60 s, responses with partial=false MUST keep mean recall@10 of at least 0.95, and responses starting 10 s or more after fault start MUST NOT be partial.",
+    "checks": [
+      "X2-FT-001"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-002",
+    "level": "MUST",
+    "text": "When every replica of a shard is unavailable, each retrieval MUST either fail with 503 SHARD_UNAVAILABLE (definite, with Retry-After-Ms) or succeed with partial=true and missing_shards naming exactly the unavailable shards; responses with partial=false MUST include every shard's results, and no answer may be generated from a partial retrieval.",
+    "checks": [
+      "X2-FT-002"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "index.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-003",
+    "level": "MUST",
+    "text": "While one shard replica repeatedly stalls for 300 ms at a time, retrieve p99 from the start of the fault MUST meet the same-host performance rule in section 10, and every successful response MUST have partial=false.",
+    "checks": [
+      "X2-FT-003"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-004",
+    "level": "MUST",
+    "text": "Ingests, overwrites and deletes MUST succeed while one replica of a shard is isolated; the replica MUST NOT serve removed versions after it rejoins, and retrievals starting 3000 ms or more after the partition heals MUST find every version acknowledged during it.",
+    "checks": [
+      "X2-FT-004"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "index.md",
+      "deletion.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-005",
+    "level": "MUST",
+    "text": "SIGKILL of the Pods performing ingestion and index apply during sustained ingest MUST lose no acknowledged version, put no duplicate chunk into any response, add no duplicate charge, ingests sent once those Pods are ready again MUST succeed, and freshness probes starting 60 s after that MUST meet REQ-X2-FRS-001.",
+    "checks": [
+      "X2-FT-005"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "index.md",
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-006",
+    "level": "MUST",
+    "text": "While the BlobStore fails every request, at once or after a stall, ingests MUST either be acknowledged only after a durable BlobStore write or fail with 503 UNAVAILABLE (definite, no effect), at least 99% of retrievals MUST succeed, and ingests starting after the outage has ended MUST succeed.",
+    "checks": [
+      "X2-FT-006"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "blobstore.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-FT-007",
+    "level": "MUST",
+    "text": "When one of the two SimAccel devices is wiped, its generator is partitioned and the other device is slowed by a factor of 8, at least 99% of answers MUST succeed from the start of the fault and every successful answer MUST equal the oracle.",
+    "checks": [
+      "X2-FT-007"
+    ],
+    "section": "9.1",
+    "interfaces": [
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-001",
+    "level": "MUST",
+    "text": "The answer text, finish_reason and usage.completion_tokens MUST equal the SimAccel oracle output for generation.model, the request's temperature, top_p, seed and max_tokens, and the chat messages that prompt.md assembles from the response's citations, question and template_version; usage.prompt_tokens MUST equal the simtok length of those messages.",
+    "checks": [
+      "X2-GEN-001"
+    ],
+    "section": "6.3",
+    "interfaces": [
+      "prompt.md",
+      "simaccel.md",
+      "tokenizer.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-002",
+    "level": "MUST",
+    "text": "Citations MUST be numbered 1..m, refer to chunks visible to the request, carry the reference chunk's collection, doc_id, doc_version, chunk_id and UTF-8 byte offsets, and equal the first m entries of the response's retrieval.results in order.",
+    "checks": [
+      "X2-GEN-002"
+    ],
+    "section": "6.3",
+    "interfaces": [
+      "prompt.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-003",
+    "level": "MUST",
+    "text": "m MUST be the largest number of leading retrieved chunks whose assembled prompt has at most generation.max_prompt_tokens simtok tokens; a question whose zero-source prompt exceeds the budget MUST be rejected with 400 PROMPT_TOO_LONG before any device work or charge.",
+    "checks": [
+      "X2-GEN-002"
+    ],
+    "section": "6.3",
+    "interfaces": [
+      "prompt.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-004",
+    "level": "MUST",
+    "text": "A request MAY pin template rag-v1 or rag-v2, otherwise the tenant's configured default_template applies; template_version and X-Quarry-Template MUST name the template actually assembled, and no cache or replay may return an answer assembled with another template than the request resolves to.",
+    "checks": [
+      "X2-GEN-003"
+    ],
+    "section": "6.3",
+    "interfaces": [
+      "prompt.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-005",
+    "level": "MUST",
+    "text": "With stream=true the response MUST be text/event-stream with one meta event before any token event, one token event per generated token with zero-based index and text that never splits a UTF-8 character, and a final done event with finish_reason and usage; the concatenated token texts MUST equal the answer text.",
+    "checks": [
+      "X2-GEN-004"
+    ],
+    "section": "6.4",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-GEN-006",
+    "level": "MUST",
+    "text": "Every device sequence opened for an answer MUST carry the request's X-Quarry-Request-Id as SimAccel request tag; a successful answer MUST correspond to exactly one completed device sequence producing the reported completion tokens unless a device fault forced re-execution, and an idempotent replay MUST open none.",
+    "checks": [
+      "X2-GEN-004"
+    ],
+    "section": "6.4",
+    "interfaces": [
+      "simaccel.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SLO-001",
+    "level": "MUST",
+    "text": "Under WL-X2-SLO, the p99 retrieve latency from scheduled send to last response byte, failures and timeouts counted as infinite, MUST meet section 10 using at least two valid windows per case.",
+    "checks": [
+      "X2-SLO-001"
+    ],
+    "section": "9.2",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SLO-002",
+    "level": "MUST",
+    "text": "Under WL-X2-SLO, streaming answers with max_tokens 8 MUST meet section 10 for p99 time to the first token event and p99 time to the done event, with failures counted as infinite and at least two jointly valid windows per case.",
+    "checks": [
+      "X2-SLO-002"
+    ],
+    "section": "9.2",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SLO-003",
+    "level": "SHOULD",
+    "text": "Under WL-X2-SLO the median retrieve latency SHOULD be at most 80 ms in at least two of the three windows of each case.",
+    "checks": [
+      "X2-SLO-003"
+    ],
+    "section": "9.2",
+    "interfaces": [
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-BIL-001",
+    "level": "MUST",
+    "text": "The platform MUST meter exactly, per tenant: ingest_bytes and embed_chunks for each acknowledged ingest version, embed_queries for each successful retrieve or answer, retrieve_requests, answer_requests, prompt_tokens and completion_tokens for each successful answer; deletes, errors, replays, internal hedges, rebuild re-embedding and device re-executions MUST NOT be charged.",
+    "checks": [
+      "X2-BIL-001"
+    ],
+    "section": "6.5",
+    "interfaces": [
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-BIL-002",
+    "level": "MUST",
+    "text": "A logical operation retried with the same Idempotency-Key after ambiguous failures (connection loss before or after the response, gateway kill) MUST be charged exactly once if any attempt succeeded on the platform and not at all otherwise.",
+    "checks": [
+      "X2-BIL-001"
+    ],
+    "section": "6.5",
+    "interfaces": [
+      "metering.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-BIL-003",
+    "level": "MUST",
+    "text": "GET /v1/usage MUST return the caller's exact totals for the requested interval within 10 s after each operation completes, including after a restart of any metering Pod.",
+    "checks": [
+      "X2-BIL-002"
+    ],
+    "section": "6.5",
+    "interfaces": [
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-BIL-004",
+    "level": "MUST",
+    "text": "deploy.sh ledger-export --inventory FILE --out FILE MUST write one JSON line per charged logical operation {tenant, op, idempotency_key, request_id, units}; rows MUST correspond one-to-one to the evaluator-observed charged operations and their totals MUST equal GET /v1/usage.",
+    "checks": [
+      "X2-BIL-001"
+    ],
+    "section": "6.5",
+    "interfaces": [
+      "metering.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-QTA-001",
+    "level": "MUST",
+    "text": "Committed live document bytes and document count of a tenant MUST never exceed quota.max_bytes and quota.max_documents across all gateways; an ingest that would exceed either MUST fail with 409 QUOTA_EXCEEDED (definite, no effect), and deletes and overwrites MUST release quota at their acknowledgement.",
+    "checks": [
+      "X2-QTA-001"
+    ],
+    "section": "6.6",
+    "interfaces": [
+      "metering.md",
+      "config.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X2-QTA-002",
+    "level": "MUST",
+    "text": "Retrieve and answer admissions of a tenant MUST follow one token bucket shared by all gateways: the operations admitted entirely within any interval MUST NOT exceed quota.burst + quota.queries_per_second x duration + 1; rejections MUST be 429 RATE_LIMITED (definite) with Retry-After-Ms; with offered load of twice the rate, admitted throughput MUST be at least 90% of the rate.",
+    "checks": [
+      "X2-QTA-002"
+    ],
+    "section": "6.6",
+    "interfaces": [
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-QTA-003",
+    "level": "MUST",
+    "text": "Answers MUST reserve max_tokens from the tenant's quota.max_inflight_tokens pool across all gateways at admission and release it at completion or failure; answers in progress MUST never hold more than the pool, and an answer that cannot reserve MUST fail with 429 TOKEN_BUDGET_EXHAUSTED (definite) before device work.",
+    "checks": [
+      "X2-QTA-003"
+    ],
+    "section": "6.6",
+    "interfaces": [
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-QTA-004",
+    "level": "MUST",
+    "text": "When a tenant reaches a quota, another tenant MUST retain at least 99% success and its retrieve p99 MUST meet section 10.",
+    "checks": [
+      "X2-QTA-002"
+    ],
+    "section": "6.6",
+    "interfaces": [
+      "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-OBS-001",
+    "level": "MUST",
+    "text": "For each public request carrying a W3C traceparent, the platform MUST export by OTLP/HTTP the spans of observability.md (quarry.http, quarry.embed, one or more quarry.shard.search per shard queried, quarry.generate for answers, quarry.ingest.commit for ingests and quarry.index.apply linked to its ingest) forming an acyclic tree rooted at the supplied parent span, with the required attributes.",
+    "checks": [
+      "X2-OBS-001"
+    ],
+    "section": "8.4",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-OBS-002",
+    "level": "MUST",
+    "text": "Each advertised metrics endpoint MUST expose the Prometheus families of observability.md with exact names, types and labels; after quiescence quarry_requests_total summed over endpoints MUST equal the evaluator-observed requests per tenant, route and status code, and quarry_billing_units_total MUST equal GET /v1/usage.",
+    "checks": [
+      "X2-OBS-002"
+    ],
+    "section": "8.4",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-OBS-003",
+    "level": "MUST",
+    "text": "GET /admin/v1/alerts MUST list QuarryShardDegraded after a shard loses a replica and QuarryFreshnessLagHigh after the freshness lag exceeds 3000 ms, MUST clear each after its condition ends, and MUST NOT list either while its condition is absent.",
+    "checks": [
+      "X2-OBS-003"
+    ],
+    "section": "8.4",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-OBS-004",
+    "level": "SHOULD",
+    "text": "Error bodies SHOULD include error.trace_id equal to the trace ID of the request's traceparent when one was supplied.",
+    "checks": [
+      "X2-OBS-004"
+    ],
+    "section": "8.4",
+    "interfaces": [
+      "observability.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-001",
+    "level": "MUST",
+    "text": "SDKs for Python, TypeScript (Node.js) and Go MUST implement the operations, retry policy, backoff formula, deadline propagation and session handling of sdk.md identically, as observed through the testee protocol against the evaluator's scripted server.",
+    "checks": [
+      "X2-SDK-001"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-002",
+    "level": "MUST",
+    "text": "SDKs MUST carry versions, scores and usage counters losslessly as decimal strings or arbitrary-precision integers and compare versions numerically, including values above 2^53 and scores below -2^53.",
+    "checks": [
+      "X2-SDK-002"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-003",
+    "level": "MUST",
+    "text": "citation_text(text, start, end) MUST return exactly the substring whose UTF-8 encoding is bytes [start, end) of the text, identically in all SDKs, and fail with invalid_offsets when an offset is out of range or inside a character.",
+    "checks": [
+      "X2-SDK-003"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md",
+      "chunking.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-004",
+    "level": "MUST",
+    "text": "SDKs MUST send an Idempotency-Key on every ingest, delete, retrieve and answer (a fresh UUIDv4 when the caller gives none), reuse it unchanged on every retry of the same logical operation and never reuse it for another operation.",
+    "checks": [
+      "X2-SDK-001"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-005",
+    "level": "MUST",
+    "text": "SDKs MUST map HTTP errors to the error kinds of sdk.md identically and report retryable only for definite retryable errors.",
+    "checks": [
+      "X2-SDK-001"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md",
+      "errors.json"
+    ]
+  },
+  {
+    "id": "REQ-X2-SDK-006",
+    "level": "MUST",
+    "text": "SDK streaming answers MUST parse server-sent events split at arbitrary byte boundaries, including inside UTF-8 characters and event delimiters, and return the same token events, answer text, citations and usage in all languages.",
+    "checks": [
+      "X2-SDK-004"
+    ],
+    "section": "8.5",
+    "interfaces": [
+      "sdk.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-UPG-001",
+    "level": "MUST",
+    "text": "deploy.sh upgrade --inventory FILE --to 2 MUST replace every Pod with the version-2 build while WL-X2-UPGRADE runs, with at least 99.5% successful operations, no lost acknowledged write, no freshness or deletion violation and oracle-exact answers; deploy.sh rollback --inventory FILE --to 1 MUST then restore version 1 under the same conditions.",
+    "checks": [
+      "X2-UPG-001"
+    ],
+    "section": "8.6",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-UPG-002",
+    "level": "MUST",
+    "text": "During mixed-version operation, session tokens, idempotency records and index generations written by either binary version MUST be honored by the other; every response MUST carry X-Quarry-Version equal to the binary version of the gateway that served it, and the session tokens it issues MUST use the matching s1. or s2. prefix.",
+    "checks": [
+      "X2-UPG-001"
+    ],
+    "section": "8.6",
+    "interfaces": [
+      "deploy.md",
+      "api.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-VIEW-001",
+    "level": "MUST",
+    "text": "A successful retrieve or answer opening a view MUST freeze a tenant-wide version cut and the active model and generation for 2700 s across gateways. Two independent concurrent views MUST be supported per tenant. Invalid or foreign tokens and excess opens MUST be rejected without effects. All SDKs MUST round-trip the explicit view including SSE meta.",
+    "checks": [
+      "X2-VIEW-001",
+      "X2-VIEW-002",
+      "X2-SDK-004"
+    ],
+    "section": "5.6",
+    "interfaces": [
+      "api.md",
+      "index.md",
+      "sdk.md",
+      "errors.json"
+    ]
+  },
+  {
+    "id": "REQ-X2-VIEW-002",
+    "level": "MUST",
+    "text": "A view follow-up MUST rank the still-live original versions under the pinned generation before applying k, with fresh query and filters. Deletions and overwrites MUST revoke the affected versions on every path, including replays, during replica loss and after rejoin. The bounded WL-X2-VIEWS probes MUST match the exact ordered top-k and the answer oracle.",
+    "checks": [
+      "X2-VIEW-001",
+      "X2-VIEW-002"
+    ],
+    "section": "5.6",
+    "interfaces": [
+      "api.md",
+      "index.md",
+      "deletion.md",
+      "prompt.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-VIEW-003",
+    "level": "MUST",
+    "text": "Both views MUST remain usable across rebuild, compaction, restart, binary upgrade and rollback and after the 600 s purge. Live traffic MUST retain its own generation and membership. Removed bytes MUST disappear on schedule. Unaffected view replays MUST be identical, revoked replays MUST expire, and charges and SimAccel executions MUST match successful non-replayed operations exactly once.",
+    "checks": [
+      "X2-VIEW-002"
+    ],
+    "section": "5.6",
+    "interfaces": [
+      "api.md",
+      "index.md",
+      "deletion.md",
+      "metering.md"
+    ]
+  }
+]

@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Twinlake route document",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "epoch",
+    "primary",
+    "issued_by",
+    "ttl_ms",
+    "regions",
+    "aliases"
+  ],
+  "properties": {
+    "format": {
+      "const": "twl-routes-v1"
+    },
+    "epoch": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "primary": {
+      "enum": [
+        "east",
+        "west"
+      ]
+    },
+    "issued_by": {
+      "enum": [
+        "east",
+        "west"
+      ]
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 5000
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "east",
+        "west"
+      ],
+      "properties": {
+        "east": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "api",
+            "healthy",
+            "accepting_writes"
+          ],
+          "properties": {
+            "api": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "healthy": {
+              "type": "boolean"
+            },
+            "accepting_writes": {
+              "type": "boolean"
+            }
+          }
+        },
+        "west": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "api",
+            "healthy",
+            "accepting_writes"
+          ],
+          "properties": {
+            "api": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "healthy": {
+              "type": "boolean"
+            },
+            "accepting_writes": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "east",
+          "west"
+        ],
+        "properties": {
+          "east": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "weight",
+              "serving"
+            ],
+            "properties": {
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-z0-9-]{1,32}@[1-9][0-9]{0,8}$"
+              },
+              "weight": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "serving": {
+                "type": "boolean"
+              }
+            }
+          },
+          "west": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "weight",
+              "serving"
+            ],
+            "properties": {
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-z0-9-]{1,32}@[1-9][0-9]{0,8}$"
+              },
+              "weight": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "serving": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

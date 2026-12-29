@@ -1,0 +1,6 @@
+[
+  {"name": "summarizer", "version": 1, "release": "summarizer-v1", "blob_prefix": "adapters/sim-7b-v1/summarizer/v1/", "base_model": "sim-7b-v1", "static": true},
+  {"name": "sql-helper", "version": 1, "release": "sql-helper-v1", "blob_prefix": "adapters/sim-7b-v1/sql-helper/v1/", "base_model": "sim-7b-v1", "static": true},
+  {"name": "tone-formal", "version": 1, "release": "tone-formal-v1", "blob_prefix": "adapters/sim-7b-v1/tone-formal/v1/", "base_model": "sim-7b-v1", "static": true},
+  {"name": "extract-json", "version": 1, "release": "extract-json-v1", "blob_prefix": "adapters/sim-7b-v1/extract-json/v1/", "base_model": "sim-7b-v1", "static": true}
+]

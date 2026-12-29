@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/weights-manifest.schema.json",
+  "title": "manifest.json of one published policy version (blobcodec.weights_manifest)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "job_id",
+    "tenant",
+    "version",
+    "param_sha256",
+    "blob"
+  ],
+  "properties": {
+    "format": {
+      "const": "rlpost-weights-v1"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "param_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "blob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "tensors",
+        "total_bytes",
+        "chunk_bytes",
+        "chunks",
+        "tensor_sha256"
+      ],
+      "properties": {
+        "format": {
+          "const": "rlpost-blob-v1"
+        },
+        "tensors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "dtype",
+              "shape",
+              "offset",
+              "nbytes"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "dtype": {
+                "enum": [
+                  "float32",
+                  "int64"
+                ]
+              },
+              "shape": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nbytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunk_bytes": {
+          "const": 4194304
+        },
+        "chunks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index",
+              "bytes",
+              "sha256",
+              "key"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4194304
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "tensor_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

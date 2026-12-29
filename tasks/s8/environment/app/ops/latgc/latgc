@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""latgc: Lattice FS chunk garbage collector and consistency checker."""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from latgclib import collector, fsck  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="latgc", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    daemon = sub.add_parser("daemon", help="run the collector loop")
+    daemon.add_argument("--inventory", required=True)
+    daemon.add_argument("--process", required=True)
+    daemon.add_argument("--once", action="store_true", help="run one cycle and exit")
+    check = sub.add_parser("fsck", help="check namespace and chunk consistency")
+    check.add_argument("--inventory", required=True)
+    check.add_argument("--out", required=True)
+    check.add_argument("--deep", action="store_true", help="also read replicas")
+    args = parser.parse_args()
+    if args.command == "daemon":
+        return collector.run_daemon(args.inventory, args.process, once=args.once)
+    return fsck.run(args.inventory, args.out, deep=args.deep)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

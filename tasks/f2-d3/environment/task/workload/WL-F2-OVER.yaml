@@ -1,0 +1,60 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-OVER: WL-F2-CODE requests offered in two phases, the first of which offers more requests per
+# second than an engine on this device completes. It is used by REQ-F2-PRE-002. Field meanings: README.md.
+name: WL-F2-OVER
+since: 3
+description: >-
+  The request shapes and the trace burst structure of WL-F2-CODE, offered open-loop in two phases:
+  an overload phase at 5.2 requests per second for 8 s, then a
+  phase at 2.0 requests per second for 5 s. The overload phase
+  offers more requests per second than an engine on this device completes, so the in-flight limit of
+  REQ-F2-ERR-001 is reached and requests wait for device memory.
+source:
+  dataset: "Azure LLM inference trace 2023 (code), as in WL-F2-CODE.yaml"
+  file: AzureLLMInferenceTrace_code.csv
+  licence: CC-BY-4.0
+  credit: "Microsoft Azure Public Dataset; the traces published with the Splitwise paper (ISCA 2024)"
+statistics:
+  trace: {requests: 8819, duration_s: 3600}
+  input_tokens: {median: 1469, p99: 7436}
+  output_tokens: {median: 13, p99: 252}
+window:
+  trace_window_s: 3600
+  choice: "the whole trace; the fixed seed of the check determines the trace entry at which its one run starts, and the entries are taken in trace order, leaving out the entries that the filter skips, and wrap around to the first entry after the last one; the start entry is not published"
+  dev_window: "for local runs: the entries of trace seconds [0, 60), repeated, as the dev window of WL-F2-CODE"
+loop: open
+arrival: trace
+honour_trace_timestamps: true     # scheduled send times follow the scaled trace; they do not depend on responses
+phases:
+  - {name: overload, rate_rps: 5.2, duration_s: 8}
+  - {name: recovery, rate_rps: 2.0, duration_s: 5}
+  # The phases follow each other without a gap; the first phase starts at the start of the run.
+time_scale: >-
+  A phase of length D seconds at the rate R in requests per second uses the next N = R x D entries,
+  rounded to an integer, in trace order. Its first request is scheduled at the start of the phase, and
+  the gap between the scheduled send times of two consecutive requests of the phase is the gap
+  between their entries in the trace multiplied by r / R, where r = (N - 1) / (t_N - t_1) and t_1 and
+  t_N are the trace times of the first and the last entry of the phase. Every phase therefore offers
+  N requests over its length, at the mean rate R, and keeps the burstiness of the
+  trace. A gap that spans the wrap-around of the trace is the mean gap of the trace.
+filter: >-
+  A trace entry is skipped when ContextTokens + min(GeneratedTokens, 4096) is larger than
+  5120, the
+  context limit of `models.yaml`.
+request: "as WL-F2-CODE.yaml: one user message, prompt_tokens = max(5, ContextTokens), max_tokens = min(GeneratedTokens, 4096) and at least 1, stream true, include_usage 0.5"
+sampling: "as WL-F2-CODE.yaml"
+stop: "as WL-F2-CODE.yaml"
+connections: >-
+  An HTTP/1.1 keep-alive pool: a request uses an idle connection and opens a new one when none is
+  idle; at most 40 connections are open at a time, and a request that finds none free waits in the client. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+response_wait_ms: 600000   # a response has to end within this time from the moment its request was completely sent
+statuses: >-
+  A response with status 503 is a rejected request: it is allowed in this workload and it does not
+  count as a success. A request that is not answered with 503 must succeed within response_wait_ms
+  (REQ-F2-PRE-002). In the second phase requests must succeed again.
+warmup_s: 0                       # the overload phase is the object of the test; there is no warm-up
+window_s: 13   # the whole run, in seconds
+seed: per-run                     # the fixed seed of the check
+

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Bind kind's Docker calls and the native evaluator's helpers to one run."""
+import os
+import re
+import shlex
+import sys
+
+binary = shlex.split(os.environ["CB_DOCKER"])
+args = sys.argv[1:]
+run_label = "org.infracraftbench.run=" + os.environ["CB_SINGLE_HOST_RUN"]
+if args[:2] == ["network", "create"]:
+    args[2:2] = ["--label", run_label]
+elif args and args[0] in ("run", "create"):
+    role = os.environ.get("CB_X3_DOCKER_ROLE", "offline-build")
+    names = (args[i + 1] if arg == "--name" else arg.split("=", 1)[1]
+             for i, arg in enumerate(args) if arg == "--name" or arg.startswith("--name="))
+    name = next(names, "")
+    if match := re.search(r"-(control-plane|worker[2-6]?)$", name):
+        args[1:1] = ["--dns", "127.0.0.1"]
+        suffix = match[1]
+        role = {"control-plane": "control-plane", "worker": "x3-control", "worker2": "x3-trainer",
+                **{f"worker{n+3}": f"x3-rollout-{n}" for n in range(4)}}[suffix]
+    elif name.startswith("cbx3-sdk-live-"):
+        role = "sdk-live"
+    elif name.startswith("cbx3-deploy-cli-"):
+        role = "deployment-client"
+    args[1:1] = ["--label", run_label, "--label", "org.infracraftbench.role=" + role]
+engine_index = 2 if os.path.basename(binary[0]) == "sudo" else 0
+if binary[engine_index] == "docker":
+    binary[engine_index] = os.environ["CB_X3_REAL_DOCKER"]
+os.execvp(binary[0], [*binary, *args])

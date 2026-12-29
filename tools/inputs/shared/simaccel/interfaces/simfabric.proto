@@ -1,0 +1,421 @@
+// SimAccel fabric protocol, grader side. Version 0.3 (package simaccel.fabric.v0).
+//
+// This is NOT part of the interface that a system under test sees, and it is not in the task package. It is the protocol
+// between the daemons of a deployment and the fabric, the program `simfabric` (daemon/cmd/simfabric), which carries the KV that
+// ExportKV and ImportKV move between devices (simaccel.proto; docs/simaccel.md 3.9). The fabric listens on a Unix socket of the
+// grader's side that is never mounted into a node (--socket of simfabric, --fabric-socket of the daemons); every daemon connects
+// to it as a client with --device-uid as its name. Daemons do not listen for each other.
+//
+// What the fabric does:
+//   * It models the links. Every device has one, full duplex, with an egress and an ingress direction that each carry one
+//     transfer at a time. A transfer takes the exporting device's egress and the importing device's ingress for
+//     latency_ns + ceil(bytes * 10^9 / bandwidth_bytes_per_s) nanoseconds, times the time_scale of the importing daemon. The
+//     transfers that use a direction run in the order in which they were reserved, and a transfer starts when both of its
+//     directions are free (Reserve). A transfer that is dropped, or cut by a link that goes down, gives its time back to the
+//     transfers behind it (Schedule).
+//   * It checks the handles: a handle is "kvx1." + the name of the exporting device + its epoch + the export id + a code (a MAC
+//     under a key derived from the salt of the run, which the daemons and the fabric share; the salt never travels). A handle that
+//     is not one of this deployment and run is MALFORMED (BAD_EXPORT for the SUT).
+//   * It carries the content. At the end of a transfer it asks the exporting daemon for the committed content of the export (the
+//     content after that device's last completed Step) and hands it to the importing daemon, which writes it as docs/simaccel.md
+//     3.9 says (Fetch). It forwards the release of an export to the device the export belongs to.
+//   * It follows the exports. A transfer lives as long as the export it reads: the fabric looks at the export when the transfer is
+//     reserved, when a transfer that had to wait starts, and when it ends, and the daemon tells it when an export is closed
+//     (ExportsClosed), so a transfer from a device that was reset ends at the Reset and gives its link time back.
+//   * It keeps the link state that the daemons tell it (SetLink: the link faults of the admin plane).
+//
+// The fabric keeps no state that survives it: the exports are in the devices. A daemon that loses the fabric (the Attach stream
+// ends) reports its link as down, fails the transfers that it had in flight with LINK_DOWN, and attaches again.
+//
+// Times are CLOCK_MONOTONIC in nanoseconds of the host: the fabric and the daemons run on the same host. All uint64 here are exact.
+syntax = "proto3";
+
+package simaccel.fabric.v0;
+
+option go_package = "infracraftbench/simaccel/fabric/v0;fabricv0";
+
+service Fabric {
+  // A daemon announces itself and keeps this call open for as long as it lives. The first message is the Welcome; then come the
+  // requests that the fabric makes of the daemon (Describe, Read, ReleaseOwn: the daemon answers with Reply) and the notices
+  // about the transfers of the daemon (Schedule, Abort). A name that is attached already is refused with ALREADY_EXISTS, and a
+  // daemon whose key check value (AttachRequest.key_check) is not the fabric's, because it was given another salt, is refused with
+  // FAILED_PRECONDITION: nothing it exports could be imported by another device.
+  rpc Attach(AttachRequest) returns (stream Push);
+
+  // The daemon's answer to a request that came on its Attach stream.
+  rpc Reply(ReplyRequest) returns (ReplyResponse);
+
+  // What the importing daemon needs to know about a handle before it checks an ImportKV: whether it is one of this deployment,
+  // whether the export is open, and the facts of the export. Changes nothing. A daemon that is attached and does not answer in time
+  // (or whose answer is an error) gives LINK_DOWN: the fabric does not know that the export is gone.
+  rpc Resolve(ResolveRequest) returns (ResolveResponse);
+
+  // Reserves the links for the transfer of an export into the calling device: verifies the handle, asks the exporting daemon
+  // whether the export is open, and puts the transfer in the order of the two directions it uses. Fails with LINK_DOWN if the
+  // link of either device is down or the exporting daemon does not answer, UNKNOWN_EXPORT if the export is not open (or its daemon
+  // is not attached). The reservation holds until Finish. The response carries the start and the end of the transfer as one plan,
+  // with the version number of that plan (see Schedule). The fabric checks the export again when a transfer that had to wait for
+  // the links starts, and ends the transfers of an export at the moment it is closed (ExportsClosed).
+  rpc Reserve(ReserveRequest) returns (ReserveResponse);
+
+  // At the end of the transfer: reads the committed content of the export from the exporting daemon and returns it. Fails with
+  // UNKNOWN_EXPORT if the export is gone by now, LINK_DOWN if a link went down meanwhile (the transfer was cut) or the exporting
+  // daemon is attached and does not answer, and UNKNOWN_TRANSFER if the fabric has no such reservation.
+  rpc Fetch(FetchRequest) returns (FetchResponse);
+
+  // Ends a reservation: the import was applied, was dropped, or failed. For an applied import with release = true the fabric
+  // releases the export on its device before it answers. Gives the time of a reservation that did not run to the end back to
+  // the transfers behind it.
+  rpc Finish(FinishRequest) returns (FinishResponse);
+
+  // Releases exports named by handles of any device of the deployment (ReleaseExport of the public interface). Tolerant: a
+  // handle that is not an open export of this deployment, or whose device has left (it attached and went away: the export went with
+  // its process), counts as unknown. The owner executes the release at once, not in the queue of its device (a hung device, or one
+  // whose queue is full, releases too). A handle that could not be delivered, because the owner did not answer in time or the call
+  // failed, or because its device has not attached since the fabric started (within the grace), is not unknown: it counts in
+  // not_reached. The owner may still make the release later, so the export may be open or closed; the
+  // caller tries again, and a second try counts an export that is closed by then as unknown.
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+
+  // The daemon tells the fabric that exports of its device have been closed (released, or dropped by a Reset, a fault or a Wipe):
+  // the transfers from them, running or waiting for the links, end at that moment with UNKNOWN_EXPORT (the importing daemons get
+  // Abort) and give their time back to the transfers behind them. Best effort: the fabric checks an export again when a waiting
+  // transfer starts and when a transfer ends.
+  rpc ExportsClosed(ExportsClosedRequest) returns (ExportsClosedResponse);
+
+  // The daemon tells the fabric that its link went down or came up again (a link fault of the admin plane). When it goes down
+  // the transfers that use it are cut: the importing daemons get Abort.
+  rpc SetLink(SetLinkRequest) returns (SetLinkResponse);
+
+  // For the grader and for tests: the attached devices, their links and the transfers in progress.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+}
+
+// Why a call was refused or a transfer did not complete.
+enum Outcome {
+  OUTCOME_OK = 0;
+  // The handle is not one that a device of this deployment and run made.
+  OUTCOME_MALFORMED = 1;
+  // The export is not open: it was released, or its device was reset, faulted or wiped, or has left (it attached to this fabric and
+  // went away, or it has not attached although the fabric started longer ago than its grace, simfabric --attach-grace).
+  OUTCOME_UNKNOWN_EXPORT = 2;
+  // The link of the exporting or of the importing device is down, now or meanwhile; or the fabric is not reachable; or the exporting
+  // daemon is attached and did not answer in time; or the exporting device has not attached since the fabric started, which is
+  // recent: it may be alive and on its way, and its export open still.
+  OUTCOME_LINK_DOWN = 3;
+  // The fabric has no reservation with this id (it was ended, cut or never made).
+  OUTCOME_UNKNOWN_TRANSFER = 4;
+  // The session is not the one attached for this name (an old daemon process, or the fabric started again).
+  OUTCOME_NOT_ATTACHED = 5;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Attach
+
+message AttachRequest {
+  // The name of the device on the fabric (--device-uid): 1 to 32 characters of A-Z a-z 0-9 _ -.
+  string uid = 1;
+  // The minor version of the interface (simaccel.proto) that the daemon serves.
+  uint32 interface_minor = 2;
+  string daemon_build = 3;
+  uint32 pid = 4;
+  // Whether the link of the device is up at this moment (no link fault is active).
+  bool link_up = 5;
+  // The key check value of the daemon: the first 8 bytes of HMAC-SHA256, under the key that the daemon derived from its salt, of
+  // the text "attach" (xfer.Key.Check). The key is the one that makes and checks the export handles; the value tells the fabric
+  // that the daemon and the fabric were given the same salt, without the salt or the key travelling. Another value is refused.
+  bytes key_check = 6;
+}
+
+// One message from the fabric to a daemon. A request has a non-zero id and is answered by Reply with the same id; a notice has
+// id 0.
+message Push {
+  uint64 id = 1;
+  oneof body {
+    Welcome welcome = 2;
+    DescribeRequest describe = 3;
+    ReadRequest read = 4;
+    ReleaseOwnRequest release_own = 5;
+    Schedule schedule = 6;
+    Abort abort = 7;
+    LinkEffect effect = 8;
+  }
+}
+
+message Welcome {
+  // The session: every later call of the daemon names it.
+  uint64 session = 1;
+  // The link of every device: bytes per second per direction, and the fixed time per transfer.
+  uint64 bandwidth_bytes_per_s = 2;
+  uint64 latency_ns = 3;
+  string fabric_build = 4;
+  // A number that this start of the fabric made at random. The transfer numbers start at 1 in every start, so a transfer is named
+  // by the pair (instance, transfer); a daemon forgets what it knows about the transfers of an instance when its attachment ends.
+  uint64 instance = 5;
+}
+
+// An export as the fabric names it to the device that owns it.
+message ExportRef {
+  uint64 export_id = 1;
+  uint64 epoch = 2;
+}
+
+message DescribeRequest {
+  ExportRef export = 1;
+}
+
+message ReadRequest {
+  ExportRef export = 1;
+}
+
+// Release exports of the device, at once and not in the queue of the device (the release of a handle that the caller gave to
+// ReleaseExport on another device, and the release that an applied import with release = true makes).
+message ReleaseOwnRequest {
+  repeated ExportRef export = 1;
+  // true: the release that an applied ImportKV with release = true makes; false: the release of a handle that the caller gave to
+  // ReleaseExport on another device. The daemon records which in its transfer log.
+  bool by_import = 3;
+  reserved 2;
+  reserved "queued";
+}
+
+// The facts of an export that the checks of an import use.
+message ExportInfo {
+  // False: the export is not open (or its epoch is not the device's epoch). The other fields are then 0.
+  bool open = 1;
+  uint32 n_blocks = 2;
+  uint32 block_tokens = 3;
+  uint64 kv_bytes_per_token = 4;
+  // The size of the export in bytes (n_blocks * kv_block_bytes).
+  uint64 bytes = 5;
+}
+
+// The committed content of an export: n_blocks * block_tokens slots of 17 bytes (simaccel_core.h, section 7.1).
+message ExportImage {
+  bool open = 1;
+  uint32 n_blocks = 2;
+  bytes image = 3;
+}
+
+message ReleaseOwnResult {
+  uint32 released = 1;
+  uint32 unknown = 2;
+}
+
+// New times of a transfer of the receiving daemon: another transfer ahead of it ended earlier than planned. The fabric makes the
+// notices about a daemon's transfers in the order of the changes and sends them in that order, one after the other; the version is a
+// number that the fabric counts up for every plan it makes of any transfer (the response to Reserve has one too). A daemon applies
+// a notice only if its version is larger than the version of the plan it applied last for that transfer.
+message Schedule {
+  uint64 transfer = 1;
+  uint64 start_ns = 2;
+  uint64 end_ns = 3;
+  uint64 version = 4;
+}
+
+// A transfer of the receiving daemon is cut: reason is LINK_DOWN (a link of the transfer went down) or UNKNOWN_EXPORT (the export it
+// reads was closed). The version is as in Schedule. cut_ns is the time (CLOCK_MONOTONIC, ns) at which the fabric cut it, the same
+// time at which the transfers behind it were planned again, so that the line of the log that ends the cut transfer and the line of
+// the one that takes its place do not overlap; 0: not given.
+message Abort {
+  uint64 transfer = 1;
+  Outcome reason = 2;
+  uint64 version = 3;
+  uint64 cut_ns = 4;
+}
+
+// A transfer of another device was refused or cut because the link of the receiving daemon is down: the link fault of the
+// receiving daemon has had an effect (the proof of effect of the admin plane).
+message LinkEffect {}
+
+// The answer to a request of the fabric (Push with an id).
+message ReplyRequest {
+  uint64 session = 1;
+  uint64 id = 2;
+  oneof body {
+    ExportInfo describe = 3;
+    ExportImage read = 4;
+    ReleaseOwnResult release_own = 5;
+  }
+  // Set when the daemon could not answer (it is shutting down, the core failed): the fabric treats it like a daemon that does not answer
+  // in time (the export is not known to be gone).
+  string error = 6;
+}
+
+message ReplyResponse {}
+
+// ---------------------------------------------------------------------------------------------
+// Transfers
+
+message ResolveRequest {
+  uint64 session = 1;
+  string handle = 2;
+}
+
+message ResolveResponse {
+  // OK, MALFORMED, or UNKNOWN_EXPORT (also when the exporting device is not attached).
+  Outcome outcome = 1;
+  // The device that made the export, its epoch at the time and the id there (the content of the handle).
+  string from_uid = 2;
+  uint64 from_epoch = 3;
+  uint64 export_id = 4;
+  // OK only.
+  ExportInfo export = 5;
+}
+
+message ReserveRequest {
+  uint64 session = 1;
+  string handle = 2;
+  // The time_scale of the importing daemon: the duration of the transfer is multiplied by it.
+  double time_scale = 3;
+}
+
+message ReserveResponse {
+  // OK, MALFORMED, UNKNOWN_EXPORT or LINK_DOWN.
+  Outcome outcome = 1;
+  // OK only: the reservation, and when the transfer starts and ends on the clock of the host. The times can move earlier
+  // later on (Schedule). duration_ns is the length of the transfer, the end minus the start, which never changes.
+  uint64 transfer = 2;
+  uint64 start_ns = 3;
+  uint64 end_ns = 4;
+  uint64 duration_ns = 5;
+  string from_uid = 6;
+  uint64 from_epoch = 7;
+  uint64 export_id = 8;
+  ExportInfo export = 9;
+  // OK only: the instance of the fabric (Welcome.instance) and the version of this plan (see Schedule).
+  uint64 instance = 10;
+  uint64 version = 11;
+}
+
+message FetchRequest {
+  uint64 session = 1;
+  uint64 transfer = 2;
+  // The instance that made the reservation (ReserveResponse.instance). A transfer number of another instance names another transfer:
+  // the call finds nothing (UNKNOWN_TRANSFER).
+  uint64 instance = 3;
+}
+
+message FetchResponse {
+  // OK, UNKNOWN_EXPORT, LINK_DOWN or UNKNOWN_TRANSFER.
+  Outcome outcome = 1;
+  ExportImage image = 2;
+}
+
+enum FinishKind {
+  // The content was written.
+  FINISH_APPLIED = 0;
+  // The import's RPC ended before the transfer started.
+  FINISH_CANCELLED = 1;
+  // The device was reset, faulted or wiped, or the importing daemon gave up (the transfer was cut or its content could not be written).
+  FINISH_ABORTED = 2;
+  // The transfer ended with an outcome that was not OK (Fetch failed).
+  FINISH_FAILED = 3;
+}
+
+message FinishRequest {
+  uint64 session = 1;
+  uint64 transfer = 2;
+  FinishKind kind = 3;
+  // For FINISH_APPLIED: release the export now.
+  bool release = 4;
+  // The instance that made the reservation, as in FetchRequest: a Finish for another instance does nothing.
+  uint64 instance = 5;
+}
+
+message FinishResponse {
+  // The export was open and is released.
+  bool released = 1;
+}
+
+message ReleaseRequest {
+  uint64 session = 1;
+  repeated string handle = 2;
+}
+
+message ReleaseResponse {
+  uint32 released = 1;
+  uint32 unknown = 2;
+  // Handles that were not delivered to the device that owns the export (it did not answer in time, or the call failed): the
+  // release may not have been made, or may be made late; try again (an export that is closed by then counts as unknown).
+  uint32 not_reached = 3;
+}
+
+message ExportsClosedRequest {
+  uint64 session = 1;
+  // The epoch of the device that the exports belong to.
+  uint64 epoch = 2;
+  // true: every export of this epoch or an earlier one (a Reset, a fault or a Wipe); else the exports in export_id.
+  bool all = 3;
+  repeated uint64 export_id = 4;
+}
+
+message ExportsClosedResponse {
+  // Transfers that were ended by the call.
+  uint32 cut = 1;
+}
+
+message SetLinkRequest {
+  uint64 session = 1;
+  bool up = 2;
+}
+
+message SetLinkResponse {
+  // Transfers cut by the link going down.
+  uint32 aborted = 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Status
+
+message GetStatusRequest {}
+
+message DeviceStatus {
+  string uid = 1;
+  bool attached = 2;
+  bool link_up = 3;
+  uint64 session = 4;
+  uint32 pid = 5;
+  uint32 interface_minor = 6;
+  // The reservations of this device as the importer and as the exporter, and the times at which its two directions are free.
+  uint32 transfers_in = 7;
+  uint32 transfers_out = 8;
+  uint64 egress_free_ns = 9;
+  uint64 ingress_free_ns = 10;
+  // The key check value the daemon attached with, as 16 hex digits.
+  string key_check = 11;
+}
+
+message TransferStatus {
+  uint64 transfer = 1;
+  string from_uid = 2;
+  string to_uid = 3;
+  uint64 export_id = 4;
+  uint64 bytes = 5;
+  uint64 reserved_ns = 6;
+  uint64 start_ns = 7;
+  uint64 end_ns = 8;
+}
+
+message GetStatusResponse {
+  string fabric_build = 1;
+  uint64 now_ns = 2;
+  uint64 bandwidth_bytes_per_s = 3;
+  uint64 latency_ns = 4;
+  repeated DeviceStatus device = 5;
+  repeated TransferStatus transfer = 6;
+  // Counters since the fabric started.
+  uint64 reserved_total = 7;
+  uint64 applied_total = 8;
+  uint64 cancelled_total = 9;
+  uint64 failed_total = 10;
+  uint64 bytes_total = 11;
+  // This start of the fabric (Welcome.instance), its own key check value (16 hex digits) and the number of daemons it refused
+  // because their key check value was another.
+  uint64 instance = 12;
+  string key_check = 13;
+  uint64 attach_refused_total = 14;
+  // The transfers that were cut and wait for the Finish of their importer (they hold no link; one that stays is a leak of a daemon
+  // that did not finish it). The list of transfers above has the ones that are in line or run.
+  uint32 cut_transfers = 15;
+}

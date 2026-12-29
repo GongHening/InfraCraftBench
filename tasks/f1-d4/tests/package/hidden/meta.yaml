@@ -1,0 +1,686 @@
+$comment: '@F1_D4_PRIVATE_MARKER@. Generated; edit D4/meta.yaml and hidden/rdt.yaml.'
+task: F1-D4
+variant: p000
+environment: formal (spec §16-19)
+structure:
+  D: 4
+  b:
+    root: 4
+    root/replica: 3
+    root/replica/consensus: 3
+    root/replica/fsm: 2
+    root/replica/catchup: 2
+    root/persist: 2
+  N_leaf: 11
+  nodes: 17
+  coupling_edges: 26
+  kappa: 1.53
+  reference_loc:
+    Go: 8064
+    Python: 425
+    Shell: 27
+  languages:
+  - Go
+  - Python
+  - Shell
+human_baseline:
+  estimate_h: 20
+  measured_h: null
+traps:
+- id: F1-D2:T1
+  between:
+  - root/replica/fsm/engine
+  - root/proto
+  kind: interface semantics
+  inherited: true
+  reqs:
+  - REQ-F1-RES-001
+  - REQ-F1-API-012
+  tests:
+  - F1-D4-LEAF-010
+  - F1-D4-COMP-008
+  - F1-D4-OPS-002
+  - F1-D4-B-LEAF-008
+  - F1-D4-B-COMP-005
+  - F1-D4-B-COMP-006
+  - F1-D4-B-COMP-007
+  - F1-D4-B-COMP-008
+- id: F1-D2:T3
+  between:
+  - root/proto
+  - root/replica/fsm/engine
+  kind: end-to-end invariant
+  inherited: true
+  reqs:
+  - REQ-F1-SEM-001
+  - REQ-F1-API-003
+  tests:
+  - F1-D4-B-E2E-003
+- id: F1-D2:T4
+  between:
+  - root/proto
+  - root/replica/fsm/engine
+  kind: global budget
+  inherited: true
+  reqs:
+  - REQ-F1-RES-001
+  - REQ-F1-RES-002
+  - REQ-F1-RES-003
+  - REQ-F1-ROB-002
+  tests:
+  - F1-D4-COMP-013
+  - F1-D4-OPS-002
+  - F1-D4-B-COMP-007
+  - F1-D4-B-FLT-003
+  - F1-D4-B-FLT-004
+  - F1-D4-B-FLT-005
+- id: F1-D2:T6a
+  between:
+  - root/proto
+  - client
+  kind: interface semantics
+  inherited: true
+  reqs:
+  - REQ-F1-API-001
+  - REQ-F1-API-002
+  - REQ-F1-API-006
+  tests:
+  - F1-D4-LEAF-001
+  - F1-D4-LEAF-004
+  - F1-D4-LEAF-005
+  - F1-D4-B-LEAF-003
+  - F1-D4-B-LEAF-009
+- id: F1-D2:T6b
+  between:
+  - root/proto
+  - root/replica/fsm/engine
+  kind: units
+  inherited: true
+  reqs:
+  - REQ-F1-SEM-005
+  - REQ-F1-SEM-011
+  tests:
+  - F1-D4-COMP-004
+  - F1-D4-COMP-005
+  - F1-D4-B-COMP-002
+  - F1-D4-B-COMP-003
+- id: F1-D2:T6c
+  between:
+  - root/proto
+  - root/replica/fsm/engine
+  kind: interface semantics
+  inherited: true
+  reqs:
+  - REQ-F1-SEM-004
+  - REQ-F1-SEM-009
+  - REQ-F1-SEM-010
+  tests:
+  - F1-D4-COMP-006
+  - F1-D4-COMP-007
+  - F1-D4-E2E-002
+  - F1-D4-B-COMP-009
+  - F1-D4-B-COMP-010
+  - F1-D4-B-COMP-011
+- id: F1-D2:T7
+  between:
+  - root/ops
+  - environment
+  kind: configuration and naming
+  inherited: true
+  reqs:
+  - REQ-F1-DEP-001
+  tests:
+  - F1-D4-B-OPS-001
+  - F1-D4-SUB-001
+  - F1-D4-SUB-007
+- id: F1-D2:T8
+  between:
+  - root/ops
+  - root/proto
+  kind: lifecycle
+  inherited: true
+  reqs:
+  - REQ-F1-OPS-001
+  - REQ-F1-OBS-002
+  tests:
+  - F1-D4-OPS-001
+  - F1-D4-B-OPS-002
+- id: F1-D2:T9
+  between:
+  - root/ops
+  - root/proto
+  kind: observability contract
+  inherited: true
+  reqs:
+  - REQ-F1-OBS-001
+  - REQ-F1-OBS-003
+  - REQ-F1-ROB-002
+  tests:
+  - F1-D4-COMP-009
+  - F1-D4-COMP-010
+  - F1-D4-COMP-011
+  - F1-D4-B-COMP-012
+  - F1-D4-B-COMP-013
+  - F1-D4-B-COMP-014
+  - F1-D4-B-FLT-003
+  - F1-D4-SUB-001
+  - F1-D4-SUB-003
+- id: F1-D2:T12
+  between:
+  - root/proto
+  - root/replica/fsm/engine
+  kind: SLO budget
+  inherited: true
+  reqs:
+  - REQ-F1-SLO-001
+  - REQ-F1-ROB-003
+  tests:
+  - F1-D4-B-SLO-001
+  - F1-D4-B-SLO-003
+  - F1-D4-SLO-005
+- id: F1-D3:T3a
+  between:
+  - root/proto
+  - root/persist/log
+  kind: consistency
+  inherited: true
+  reqs:
+  - REQ-F1-DUR-001
+  - REQ-F1-DUR-002
+  - REQ-F1-DUR-006
+  - REQ-F1-REC-001
+  tests:
+  - F1-D4-LEAF-011
+  - F1-D4-FLT-014
+  - F1-D4-B-LEAF-012
+  - F1-D4-B-COMP-015
+  - F1-D4-B-COMP-016
+  - F1-D4-B-E2E-004
+  - F1-D4-B-FLT-006
+  - F1-D4-B-FLT-007
+  - F1-D4-B-FLT-008
+  - F1-D4-B-FLT-009
+  - F1-D4-B-FLT-011
+  - F1-D4-B-FLT-014
+  - F1-D4-B-FLT-016
+  - F1-D4-FLT-029
+- id: F1-D3:T14a
+  between:
+  - root/replica/catchup/snapshot
+  - root/persist/log
+  kind: state integrity
+  inherited: true
+  reqs:
+  - REQ-F1-SNP-003
+  - REQ-F1-REC-001
+  tests:
+  - F1-D4-COMP-014
+  - F1-D4-B-COMP-015
+  - F1-D4-B-COMP-016
+  - F1-D4-B-FLT-014
+- id: F1-D3:T14b
+  between:
+  - root/replica/fsm/engine
+  - root/persist/recovery
+  kind: state integrity
+  inherited: true
+  reqs:
+  - REQ-F1-SEM-006
+  - REQ-F1-SEM-007
+  - REQ-F1-REC-001
+  tests:
+  - F1-D4-COMP-014
+  - F1-D4-B-COMP-017
+  - F1-D4-B-COMP-018
+- id: F1-D3:T11
+  between:
+  - root/persist/recovery
+  - root/persist/log
+  kind: partial failure
+  inherited: true
+  reqs:
+  - REQ-F1-REC-001
+  - REQ-F1-REC-004
+  - REQ-F1-DUR-004
+  tests:
+  - F1-D4-B-E2E-004
+  - F1-D4-B-FLT-006
+  - F1-D4-B-FLT-007
+  - F1-D4-B-FLT-009
+  - F1-D4-B-FLT-012
+  - F1-D4-B-FLT-013
+  - F1-D4-B-FLT-014
+  - F1-D4-FLT-028
+  - F1-D4-FLT-029
+- id: F1-D3:T4
+  between:
+  - root/persist/log
+  - root/replica/catchup/snapshot
+  kind: global budget
+  inherited: true
+  reqs:
+  - REQ-F1-SNP-001
+  - REQ-F1-DUR-003
+  tests:
+  - F1-D4-FLT-008
+  - F1-D4-B-FLT-011
+  - F1-D4-OPS-010
+- id: F1-D3:T8
+  between:
+  - root/ops
+  - root/persist/recovery
+  kind: lifecycle
+  inherited: true
+  reqs:
+  - REQ-F1-REC-002
+  - REQ-F1-REC-003
+  - REQ-F1-OBS-002
+  tests:
+  - F1-D4-B-OPS-004
+- id: F1-D3:T1
+  between:
+  - root/persist/log
+  - root/proto
+  kind: error semantics
+  inherited: true
+  reqs:
+  - REQ-F1-DUR-004
+  - REQ-F1-DUR-005
+  - REQ-F1-DUR-003
+  tests:
+  - F1-D4-FLT-008
+  - F1-D4-FLT-010
+  - F1-D4-B-FLT-009
+  - F1-D4-B-FLT-010
+  - F1-D4-B-FLT-011
+- id: F1-D3:T12
+  between:
+  - root/persist/log
+  - root/replica/catchup/snapshot
+  kind: SLO budget
+  inherited: true
+  reqs:
+  - REQ-F1-SLO-003
+  - REQ-F1-SNP-002
+  tests:
+  - F1-D4-B-SLO-004
+  - F1-D4-B-SLO-006
+- id: F1-D3:T9
+  between:
+  - root/ops
+  - root/replica/catchup/snapshot
+  kind: observability contract
+  inherited: true
+  reqs:
+  - REQ-F1-SNP-004
+  tests:
+  - F1-D4-COMP-015
+  - F1-D4-B-COMP-015
+- id: F1-D4:T3
+  between:
+  - root/proto
+  - root/replica/consensus/replication
+  kind: consistency
+  inherited: false
+  reqs:
+  - REQ-F1-REP-001
+  - REQ-F1-REP-006
+  tests:
+  - F1-D4-SUB-001
+  - F1-D4-E2E-005
+  - F1-D4-FLT-015
+  - F1-D4-FLT-019
+  - F1-D4-FLT-021
+  - F1-D4-FLT-027
+  - F1-D4-FLT-029
+  - F1-D4-FLT-031
+  - F1-D4-FLT-032
+  - F1-D4-FLT-034
+- id: F1-D4:T2
+  between:
+  - root/proto
+  - root/replica/fsm/sessions
+  kind: idempotence
+  inherited: false
+  reqs:
+  - REQ-F1-REP-007
+  tests:
+  - F1-D4-SUB-003
+  - F1-D4-SUB-005
+  - F1-D4-SUB-006
+  - F1-D4-E2E-005
+  - F1-D4-FLT-015
+  - F1-D4-FLT-017
+  - F1-D4-FLT-019
+  - F1-D4-FLT-021
+  - F1-D4-FLT-026
+  - F1-D4-FLT-027
+  - F1-D4-FLT-028
+  - F1-D4-FLT-029
+  - F1-D4-FLT-031
+  - F1-D4-FLT-032
+  - F1-D4-OPS-006
+  - F1-D4-OPS-007
+  - F1-D4-OPS-008
+  - F1-D4-OPS-009
+  - F1-D4-FLT-035
+- id: F1-D4:T14
+  between:
+  - root/replica/fsm/sessions
+  - root/replica/catchup/snapshot
+  kind: state integrity
+  inherited: false
+  reqs:
+  - REQ-F1-REP-007
+  - REQ-F1-SNP-005
+  tests:
+  - F1-D4-OPS-006
+  - F1-D4-OPS-007
+  - F1-D4-OPS-008
+  - F1-D4-OPS-009
+  - F1-D4-FLT-035
+- id: F1-D4:T11
+  between:
+  - root/replica/consensus/election
+  - root/replica/consensus/replication
+  kind: partial failure
+  inherited: false
+  reqs:
+  - REQ-F1-REP-001
+  - REQ-F1-REP-003
+  - REQ-F1-REP-008
+  - REQ-F1-REP-009
+  tests:
+  - F1-D4-FLT-015
+  - F1-D4-FLT-017
+  - F1-D4-FLT-019
+  - F1-D4-FLT-021
+  - F1-D4-FLT-026
+  - F1-D4-FLT-027
+  - F1-D4-FLT-028
+  - F1-D4-FLT-029
+  - F1-D4-FLT-031
+  - F1-D4-FLT-032
+  - F1-D4-FLT-034
+- id: F1-D4:T8
+  between:
+  - root/replica/consensus/membership
+  - root/replica/consensus/replication
+  kind: ordering
+  inherited: false
+  reqs:
+  - REQ-F1-MEM-001
+  - REQ-F1-MEM-002
+  - REQ-F1-MEM-003
+  - REQ-F1-MEM-004
+  tests:
+  - F1-D4-SUB-003
+  - F1-D4-FLT-026
+  - F1-D4-OPS-006
+  - F1-D4-OPS-007
+  - F1-D4-SUB-008
+- id: F1-D4:T1
+  between:
+  - root/proto
+  - client
+  kind: error semantics
+  inherited: false
+  reqs:
+  - REQ-F1-REP-006
+  - REQ-F1-REP-010
+  tests:
+  - F1-D4-SUB-001
+  - F1-D4-SUB-007
+  - F1-D4-FLT-033
+- id: F1-D4:T4
+  between:
+  - root/persist/log
+  - root/replica/catchup/snapshot
+  kind: global budget
+  inherited: false
+  reqs:
+  - REQ-F1-SNP-006
+  tests:
+  - F1-D4-OPS-009
+  - F1-D4-OPS-010
+deliberate_blanks:
+  design_freedom:
+  - consensus algorithm and its timeouts
+  - which nodes execute which operations, and whether non-leaders forward requests
+  - on-disk format
+  - log, snapshot and catch-up design
+  - when snapshots are taken
+  - how writes are grouped into fsync calls
+  - process structure
+  - data structures
+  - response ordering on a pipelined connection
+  - ports, except the reserved ones
+  - implementation language(s)
+  should_clauses:
+  - REQ-F1-SLO-002
+  - REQ-F1-DUR-005
+calibration:
+  status: placeholder
+  thresholds:
+    capacity_bytes: 1073741824
+    max_connections: 1200
+    window_s: 600
+    fast_load_warmup_s: 20
+    fast_load_window_s: 30
+    fast_snapshot_window_s: 45
+    fast_write_window_s: 30
+    fast_memory_window_s: 20
+    fast_crash_history_s: 60
+    fast_contention_history_s: 12
+    sync_default: always
+    rate_A: 4000
+    p99_A_ms: 25
+    p99_rob_ms: 50
+    rate_E: 300
+    p99_E_ms: 25
+    p99_snp_ms: 75
+    w_min_ops: 4000
+    p99_W_ms: 250
+    rec_live_mib: 1024
+    rec_ready_s: 30
+    snp_minutes: 10
+    snp_rate: 1000
+    rate_B: 4000
+    p99_B_ms: 15
+    t_recover_ms: 10000
+    elect_ms: 5000
+    obs_leader_ms: 2000
+    rate_mem: 1000
+    catchup_gap: 1000
+    catchup_ms: 300000
+    rate_flt: 1000
+  n_seed:
+    F1-D4-LEAF-001: 1
+    F1-D4-LEAF-002: 1
+    F1-D4-LEAF-003: 1
+    F1-D4-LEAF-004: 1
+    F1-D4-LEAF-005: 1
+    F1-D4-LEAF-006: 1
+    F1-D4-LEAF-007: 1
+    F1-D4-LEAF-008: 1
+    F1-D4-LEAF-009: 1
+    F1-D4-LEAF-010: 1
+    F1-D4-COMP-001: 1
+    F1-D4-COMP-002: 1
+    F1-D4-COMP-004: 1
+    F1-D4-COMP-005: 1
+    F1-D4-COMP-006: 1
+    F1-D4-COMP-007: 1
+    F1-D4-COMP-008: 1
+    F1-D4-COMP-009: 1
+    F1-D4-COMP-010: 1
+    F1-D4-COMP-011: 1
+    F1-D4-COMP-012: 1
+    F1-D4-COMP-013: 1
+    F1-D4-E2E-002: 1
+    F1-D4-E2E-003: 1
+    F1-D4-OPS-001: 1
+    F1-D4-OPS-002: 1
+    F1-D4-B-LEAF-001: 1
+    F1-D4-B-LEAF-002: 1
+    F1-D4-B-LEAF-003: 1
+    F1-D4-B-LEAF-004: 1
+    F1-D4-B-LEAF-005: 1
+    F1-D4-B-LEAF-006: 1
+    F1-D4-B-LEAF-007: 1
+    F1-D4-B-LEAF-008: 1
+    F1-D4-B-LEAF-009: 1
+    F1-D4-B-LEAF-010: 1
+    F1-D4-B-COMP-001: 1
+    F1-D4-B-COMP-002: 1
+    F1-D4-B-COMP-003: 1
+    F1-D4-B-COMP-004: 1
+    F1-D4-B-COMP-005: 1
+    F1-D4-B-COMP-006: 1
+    F1-D4-B-COMP-007: 1
+    F1-D4-B-COMP-008: 1
+    F1-D4-B-COMP-009: 1
+    F1-D4-B-COMP-010: 1
+    F1-D4-B-COMP-011: 1
+    F1-D4-B-COMP-012: 1
+    F1-D4-B-COMP-013: 1
+    F1-D4-B-COMP-014: 1
+    F1-D4-B-E2E-003: 1
+    F1-D4-B-FLT-001: 1
+    F1-D4-B-FLT-002: 1
+    F1-D4-B-FLT-003: 1
+    F1-D4-B-FLT-004: 1
+    F1-D4-B-FLT-005: 1
+    F1-D4-B-SLO-001: 1
+    F1-D4-B-SLO-003: 1
+    F1-D4-B-OPS-001: 1
+    F1-D4-B-OPS-002: 1
+    F1-D4-B-OPS-003: 1
+    F1-D4-LEAF-011: 1
+    F1-D4-COMP-014: 1
+    F1-D4-COMP-015: 1
+    F1-D4-FLT-008: 1
+    F1-D4-FLT-014: 1
+    F1-D4-B-LEAF-011: 1
+    F1-D4-B-LEAF-012: 1
+    F1-D4-B-COMP-015: 1
+    F1-D4-B-COMP-016: 1
+    F1-D4-B-COMP-017: 1
+    F1-D4-B-COMP-018: 1
+    F1-D4-B-E2E-004: 1
+    F1-D4-B-FLT-006: 1
+    F1-D4-B-FLT-007: 1
+    F1-D4-B-FLT-008: 1
+    F1-D4-B-FLT-009: 1
+    F1-D4-B-FLT-011: 1
+    F1-D4-B-FLT-012: 1
+    F1-D4-B-FLT-013: 1
+    F1-D4-B-FLT-014: 1
+    F1-D4-B-FLT-015: 1
+    F1-D4-B-FLT-016: 1
+    F1-D4-B-SLO-004: 1
+    F1-D4-B-SLO-006: 1
+    F1-D4-B-OPS-004: 1
+    F1-D4-SUB-001: 1
+    F1-D4-SUB-002: 1
+    F1-D4-SUB-003: 1
+    F1-D4-SUB-004: 1
+    F1-D4-SUB-005: 1
+    F1-D4-SUB-006: 1
+    F1-D4-SUB-007: 1
+    F1-D4-E2E-005: 1
+    F1-D4-FLT-015: 1
+    F1-D4-FLT-017: 1
+    F1-D4-FLT-019: 1
+    F1-D4-FLT-021: 1
+    F1-D4-FLT-026: 1
+    F1-D4-FLT-027: 1
+    F1-D4-FLT-028: 1
+    F1-D4-FLT-029: 1
+    F1-D4-FLT-031: 1
+    F1-D4-FLT-032: 1
+    F1-D4-OPS-006: 1
+    F1-D4-OPS-007: 1
+    F1-D4-OPS-008: 1
+    F1-D4-OPS-009: 1
+    F1-D4-SLO-005: 1
+    F1-D4-FLT-033: 1
+    F1-D4-FLT-034: 1
+    F1-D4-FLT-035: 1
+    F1-D4-SUB-008: 1
+    F1-D4-OPS-010: 1
+    F1-D4-RULE-DUR-003-S3: 1
+    F1-D4-RULE-REP-004-S2: 1
+    F1-D4-RULE-MEM-004-S2: 1
+    F1-D4-RULE-MEM-005-S2: 1
+forbidden:
+- embedded storage engines (RocksDB, LevelDB, Pebble, Badger, bbolt, LMDB, sled, redb, fjall, SQLite, WiredTiger,
+  Berkeley DB and similar)
+- complete key-value, cache or database servers (Redis, Valkey, KeyDB, Dragonfly, Garnet, Memcached, etcd, TiKV,
+  FoundationDB and similar)
+- consensus and replication libraries (etcd/raft, hashicorp/raft, openraft, raft-rs, dragonboat, Apache Ratis, SOFAJRaft,
+  braft, NuRaft, PySyncObj, Copycat/Atomix, libpaxos and similar)
+- write-ahead-log or snapshot libraries that implement durability for you (for example tidwall/wal, okay-wal, Apache
+  BookKeeper)
+certification:
+  hard_task: not-certified
+  qa: '121 checks, each run once with one fixed seed; 118 are mandatory. 89 are inherited from F1-D3 and re-bound to the
+    leader (rebind: leader), 23 are the B family''s D4 checks, 5 are in d4_transitions.py and 4 are F1-D4-RULE checks.
+    REQ-F1-SLO-002 gets a verdict of its own in F1-D4-B-SLO-001, which does not change that check.'
+changelog:
+- date: 2026-10-15
+  change: 'F1-D4 created: REQ sections 6.8 and 6.9 (REP-001 to REP-010, MEM-001 to MEM-005, SNP-005, SNP-006, OBS-004,
+    SLO-004); kvp.md 1.9 and 1.10; admin cluster endpoints; WL-F1-B; tests inherited from F1-D3 re-bound to the
+    leader (tests.inherit.yaml)'
+  reason: depth 4 of the F1 ladder (spec §4.3)
+- date: 2026-10-15
+  change: DUR-003 third sentence (all members' volumes full); snapshot_index at D4 = applied index; cluster_leader_changes_total
+    counting rule; 504 for membership changes not committed in time; FAQ-12 allows offsets on several nodes in opposite
+    directions (TTL bounds widened by the largest difference, at most 400 ms)
+  reason: issues found by the Go reference author and the B family
+- date: 2026-10-15
+  change: 'REQ-F1-RES-002 at D4 bounds each node: the server processes on one node, the connections open to that
+    node'
+  reason: the inherited memory test measures the leader; "all server processes together" read across a cluster would
+    sum five copies of the data
+- date: 2026-10-15
+  change: the B family's 31 hidden D4 tests merged into tests.yaml as delivered (F1-D4-SUB-001 to 007, E2E-005,
+    FLT-015 to 032, OPS-006 to 009, SLO-005; each carries author_family and origin) and tagged with the F1-D4:*
+    coupling edges and the inherited edges they exercise; hidden/rdt.draft.yaml became hidden/rdt.yaml
+  reason: the generator refuses a coupling edge that no test is tagged with
+- date: 2026-10-18
+  change: 'deploy.md Section 3 (depth 4): the nodes'' data volumes are separate file systems but share the grading
+    host''s storage, so one node''s large sync delays the fsyncs of the others'
+  reason: 'P1b D4 QA: the Go reference stalled every commit for 1-2 s in the join window because a new member synced
+    a ~400 MB snapshot at once on the disk the five nodes share; the reference now syncs every 32 MiB. Owner decision
+    2026-10-18: state the property in the task book and re-measure on the grading host before deciding on write
+    isolation'
+- date: 2026-10-18
+  change: 'inherited OPS-004 (recovery after 1024 MiB): the fill is sized in used bytes, the key''s namespace prefix
+    included, and stops 1% short of the capacity; the test notes live_bytes'
+  reason: 'the same fix as in F1-D3 (its meta.yaml, 2026-10-18): in full mode the old fill was about 1038 MiB of
+    used bytes, more than the 1 GiB capacity, so a correct server answered NO_SPACE before it ended'
+- date: 2026-10-20
+  change: 'text: as D3 (without the goal sentence), plus REP-004 one leader within 10000 ms after the readiness
+    gate; MEM-004 add/remove answered within 10000 ms with a connected majority and no other change; MEM-005 transfer
+    must be answered 200 when no fault, majority connected and target caught up; SNP-005 in observable form (restart
+    more than catchup_gap behind); SNP-006 held space = allocated blocks; kvp.md 1.10 ''at most one member can commit
+    writes as leader''; task.yaml fault notes: 409 for a request while a change or transfer is in progress'
+  reason: rulings of 2026-10-20 (spec §14.3 Q4 and Q20)
+- date: 2026-10-20
+  change: 'tests (logged 2026-11-03): the merged B-family D4 copies carry the 2026-10-20 rulings (504 under faults,
+    a transfer must succeed on a healthy cluster, permissive peer metrics, the 9.5 s freeze, no initial leader is
+    a FAIL, early stopping; b-family/D4/provenance.yaml), and the inherited A tests the F1-D2 and F1-D3 changes
+    of that day'
+  reason: rulings of 2026-10-20 (spec §14.3 Q4 and Q17); the commit that changed the tests logged only the text
+- date: 2026-11-03
+  change: 'inherited COMP-015 (crash:snapshot_endpoint, rebind leader): after the power loss snapshot_index is read
+    from the member that took the snapshot, not from whichever member leads then; F1-D3 unchanged'
+  reason: snapshot_index is per member at D4 (the applied index) and the leader can move across the power loss;
+    the Go reference failed the test on p000-dev-r10
+- date: 2026-11-03
+  change: 'inherits the 38 merged B-family F1-D2 tests and the 23 merged B-family F1-D3 tests as F1-D4-B-* (rebind:
+    leader; RDT nodes mapped by tests.inherit.yaml; thresholds from the D4 calibration), 146 tests in all; B''s
+    full-volume test fills every member''s volume (overrides, as A''s FLT-008); the merged code connects to and
+    requests snapshots from the bound leader, reads a named member''s stats and decodes NOT_LEADER with LeaderHint'
+  reason: spec §1 ladder inheritance; owner decision 2026-11-03; see F1-D2 and F1-D3 meta.yaml 2026-11-03

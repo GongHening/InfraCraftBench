@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+py=/opt/s2-python
+export PYTHONHOME="$py"
+exec "$py/lib/ld-linux-x86-64.so.2" --argv0 /usr/local/bin/python3 --library-path "$py/lib" "$py/bin/python3.12" "$@"

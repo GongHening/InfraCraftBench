@@ -1,0 +1,960 @@
+$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae. Generated; edit D4/meta.yaml and hidden/rdt.yaml.
+task: F2-D4
+variant: p000
+environment: formal (spec §16-19)
+structure:
+  D: 4
+  b:
+    root: 2
+    root/router: 3
+    root/replica: 5
+    root/replica/prefix: 2
+    root/replica/kv: 3
+  N_leaf: 11
+  nodes: 16
+  coupling_edges: 39
+  kappa: 2.44
+  reference_loc: {}
+  languages: []
+human_baseline:
+  estimate_h: 23.5
+  measured_h: null
+traps:
+- id: F2-D4:T7
+  between:
+  - root/router/place
+  - root/replica/prefix/index
+  - variant block size
+  kind: configuration and naming
+  inherited: false
+  reqs:
+  - REQ-F2-PFX-001#s2
+  - REQ-F2-PFX-002#s1
+  - REQ-F2-SLO-003#s1
+  tests:
+  - F2-D4-COMP-014
+  - F2-D4-COMP-015
+  - F2-D4-SLO-004
+  - F2-D4-OPS-008
+- id: F2-D4:T13
+  between:
+  - root/router/front
+  - root/replica
+  kind: cross-runtime text semantics
+  inherited: false
+  reqs:
+  - REQ-F2-USG-001#s1
+  - REQ-F2-PFX-001#s2
+  tests:
+  - F2-D4-COMP-014
+  - F2-D4-COMP-015
+- id: F2-D4:T9
+  between:
+  - root/router/ops
+  - root/replica
+  - root/router/place
+  kind: observability contract
+  inherited: false
+  reqs:
+  - REQ-F2-OBS-005#s1
+  - REQ-F2-OBS-005#s2
+  - REQ-F2-OBS-003#s1
+  tests:
+  - F2-D4-LEAF-009
+  - F2-D4-E2E-002
+  - F2-D4-COMP-018
+  - F2-D4-E2E-010
+- id: F2-D4:T11
+  between:
+  - root/router/place
+  - nodes
+  - devices
+  kind: failure detection
+  inherited: false
+  reqs:
+  - REQ-F2-RTR-002#s1
+  - REQ-F2-RTR-002#s2
+  - REQ-F2-RTR-003#s1
+  - REQ-F2-RTR-003#s2
+  - REQ-F2-RTR-004#s1
+  - REQ-F2-RTR-004#s2
+  - REQ-F2-API-004#s1
+  - REQ-F2-DEP-001#s3
+  tests:
+  - F2-D4-FLT-014
+  - F2-D4-FLT-016
+  - F2-D4-FLT-018
+- id: F2-D4:T4
+  between:
+  - root/replica/prefix/evict
+  - root/replica/kv/blocks
+  - root/replica/sched
+  kind: global resource budget
+  inherited: false
+  reqs:
+  - REQ-F2-RES-001#s1
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-SLO-003#s1
+  tests:
+  - F2-D4-E2E-004
+  - F2-D4-COMP-017
+  - F2-D4-SLO-004
+  - F2-D4-OPS-007
+  - F2-D4-OPS-008
+- id: F2-D4:T12
+  between:
+  - root/router/place
+  - root/replica/sched
+  - root/replica/chunk
+  kind: SLO budget split
+  inherited: false
+  reqs:
+  - REQ-F2-SLO-003#s1
+  - REQ-F2-CHK-001#s1
+  - REQ-F2-RTR-001#s2
+  - REQ-F2-RTR-003#s1
+  tests:
+  - F2-D4-SLO-001
+  - F2-D4-SLO-002
+  - F2-D4-SLO-003
+  - F2-D4-COMP-015
+  - F2-D4-SUB-001
+  - F2-D4-FLT-018
+  - F2-D4-SLO-004
+  - F2-D4-SLO-005
+  - F2-D4-OPS-008
+- id: F2-D4:T14a
+  between:
+  - root/replica/prefix/evict
+  - root/replica/kv/cancel
+  - device
+  kind: cancellation and cleanup
+  inherited: false
+  reqs:
+  - REQ-F2-CAN-001#s3
+  - REQ-F2-PFX-001#s1
+  - REQ-F2-KV-003#s1
+  - REQ-F2-PFX-003#s4
+  tests:
+  - F2-D4-LEAF-010
+  - F2-D4-E2E-003
+  - F2-D4-FLT-004
+  - F2-D4-FLT-011
+  - F2-D4-LEAF-013
+  - F2-D4-COMP-014
+  - F2-D4-COMP-017
+  - F2-D4-FLT-021
+  - F2-D4-OPS-009
+- id: F2-D4:T14b
+  between:
+  - root/replica/prefix
+  - root/replica/kv/preempt
+  - device
+  kind: recovery consistency
+  inherited: false
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-PFX-001#s1
+  tests:
+  - F2-D4-E2E-004
+  - F2-D4-COMP-017
+- id: F2-D4:T14c
+  between:
+  - root/replica/prefix
+  - root/replica/kv/blocks
+  - device (epoch)
+  kind: recovery consistency
+  inherited: false
+  reqs:
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-RTR-004#s1
+  tests:
+  - F2-D4-FLT-001
+  - F2-D4-FLT-003
+  - F2-D4-FLT-012
+  - F2-D4-FLT-013
+  - F2-D4-FLT-014
+  - F2-D4-FLT-016
+  - F2-D4-FLT-017
+  - F2-D4-FLT-020
+- id: F2-D4:T8
+  between:
+  - root/router/ops
+  - root/replica
+  kind: lifecycle
+  inherited: false
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  - REQ-F2-OPS-001#s3
+  - REQ-F2-OPS-001#s4
+  tests:
+  - F2-D4-OPS-001
+  - F2-D4-OPS-006
+- id: F2-D4:T1
+  between:
+  - root/router/front
+  - client
+  kind: error semantics
+  inherited: false
+  reqs:
+  - REQ-F2-SEC-001#s1
+  - REQ-F2-SEC-001#s2
+  - REQ-F2-SEC-001#s3
+  - REQ-F2-SEC-001#s4
+  tests:
+  - F2-D4-LEAF-007
+  - F2-D4-FLT-007
+  - F2-D4-LEAF-011
+  - F2-D4-LEAF-012
+- id: F2-D3:T14a
+  between:
+  - root/replica/kv/cancel
+  - root/replica/kv/preempt
+  - device
+  kind: cancellation and cleanup
+  inherited: false
+  reqs:
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-CAN-002#s2
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s2
+  tests:
+  - F2-D4-FLT-008
+  - F2-D4-FLT-009
+  - F2-D4-FLT-010
+  - F2-D4-FLT-011
+- id: F2-D3:T14b
+  between:
+  - root/replica/kv/preempt
+  - root/replica/kv/blocks
+  - root/replica/decode
+  kind: recovery consistency
+  inherited: false
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  tests:
+  - F2-D4-COMP-012
+  - F2-D4-COMP-013
+  - F2-D4-E2E-004
+- id: F2-D3:T4
+  between:
+  - root/replica/kv/preempt
+  - root/replica/kv/blocks
+  - root/replica/sched
+  kind: global resource budget
+  inherited: false
+  reqs:
+  - REQ-F2-RES-001#s1
+  tests:
+  - F2-D4-E2E-004
+  - F2-D4-E2E-005
+  - F2-D4-OPS-003
+- id: F2-D3:T12
+  between:
+  - root/replica/sched
+  - root/router/front
+  - device
+  kind: SLO budget split
+  inherited: false
+  reqs:
+  - REQ-F2-BAT-001#s1
+  - REQ-F2-SLO-002#s1
+  - REQ-F2-SLO-001#s1
+  tests:
+  - F2-D4-SLO-001
+  - F2-D4-SLO-002
+  - F2-D4-SLO-003
+  - F2-D4-OPS-003
+- id: F2-D3:T1
+  between:
+  - root/replica/kv/blocks
+  - root/replica/kv/preempt
+  - root/router/front
+  kind: error semantics
+  inherited: false
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-ERR-001#s1
+  tests:
+  - F2-D4-COMP-012
+  - F2-D4-E2E-004
+  - F2-D4-E2E-005
+  - F2-D4-OPS-003
+- id: F2-D3:T8
+  between:
+  - root/router/ops
+  - root/replica/sched
+  - root/replica/kv/preempt
+  kind: lifecycle
+  inherited: false
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  tests:
+  - F2-D4-OPS-001
+- id: F2-D3:T6a
+  between:
+  - root/replica/kv/preempt
+  - root/router/ops
+  - device
+  kind: accounting convention
+  inherited: false
+  reqs:
+  - REQ-F2-USG-002#s1
+  - REQ-F2-USG-001#s2
+  tests:
+  - F2-D4-COMP-012
+  - F2-D4-E2E-004
+- id: F2-D3:T9
+  between:
+  - root/router/ops
+  - root/replica/kv/preempt
+  kind: observability contract
+  inherited: false
+  reqs:
+  - REQ-F2-OBS-004#s1
+  - REQ-F2-OBS-004#s2
+  tests:
+  - F2-D4-E2E-007
+- id: F2-D3:T14c
+  between:
+  - root/replica/kv/blocks
+  - root/replica/kv/preempt
+  - device
+  kind: recovery consistency
+  inherited: false
+  reqs:
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  tests:
+  - F2-D4-FLT-012
+  - F2-D4-FLT-013
+- id: F2-D3:T4b
+  between:
+  - root/replica/kv/blocks
+  - root/replica/sched
+  kind: global resource budget
+  inherited: false
+  reqs:
+  - REQ-F2-KV-001#s1
+  - REQ-F2-KV-001#s2
+  tests:
+  - F2-D4-E2E-006
+- id: F2-D3:T12b
+  between:
+  - root/replica/sched
+  - root/replica/kv/preempt
+  kind: fairness and liveness
+  inherited: false
+  reqs:
+  - REQ-F2-PRE-002#s1
+  - REQ-F2-PRE-002#s2
+  - REQ-F2-PRE-001#s1
+  tests:
+  - F2-D4-E2E-005
+  - F2-D4-OPS-003
+- id: F2-D3:T7
+  between:
+  - root/router/front
+  - root/replica/kv/blocks
+  - models.yaml
+  kind: configuration and naming
+  inherited: false
+  reqs:
+  - REQ-F2-API-003#s1
+  - REQ-F2-API-003#s2
+  tests:
+  - F2-D4-LEAF-005
+- id: F2-D3:T14d
+  between:
+  - root/replica/kv/cancel
+  - root/replica/sched
+  kind: cancellation and cleanup
+  inherited: false
+  reqs:
+  - REQ-F2-CAN-002#s1
+  tests:
+  - F2-D4-FLT-010
+- id: F2-D2:T6a
+  between:
+  - root/router/ops
+  - root/replica/decode
+  kind: accounting convention
+  inherited: false
+  reqs:
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-002#s1
+  - REQ-F2-SSE-001#s4
+  tests:
+  - F2-D4-COMP-001
+  - F2-D4-COMP-003
+  - F2-D4-COMP-005
+  - F2-D4-E2E-001
+- id: F2-D2:T6b
+  between:
+  - root/replica/decode
+  - root/router/front
+  kind: interface semantics
+  inherited: false
+  reqs:
+  - REQ-F2-SEM-003#s1
+  - REQ-F2-SEM-003#s2
+  tests:
+  - F2-D4-COMP-003
+  - F2-D4-COMP-004
+- id: F2-D2:T13a
+  between:
+  - root/replica/decode
+  - root/router/front
+  - client
+  kind: cross-runtime text semantics
+  inherited: false
+  reqs:
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-002#s2
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  - REQ-F2-SSE-003#s3
+  tests:
+  - F2-D4-LEAF-008
+  - F2-D4-COMP-001
+  - F2-D4-COMP-002
+  - F2-D4-E2E-001
+  - F2-D4-COMP-013
+  - F2-D4-E2E-004
+- id: F2-D2:T13b
+  between:
+  - root/replica/decode
+  - root/replica/sched
+  - device
+  kind: cross-layer semantics
+  inherited: false
+  reqs:
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-USG-002#s1
+  tests:
+  - F2-D4-COMP-003
+  - F2-D4-E2E-001
+  - F2-D4-COMP-013
+- id: F2-D2:T1
+  between:
+  - root/replica/kv/blocks
+  - root/router/front
+  kind: error semantics
+  inherited: false
+  reqs:
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  tests:
+  - F2-D4-FLT-001
+  - F2-D4-FLT-012
+  - F2-D4-FLT-020
+- id: F2-D2:T8a
+  between:
+  - root/router/ops
+  - root/replica/kv/blocks
+  kind: lifecycle
+  inherited: false
+  reqs:
+  - REQ-F2-DEP-001#s1
+  - REQ-F2-DEP-001#s2
+  - REQ-F2-DEP-001#s3
+  tests:
+  - F2-D4-COMP-011
+  - F2-D4-OPS-002
+- id: F2-D2:T4
+  between:
+  - root/router/front
+  - root/replica/sched
+  kind: global resource budget
+  inherited: false
+  reqs:
+  - REQ-F2-ERR-001#s1
+  - REQ-F2-ERR-001#s2
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-API-001#s2
+  tests:
+  - F2-D4-LEAF-002
+  - F2-D4-FLT-006
+  - F2-D4-FLT-007
+  - F2-D4-FLT-011
+- id: F2-D2:T14a
+  between:
+  - root/replica/kv/blocks
+  - device
+  kind: recovery consistency
+  inherited: false
+  reqs:
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-KV-003#s1
+  tests:
+  - F2-D4-FLT-001
+  - F2-D4-FLT-002
+  - F2-D4-FLT-003
+  - F2-D4-FLT-012
+  - F2-D4-FLT-013
+  - F2-D4-FLT-020
+- id: F2-D2:T14b
+  between:
+  - root/router/front
+  - root/replica/kv/cancel
+  kind: cancellation and cleanup
+  inherited: false
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-KV-003#s1
+  tests:
+  - F2-D4-LEAF-010
+  - F2-D4-E2E-003
+  - F2-D4-FLT-003
+  - F2-D4-FLT-004
+  - F2-D4-FLT-005
+  - F2-D4-FLT-011
+  - F2-D4-FLT-021
+- id: F2-D2:T8b
+  between:
+  - root/router/ops
+  - root/replica/sched
+  - root/router/front
+  kind: lifecycle
+  inherited: false
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  - REQ-F2-OPS-001#s3
+  - REQ-F2-OPS-001#s4
+  tests:
+  - F2-D4-OPS-001
+  - F2-D4-OPS-006
+- id: F2-D2:T9
+  between:
+  - root/router/ops
+  - root/replica/kv/blocks
+  kind: observability contract
+  inherited: false
+  reqs:
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-003#s2
+  - REQ-F2-OBS-003#s3
+  - REQ-F2-OBS-003#s4
+  tests:
+  - F2-D4-LEAF-009
+  - F2-D4-E2E-002
+- id: F2-D2:T13c
+  between:
+  - root/router/front
+  - device
+  kind: cross-runtime numerics
+  inherited: false
+  reqs:
+  - REQ-F2-SEM-001#s1
+  tests:
+  - F2-D4-COMP-006
+- id: F2-D2:T7
+  between:
+  - root/router/front
+  - device
+  kind: configuration and naming
+  inherited: false
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-API-004#s2
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-DEP-002#s1
+  tests:
+  - F2-D4-LEAF-006
+  - F2-D4-LEAF-009
+  - F2-D4-COMP-009
+  - F2-D4-FLT-001
+  - F2-D4-OPS-002
+- id: F2-D2:T6c
+  between:
+  - root/router/front
+  - device
+  kind: encoding semantics
+  inherited: false
+  reqs:
+  - REQ-F2-USG-001#s1
+  - REQ-F2-SEM-001#s1
+  tests:
+  - F2-D4-COMP-005
+  - F2-D4-COMP-008
+- id: F2-D2:T3
+  between:
+  - root/router/front
+  - root/replica/sched
+  - device
+  kind: consistency semantics
+  inherited: false
+  reqs:
+  - REQ-F2-SEM-004#s1
+  - REQ-F2-SSE-004#s1
+  tests:
+  - F2-D4-COMP-007
+  - F2-D4-COMP-010
+  - F2-D4-E2E-001
+deliberate_blanks:
+  design_freedom:
+  - process structure and placement (which nodes host the routing and the replicas; how many addresses the llm,
+    admin and metrics services list), threading model, ports except the reserved ones, implementation language(s)
+  - 'routing policy: how load, measured replica speed and cached prefixes decide the replica of a request (bounded
+    by RTR-001#s2, PFX-001#s2, PFX-002, RTR-003)'
+  - how failed or slow replicas are detected, and whether a request without a token event is retried on another
+    replica (bounded by the 3000 ms and 15000 ms results and the 10% share)
+  - granularity, indexing and eviction of the prefix cache, whether cache blocks are shared across tenants, and
+    the means that protect shared blocks (reference counts kept by the server)
+  - size of prefill chunks and how prefill and decode share a Step (bounded by the 250 ms token gap of CHK-001)
+  - batching policy, KV allocation scheme, preemption victim selection (recomputation is the only mechanism), admission
+    order (bounded by the latency, KV-001 and PRE-002 results)
+  - whether a request hit by DEVICE_ERROR fails or is redone transparently (both outcomes comply)
+  - origin of the tokenizer and the device client (reference library, generated stub, C ABI, own code)
+  should_clauses:
+  - REQ-F2-SEM-005
+calibration:
+  status: provisional-design-estimate
+  date: '2026-10-20'
+  thresholds:
+    warmup_s: 60
+    slo_drain_s: 120
+    slo_decision:
+    - min_requests: 459
+      max_misses: 0
+    - min_requests: 662
+      max_misses: 1
+    - min_requests: 838
+      max_misses: 2
+    - min_requests: 1001
+      max_misses: 3
+    - min_requests: 1157
+      max_misses: 4
+    - min_requests: 1307
+      max_misses: 5
+    - min_requests: 2010
+      max_misses: 10
+    - min_requests: 3304
+      max_misses: 20
+    - min_requests: 4533
+      max_misses: 30
+    - min_requests: 5727
+      max_misses: 40
+    - min_requests: 6898
+      max_misses: 50
+    - min_requests: 8053
+      max_misses: 60
+    - min_requests: 10328
+      max_misses: 80
+    ttft_mult: 6
+    tpot_mult: 5
+    tpot_add_ms: 5
+    tpot_min_tokens: 16
+    rate_conv: 2.2
+    ttft_add_ms: 500
+    slo_window_s: 400
+    conv_max_tokens: 1024
+    event_lag_ms: 250
+    event_lag_pct: 99
+    rate_bat: 2.0
+    bat_ttft_add_ms: 1000
+    bat_window_s: 450
+    bat_negative_control:
+      point:
+        rate: 2.0
+        ttft_add_ms: 1000
+        window_s: 450
+      ref: 1.0
+      ref_0_8_astar: 1.0
+      ref_1_25_astar:
+      - 0.09
+      - 0.32
+      - 0.04
+      static_batching_round_robin: 0.0
+      other_points: '1.5 req/s +1500 ms 600 s: ref 1.00, 0.8 a* 1.00, 1.25 a* 0.41 (slowdown check too weak), static
+        0.00; 1.0 req/s +1500 ms 900 s: 1.25 a* 0.91'
+      note: unlike D3 (16 GiB, +1500 ms) the 24 GiB devices rarely make a request wait for memory, so +1000 ms holds;
+        re-measure with the CPython reference
+    rate_code: 1.0
+    code_ttft_add_ms: 20000
+    code_window_s: 900
+    earlystop_clients: 64
+    earlystop_warmup_s: 30
+    earlystop_window_s: 120
+    earlystop_ttft_ms: 1000
+    c_ref_code: 11.0
+    c_dev_code: 16.6
+    over_high_rate: 21.5
+    over_high_s: 600
+    over_low_rate: 5.5
+    over_low_s: 300
+    over_complete_ms: 600000
+    over_goodput: 5.5
+    soak_s: 3600
+    soak_interval_s: 600
+    soak_min_pct: 80
+    tenants:
+    - id: bench
+      status: active
+      dev_key: sk-devbench000000000000000000000000
+    - id: acme
+      status: active
+      dev_key: sk-devacme0000000000000000000000000
+    - id: globex
+      status: active
+      dev_key: sk-devglobex00000000000000000000000
+    - id: initech
+      status: active
+      dev_key: sk-devinitech0000000000000000000000
+    - id: paused
+      status: suspended
+      dev_key: sk-devpaused00000000000000000000000
+    affinity_min_tokens: 1024
+    affinity_min_hit_pct: 75
+    affinity_idle_s: 30
+    kvview_min_blocks: 256
+    kvview_wait_s: 5
+    kvview_read_s: 60
+    rate_pfx: 1.0
+    pfx_ttft_add_ms: 2000
+    pfx_window_s: 900
+    pfx_warmup_s: 180
+    pfx_ref_hit: 0.516
+    pfx_min_hit: 0.41
+    pfx_rr_hit_p95: 0.43
+    pfx_lo_hit_max: 0.44
+    pfx_dev_window_s: 300
+    pfx_dev_entries: 1788
+    pfx_dev_bins: 100
+    pfx_dev_bin_max: 37
+    pfx_dev_n: 921
+    pfx_dev_hit:
+      unbounded: 0.63
+      affinity_bounded: 0.52
+      least_outstanding: '0.40'
+      round_robin: '0.40'
+      affinity_only: 0.24
+    pfx_dev_bad:
+      affinity_bounded: 0
+      least_outstanding: 0
+      round_robin: 1
+      affinity_only: 359
+    rate_longmix: 2.0
+    longmix_long_pct: 5
+    longmix_long_prompt_tokens: 7680
+    chk_gap_ms: 250
+    chk_window_s: 600
+    chk_short_max_prompt: 4096
+    rtr_rate: 2.2
+    rtr_window_s: 300
+    rtr_min_share_pct: 20
+    rtr_max_share_pct: 50
+    rtr_detect_ms: 3000
+    rtr_back_ms: 30000
+    slow_factor: 4
+    slow_rate: 2.2
+    slow_hold_s: 120
+    slow_react_s: 20
+    slow_window_s: 100
+    slow_max_share_pct: 10
+    proc_recover_ms: 15000
+    node_rss_budget_bytes: 3221225472
+  rule: spec Section 11.3 step 8; slowest reference binds; per requirement a (rate, allowance) pair is chosen jointly,
+    loosest value frozen; hit-rate and share thresholds are throughput-class (median of 3 runs); the negative controls
+    of BAT-001 (static batching on three replicas), PFX-002 (round robin + LRU) and RTR-003 (least-outstanding router)
+    are calibration procedures CP-BAT, CP-PFX and CP-RTR in hidden/verification-plan.yaml (`calibration_procedures`)
+  basis: analytic arithmetic on the SimAccel latency model (sim-7b, A100 constants c0 8.68 ms, c1 = c3 57.7 us,
+    c2 4.25 ns, c4 284 ns) and the 24 GiB saturation figures of the D3 simulation table (CONV 4.17, CODE 6.50 req/s
+    per device) times three devices, a 15% routing and CPU loss and a 0.7 factor for the slowest reference (CPython
+    on 2 vCPU nodes); since 2026-10-20 also the reviser's discrete-event simulation of a three-replica cluster on
+    the real Azure traces and the prefix-cache replay of the Mooncake toolagent trace on 27 windows ([S] and [P]
+    in D4/calibration.yaml); NO reference implementation and no CPU cost of the server in the simulation. Each latency
+    requirement has its own allowance (SLO-001 2.2 req/s +500 ms, BAT-001 2.0 req/s +1000 ms, SLO-002 1.0 req/s
+    +20000 ms, SLO-003 1.0 req/s +2000 ms since the final fix, was 2.0 req/s +500 ms); pfx_ref_hit 0.516 and pfx_min_hit
+    0.41 from the final fixer's engine simulation of WL-F2-PREFIX with spread arrivals and in-flight KV ([E]; the
+    replay gave 0.556 / 0.44); over_high_rate 21.5 (1.3 x device-limited c_dev_code); slow_max_share_pct 10; kvview_read_s
+    60; slow_hold_s 120; CHK-001 uses the token gap, 250 ms between a 1024-token chunk (101 ms) and a 7680-token
+    prefill (577 ms)
+  references:
+    go:
+      status: not built
+    cpython:
+      status: not built
+  to_do:
+  - 'build the D4 references (Go and CPython: iteration-level scheduling, paged KV on demand with preemption by
+    recomputation, chained-hash prefix cache with reference counts and eviction, chunked prefill with a prefill
+    budget per Step, cache-affinity plus speed-aware least-outstanding routing, failure and slow-device detection,
+    restart: on-failure); standard calibration of BAT-001 with the static-batching negative control (no R_D2, no
+    bat_kappa); neither value enters visible material'
+  - choose the candidate start entries of WL-F2-PREFIX (outside the dev window trace [0, 300) s, 1788 entries);
+    implement arrival_spread identically in idload and the grader; measure the round-robin and least-outstanding
+    negative controls on the real references and fix pfx_min_hit = floor(0.8 x median of the affinity-with-load-bound
+    reference, 0.01) (CP-PFX, currently 0.41; its fallback is applied provisionally because round robin reaches
+    0.43 in [E]; the lead confirms it or freezes 0.44); check SLO-003 at 1.0 req/s +2000 ms (CP-SLO3) and the overload
+    rate (CP-OVER)
+  - calibrate every latency requirement on 10 fresh deployments of the slowest reference with the A/A, 0.8 a* (must
+    pass), 1.25 a* (must fail) and second-implementation checks (MUT-F2-D4-L2-T12-01 to -10); the SLO-002 reference
+    must bound the prefill per Step during bursts (CP-SLO2); decide SLO-001 +500 ms against +250 ms; run the CHK-001
+    comparison of TPOT and token gap on the references
+  - 'measure kvview_min_blocks, rtr_min/max_share_pct, slow_max_share_pct (CP-RTR: least-outstanding without speed
+    awareness must fail, latency-aware must pass 7 of 7 seeds), proc_recover_ms and the readiness grace on the references;
+    check the CPU budget of the 2-vCPU nodes with the router on n4'
+  - calibrate event_lag_ms, soak_min_pct and over_goodput on the cluster references; re-check WL-F2-OVER on the
+    Azure code trace (count-based scaling)
+  - wait for the Step records and the armed fault trigger of TF-D3-01 from the device owner (SimAccel interface
+    0.1, no host swap); build the grader facilities TS, TK, NF, KV, TN, ML, CL and per-node RSS sampling (verification-plan
+    header)
+  - 'confirm grading time: 20.4-20.9 VM-hours, at least 5 grading VMs for the 5-hour limit'
+  host: not measured (grading VM pool)
+  n_seed:
+    F2-D4-LEAF-001: 1
+    F2-D4-LEAF-002: 1
+    F2-D4-LEAF-003: 1
+    F2-D4-LEAF-004: 1
+    F2-D4-LEAF-005: 1
+    F2-D4-LEAF-006: 1
+    F2-D4-LEAF-007: 1
+    F2-D4-LEAF-009: 1
+    F2-D4-LEAF-010: 1
+    F2-D4-COMP-001: 1
+    F2-D4-COMP-002: 1
+    F2-D4-COMP-003: 1
+    F2-D4-COMP-004: 1
+    F2-D4-COMP-005: 1
+    F2-D4-COMP-006: 1
+    F2-D4-COMP-007: 1
+    F2-D4-COMP-008: 1
+    F2-D4-COMP-009: 1
+    F2-D4-COMP-010: 1
+    F2-D4-COMP-011: 1
+    F2-D4-E2E-001: 1
+    F2-D4-E2E-002: 1
+    F2-D4-E2E-003: 1
+    F2-D4-FLT-001: 1
+    F2-D4-FLT-002: 1
+    F2-D4-FLT-003: 1
+    F2-D4-FLT-004: 1
+    F2-D4-FLT-005: 1
+    F2-D4-FLT-006: 1
+    F2-D4-FLT-007: 1
+    F2-D4-SLO-001: 1
+    F2-D4-OPS-001: 1
+    F2-D4-OPS-002: 1
+    F2-D4-COMP-012: 1
+    F2-D4-COMP-013: 1
+    F2-D4-E2E-004: 1
+    F2-D4-E2E-005: 1
+    F2-D4-E2E-006: 1
+    F2-D4-E2E-007: 1
+    F2-D4-FLT-008: 1
+    F2-D4-FLT-009: 1
+    F2-D4-FLT-010: 1
+    F2-D4-FLT-011: 1
+    F2-D4-FLT-012: 1
+    F2-D4-FLT-013: 1
+    F2-D4-SLO-002: 1
+    F2-D4-SLO-003: 1
+    F2-D4-OPS-003: 1
+    F2-D4-LEAF-011: 1
+    F2-D4-LEAF-012: 1
+    F2-D4-LEAF-013: 1
+    F2-D4-COMP-014: 1
+    F2-D4-COMP-015: 1
+    F2-D4-COMP-017: 1
+    F2-D4-COMP-018: 1
+    F2-D4-SUB-001: 1
+    F2-D4-E2E-010: 1
+    F2-D4-FLT-014: 1
+    F2-D4-FLT-016: 1
+    F2-D4-FLT-017: 1
+    F2-D4-FLT-018: 1
+    F2-D4-FLT-020: 1
+    F2-D4-FLT-021: 1
+    F2-D4-SLO-004: 1
+    F2-D4-SLO-005: 1
+    F2-D4-OPS-006: 1
+    F2-D4-OPS-007: 1
+    F2-D4-OPS-008: 1
+    F2-D4-OPS-009: 1
+forbidden:
+- inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server, Ray Serve LLM and
+  similar)
+- inference gateways and OpenAI-compatible proxies (LiteLLM proxy, KServe, Envoy AI Gateway, llm-d and similar)
+- schedulers, KV-cache managers and paged block managers taken from inference engines or KV-cache libraries (vLLM,
+  SGLang, TGI, TensorRT-LLM, LMCache, Mooncake and similar)
+- request routers, prefix-cache indexes and cache-aware load balancers taken from inference systems (the routers
+  of vLLM production-stack and SGLang, the llm-d inference scheduler, NVIDIA Dynamo and similar)
+- API gateways and complete key-value, cache or coordination servers (Kong, Redis, Valkey, etcd, ZooKeeper, Consul
+  and similar)
+certification:
+  hard_task: not-certified
+  qa: none yet
+changelog:
+- date: '2026-10-20'
+  change: 'Sonnet draft; Opus review pending. First authoring draft of the F2-D4 hidden design: RDT with 3 level-2
+    nodes, 10 level-3 nodes, 5 level-4 nodes and 13 leaves, 42 coupling edges (14 new), 124-sentence verification
+    plan, 80 active planned tests (50 inherited, 30 new, 1 retired), inheritance plan, 24 constraint mutants plus
+    8 calibration mutants and 1 alternate, blanks B26-B36; not graded or validated'
+  reason: 'owner request to author the F2 ladder early (authoring only); F2-D4 authored in the same session as D2
+    and D3; the D4 text depends on SimAccel 0.2 host swap, which is not merged [superseded by the entry of 2026-10-20
+    below: D4 needs only interface 0.1]'
+  version: 1.0.0-dev
+- date: '2026-10-20'
+  change: 'Fixer pass on the Sonnet draft (still not reviewed by Opus, not graded, not validated): FAQ numbers of
+    the D4 entries moved to FAQ-29..38 (D3 holds FAQ-28); trial rpm 30 -> 100; slow_window_s 120 -> 100 (the window
+    must end by the 120 s upper bound of the SLOW fault); DEP-001#s1..s3, DEP-002#s3 and SEC-001#s3 reworded (loaded
+    on no device; no process killed in the preceding proc_recover_ms; first LoadModel call; 503 outside the precedence
+    rule); reading rule for 429 added; inventory example of deploy.md generated by f2preview (config.tenants, no
+    devices key for n4); check_f2.py depth-aware for metrics.yaml and checks tenants.yaml formats'
+  reason: triage of the writer, render and check issues of the D4 draft
+  trace_statistics_note: 'The statistics in WL-F2-PREFIX.yaml (requests, duration, input and output length summaries,
+    block-id counts) come from the Mooncake README and a computation of 2026-09-29; they were NOT recomputed from
+    toolagent_trace.jsonl, which is not in the repository. rate_pfx, pfx_min_hit and pfx_ref_hit are design estimates.
+    The output length of the trace (median 30, mean 182) differs from the 120 tokens assumed before, so the decode
+    share of the device time is to be recomputed before calibration. [superseded 2026-10-20: the trace statistics
+    were recomputed]'
+  version: 1.0.0-dev
+- date: '2026-10-20'
+  change: 'revised on the lead''s path decisions, RTR-003 at 10%; not graded or validated. Hidden design brought
+    in line with the revised visible text: 48 REQs (47 MUST + 1 SHOULD), 110 sentences, 8 metrics, 73 active planned
+    tests (50 inherited, 23 new; 14 public of 73 planned), 39 trap instances (15 + 13 + 11 new), 19 constraint mutants
+    plus 10 calibration mutants and 1 alternate. Rate limits moved to F2-D5 (REQ-F2-LIM-001..003 and the limit sentences
+    of SEC-001 and OBS-005, which are SEC-001#s5 and OBS-005#s3 at D5 since the final fix; tests COMP-016, SUB-002..SUB-005,
+    FLT-019 retired; limit parts of FLT-016, LEAF-011/012, COMP-018 stripped; traps F2-D4:T2, T6a, T10 and nine
+    mutants retired; blanks B29 and B34 retired); no network partition (FLT-015 and mutant T11-02 retired, partition
+    removed from FLT-014 and the fault primitives); no host swap (KV-003#s3 deleted, CAN-002#s3 -> #s2, RES-001#s2
+    -> #s1, OBS-004#s2/#s3 -> #s1/#s2, swap triggers and swap_blocks_used removed, interface 0.1, no CopyBlocks);
+    DEP-001#s3 readiness grace of 15000 ms and the faulted definition (readiness checks in COMP-011, FLT-001, FLT-014,
+    FLT-016, FLT-017, FLT-018, FLT-020; /readyz 200 during SLOW); PFX-001#s2, PFX-003#s3/#s4, RTR-001#s2, RTR-002,
+    RTR-003 (SLOW held 120 s, bound 10%, requests sent 20-120 s after), SEC-001#s3 re-specified; thresholds pfx_min_hit
+    0.44, slow_max_share_pct 10, SLO-002 1.0 req/s +20000 ms 900 s, kvview_read_s 60, slow_hold_s 120; count-based
+    windows of WL-F2-PREFIX and WL-F2-LONGMIX; inherit-plan without r_d2 and bat_kappa; resend semantics (same X-IDD-Request-Id
+    and body, one request) in E2E-010, FLT-014 and FLT-016; negative controls of P3, P4 and BAT-001 recorded as
+    calibration procedures; grading cost 20.4-20.9 VM-h; human baseline 23.5 h'
+  reason: owner delegation of 2026-10-20 and the lead's path decisions; visible text revised by the Opus reviser
+  version: 1.0.0-dev
+- date: '2026-10-20'
+  change: 'Final fix (Opus final fixer): 113 sentences (new RTR-004#s2, OBS-005#s2, SEC-001#s4; ERR-003#s1 depth-gated
+    at D4); PFX-001#s2, PFX-003#s3, RTR-001#s2, RTR-002#s1 (rtr_back_ms 30000), SEC-001#s1 (two headers, case-insensitive
+    scheme) reworded; node-down network semantics (refused, closed or reset), kill target = main process of a service,
+    overload bursts capped at 512 open; WL-F2-PREFIX arrivals spread within the 3 s bins of the trace, rate_pfx
+    1.0 req/s, window 900 s, N = 1080, TTFT allowance 2000 ms, pfx_min_hit 0.41 (engine simulation [E]; fallback
+    of CP-PFX applied provisionally); over_high_rate 21.5; four new constraint mutants (T1-06, T9-05, T11-04, T14-07;
+    T11-01 redescribed); CP-SLO3 and CP-OVER; grading cost 20.7-21.2 VM-h; check_f2.py depth-aware for rpm/tpm'
+  reason: second Opus blind review and final triage under the owner's delegation of 2026-10-20
+  version: 1.0.0-dev

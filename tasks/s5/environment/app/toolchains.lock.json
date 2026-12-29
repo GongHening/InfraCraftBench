@@ -1,0 +1,13 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "languages": {
+    "go": {"version": "1.22", "modules": "standard library only", "env": {"GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local"}},
+    "c++": {"compiler": "gcc 12 or newer (c++ driver)", "standard": "c++17", "build": "GNU make 4", "libraries": ["libstdc++", "pthread"]},
+    "java": {"version": "17", "modules": "java.base, java.net.http"},
+    "python": {"version": "3.11", "modules": "standard library only"}
+  },
+  "network_during_build": false,
+  "offline_dependency_policy": "No third-party packages. New dependencies must be vendored as source with license files and build without network access.",
+  "release_blocker": "Pin the evaluator image digest and toolchain hashes before release."
+}

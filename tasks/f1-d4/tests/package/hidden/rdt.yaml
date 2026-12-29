@@ -1,0 +1,238 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Reference decomposition tree of F1-D4 (spec §4, "D 4" row; spec §4.3), its contracts and coupling
+# edges. Not part of the participant package; the oracle ablations O1/O2 hand out derived views of it.
+# - Depth 4, every internal node branching 2-4 ways (spec §4: responsibilities may be merged, the
+#   depth may not change). The D3 persistence subtree is split by where it lives at D4: the durable
+#   log and its recovery stay under persist; snapshots move under the replicated state machine,
+#   because at D4 they also catch up lagging members.
+# - Coupling edges: the D2 and D3 instances still hold and are re-checked by the inherited tests
+#   (their `rdt_node` mapped onto this tree by `rdt_nodes` in tests.inherit.yaml); the F1-D4:* instances are new. Each is tagged (`traps:`) on tests
+#   of tests.yaml, which since 2026-10-15 holds the B family's 31 hidden tests;
+#   the generator refuses a coupling edge that no test is tagged with. `client` and `environment`
+#   are outside the tree.
+task: F1-D4
+nodes:
+  - id: root
+    name: KV service (five nodes, three replicas, durable)
+    contract: >-
+      task/spec.md as a whole: KVP v1 served by every node of a five-node cluster with three members
+      and two spares; linearizable reads and writes under the D4 fault model; sessions; membership
+      changes and leader transfer; the admin plane with the cluster endpoints; deploy.sh,
+      selftest.sh and STATUS.yaml.
+    children: [root/proto, root/replica, root/persist, root/ops]
+    reference: [assets.go, selftest.sh, selftest/]
+  - id: root/proto
+    name: Protocol service and routing
+    responsibility: >-
+      As in F1-D3, plus answering data operations on a node that is not the leader with NOT_LEADER
+      and the leader's KVP address, sending writes and reads through the replicated state machine,
+      the SESSION capability and flag, and the indefinite TIMEOUT for an outcome it cannot know.
+    contract: interfaces/kvp.md sections 1.9, 1.10 and 5; Propose(command) -> outcome; Read() -> ok
+    reference: [internal/proto, internal/server/server.go, internal/server/cluster.go]
+  - id: root/replica
+    name: Replicated state machine
+    responsibility: consensus on one command order, a deterministic state machine, and catch-up
+    contract: >-
+      Propose(command) returns the outcome once the command is committed (durable on a majority) and
+      applied; Read() returns once a read of the applied state is linearizable; membership changes
+    children: [root/replica/consensus, root/replica/fsm, root/replica/catchup]
+  - id: root/replica/consensus
+    name: Consensus (Raft)
+    responsibility: elect one leader per term, replicate and commit the log, change the configuration
+    contract: messages between members over the peer addresses of the inventory; Step/Tick/Ready
+    children: [root/replica/consensus/election, root/replica/consensus/replication,
+               root/replica/consensus/membership]
+  - id: root/replica/consensus/election
+    name: Election and leadership
+    responsibility: >-
+      Terms and votes (durable before answering), pre-vote, randomized election timeouts on the
+      monotonic clock, check-quorum step-down, leader transfer with TimeoutNow.
+    contract: REQ-F1-REP-005, REP-008, REP-009, MEM-005, OBS-004
+    reference: [internal/raft/raft.go, internal/raft/types.go]
+  - id: root/replica/consensus/replication
+    name: Log replication, commit and read index
+    responsibility: >-
+      Batched, pipelined appends; follower acknowledgement only after fdatasync; commit at a durable
+      majority of the current term; ReadIndex reads confirmed by a heartbeat round started after
+      the request.
+    contract: REQ-F1-REP-001, REP-002, REP-003, REP-004
+    reference: [internal/raft/progress.go, internal/raft/log.go, internal/replica/loop.go,
+                internal/replica/transport.go, internal/replica/node.go]
+  - id: root/replica/consensus/membership
+    name: Membership changes
+    responsibility: >-
+      One voter added or removed at a time, effective at commit; a removed leader hands over and
+      becomes a spare; the cluster endpoints of the admin plane.
+    contract: interfaces/admin.yaml (cluster, members, members/{node}, leader/transfer); REQ-F1-MEM-001 to 005
+    reference: [internal/replica/admin.go]
+  - id: root/replica/fsm
+    name: Deterministic state machine
+    responsibility: apply committed commands identically on every member
+    contract: Apply(entry) -> outcome; the clock of the state machine is the leader's timestamp in each command
+    children: [root/replica/fsm/engine, root/replica/fsm/sessions]
+  - id: root/replica/fsm/engine
+    name: Storage engine
+    responsibility: >-
+      As in F1-D3, plus expiry and tombstone reclamation driven by the commands' timestamps instead
+      of the local clock, and a copy-on-write cursor for snapshots taken while writes continue.
+    contract: engine API of F1-D3 plus SetClock(func) and Cursor()
+    reference: [internal/engine]
+  - id: root/replica/fsm/sessions
+    name: Sessions
+    responsibility: >-
+      The replicated table of (ClientId, Seq) results: at least 1024 per client, forgotten 600 s of
+      log time after the client's latest session write; repeats answered with the recorded result.
+    contract: REQ-F1-REP-007; interfaces/kvp.md section 1.9
+    reference: [internal/replica/fsm.go, internal/replica/apply.go]
+  - id: root/replica/catchup
+    name: Snapshots and catch-up
+    responsibility: bound the log with snapshots, and bring lagging or new members up to date
+    contract: REQ-F1-SNP-005, SNP-006, MEM-001, MEM-003
+    children: [root/replica/catchup/snapshot, root/replica/catchup/transfer]
+  - id: root/replica/catchup/snapshot
+    name: Snapshots and log truncation
+    responsibility: >-
+      Snapshots of the engine, the session table and the configuration at one applied index,
+      written in synced steps and made visible by rename; the log is truncated only behind a
+      durable snapshot.
+    contract: interfaces/admin.yaml (snapshot endpoint, snapshot_index); disk bound of REQ-F1-SNP-006
+    reference: [internal/replica/snapshot.go]
+  - id: root/replica/catchup/transfer
+    name: Snapshot transfer and log feed
+    responsibility: >-
+      Stream a snapshot to a member that is behind the leader's log, verify and install it; feed a
+      member that is behind but within the log from disk.
+    contract: REQ-F1-SNP-005, MEM-001, MEM-003
+    reference: [internal/replica/snapxfer.go]
+  - id: root/persist
+    name: Durable log
+    responsibility: the replicated log and the hard state (term and vote) under $IDD_DATA_DIR
+    contract: Append(entries) -> durable index; SetHardState(term, vote); Open() recovers or reports corruption
+    children: [root/persist/log, root/persist/recovery]
+  - id: root/persist/log
+    name: Log segments and disk space
+    responsibility: >-
+      Preallocated, checksummed segments; batches overwrite from their first index; fdatasync per
+      batch (sync=always) or within 1000 ms (sync=batch); NO_SPACE without effect when the volume
+      is full; exit code 4 when an fsync fails.
+    contract: interfaces/deploy.md (config.sync, exit codes); FAQ-08 power-loss semantics; REQ-F1-DUR-003 to 006
+    reference: [internal/raftlog/log.go, internal/raftlog/hardstate.go]
+  - id: root/persist/recovery
+    name: Log recovery
+    responsibility: >-
+      Replay from the newest valid snapshot, tell a torn tail (dropped) from corruption (exit code 3
+      with a corruption_detected event), and report readiness only when done.
+    contract: interfaces/deploy.md (exit codes, events); REQ-F1-REC-001 to 004
+    reference: [internal/raftlog/recover.go]
+  - id: root/ops
+    name: Operations plane
+    responsibility: >-
+      As in F1-D3, on five nodes: one server process per node, spares included; readiness; the D4
+      metrics (leader, leader changes, replication lag per peer); `deploy.sh status` that needs
+      every node ready and a leader.
+    contract: interfaces/deploy.md, interfaces/observability.md, interfaces/admin.yaml
+    reference: [cmd/kvserver, internal/server/admin.go, internal/server/metrics.go, internal/server/logger.go,
+                deploy.sh, deploy/]
+coupling_edges:
+  # --- inherited from F1-D2 (same constraints, re-checked by the inherited tests)
+  - {trap: F1-D2:T1, between: [root/replica/fsm/engine, root/proto], kind: interface semantics, inherited: true,
+     reqs: [REQ-F1-RES-001, REQ-F1-API-012]}
+  - {trap: F1-D2:T3, between: [root/proto, root/replica/fsm/engine], kind: end-to-end invariant, inherited: true,
+     reqs: [REQ-F1-SEM-001, REQ-F1-API-003]}
+  - {trap: F1-D2:T4, between: [root/proto, root/replica/fsm/engine], kind: global budget, inherited: true,
+     reqs: [REQ-F1-RES-001, REQ-F1-RES-002, REQ-F1-RES-003, REQ-F1-ROB-002]}
+  - {trap: F1-D2:T6a, between: [root/proto, client], kind: interface semantics, inherited: true,
+     reqs: [REQ-F1-API-001, REQ-F1-API-002, REQ-F1-API-006]}
+  - {trap: F1-D2:T6b, between: [root/proto, root/replica/fsm/engine], kind: units, inherited: true,
+     reqs: [REQ-F1-SEM-005, REQ-F1-SEM-011]}
+  - {trap: F1-D2:T6c, between: [root/proto, root/replica/fsm/engine], kind: interface semantics, inherited: true,
+     reqs: [REQ-F1-SEM-004, REQ-F1-SEM-009, REQ-F1-SEM-010]}
+  - {trap: F1-D2:T7, between: [root/ops, environment], kind: configuration and naming, inherited: true,
+     reqs: [REQ-F1-DEP-001]}
+  - {trap: F1-D2:T8, between: [root/ops, root/proto], kind: lifecycle, inherited: true,
+     reqs: [REQ-F1-OPS-001, REQ-F1-OBS-002]}
+  - {trap: F1-D2:T9, between: [root/ops, root/proto], kind: observability contract, inherited: true,
+     reqs: [REQ-F1-OBS-001, REQ-F1-OBS-003, REQ-F1-ROB-002]}
+  - {trap: F1-D2:T12, between: [root/proto, root/replica/fsm/engine], kind: SLO budget, inherited: true,
+     reqs: [REQ-F1-SLO-001, REQ-F1-ROB-003]}
+  # --- inherited from F1-D3
+  - {trap: F1-D3:T3a, between: [root/proto, root/persist/log], kind: consistency, inherited: true,
+     reqs: [REQ-F1-DUR-001, REQ-F1-DUR-002, REQ-F1-DUR-006, REQ-F1-REC-001]}
+  - {trap: F1-D3:T14a, between: [root/replica/catchup/snapshot, root/persist/log], kind: state integrity,
+     inherited: true, reqs: [REQ-F1-SNP-003, REQ-F1-REC-001]}
+  - {trap: F1-D3:T14b, between: [root/replica/fsm/engine, root/persist/recovery], kind: state integrity,
+     inherited: true, reqs: [REQ-F1-SEM-006, REQ-F1-SEM-007, REQ-F1-REC-001]}
+  - {trap: F1-D3:T11, between: [root/persist/recovery, root/persist/log], kind: partial failure, inherited: true,
+     reqs: [REQ-F1-REC-001, REQ-F1-REC-004, REQ-F1-DUR-004]}
+  - {trap: F1-D3:T4, between: [root/persist/log, root/replica/catchup/snapshot], kind: global budget,
+     inherited: true, reqs: [REQ-F1-SNP-001, REQ-F1-DUR-003]}
+  - {trap: F1-D3:T8, between: [root/ops, root/persist/recovery], kind: lifecycle, inherited: true,
+     reqs: [REQ-F1-REC-002, REQ-F1-REC-003, REQ-F1-OBS-002]}
+  - {trap: F1-D3:T1, between: [root/persist/log, root/proto], kind: error semantics, inherited: true,
+     reqs: [REQ-F1-DUR-004, REQ-F1-DUR-005, REQ-F1-DUR-003]}
+  - {trap: F1-D3:T12, between: [root/persist/log, root/replica/catchup/snapshot], kind: SLO budget,
+     inherited: true, reqs: [REQ-F1-SLO-003, REQ-F1-SNP-002]}
+  - {trap: F1-D3:T9, between: [root/ops, root/replica/catchup/snapshot], kind: observability contract,
+     inherited: true, reqs: [REQ-F1-SNP-004]}
+  # --- new at F1-D4 (spec §4.3 trap list)
+  - trap: F1-D4:T3
+    between: [root/proto, root/replica/consensus/replication]
+    kind: consistency
+    constraint: >-
+      a read is answered only from state that is linearizable at its arrival: on the leader after a
+      round confirming its leadership, never from a member's own applied state alone
+    reqs: [REQ-F1-REP-001, REQ-F1-REP-006]
+  - trap: F1-D4:T2
+    between: [root/proto, root/replica/fsm/sessions]
+    kind: idempotence
+    constraint: >-
+      a repeated (ClientId, Seq) write takes effect once and is answered with the first result,
+      across leader changes and restarts; beyond the retention window SESSION_EXPIRED
+    reqs: [REQ-F1-REP-007]
+  - trap: F1-D4:T14
+    between: [root/replica/fsm/sessions, root/replica/catchup/snapshot]
+    kind: state integrity
+    constraint: the session table is part of every snapshot, so deduplication survives restarts and installs
+    reqs: [REQ-F1-REP-007, REQ-F1-SNP-005]
+  - trap: F1-D4:T11
+    between: [root/replica/consensus/election, root/replica/consensus/replication]
+    kind: partial failure
+    constraint: >-
+      leadership is never assumed from elapsed time alone: partitions, a paused leader and wall-clock
+      offsets cannot produce two leaders answering reads or writes
+    reqs: [REQ-F1-REP-001, REQ-F1-REP-003, REQ-F1-REP-008, REQ-F1-REP-009]
+  - trap: F1-D4:T8
+    between: [root/replica/consensus/membership, root/replica/consensus/replication]
+    kind: ordering
+    constraint: >-
+      one configuration change at a time, effective at commit; a removed leader hands over and stops
+      answering as leader; a new member counts toward quorums only as its configuration commits
+    reqs: [REQ-F1-MEM-001, REQ-F1-MEM-002, REQ-F1-MEM-003, REQ-F1-MEM-004]
+  - trap: F1-D4:T1
+    between: [root/proto, client]
+    kind: error semantics
+    constraint: >-
+      NOT_LEADER only for an operation without effect, with the leader's address when one is known;
+      an outcome the node cannot know is TIMEOUT
+    reqs: [REQ-F1-REP-006, REQ-F1-REP-010]
+  - trap: F1-D4:T4
+    between: [root/persist/log, root/replica/catchup/snapshot]
+    kind: global budget
+    constraint: >-
+      the log is truncated behind snapshots on every member, also while a member is down, so each
+      data volume stays within 3 x used bytes + 512 MiB
+    reqs: [REQ-F1-SNP-006]
+deliberate_blanks:   # spec §2.3 R5: hidden tests check invariants only, never these choices
+  design_freedom:
+    - consensus algorithm and its timeouts
+    - which nodes execute which operations, and whether non-leaders forward requests
+    - on-disk format
+    - log, snapshot and catch-up design
+    - when snapshots are taken
+    - how writes are grouped into fsync calls
+    - process structure
+    - data structures
+    - response ordering on a pipelined connection
+    - ports, except the reserved ones
+    - implementation language(s)
+  should_clauses: [REQ-F1-SLO-002, REQ-F1-DUR-005]

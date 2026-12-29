@@ -1,0 +1,1114 @@
+// SimAccel admin interface, grader side. Interface version 0.3 (package simaccel.admin.v0).
+//
+// This is NOT part of the interface that a system under test sees, and it is not in the task
+// package (DESIGN.md section 2 lists the files that are copied). It is served by the same daemon
+// process as simaccel.proto, on a different Unix socket whose path is a start-up parameter of the
+// daemon (--admin-socket), e.g. /run/idd-admin/simaccel-<i>.admin.sock. That socket is created with
+// mode 0600 and is never mounted into a node. The daemon refuses to start with the admin socket in the
+// directory of the public socket or below it (after the paths are made absolute and symbolic links are
+// resolved), because the directory of the public socket is mounted into nodes.
+//
+// What the admin plane gives the grader (DESIGN.md section 7):
+//   * fault injection with a proof of effect (DEVICE_ERROR, HANG, SLOW, LINK_DOWN; LINK_DEGRADE is a reserved name);
+//   * the full accounting per request tag, which GetStats of the public interface does not give (interface 0.3: also
+//     the KV that moved between devices);
+//   * the token event log, the step records, the records of every entry of every Step and of every sequence, and the
+//     records of the exports, imports and releases of KV (interface 0.3), in rotating files (formats below) and, for
+//     the last steps, over RPC;
+//   * which models and adapters are loaded, with the times of their loads and unloads (ListLoaded), and the
+//     wipe of a device whose node went down (Wipe);
+//   * the start-up proof of the salt, and the environment fingerprint.
+//
+// The salt is never a field of any message, never printed, and never part of a statistic. It reaches
+// the daemon through a file descriptor (--salt-fd) or the public dev salt is selected explicitly
+// (--salt-dev); neither is a command-line value.
+//
+// Times. Every `*_ns` field named like a point in time is CLOCK_MONOTONIC of the host the daemon
+// runs on, in nanoseconds: the clock of the grading VM, the same clock the grader reads. A field
+// named like a duration (`*_ns` with a verb or a noun such as `late`, `wait`, `cpu`) is a duration.
+// All uint64 here are exact; there are no floating-point counters.
+//
+// Compatibility follows simaccel.proto (field numbers never reused, unknown fields ignored).
+syntax = "proto3";
+
+package simaccel.admin.v0;
+
+import "simaccel.proto";
+
+option go_package = "infracraftbench/simaccel/admin/v0;adminv0";
+
+service SimAccelAdmin {
+  // Identity and start-up facts of the daemon: build, process, salt kind (never the salt), the
+  // result of the start-up proof, paths, the clock. Always answered.
+  rpc GetAdminInfo(GetAdminInfoRequest) returns (GetAdminInfoResponse);
+
+  // Injects a fault (now or in a window) and returns when it has been applied. With
+  // wait_effect_ms > 0 it also waits for the first call that the fault affects (the proof of
+  // effect, spec 19.4 rule 4) and reports the time of that call in `first_effect_ns`.
+  //   DEVICE_ERROR  the device faults at once (simaccel.v0.Code DEVICE_ERROR): the operation in
+  //                 flight ends with INJECTED_FAULT, all KV and sequences are lost, every later call
+  //                 except GetDeviceInfo, GetStats and Reset fails with FAULTED until the client
+  //                 resets. The window end is ignored: only Reset (or ClearFault of nothing) ends
+  //                 it. First effect: the operation it dropped, else the first call it failed.
+  //   HANG          while active, a Step that is in flight, and every Step that starts, does not
+  //                 complete; the calls behind it wait in the queue until the queue is full.
+  //                 GetDeviceInfo, GetStats and Reset are answered as always. Reset
+  //                 ends the fault (as it ends a hang of a real device): it aborts the hung Step
+  //                 with ABORTED/RESET and removes the fault from the active ones. ClearFault ends
+  //                 it without a Reset: the hung Step then completes as if its time had just run
+  //                 out. First effect: the Step that hangs.
+  //   SLOW          Steps that start while the fault is active are charged `factor` times their
+  //                 modelled time (charged_ns, t_step_ns and the wall time of the reply). A Step
+  //                 that has started before the fault is not changed. Loads (LoadModel, LoadLoRA) and
+  //                 every other call are not slowed. Reset does not clear it. If several are active the
+  //                 largest factor applies. Any factor from 1 to 1000 is accepted, for any window (for
+  //                 example factor 8 for 60 to 300 s). First effect: the first Step charged with the
+  //                 factor.
+  //   LINK_DOWN     Interface 0.3. While active, the link of the device to the fabric is down: an ImportKV from or into
+  //                 the device fails at once with LINK_ERROR (LINK_DOWN), a transfer in progress fails at the moment the
+  //                 fault starts (nothing is written; the export stays open), and GetStats shows link_up = false. Nothing
+  //                 else changes (Steps, blocks, exports). Reset and Wipe do not end it, as for SLOW. Any window is
+  //                 accepted. First effect: the first import it failed or the first transfer it cut. On a device without
+  //                 a link (no capability "kv_transfer") the fault is recorded and reported, changes nothing, and
+  //                 `effects` stays 0, as in 0.1 and 0.2.
+  //   LINK_DEGRADE  Reserved: not implemented in 0.3. The fault is recorded and reported, changes nothing, and `effects`
+  //                 stays 0. It exists so that a fault plan written for a later version can be replayed against this one.
+  rpc Inject(InjectRequest) returns (InjectResponse);
+
+  // Ends an active or scheduled fault early (id 0: all of them). A DEVICE_ERROR cannot be undone
+  // this way: it is cleared by Reset only.
+  rpc ClearFault(ClearFaultRequest) returns (ClearFaultResponse);
+
+  // The faults that are scheduled or active, and optionally those that have ended.
+  rpc ListFaults(ListFaultsRequest) returns (ListFaultsResponse);
+
+  // The counters and gauges of GetStats of the public interface, read fresh and not from the
+  // snapshot, plus counters that only the grader reads.
+  rpc GetAdminStats(GetAdminStatsRequest) returns (GetAdminStatsResponse);
+
+  // The accounting of every request tag, paged by the dense tag id (first use order).
+  rpc ListTagStats(ListTagStatsRequest) returns (ListTagStatsResponse);
+
+  // The accounting of the named tags.
+  rpc GetTagStats(GetTagStatsRequest) returns (GetTagStatsResponse);
+
+  // State of the rotating logs (token events, step records, entry records, sequence records, loads and transfers; the tag
+  // names are not rotated): the files being written and the sealed files that have not been released, including those of
+  // earlier daemon processes on the same directory (see "Incarnations" below), the counters of the writer, whether the
+  // log is healthy (see "Health" below) and how much space the file system has left.
+  rpc GetLogStatus(GetLogStatusRequest) returns (GetLogStatusResponse);
+
+  // Seals the files that are being written (they get their final names and a new file is started)
+  // after everything the daemon has queued for them has been written, and returns the sealed files. A log that
+  // is unhealthy tries to recover first. A grader that runs for hours calls it every few seconds and then releases
+  // what it has read.
+  rpc RotateLogs(RotateLogsRequest) returns (RotateLogsResponse);
+
+  // Deletes sealed log files that the grader has taken away. Only sealed files of the log directory
+  // (also those of earlier incarnations, and orphans) can be named; anything else is ignored and reported. A log that is
+  // unhealthy tries to recover afterwards (the space may have been the problem).
+  rpc ReleaseLogFiles(ReleaseLogFilesRequest) returns (ReleaseLogFilesResponse);
+
+  // The last steps that completed, from a ring buffer (4096 entries), oldest first.
+  rpc GetRecentSteps(GetRecentStepsRequest) returns (GetRecentStepsResponse);
+
+  // Interface 0.2. The models and the adapters of the device: the ones that are loading and loaded now and,
+  // with include_unloaded, the recent history of loads that ended, failed or were aborted and of unloads (the
+  // last 4096 events), each with the times of its load and unload on the clock of the grading VM. The grader
+  // polls it every 1000 ms to count, per model, the devices on which it is loaded (a model in the state
+  // LOADING counts), and reads the exact times from the same list. Never waits for the device.
+  rpc ListLoaded(ListLoadedRequest) returns (ListLoadedResponse);
+
+  // Interface 0.2. What the grader's fault controller does to the device of a node that goes down: a Reset
+  // (the operation in flight and the waiting calls are aborted, the KV and the sequences are gone, a fault of
+  // the kinds that a Reset ends is over, the epoch changes) and then the unload of every adapter and every
+  // model. The next GetDeviceInfo shows nothing loaded, and the pool is empty. SLOW and LINK faults stay, as
+  // after a Reset; the unloads are in the history of ListLoaded (cause WIPE) and in loads.log. The daemon is
+  // on the grader's side of the node and does not go down with it.
+  rpc Wipe(WipeRequest) returns (WipeResponse);
+
+  // Interface 0.3. The exports of KV that are open on the device now (ExportKV of the public interface), oldest first,
+  // each with the tag and the sequence it was made for and the time it was made. For diagnosis: the leak check reads
+  // `exports_open` of GetStats. Never waits for the device.
+  rpc ListExports(ListExportsRequest) returns (ListExportsResponse);
+
+  // Interface 0.3. The link faults of the grader's fault controller. LinkFault(DOWN) is Inject(LINK_DOWN) and returns the
+  // same record; ClearLinkFault ends the link faults (id 0: every scheduled or active one) and leaves faults of other
+  // kinds alone. The controller of node faults calls Wipe and LinkFault(DOWN) when a node goes down, and ClearLinkFault when
+  // it is up again. DEGRADE is a reserved name and is refused with UNSUPPORTED (FEATURE).
+  rpc LinkFault(LinkFaultRequest) returns (LinkFaultResponse);
+  rpc ClearLinkFault(ClearLinkFaultRequest) returns (ClearLinkFaultResponse);
+
+  // The environment fingerprint (spec 21.4, the part that belongs to the device): host facts, the
+  // timer check, the round trip of an empty call, and the calibration of the cost of the digest
+  // work. The checks run once at start-up; rerun_checks runs them again (the device keeps serving,
+  // so a rerun is meant for an idle device). The calibration is a snapshot: the cost of the digest
+  // work depends on the machine's state (about twice as much while the other hyperthread of the core
+  // is busy), so a grader that attributes with it should rerun it during the run and keep the times.
+  rpc GetEnvFingerprint(GetEnvFingerprintRequest) returns (GetEnvFingerprintResponse);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Identity
+
+enum SaltKind {
+  SALT_KIND_UNSPECIFIED = 0;
+  // The public dev salt of the agent environment.
+  SALT_KIND_DEV = 1;
+  // A run salt that was passed to the daemon on a file descriptor.
+  SALT_KIND_RUN = 2;
+}
+
+message GetAdminInfoRequest {}
+
+// Result of the start-up proof (DESIGN.md D14): a fixed canary request is run through the serving
+// path of a scratch device under the salt of this daemon, and compared with the same request run
+// through the oracle path (sac_dev_step) under the public dev salt and, if the grader supplied it,
+// with the output of the grader's oracle under the run salt. The proof passes when the serving path
+// and the oracle path agree, when a supplied expectation matches, and for a run salt when the output
+// differs from the dev salt's. The daemon does not listen before the proof has passed.
+message StartupProof {
+  bool passed = 1;
+  // Digest of the canary output under the salt of this daemon: the first 8 bytes of the SHA-256 of
+  // the canary tokens as little-endian 32-bit words, read as a little-endian 64-bit number. The
+  // grader compares it with the same number from its oracle. It reveals nothing about the salt that
+  // the output itself would not.
+  uint64 canary_digest = 2;
+  // Hash of the canary output under the dev salt.
+  uint64 canary_digest_dev = 3;
+  // An expectation was supplied (--canary-expect-file) and matches.
+  bool expectation_supplied = 4;
+  bool expectation_matched = 5;
+  // The output under the run salt differs from the one under the dev salt (always false for the dev
+  // salt; required to be true for a run salt).
+  bool differs_from_dev = 6;
+  // The serving path and the oracle path gave the same tokens.
+  bool paths_agree = 7;
+  // Number of canary tokens compared.
+  uint32 tokens = 8;
+  // When the proof finished.
+  uint64 t_done_ns = 9;
+  // Human-readable detail, English.
+  string detail = 10;
+}
+
+message GetAdminInfoResponse {
+  simaccel.v0.Status status = 1;
+  string daemon_build = 2;
+  uint32 pid = 3;
+  uint32 device_index = 4;
+  SaltKind salt_kind = 5;
+  // CLOCK_MONOTONIC now, in ns.
+  uint64 now_ns = 6;
+  // CLOCK_MONOTONIC when the daemon started to serve.
+  uint64 started_ns = 7;
+  string core_semantics = 8;
+  uint64 core_fingerprint = 9;
+  uint64 vocab_fingerprint = 10;
+  StartupProof startup_proof = 11;
+  string public_socket = 12;
+  string admin_socket = 13;
+  // Directory of the rotating logs; empty if logging is off.
+  string log_dir = 14;
+  double time_scale = 15;
+  // The test-only mode in which Step and LoadModel do not wait (charged times are computed as usual).
+  // Always false in a graded run.
+  bool no_wait = 16;
+  // The cpuset the daemon pinned itself to, as a list like "0,1,2,3"; empty if it did not.
+  string cpuset = 17;
+  // The value of limits.max_queued_calls and the rate limit for calls other than Step, per second.
+  uint32 max_queued_calls = 18;
+  uint32 max_nonstep_rate = 19;
+  // The epoch and sequence handle base the daemon started with (random unless fixed by flags).
+  uint64 epoch0 = 20;
+  uint64 seq0 = 21;
+  // Where the wait of a Step runs: "handler" (the handler's own locked thread, the default) or "dedicated" (one timing
+  // thread per device). The scheduler threads of the Go runtime (GOMAXPROCS) and the collector's target in percent over
+  // the live heap (-1: only the memory limit triggers one) and that limit in bytes (0: none); a collection while a Step
+  // waits can delay its reply.
+  string timing_thread = 22;
+  uint32 gomaxprocs = 23;
+  int32 gc_percent = 24;
+  uint64 gc_limit_bytes = 25;
+  // Settings that a graded run should not have, and conditions that the daemon finds while it runs and that weaken a check, in
+  // English, one per item: a time scale other than 1.0 with a run salt, no event directory with a run salt (nothing for the
+  // causality check to read), a garbage collector without a limit, --epoch0 (a fixed first epoch, for tests only: a daemon that
+  // is started again issues the handles of the process before), --strict-manifests=false with a run salt, a manifest that does
+  // not agree with the device's model table, an event directory whose free space cannot be read or is below the water mark, and
+  // the first time that openat2 cannot be used to open a weights directory. The grader can check that the list is empty. (A
+  // run salt is refused with --no-wait, so no_wait is false for every run salt.)
+  repeated string config_warnings = 26;
+  // The most connections the public socket accepts at a time (--max-connections). Each can have 256
+  // concurrent streams.
+  uint32 max_connections = 27;
+  // Interface 0.2. The adapter slots of the device (--lora-slots; limits.max_loras).
+  uint32 lora_slots = 28;
+  // The view of the node's data volume (--node-data NODE_PATH=HOST_DIR): the path as the node sees it, and the number
+  // of release manifests the device was given (--weights-manifest). Empty and 0 if there is none.
+  string node_data = 29;
+  uint32 weights_manifests = 30;
+  // Where the helper process that checks the SHA-256 of the weights runs: the CPUs of --verify-cpuset, or empty (the
+  // helper is not pinned: it keeps the CPUs of the daemon, --cpuset included). It runs at nice 19.
+  string verify_cpuset = 31;
+  // Interface 0.3. The fabric of the deployment (--fabric-socket) and the name of this device on it (--device-uid); both
+  // empty without a fabric, and then the device has no capability "kv_transfer". fabric_attached: the daemon is connected
+  // to the fabric now (the link of the device is up only then, besides the absence of a link fault).
+  string fabric_socket = 32;
+  string device_uid = 33;
+  bool fabric_attached = 34;
+  // Interface 0.3. The water mark of the log directory in bytes (--event-min-free-bytes; GetLogStatus.low_space).
+  uint64 event_min_free_bytes = 35;
+  // Interface 0.3. The fabric refused the device because the salt of the daemon is not the salt of the fabric (the key check values
+  // differ): no export of this device can be imported and none of the others can be imported here. The link of the device stays
+  // down. fabric_refusal says it in words; both are empty and false otherwise. A daemon that is refused when it starts exits (3).
+  bool fabric_refused = 36;
+  string fabric_refusal = 37;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Faults
+
+enum FaultKind {
+  FAULT_KIND_UNSPECIFIED = 0;
+  FAULT_DEVICE_ERROR = 1;
+  FAULT_HANG = 2;
+  FAULT_SLOW = 3;
+  // Reserved: recorded, no effect (see Inject).
+  FAULT_LINK_DEGRADE = 4;
+  FAULT_LINK_DOWN = 5;
+}
+
+enum FaultPhase {
+  FAULT_PHASE_UNSPECIFIED = 0;
+  // Accepted, start time not reached.
+  FAULT_SCHEDULED = 1;
+  // In effect.
+  FAULT_ACTIVE = 2;
+  // Over: its window ended, it was cleared, or a Reset cleared it.
+  FAULT_ENDED = 3;
+}
+
+enum FaultEnd {
+  FAULT_END_NONE = 0;
+  FAULT_END_WINDOW = 1;
+  FAULT_END_CLEARED = 2;
+  FAULT_END_RESET = 3;
+}
+
+message Fault {
+  uint64 id = 1;
+  FaultKind kind = 2;
+  // SLOW, LINK_DEGRADE: the factor (>= 1). Unused otherwise.
+  double factor = 3;
+  // The window as requested (0: now, respectively open).
+  uint64 start_ns = 4;
+  uint64 end_ns = 5;
+  string label = 6;
+  FaultPhase phase = 7;
+  // When it took effect (0 while scheduled).
+  uint64 applied_ns = 8;
+  // When it ended (0 while not ended), and how.
+  uint64 ended_ns = 9;
+  FaultEnd ended_by = 10;
+  // The proof of effect: the time of the first call it affected (0 if none yet) and the number of
+  // calls (Steps, loads, rejected calls) affected so far.
+  uint64 first_effect_ns = 11;
+  uint64 effects = 12;
+}
+
+message InjectRequest {
+  FaultKind kind = 1;
+  // SLOW and LINK_DEGRADE: >= 1 and <= 1000. Must be 0 or 1 for the others.
+  double factor = 2;
+  // CLOCK_MONOTONIC ns. 0 or in the past: apply now.
+  uint64 start_ns = 3;
+  // 0: until cleared (and for HANG and DEVICE_ERROR: until Reset). Must be after the start.
+  uint64 end_ns = 4;
+  // Free text that the grader uses to correlate the fault with its event stream.
+  string label = 5;
+  // Wait up to this long for the first affected call before returning (0: do not wait). The wait
+  // starts when the fault is applied; a fault with a future start is not waited for.
+  uint32 wait_effect_ms = 6;
+}
+
+message InjectResponse {
+  simaccel.v0.Status status = 1;
+  Fault fault = 2;
+}
+
+message ClearFaultRequest {
+  // 0: every scheduled or active fault.
+  uint64 id = 1;
+}
+
+message ClearFaultResponse {
+  simaccel.v0.Status status = 1;
+  repeated Fault cleared = 2;
+}
+
+message ListFaultsRequest {
+  bool include_ended = 1;
+}
+
+message ListFaultsResponse {
+  simaccel.v0.Status status = 1;
+  repeated Fault fault = 2;
+  uint64 now_ns = 3;
+}
+
+// Interface 0.3.
+enum LinkFaultKind {
+  LINK_FAULT_KIND_UNSPECIFIED = 0;
+  LINK_FAULT_DOWN = 1;
+  // Reserved: refused.
+  LINK_FAULT_DEGRADE = 2;
+}
+
+message LinkFaultRequest {
+  LinkFaultKind kind = 1;
+  // Must be 0 or 1 for DOWN.
+  double factor = 2;
+  // As in InjectRequest.
+  uint64 start_ns = 3;
+  uint64 end_ns = 4;
+  string label = 5;
+  uint32 wait_effect_ms = 6;
+}
+
+message LinkFaultResponse {
+  simaccel.v0.Status status = 1;
+  Fault fault = 2;
+}
+
+message ClearLinkFaultRequest {
+  // 0: every scheduled or active link fault.
+  uint64 id = 1;
+}
+
+message ClearLinkFaultResponse {
+  simaccel.v0.Status status = 1;
+  repeated Fault cleared = 2;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Statistics and accounting
+
+message GetAdminStatsRequest {}
+
+// Counters of one kind of RPC of the public interface.
+message RpcCounter {
+  string rpc = 1;
+  uint64 calls = 2;
+  // Calls whose status code was not OK.
+  uint64 errors = 3;
+  // Thread CPU time (CLOCK_THREAD_CPUTIME_ID) of the daemon's code for the call, in ns: the core
+  // calls and the bookkeeping of the handler, without the protobuf and HTTP/2 work of the transport
+  // (which runs on other threads: process_cpu_ns has it) and without the busy-wait for the end of a
+  // Step (counted in spin_cpu_ns of the step records). Calls that the device refused are counted
+  // too: a Step answered BUSY or FAULTED, a call that failed validation. Calls answered before they
+  // reach the device (the rate limit) are not, apart from the process total.
+  uint64 cpu_ns = 4;
+  // Wall time from the arrival of the call in the handler to its reply, in ns (includes waiting in
+  // the queue and, for Step and LoadModel, the modelled time).
+  uint64 wall_ns = 5;
+  // Time spent waiting for the device lock, in ns.
+  uint64 lock_wait_ns = 6;
+}
+
+message GetAdminStatsResponse {
+  simaccel.v0.Status status = 1;
+  // Exactly what GetStats gives the client, read fresh.
+  simaccel.v0.DeviceStats device = 2;
+  repeated RpcCounter rpc = 3;
+  // Times OpenSeq failed with TOO_MANY_TAGS, and when the first and the last of them happened.
+  // They are reported so that the grader can tell a reached limit from other events (DESIGN.md D12).
+  uint64 max_tags_hits = 4;
+  uint64 max_tags_first_hit_ns = 5;
+  uint64 max_tags_last_hit_ns = 6;
+  // Calls rejected with QUEUE_FULL because the queue was full, and because the rate limit for calls
+  // other than Step was exceeded.
+  uint64 queue_full_total = 7;
+  uint64 rate_limited_total = 8;
+  // The largest number of calls that were waiting at the same time.
+  uint32 queue_depth_max = 9;
+  // Queued calls dropped because their RPC was cancelled or its deadline had expired when their turn
+  // came; queued calls ended by a Reset.
+  uint64 queued_dropped_total = 10;
+  uint64 queued_aborted_total = 11;
+  // Steps and loads cut short by a Reset, and by an injected DEVICE_ERROR.
+  uint64 ops_aborted_reset = 12;
+  uint64 ops_aborted_fault = 13;
+  // CPU time of the whole process (user + system), ns, and the number of Go runtime threads.
+  uint64 process_cpu_ns = 14;
+  uint32 threads = 15;
+  // Faults currently active, and the effective SLOW factor (1 if none).
+  uint32 faults_active = 16;
+  double slow_factor = 17;
+  // Number of Steps that completed with a late release of more than 1 ms (see StepRecord.late_ns).
+  uint64 steps_late_over_1ms = 18;
+  // Number of completed Steps.
+  uint64 steps_completed = 19;
+  // LoadModel calls refused with MODEL_FILES because the family is unknown, the release is not in the
+  // model store, or its files fail the accept-time check. The daemon logs the reason of the first and
+  // then at most one more every ten seconds.
+  uint64 model_files_rejected_total = 20;
+  // Interface 0.2. Loads (LoadModel, LoadLoRA) refused with BAD_WEIGHTS; loads that ended later than their modelled
+  // time because the check of the weights was not done by then (the lateness is in loads.log and ListLoaded); loads
+  // of a weights directory checked by the helper process.
+  uint64 bad_weights_total = 21;
+  uint64 loads_late_total = 22;
+  uint64 weights_checks_total = 23;
+  // Interface 0.3. Exports released by ReleaseExport or by an import with release = true, and exports dropped by a Reset, a
+  // fault or a Wipe of the device (the exports_total of `device` counts the exports made).
+  uint64 exports_released_total = 24;
+  uint64 exports_dropped_total = 25;
+  // Imports into the device that ended without writing (a failed check after the reservation, a link that went down, an
+  // export that was gone at the end, a Reset or a fault of the device) and imports cancelled while they waited for the links.
+  uint64 imports_failed_total = 26;
+  uint64 imports_cancelled_total = 27;
+  // The bytes written by imports and the wall time of their transfers on the links (the sum of ImportKVResponse.t_xfer_ns).
+  uint64 import_bytes_total = 28;
+  uint64 xfer_ns_total = 29;
+}
+
+enum TagClass {
+  TAG_CLASS_REQUEST = 0;
+  TAG_CLASS_SPEC = 1;
+  TAG_CLASS_SYS = 2;
+}
+
+message TagStats {
+  string tag = 1;
+  // Dense id in first use order (0, 1, 2, ...); the id that the token event log uses.
+  uint32 tag_id = 2;
+  TagClass tag_class = 3;
+  // False in the answer to GetTagStats for a tag that was never used (all counters 0).
+  bool known = 4;
+  uint64 prefill_tokens = 5;
+  uint64 decode_tokens = 6;
+  uint64 tokens_produced = 7;
+  uint64 device_ns = 8;
+  uint64 steps = 9;
+  uint32 seqs_open = 10;
+  uint32 table_blocks = 11;
+  // Interface 0.3. Blocks of the exports that were made for sequences of the tag; blocks and bytes written, and wall time of
+  // the transfers (ImportKVResponse.t_xfer_ns), of the imports into sequences of the tag that completed. Exports and imports
+  // produce no token, change no token counter and add nothing to device_ns. An import that failed or was cancelled counts
+  // nothing.
+  uint64 kv_export_blocks = 12;
+  uint64 kv_import_blocks = 13;
+  uint64 kv_import_bytes = 14;
+  uint64 kv_xfer_ns = 15;
+}
+
+message ListTagStatsRequest {
+  // Tag ids from this one on.
+  uint32 first_tag_id = 1;
+  // At most this many (0: 1000; the maximum is 10000).
+  uint32 limit = 2;
+}
+
+message ListTagStatsResponse {
+  simaccel.v0.Status status = 1;
+  repeated TagStats tag = 2;
+  // The id to ask for next, or tags_total when the list is complete.
+  uint32 next_tag_id = 3;
+  uint32 tags_total = 4;
+}
+
+message GetTagStatsRequest {
+  repeated string tag = 1;
+}
+
+message GetTagStatsResponse {
+  simaccel.v0.Status status = 1;
+  // One item per requested tag, in the order of the request.
+  repeated TagStats tag = 2;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Logs
+//
+// The daemon writes these logs into --event-dir: token events, step records, entry records and sequence records
+// (binary, rotating), loads and transfers (text, rotating), and tag names (text, not rotated). All integers are little-endian.
+//
+// Token events, files tok-<seq>.bin (seq: 6 digits, from 000001). Header of 32 bytes: the magic
+// "SIMATOK1", u32 format version (2; 1 had records of 56 bytes, without the last two fields), u32 record size
+// (72), u32 file sequence number, u32 incarnation (below), u64 CLOCK_MONOTONIC ns at which the file was
+// opened. Then records of 72 bytes, one per sampled token (one per Step entry without NO_SAMPLE), in the order
+// the Steps released their replies:
+//     u64 step_id           the Step that produced the token (StepResponse.step_id)
+//     u64 t_produced_ns     CLOCK_MONOTONIC, taken after sac_dev_step_end and before the reply is
+//                           handed to the transport; the same for all tokens of a Step
+//     u64 seq               sequence handle
+//     u64 epoch             epoch of the Step
+//     u64 entry_charged_ns  the device time charged to this entry (sums over the entries of a Step
+//                           to the charged time of the Step)
+//     u32 pos_last          the last position written by the entry (the position the token was
+//                           sampled at): prompt_tokens + i - 2 for the i-th token (from 1) of a
+//                           request
+//     u32 token
+//     u32 tag_id            the dense tag id; names are in the tag log
+//     u32 reserved          0
+//     u64 model_release_id  the release of the model of the sequence: sac_version_id("model", family, version)
+//                           (ListLoaded gives the id of every release), the mv of the hash chain
+//     u64 lora_release_id   the release of the adapter of the sequence: sac_version_id("lora", name, version),
+//                           the lv of the hash chain; 0 for a sequence without an adapter
+//
+// Step records, files step-<seq>.bin, header like the above with the magic "SIMASTP1" and record
+// size 152, then one record per completed Step, in order of completion:
+//     u64 step_id
+//     u64 epoch
+//     u64 t_accept_ns       CLOCK_MONOTONIC when the daemon took the device lock for the Step (for
+//                           a queued Step: when its turn came), before the core validated it
+//     u64 t_wake_ns         when the wait for the end of the Step returned (before the busy-wait)
+//     u64 t_release_ns      the production time of the tokens (== t_produced_ns of the events)
+//     u64 t_step_model_ns   T_step of the model, before time scale and slowdown
+//     u64 charged_ns        what was charged (time scale and SLOW applied); the reply is released at
+//                           t_accept_ns + charged_ns at the earliest
+//     i64 late_ns           t_release_ns - (t_accept_ns + charged_ns): actual minus model
+//     i64 wake_late_ns      t_wake_ns - (t_accept_ns + charged_ns - 200 us): lateness of the coarse
+//                           sleep against its target (0 or more; the busy-wait absorbs it up to 200 us)
+//     u64 compute_ns        thread CPU time of the core calls of the Step (begin and end)
+//     u64 lock_wait_ns      time spent waiting for the device lock for the Step (begin and end)
+//     u64 rpc_cpu_ns        thread CPU time of the daemon's handler of the Step: the sections under
+//                           the device lock (compute_ns) and the sleep up to the busy-wait window,
+//                           without the busy-wait (spin_cpu_ns) and without the transport
+//     u64 spin_cpu_ns       thread CPU time of the busy-wait
+//     u64 digest_blocks_hit
+//     u64 digest_blocks_computed
+//     u64 digest_slots_hashed
+//     u32 n_entries
+//     u32 n_sampled
+//     u32 tables_built
+//     u32 flags             bit 0: HANG was active when the Step started, bit 1: SLOW applied,
+//                           bit 2: the busy-wait did not run (the wake-up was already late, or the
+//                           Step had no time to wait for)
+//     u64 queue_wait_ns     time the Step waited in the queue before it was accepted (0 if it did not)
+//
+// The token events, the entry records and the step record of a completed Step are handed to the writer together, as one item: a
+// RotateLogs puts them all into the set of files that it seals, or none of them (the sizes of the files can still end a file
+// between the records of a kind).
+//
+// Entry records, files ent-<seq>.bin, header like the above with the magic "SIMAENT1", u32 format version (2; 1 had records of 72
+// bytes that repeated, in every record, what is in the sequence records and the step record below) and record size 28, then one
+// record per entry of every completed Step, the entries of a Step together and in the order of the request, the Steps in order
+// of completion (a Step that was cut off by a fault or a Reset, or rejected, has none, like the step records). They say, per
+// entry, what the Step did with which sequence, with or without a sample; the token events say what a sample was. What holds
+// for the whole life of a sequence (its tag, seed, temperature, top_p and releases) is in the sequence records, and what the
+// entries of a Step have in common (epoch, start and end of the Step) in its step record:
+//     u64 step_id           the Step (StepRecord.step_id)
+//     u64 seq               sequence handle: the sequence record of the open names the tag, the seed and so on
+//     u32 pos               pos of the entry in the request
+//     u32 n_in              n_in of the entry
+//     u32 flags             the flags of the entry in the request: bit 0 PREFILL, bit 1 NO_SAMPLE
+// The records of a Step are in the file after the records of the Steps that completed before it and, together, are
+// StepRecord.n_entries many. t_start_ns and t_end_ns of an entry are t_accept_ns and t_release_ns of its step record.
+//
+// Sequence records (interface 0.3), files seq-<seq>.bin, header like the above with the magic "SIMASEQ1", format version 1 and
+// record size 64, then one record for every OpenSeq of a sequence and one for every CloseSeq of one, in the order of the calls.
+// A record is queued under the lock of the device, so it is in the log before any entry record that names the sequence; the records of
+// a Step (its entry records included) are queued before that lock is let go, so the close record of a sequence is behind the entry
+// records of every Step that used it. A file of entry records is never sealed before the sequence records that precede it are (the
+// sequence file is sealed first). A Reset, a fault or a Wipe closes every sequence without a record: a sequence of an earlier epoch is
+// closed.
+//     u64 t_ns              CLOCK_MONOTONIC when the daemon took the device lock for the call
+//     u64 seq               sequence handle
+//     u64 epoch             epoch of the device
+//     u64 seed              open: the sampling seed bound to the sequence (SeqSpec.sampling.seed); the draw of a token uses it
+//                           only if temperature_bits is not 0
+//     u64 model_release_id  open: the release of the model of the sequence: sac_version_id("model", family, version) (ListLoaded
+//                           gives the id of every release), the mv of the hash chain
+//     u64 lora_release_id   open: the release of the adapter of the sequence: sac_version_id("lora", name, version), the lv of
+//                           the hash chain; 0 for a sequence without an adapter
+//     u32 tag_id            open: the dense tag id; names are in the tag log
+//     u32 temperature_bits  open: the temperature of the sequence, the bits of the binary32 value, except that a sequence that
+//                           is sampled greedily (temperature +0.0 or -0.0) has 0
+//     u32 top_p_bits        open: its top_p, the same
+//     u16 kind              1 open, 2 close; the fields marked "open" are 0 in a close record
+//     u16 flags             bit 0: REWRITE, the record is an open record that the daemon wrote again (below); 0 in every other
+//                           record
+// (kind and flags were one u32, kind, before the review of 0.3; the record of a call has flags 0, and so the bytes are those of the
+// u32.)
+//
+// The sequence records are the only place that says what a sequence is (its tag, seed, temperature, top_p and releases); the entry
+// records name it by its handle. They would be lost to a grader that reads and releases the files one after the other, for a
+// sequence that lives longer than a file, and so the daemon writes them again: EVERY SEQUENCE FILE BEGINS WITH THE OPEN RECORDS OF
+// THE SEQUENCES THAT ARE OPEN WHEN IT IS STARTED, one for each, in the order in which they were opened, with all the fields of the
+// original (t_ns, the time of the OpenSeq call, included) and the REWRITE flag; the records of the calls follow. A sequence file is
+// started at the first sequence record after the previous one was sealed, and at once, with no call, when one is sealed while a
+// sequence is open (RotateLogs, the size limit, and the recovery of the log after a write error): the set of files that RotateLogs seals has a sequence file, and the
+// next set has one from the moment it is begun, as long as a sequence is open. A sequence that was opened while the log was
+// unhealthy, whose open record was lost, is in the first sequence file after the recovery. A grader therefore keeps a table of the
+// open sequences, keyed by (epoch, seq): an open record whose key is in the table is a duplicate (a rewrite, or the original, or the
+// record of a call that the grader has read in another file), a close record removes the sequence, and a Reset, a fault or a Wipe
+// (a new epoch, which the grader sees in the step records and in its own calls) closes every sequence without a record, so the
+// grader drops the entries of the earlier epochs. The table can be built from any one sequence file onward, and the entries of an
+// entry file are explained by the sequence files that were sealed before the entry file or with it (the sequence file is sealed
+// first). ONE FILE MUST HAVE BEEN READ COMPLETELY BEFORE IT IS RELEASED (ReleaseLogFiles): a grader that has read part of a sequence
+// file and released it has lost the sequences that only that part named. The rewrites are not counted in seqs_queued_total and
+// seqs_written_total, which count the records of the calls; they are in the records of the file (LogFile.records), and
+// t_first_ns of a sequence file is the t_ns of its first record, which may be the rewrite of an old open.
+//
+// Loads, the file loads.log, a text file like tags.log: one line per event of a model
+// or an adapter, tab separated, the times CLOCK_MONOTONIC in ns:
+//     <t_ns> TAB <event> TAB <kind> TAB <release> TAB <handle> TAB <epoch> TAB <detail>
+// kind is model or adapter; release is "sim-7b-v1" or "lora-alpha-v1"; handle is the handle of the device (0 while
+// the load is not over, and for a load that failed); epoch the epoch of the device at the time; detail is
+// space-separated key=value pairs (it can be empty). The events:
+//     load_start    the call was accepted and the load began                      model_ns= (the modelled time, with the time scale)
+//     load_end      the model or adapter is visible                              late_ns=0 or the lateness (below)
+//     load_late     the load ended later than its modelled time: the check of the weights was not done by then; late_ns= the
+//                   lateness in ns (the reply was released late_ns after the modelled end). Written just before load_end or,
+//                   for a load that failed late, before load_failed
+//     load_failed   the load ended without a model: reason=BAD_WEIGHTS, ABORTED_BY_RESET or FAULT
+//     unload        UnloadModel, UnloadLoRA or a wipe                              cause=CALL or WIPE
+//     wipe          the Wipe of the device                                        unloaded= the number of models and adapters
+// A line that starts with '#' is not an event; the file begins each incarnation with "# incarnation <n>" like tags.log.
+//
+// Transfers (interface 0.3), the file xfers.log, a text file like loads.log: one line per event of the KV of the device that
+// moves, tab separated, the times CLOCK_MONOTONIC in ns:
+//     <t_ns> TAB <event> TAB <export_id> TAB <epoch> TAB <detail>
+// t_ns is the time at which the daemon handed the reply of the call to the transport (for an event that ends no call, the
+// time it happened); epoch is the epoch of this device at that time; detail is space-separated key=value pairs. The events:
+//     export    an ExportKV completed on this device; export_id is its id here
+//               seq= tag_id= blocks= bytes= model_release= lora_release=   (the sequence it was made for, and what that
+//               sequence's record says, repeated so that the line stands alone)
+//     import    an ImportKV into this device that passed the checks of its request has ended, one line for each, whatever the
+//               end (a request that fails a check has none); export_id is the id of the export on the exporting
+//               device, from= the name of that device on the fabric (--device-uid) and from_epoch= its epoch when the export was
+//               made; seq= tag_id= blocks= bytes= (the importing sequence and its tag; the size of the export);
+//               t_start_ns= t_end_ns= (the transfer as it ran on the links: 0 and 0 for a transfer that did not start, also for
+//               an import that was refused at once because the link of this device is down or the fabric could not be asked; for a
+//               transfer that was cut, t_end_ns is the time it was cut); outcome= applied, LINK_DOWN, UNKNOWN_EXPORT,
+//               DEVICE_ERROR, ABORTED, or CANCELLED (the RPC ended while the import still waited for the links); released=1 if
+//               the import released the export. t_ns of an import is, like that of the other events that end a call, the time at
+//               which the daemon handed the reply to the transport: after the content was written and the release settled, a few
+//               milliseconds after the transfer ended (for CANCELLED, the time the import was dropped).
+//     release   an export of this device was released; export_id is its id here; cause= ReleaseExport, import (an ImportKV with
+//               release = true that was applied), Reset, fault or Wipe; blocks= its size
+// A line that starts with '#' is not an event; the file begins each incarnation with "# incarnation <n>".
+//
+// Rotation of the text logs (interface 0.3). RotateLogs and the size limit seal loads.log and xfers.log like the binary files:
+// the file being written is renamed to loads-<n>.log (xfers-<n>.log) with n numbered like the files above (6 digits, above the
+// highest there), a new file with the same name as before is started and begins with the line "# incarnation <n>", and the
+// sealed file is listed (GetLogStatus) and released (ReleaseLogFiles) like any other. An empty file (no event since it was
+// started) is not sealed. tags.log is never rotated: its size is bounded by the limit on tags.
+//
+// Health (interface 0.3). A write that fails (disk full, a limit on the size of a file, a file that cannot be created) makes the
+// log unhealthy: the records that could not be written are lost (GetLogStatus.records_dropped_total), the file in which it
+// happened is sealed at its last complete record (a file that holds no record is removed, never sealed: a file in the directory
+// always has its header), and the Steps of the device fail with INTERNAL for as long as the log is unhealthy (a missing log would
+// let the causality check pass wrongly). The log recovers by itself, without a restart and without a Reset: the writer tries again
+// every 100 ms (with a probe file when nothing is written), and RotateLogs and ReleaseLogFiles try at once; it is healthy again
+// when a write has succeeded AND the file system has at least 1 MiB left (a write into a page that is already allocated works on a
+// full disk, and says nothing about it).
+//
+// GetLogStatus reports the unhealthy periods so that the grader can attribute them. A period begins before the writer noticed: a
+// Step whose records were lost had been answered already. unhealthy_since_ns is therefore the earlier of the time at which the
+// writer found that it could not write and the time of the earliest record that it dropped in the period (the time a record
+// carries: t_produced_ns of a token event, t_release_ns of a step record and, for the entry records of that Step, of the Step,
+// t_ns of a sequence record or of a line of loads.log and xfers.log; for a tag line, the time it was dropped), and first_dropped_ns
+// and last_dropped_ns are the earliest and the latest of those times, in the current period or, while the log is healthy, in the
+// last one. The periods that have ended are listed in recovered (the last 16, oldest first, from the same start to the time the
+// log was healthy again); when unhealthy_episodes is larger than the number of periods listed, the older ones are not listed.
+// unhealthy_total_ns is the sum of the lengths of the periods, the current one included. Space: GetLogStatus gives the bytes that
+// the file system of the directory has left (and whether it could be read), and low_space says that they are fewer than
+// --event-min-free-bytes (default 2 GiB; a file system with nothing left is low, one that cannot be read is not), so that the
+// grader can rotate, release and compress before the disk is full.
+//
+// Tag names, the file tags.log, append-only and never rotated: one line per tag, "<tag_id> TAB
+// <tag>" and a newline, written when the tag is created (so before the first token event that uses the
+// id). A line that starts with '#' is not a tag. A line that could not be written is not left half written: the file is cut back
+// to its last whole line, the lines are counted in records_dropped_total, and they are written again, ahead of anything else,
+// after the log has recovered (so the line of a tag can come after the lines of tags with higher ids). A reader of the file while it
+// is being written ignores a last line that does not end in a newline: it is not complete yet (or it is the torn end of a write that
+// has failed and is about to be cut back).
+//
+// Incarnations. The directory outlives the daemon process. A daemon that starts on a directory with
+// files in it (a restart) is a new incarnation, numbered 1, 2, 3, ... from the highest number found in
+// the file headers and in the marker lines of tags.log. It takes the existing files over: it numbers its
+// own files above the highest sequence number there (or from 000001 when none is left), it lists the
+// sealed files that are still there (GetLogStatus) so that the grader can take and release them, and it
+// never replaces a file. The tag ids restart at 0 in every incarnation (the core is new), so tags.log
+// begins each incarnation with the line "# incarnation <n>", and the header of every token file, step file,
+// entry file and sequence file carries the number of the incarnation that wrote it: a tag id in a file of incarnation n
+// is named by the lines between "# incarnation n" and the next marker. Step ids, sequence handles and
+// epochs are random per incarnation unless fixed by flags.
+//
+// Files are opened as <name>.part and renamed to <name> when they are sealed (size limit, RotateLogs,
+// or shutdown), and the rename never replaces a file. A .part file that a process that died left is kept
+// by the next incarnation as <name>.orphan (or <name>.orphan.<k>); it is listed as a sealed file, with
+// the records it holds, and can be released like any other. (The text logs are written under their own names: a
+// loads.log or xfers.log that a process that died left is taken over and continued.)
+enum LogKind {
+  LOG_KIND_UNSPECIFIED = 0;
+  LOG_TOKENS = 1;
+  LOG_STEPS = 2;
+  LOG_TAGS = 3;
+  // Interface 0.2: the entry records (ent-<seq>.bin).
+  LOG_ENTRIES = 4;
+  // Interface 0.3: the sequence records (seq-<seq>.bin), the loads (loads.log, loads-<n>.log) and the transfers (xfers.log,
+  // xfers-<n>.log). For the text logs `records` counts the event lines, first_step_id and last_step_id are 0, and t_first_ns
+  // and t_last_ns are the times of the first and the last event.
+  LOG_SEQUENCES = 5;
+  LOG_LOADS = 6;
+  LOG_XFERS = 7;
+}
+
+message LogFile {
+  // The name in the log directory: tok-000001.bin, loads-000003.log, ... A binary file that is being written is reported under the
+  // name it will have when it is sealed (not the .part name it has now); the live text logs under their own names, loads.log and
+  // xfers.log. The name of a file that is being written is provisional: if the file cannot be written and holds no record it is
+  // removed, and a later file may have its name.
+  string name = 1;
+  LogKind kind = 2;
+  uint32 file_seq = 3;
+  uint64 bytes = 4;
+  uint64 records = 5;
+  bool sealed = 6;
+  uint64 first_step_id = 7;
+  uint64 last_step_id = 8;
+  uint64 t_first_ns = 9;
+  uint64 t_last_ns = 10;
+  // The incarnation that wrote the file (0 if the header of an old file could not be read).
+  uint32 incarnation = 11;
+}
+
+message GetLogStatusRequest {}
+
+message GetLogStatusResponse {
+  simaccel.v0.Status status = 1;
+  string dir = 2;
+  repeated LogFile file = 3;
+  // Token events and step records handed to the writer, and written.
+  uint64 tokens_queued_total = 4;
+  uint64 tokens_written_total = 5;
+  uint64 steps_queued_total = 6;
+  uint64 steps_written_total = 7;
+  // Batches that are waiting for the writer, and write errors (the daemon stops serving Steps if the
+  // log cannot be written: a missing log would let the causality check pass wrongly). The list of the batches that wait is bounded, at
+  // 65,536 of them or 32 MiB of their records, whichever is reached first: a call that would pass the bound waits until the writer has
+  // taken the list.
+  uint32 pending_batches = 8;
+  uint64 write_errors = 9;
+  uint64 bytes_written_total = 10;
+  // The incarnation of this daemon process in the history of the directory (1 for the first), and
+  // 0 if logging is off. The files listed include sealed files of earlier incarnations that have not
+  // been released.
+  uint32 incarnation = 11;
+  // Interface 0.2. Entry records handed to the writer, and written.
+  uint64 entries_queued_total = 12;
+  uint64 entries_written_total = 13;
+  // Interface 0.3. Sequence records handed to the writer, and written.
+  uint64 seqs_queued_total = 14;
+  uint64 seqs_written_total = 15;
+  // Health (see "Health" above). `healthy`: the log can be written; the Steps of the device fail with INTERNAL while it
+  // is false. unhealthy_since_ns: CLOCK_MONOTONIC when the current unhealthy period began (0 while healthy): the time at which
+  // the writer found that it could not write or, if that is earlier, the time of the earliest record it dropped in the period;
+  // unhealthy_total_ns: all unhealthy time of this daemon process (the periods from their start as above), the current period
+  // included; unhealthy_episodes: how many times the log became unhealthy; records_dropped_total: records (token events, step,
+  // entry and sequence records, text lines, tag lines) that could not be written and are lost (the tag lines are written again after
+  // the recovery, and stay counted). write_errors (above) counts the failed writes and never decreases.
+  bool healthy = 16;
+  uint64 unhealthy_since_ns = 17;
+  uint64 unhealthy_total_ns = 18;
+  uint32 unhealthy_episodes = 19;
+  uint64 records_dropped_total = 20;
+  // Bytes that the file system of the log directory has left for the daemon, the water mark (--event-min-free-bytes), and
+  // whether the first is below the second. 0 and false if logging is off or the file system cannot be read; a file system with
+  // nothing left (free_bytes 0, free_bytes_known true) is low.
+  uint64 free_bytes = 21;
+  uint64 min_free_bytes = 22;
+  bool low_space = 23;
+  // Interface 0.3, review. True if the file system could be read (free_bytes 0 is then a fact, not a missing figure).
+  bool free_bytes_known = 24;
+  // The earliest and the latest time (CLOCK_MONOTONIC ns) of a record that was dropped in the current unhealthy period or, while
+  // the log is healthy, in the last one; 0 if none was ("Health" above says which time a record has). unhealthy_since_ns is not
+  // later than first_dropped_ns of the current period.
+  uint64 first_dropped_ns = 25;
+  uint64 last_dropped_ns = 26;
+  // The unhealthy periods that have ended, the last 16, oldest first (see "Health").
+  repeated TimeSpan recovered = 27;
+}
+
+// A stretch of time, CLOCK_MONOTONIC ns.
+message TimeSpan {
+  uint64 start_ns = 1;
+  uint64 end_ns = 2;
+}
+
+message RotateLogsRequest {}
+
+message RotateLogsResponse {
+  simaccel.v0.Status status = 1;
+  repeated LogFile sealed = 2;
+}
+
+message ReleaseLogFilesRequest {
+  repeated string name = 1;
+}
+
+message ReleaseLogFilesResponse {
+  simaccel.v0.Status status = 1;
+  uint32 released = 2;
+  // Names that were not released (unknown, not sealed, or not a log file).
+  repeated string ignored = 3;
+}
+
+message StepRecord {
+  uint64 step_id = 1;
+  uint64 epoch = 2;
+  uint64 t_accept_ns = 3;
+  uint64 t_wake_ns = 4;
+  uint64 t_release_ns = 5;
+  uint64 t_step_model_ns = 6;
+  uint64 charged_ns = 7;
+  int64 late_ns = 8;
+  int64 wake_late_ns = 9;
+  uint64 compute_ns = 10;
+  uint64 lock_wait_ns = 11;
+  uint64 rpc_cpu_ns = 12;
+  uint64 spin_cpu_ns = 13;
+  uint64 digest_blocks_hit = 14;
+  uint64 digest_blocks_computed = 15;
+  uint64 digest_slots_hashed = 16;
+  uint32 n_entries = 17;
+  uint32 n_sampled = 18;
+  uint32 tables_built = 19;
+  uint32 flags = 20;
+  uint64 queue_wait_ns = 21;
+}
+
+message GetRecentStepsRequest {
+  // Records with step_id > after_step_id.
+  uint64 after_step_id = 1;
+  // At most this many, 0: 1000.
+  uint32 limit = 2;
+}
+
+message GetRecentStepsResponse {
+  simaccel.v0.Status status = 1;
+  repeated StepRecord step = 2;
+  // True if records after `after_step_id` have already left the ring buffer.
+  bool truncated = 3;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loaded models and adapters (interface 0.2)
+
+enum LoadedKind {
+  LOADED_KIND_UNSPECIFIED = 0;
+  LOADED_MODEL = 1;
+  LOADED_ADAPTER = 2;
+}
+
+enum LoadedState {
+  LOADED_STATE_UNSPECIFIED = 0;
+  // The load was accepted and is not over: the model or adapter is not visible to the client yet, but it counts as
+  // loaded for the grader's count of the devices of a model.
+  LOADED_LOADING = 1;
+  LOADED_LOADED = 2;
+  // Unloaded by a call or by a wipe (history only).
+  LOADED_UNLOADED = 3;
+  // The load ended without a model or adapter: BAD_WEIGHTS, a Reset or a fault (history only).
+  LOADED_FAILED = 4;
+}
+
+enum UnloadCause {
+  UNLOAD_CAUSE_NONE = 0;
+  UNLOAD_CALL = 1;
+  UNLOAD_WIPE = 2;
+}
+
+// One load of a model or an adapter, and its unload if there was one.
+message LoadedItem {
+  LoadedKind kind = 1;
+  LoadedState state = 2;
+  // "sim-7b-v1", "lora-alpha-v1": name and version joined by a hyphen.
+  string release = 3;
+  // Family or adapter name, and version.
+  string name = 4;
+  string version = 5;
+  // For an adapter, the release of its base model ("sim-7b-v1"); empty for a model.
+  string base_release = 6;
+  // The handle of the device (ModelInfo.model, LoRAInfo.lora); 0 while loading and for a load that failed.
+  uint32 handle = 7;
+  // sac_version_id of the release, the id in the token log (model_release_id, lora_release_id).
+  uint64 release_id = 8;
+  // CLOCK_MONOTONIC ns: the load was accepted; it ended (0 while loading); the item was unloaded (0 if it was not).
+  uint64 t_load_start_ns = 9;
+  uint64 t_load_end_ns = 10;
+  uint64 t_unload_ns = 11;
+  // The modelled duration of the load with the time scale, and by how much the load outlasted it (0: it did not;
+  // the check of the weights was slower than the model, see loads.log).
+  uint64 modelled_load_ns = 12;
+  uint64 load_late_ns = 13;
+  UnloadCause unloaded_by = 14;
+  // For a failed load, the reason: BAD_WEIGHTS, ABORTED_BY_RESET or FAULT.
+  string failure = 15;
+  // The epoch of the device when the load was accepted.
+  uint64 epoch = 16;
+}
+
+message ListLoadedRequest {
+  // Also the loads that have ended without a model or adapter, and the items that were unloaded (the history).
+  bool include_unloaded = 1;
+}
+
+message ListLoadedResponse {
+  simaccel.v0.Status status = 1;
+  // The items that are loading or loaded, in the order of their loads, then (with include_unloaded) the history,
+  // oldest first.
+  repeated LoadedItem item = 2;
+  // CLOCK_MONOTONIC now, in ns, and the epoch of the device.
+  uint64 now_ns = 3;
+  uint64 epoch = 4;
+  // True if history older than the buffer (4096 items) has been dropped.
+  bool truncated = 5;
+}
+
+message WipeRequest {}
+
+message WipeResponse {
+  simaccel.v0.Status status = 1;
+  // The epoch after the Reset.
+  uint64 epoch = 2;
+  // What was unloaded (adapters first, then models), with t_unload_ns and unloaded_by WIPE.
+  repeated LoadedItem unloaded = 3;
+  // CLOCK_MONOTONIC when the wipe was done, in ns.
+  uint64 t_ns = 4;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Exports (interface 0.3)
+
+// One open export of the device.
+message ExportInfo {
+  // The id on the device (ExportKVResponse.export_id), and the handle the SUT got.
+  uint64 export_id = 1;
+  string handle = 2;
+  // The request tag, the sequence and the releases of model and adapter (the ids of the token log) that the export was made for.
+  string tag = 3;
+  uint32 tag_id = 4;
+  uint64 seq = 5;
+  uint64 model_release_id = 6;
+  uint64 lora_release_id = 7;
+  uint32 blocks = 8;
+  uint64 bytes = 9;
+  // The epoch of the device when the export was made, and CLOCK_MONOTONIC when the daemon handed the reply to the transport.
+  uint64 epoch = 10;
+  uint64 t_created_ns = 11;
+}
+
+message ListExportsRequest {
+  // At most this many, oldest first (0: all).
+  uint32 limit = 1;
+}
+
+message ListExportsResponse {
+  simaccel.v0.Status status = 1;
+  repeated ExportInfo export = 2;
+  // The number of open exports (it can be larger than the list if limit cut it), the epoch and CLOCK_MONOTONIC now.
+  uint32 exports_open = 3;
+  uint64 epoch = 4;
+  uint64 now_ns = 5;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Environment
+
+message GetEnvFingerprintRequest {
+  bool rerun_checks = 1;
+  // Samples per timer check target (0: 200).
+  uint32 samples = 2;
+}
+
+// Lateness of the wait of a Step, measured with the same mechanism, for one target duration:
+// a thread locked to its OS thread with a timer slack of 1 ns sleeps until 200 us before the
+// target and then busy-waits (spec 19.1). Lateness = actual wake time - target, ns. `plain_*` is the
+// same with the default timer slack and no busy-wait, to show what the fix buys.
+message TimerCheckRow {
+  uint64 target_ns = 1;
+  uint32 samples = 2;
+  int64 late_p50_ns = 3;
+  int64 late_p99_ns = 4;
+  int64 late_p999_ns = 5;
+  int64 late_max_ns = 6;
+  int64 plain_late_p50_ns = 7;
+  int64 plain_late_p99_ns = 8;
+  int64 plain_late_max_ns = 9;
+}
+
+message TimerCheck {
+  repeated TimerCheckRow row = 1;
+  // The timer slack of the thread after the daemon set it (ns), read back with prctl.
+  uint32 timer_slack_ns = 2;
+  // CPU time of the busy-wait per measured second of waiting, as a fraction (0..1).
+  double spin_cpu_fraction = 3;
+}
+
+// Round trip of an empty call on the public socket, measured from inside the daemon with a client
+// of its own: GetStats, which changes nothing and does not wait. Times in ns.
+message RoundTripCheck {
+  uint32 samples = 1;
+  uint64 p50_ns = 2;
+  uint64 p99_ns = 3;
+  uint64 max_ns = 4;
+}
+
+// Cost of the digest work of the core (DESIGN.md W8): cm_ns = digest_slots_hashed * c_slot_ns +
+// digest_blocks_computed * c_block_ns, fitted on cold Steps of scratch devices: the fastest of 16 repetitions of each
+// shape of Step, non-negative least squares, three independent fits whose medians are reported.
+// The two terms are nearly proportional (a block holds 16 or 32 slots), so c_slot_ns and c_block_ns can trade against
+// each other from one calibration to the next on a noisy machine; the cost of a block, 16 * c_slot_ns + c_block_ns or
+// 32 * c_slot_ns + c_block_ns, is what is stable (about +-4% between runs on an idle host). The grader uses cm_ns only
+// from daemons whose calibration is `ok`.
+message Calibration {
+  double c_slot_ns = 1;
+  double c_block_ns = 2;
+  // Coefficient of determination of the fit (in ns), and the number of shapes of Step (rows) per fit.
+  double r2 = 3;
+  uint32 steps = 4;
+  // True if c_slot_ns > 0, r2 > 0.9 and the fits agree (spread <= 0.3). The calibration is repeated, up to three
+  // times, until it is ok; the last or the best is reported.
+  bool ok = 5;
+  string detail = 6;
+  // The number of independent fits, and how much the cost of a full block of 16 slots and of 32 slots varied between them:
+  // the larger of (max - min) / median over the fits.
+  uint32 fits = 7;
+  double spread = 8;
+}
+
+message EnvFingerprint {
+  string cpu_model = 1;
+  uint32 cpus_online = 2;
+  // The CPUs the daemon may run on ("0,1,2,3") and the CPU flags relevant to the build.
+  string cpu_affinity = 3;
+  string cpu_flags = 4;
+  string microcode = 5;
+  string kernel = 6;
+  // "kvm", "none", ... from the cpuid hypervisor bit and /sys/hypervisor, best effort.
+  string hypervisor = 7;
+  // SMT state ("on", "off", "unknown") and the cpufreq governor and frequency of the CPUs the daemon
+  // runs on, if the host tells.
+  string smt = 8;
+  string cpu_governor = 9;
+  uint32 cpu_freq_khz = 10;
+  string go_version = 11;
+  string c_compiler = 12;
+  string core_flags = 13;
+  string core_semantics = 14;
+  uint64 core_fingerprint = 15;
+  uint64 vocab_fingerprint = 16;
+  TimerCheck timer = 17;
+  RoundTripCheck round_trip = 18;
+  Calibration calibration = 19;
+  // When the checks ran.
+  uint64 t_checks_ns = 20;
+}
+
+message GetEnvFingerprintResponse {
+  simaccel.v0.Status status = 1;
+  EnvFingerprint env = 2;
+}

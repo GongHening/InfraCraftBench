@@ -1,0 +1,102 @@
+{
+  "mode": "nodes",
+  "coordinator": {
+    "id": "coord",
+    "vcpus": 2,
+    "memory_gib": 4,
+    "data_gib": 4,
+    "tmp_gib": 1
+  },
+  "data_nodes": [
+    {
+      "id": "data-0",
+      "vcpus": 1,
+      "memory_gib": 2,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "data-1",
+      "vcpus": 1,
+      "memory_gib": 2,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "data-2",
+      "vcpus": 1,
+      "memory_gib": 2,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "data-3",
+      "vcpus": 1,
+      "memory_gib": 2,
+      "data_gib": 4,
+      "tmp_gib": 1
+    }
+  ],
+  "trainer_nodes": [
+    {
+      "id": "trainer-0",
+      "vcpus": 1,
+      "memory_gib": 4,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "trainer-1",
+      "vcpus": 1,
+      "memory_gib": 4,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "trainer-2",
+      "vcpus": 1,
+      "memory_gib": 4,
+      "data_gib": 4,
+      "tmp_gib": 1
+    },
+    {
+      "id": "trainer-3",
+      "vcpus": 1,
+      "memory_gib": 4,
+      "data_gib": 4,
+      "tmp_gib": 1
+    }
+  ],
+  "shared": {
+    "mount": "/shared",
+    "checkpoint_root": "/shared/ckpt",
+    "bytes": 17179869184,
+    "semantics": "POSIX"
+  },
+  "dataset": {
+    "mount": "/datasets/wren-corpus-v1",
+    "read_only": true,
+    "format": "wren-corpus-v1"
+  },
+  "app": {
+    "mount": "/opt/app",
+    "read_only": true
+  },
+  "ports": {
+    "coordinator": 7400,
+    "worker": 7410,
+    "gloo_rendezvous": 29500
+  },
+  "trainer_world_sizes": [
+    1,
+    2,
+    4
+  ],
+  "evaluator_facilities": [
+    "audit collector on every trainer node",
+    "transparent proxy for trainer-to-worker port 7410",
+    "process signals and cgroup CPU throttling",
+    "process, exec and write tracing",
+    "metric and API scrapers"
+  ]
+}

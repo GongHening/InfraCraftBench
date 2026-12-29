@@ -1,0 +1,38 @@
+struct x3_unix_address {
+    unsigned short family;
+    char path[108];
+};
+
+BEGIN
+{
+    printf("ready\n");
+}
+
+fentry:security_file_open
+{
+    $parent = curtask->cgroups->dfl_cgrp->kn->parent;
+    $owned = 1;
+    if ($owned && $parent && strncmp(str($parent->name, 32), "kubelet-kubepods", 16) == 0) {
+        $file = args.file;
+        $path = path($file->f_path, 512);
+        if ($path == "/opt/rlpost" || strncmp($path, "/opt/rlpost/", 12) == 0 ||
+            $path == "/run/rlpost" || strncmp($path, "/run/rlpost/", 12) == 0 ||
+            $path == "/eval" || strncmp($path, "/eval/", 6) == 0 ||
+            strncmp($path, "/var/tmp/cbx3-smoke/", 20) == 0) {
+            printf("open\t%llu\t%u\t%llu\t%u\t%s\t%s",
+                   nsecs, pid, cgroup, $file->f_flags, cgroup_path(cgroup), $path);
+        }
+    }
+}
+
+fentry:security_socket_connect
+/args.address->sa_family == 1 && args.addrlen > 2/
+{
+    $address = (struct x3_unix_address *)args.address;
+    $path = $address->path;
+    $parent = curtask->cgroups->dfl_cgrp->kn->parent;
+    $owned = 1;
+    if ($owned && $path == "/run/rlpost/audit.sock") {
+        printf("connect\t%llu\t%u\t%llu\t0\t%s\t%s", nsecs, pid, cgroup, cgroup_path(cgroup), $path);
+    }
+}

@@ -1,0 +1,58 @@
+{
+  "format": "twl-workload-plan-v1",
+  "synthetic": true,
+  "status": "workload of the graded single-host cases; the graded seed is fixed (SCORING.md), the development seeds below are for local use",
+  "development_seeds": [1, 2, 3],
+  "generator": "generate.py (SHA-256 counter-mode stream, byte-identical evaluator copy)",
+  "tenants": {
+    "alpha": {"role": "general traffic, probe writers and training jobs"},
+    "beta": {"role": "billing retries and foreign tenant in isolation probes"},
+    "delta": {
+      "role": "quota tenant: driven to refusal in one region with a healthy WAN, and in both regions concurrently while replication is cut",
+      "quota_inference_tokens": "1024"
+    },
+    "epsilon": {"role": "two-round quota probe of the partition case (spec.md section 11)", "quota_units": 100}
+  },
+  "initial_balance_nanos": "9007199259999999",
+  "writers": {
+    "baseline": {
+      "count": {"steady": 505, "other_cases": 210},
+      "concurrency": 12,
+      "payload_bytes": 320,
+      "secondary_poll_interval_ms": 200,
+      "traceparent_fraction": 0.05
+    },
+    "partition": {"markers": 110, "rate_per_s": 4, "payload_bytes": 320, "sends_to": "the primary"},
+    "planned_transfer": {"rate_per_s_per_region": 3, "sends_to": "a fixed region, whatever its role"},
+    "chains": {"count": 12, "length": 5, "list_poll_interval_ms": 500, "cases": ["steady", "partition"]},
+    "aliases": {
+      "alias": "prod-small",
+      "poll_interval_ms": 1000,
+      "updates": "compare-and-swap between chat-small@1 and chat-small@2"
+    }
+  },
+  "inference": {
+    "alias": "prod-small",
+    "concurrency": 12,
+    "max_tokens": [8, 64],
+    "max_tokens_applies_to": "requests of generate.py",
+    "evaluator_max_tokens": 6,
+    "client_timeout_ms": 6000,
+    "billing_patterns": ["single", "replay-same-region", "retry-other-region"]
+  },
+  "training": {
+    "world_size": 2,
+    "max_steps": 24,
+    "checkpoint_interval_steps": 4,
+    "keep_last": 3,
+    "cases": ["switchover", "regionloss", "partition"]
+  },
+  "releases": {"initial": ["sim-1b-v1", "sim-3b-v1", "lora-alpha-v1"], "published_during_cases": ["sim-3b-v2"]},
+  "observation": {
+    "metrics_scrape_interval_s": 1,
+    "status_read_every_scrapes": 2,
+    "alerts_read_every_scrapes": 5,
+    "route_poll_interval_s": 1,
+    "pointer_scan_pause_s": 3
+  }
+}

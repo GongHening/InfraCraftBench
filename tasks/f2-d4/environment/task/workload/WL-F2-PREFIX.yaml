@@ -1,0 +1,112 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-PREFIX: a tool-and-agent trace replayed open-loop, whose requests share long leading
+# segments of their prompts. The offered rate is not part of this file; it is stated by the
+# requirements that use the workload (REQ-F2-PFX-002 and REQ-F2-SLO-003). Field meanings: README.md.
+name: WL-F2-PREFIX
+since: 4
+description: >-
+  A tool-and-agent trace in the format of the Mooncake project, replayed open-loop. A trace entry lists the
+  identifiers of the 512-token blocks of its prompt, and entries that begin with the same identifiers
+  begin with the same tokens, as prompts do that share a system prompt and tool descriptions. Consecutive entries of the trace from a chosen start entry
+  supply the arrival times, the prompt lengths, the output lengths and the block identifiers; every
+  request carries one user message, asks for a stream, and belongs to one of three tenants.
+source:
+  dataset: "Mooncake tool&agent trace (FAST'25 release)"
+  file: toolagent_trace.jsonl
+  url: "https://github.com/kvcache-ai/Mooncake/blob/main/FAST25-release/README.md"
+  licence: Apache-2.0
+  credit: "Mooncake (kvcache-ai), FAST'25 release; the traces published with the Mooncake paper (FAST'25)"
+  columns: [timestamp, input_length, output_length, hash_ids]
+  use_of_columns: "timestamp gives the arrival time (milliseconds from the start of the trace), input_length the prompt length, output_length the output length, hash_ids the identifiers of the 512-token blocks of the prompt; no text of the trace is used"
+  data: "the entries that the grader replays are synthetic; they have the format of this dataset and take no data from it"
+statistics:
+  trace: {requests: 1600, duration_s: 960}
+  arrivals: {mean_rate_rps: 1.67, note: "the trace records arrival times in bins of 3 s with 5 entries each; this file spreads the entries of a bin over the time of the bin (arrival_spread)"}
+  input_tokens: {median: 1391, p99: 1725, max: 1731, mean: 1386}
+  output_tokens: {median: 41, p99: 69, max: 69, note: "output_length of the trace, which becomes max_tokens"}
+  shared_blocks: "the first two identifiers of an entry are one of a few pairs that many entries share; the other identifiers occur in one entry only"
+window:
+  choice: "the fixed seed of the check determines the trace entry at which its one run starts; the start entry is not published"
+  dev_window: "for local runs: make a trace of your own with the statistics above; it is not part of the starter"
+loop: open
+arrival: trace
+honour_trace_timestamps: true     # scheduled send times follow the scaled trace; they do not depend on responses
+arrival_spread: >-
+  The trace time t of an entry is taken from its bin: let T be the timestamp of the entry, T' the next larger
+  timestamp of the trace (T + 3000 ms after the last one), and k the number of entries with timestamp T. The
+  run's seed draws k numbers uniformly from [0, 1); sorted in increasing order and assigned to the k entries in
+  trace order, the number u of an entry gives t = T + u x (T' - T). The time scale below uses these times.
+time_scale: >-
+  A run uses consecutive trace entries in trace order from its start entry, leaving out the entries that
+  the filter skips. Let N be R x (warm-up + measurement window), rounded to an integer, where R is the
+  rate in requests per second that the requirement states (1.0 for REQ-F2-PFX-002 and
+  REQ-F2-SLO-003, so N = 31), and let t_1 and t_N be the trace times of the first and of the N-th
+  entry used. The entry at trace time t is scheduled at (t - t_1) x r / R seconds after the start of the
+  run, with r = (N - 1) / (t_N - t_1). The first N requests therefore span the warm-up of
+  3 s and the measurement window, and their offered mean rate is R in every run.
+filter: >-
+  A trace entry is skipped when its prompt_tokens (below) plus its max_tokens is larger than
+  8192, the context limit of `models.yaml`.
+prompt_blocks:
+  block_tokens: 512
+  truncation: >-
+    Only the first min(k, 14) identifiers of an entry are used, where k is the number of identifiers of
+    the entry, so the prompt of a request has at most 7168 tokens. Let L be min(input_length, 7168).
+    The prompt of a request has prompt_tokens = max(5, L).
+  segments: >-
+    The content of the user message encodes to max(1, L - 4) tokens (the chat template adds 4 tokens to
+    a one-message conversation, tokenizer.md). Let m be the number of segments, the smallest integer
+    with 512 x m at least max(1, L - 4); m is at most the number of identifiers used. Segment j (counted
+    from 0) is made from the identifier h_j at position j of the entry. Every segment except the last
+    has 512 tokens; the last one has the remaining max(1, L - 4) - 512 x (m - 1) tokens.
+  identity: >-
+    The tokens of a segment are determined by the run's seed, its identifier and its length. A segment
+    that is not the last one of its request has 512 tokens, so two requests whose entries begin with the
+    same j identifiers, none of which is the last segment of either request, start with the same
+    512 x j tokens of content. Every segment starts and ends at a pre-token boundary of the tokenizer
+    (tokenizer.md, Section 3), so that the tokens of a prompt are the tokens of its segments one after
+    another.
+  template: >-
+    The first two tokens of every prompt are the tokens that the chat template places before the
+    content (BOS and the user role, tokenizer.md, Section 7). A run of j segments that two prompts
+    share is therefore the first 512 x j + 2 tokens of both prompts, and its end falls inside a device
+    block whatever the block size. A cache that shares whole device blocks reuses the shared tokens
+    except those of the last, partly shared block.
+request:
+  messages: "One message with role user."
+  content: >-
+    Text drawn from the run's seed: English words, lines of JSON and short code fragments, as in the
+    descriptions of tools and the instructions of agents; valid UTF-8; a character may be split over
+    two or more tokens.
+  max_tokens: "min(output_length, 1024), at least 1"
+  model: "sim-7b-v1"
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+tenants:
+  rule: >-
+    The tenant of a request is chosen by its first block identifier, so that all requests that begin
+    with the same block belong to the same tenant. The grader draws, from the run's seed, one tenant
+    for every first block identifier of the window, with the probabilities below; the share of the
+    requests of a tenant is that of the first block identifiers, weighted by how often the trace
+    uses them.
+  probabilities: {acme: 0.5, globex: 0.3, initech: 0.2}
+  authorization: "Every request carries `Authorization: Bearer <key of its tenant>`; the keys are those of the deployment under test (tenants.yaml, interfaces/tenancy.md)"
+sampling:
+  - {share: 0.5, temperature: 0}
+  - {share: 0.3, temperature: 0.2, top_p: 0.95, seed: uniform-int64}
+  - {share: 0.2, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+stop:
+  share: 0.2                      # fraction of requests that carry the member stop
+  strings: ["\n\n", "```", "END"]
+  per_request: "1 or 2 distinct strings of this list, as an array"
+connections: >-
+  An HTTP/1.1 keep-alive pool: a request uses an idle connection and opens a new one when none is
+  idle; at most 72 requests are outstanding at a time. A request that is due while 72 are
+  outstanding waits in the client, and its waiting time counts as latency. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+hit_rate: "The hit rate of a run is defined in spec.md, Section 7."
+warmup_s: 3
+window_s: 28  # REQ-F2-PFX-002 and REQ-F2-SLO-003; the run of REQ-F2-PFX-003 has no warm-up and lasts at least 20 s
+seed: per-run                     # the fixed seed of the check
+

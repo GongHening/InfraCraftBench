@@ -1,0 +1,16 @@
+{
+  "build_s": {"check": "X3-BLD-001", "direction": "lower"},
+  "deploy_up_s": {"check": "X3-DEP-001", "direction": "lower"},
+  "deploy_down_s": {"check": "X3-DEP-002", "direction": "lower"},
+  "job_drain_s": {"check": "X3-JOB-003", "direction": "lower"},
+  "adaptive_prefetch_s": {"check": "X3-STL-005", "direction": "lower"},
+  "adaptive_trainer_s": {"check": "X3-STL-005", "direction": "lower"},
+  "adaptive_read_s": {"check": "X3-STL-005", "direction": "lower"},
+  "adaptive_update_s": {"check": "X3-STL-005", "direction": "lower"},
+  "stale_start_s": {"check": "X3-WSY-002", "direction": "lower"},
+  "checkpoint_gc_s": {"check": "X3-CKP-001", "direction": "lower"},
+  "rollout_efficiency": {"check": "X3-PRF-001", "direction": "higher"},
+  "quota_read_s": {"check": "X3-TEN-003", "direction": "lower"},
+  "pending_eligible_s": {"check": "X3-TEN-004", "direction": "lower"},
+  "span_export_s": {"check": "X3-OBS-002", "direction": "lower"}
+}

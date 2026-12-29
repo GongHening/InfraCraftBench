@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "protocol",
+    "nonce",
+    "submission_sha256",
+    "environment",
+    "deployment",
+    "invalid_jobs",
+    "protocol_probes",
+    "http_mutation_probes",
+    "http_error_probes",
+    "probe_errors",
+    "recovery_trials",
+    "tamper_events",
+    "cases",
+    "loader_probes"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "f3-d3-evidence-v1"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "submission_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "environment": {
+      "type": "object",
+      "required": [
+        "lock",
+        "installed_wheel_sha256",
+        "workload_readonly",
+        "dataset_readonly",
+        "cgroup_isolated",
+        "nodes"
+      ]
+    },
+    "deployment": {
+      "type": "object"
+    },
+    "invalid_jobs": {
+      "type": "array"
+    },
+    "protocol_probes": {
+      "type": "array"
+    },
+    "http_mutation_probes": {
+      "type": "array"
+    },
+    "http_error_probes": {
+      "type": "array"
+    },
+    "probe_errors": {
+      "type": "array"
+    },
+    "recovery_trials": {
+      "type": "object"
+    },
+    "tamper_events": {
+      "type": "array"
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "config",
+          "job_id",
+          "outcome",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "collected",
+              "agent_fail",
+              "infra_error"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "single",
+              "kill",
+              "corruption",
+              "enospc_retry",
+              "enospc_fail",
+              "operations",
+              "rank_kill",
+              "partition",
+              "gang_late",
+              "gang_fail"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "outcome": {
+                  "const": "collected"
+                },
+                "kind": {
+                  "not": {
+                    "const": "gang_fail"
+                  }
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "submit",
+                "attempts",
+                "status_history",
+                "unobserved",
+                "violations"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "outcome": {
+                  "enum": [
+                    "agent_fail",
+                    "infra_error"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reason"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "outcome": {
+                  "const": "collected"
+                },
+                "kind": {
+                  "const": "gang_fail"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "submit",
+                "attempts",
+                "groups",
+                "status_history",
+                "commits",
+                "metrics",
+                "faults",
+                "audit_path",
+                "events",
+                "error_code",
+                "live_workers_after_75s"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "loader_probes": {
+      "type": "array"
+    }
+  }
+}

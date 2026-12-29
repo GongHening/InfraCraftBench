@@ -1,0 +1,47 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.2.0
+info:
+  title: KV admin and health API
+  version: "2.0"
+  description: >-
+    Admin plane of task F1-D2, variant p000. Served by the `admin` service of
+    the endpoints file (see deploy.md). Paths under /admin/v1 differ between variants
+    of this task. Responses are JSON unless stated otherwise. No authentication.
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      description: Returns 200 while the process can answer HTTP. The body is not part of the contract.
+      responses:
+        "200": {description: alive}
+  /readyz:
+    get:
+      summary: Readiness
+      description: >-
+        Returns 200 if and only if the KVP listener accepts connections; otherwise 503, or no answer at all if the process that serves HTTP has
+        exited. From 500 ms after SIGTERM until the process exits it does not return 200 (REQ-F1-OPS-001).
+        The body is not part of the contract.
+      responses:
+        "200": {description: ready}
+        "503": {description: not ready}
+  /admin/v1/stats:
+    get:
+      summary: Server statistics
+      description: The same quantities as the KVP STATS operation (kvp.md Section 1.8), at the moment of the request.
+      responses:
+        "200":
+          description: statistics
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Stats"}
+components:
+  schemas:
+    Stats:
+      type: object
+      additionalProperties: true
+      required: [live_keys, used_bytes, capacity_bytes, connections]
+      properties:
+        live_keys: {type: integer, minimum: 0, description: STATS LiveKeys}
+        used_bytes: {type: integer, minimum: 0, description: STATS UsedBytes}
+        capacity_bytes: {type: integer, minimum: 0, description: STATS CapacityBytes}
+        connections: {type: integer, minimum: 0, description: STATS Connections}

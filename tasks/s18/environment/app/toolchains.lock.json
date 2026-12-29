@@ -1,0 +1,12 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "status_note": "provisioning required; versions are minima, no invented artifact digests",
+  "network_during_build": false,
+  "network_policy": "offline: no module proxy, no package downloads during build or tests",
+  "python": {"daemons_and_tools": "CPython 3.10+ standard library only", "rank_processes": "frozen f3-runtime-v1 interpreter /opt/infracraftbench/torch-venv/bin/python (torch 2.6.0+cpu, numpy 2.2.6, safetensors 0.5.3)"},
+  "go": {"version": "1.22+", "env": {"GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off"}, "dependencies": "standard library only"},
+  "cxx": {"standard": "C++17", "compiler": "g++ 11+ or clang++ 14+", "libraries": "C++ standard library and POSIX only", "build": "GNU make"},
+  "shell": "bash 5",
+  "tensor_runtime_contract": "task/interfaces/runtime-lock.schema.json"
+}

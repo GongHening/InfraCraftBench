@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Twinlake region status document",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "region",
+    "role",
+    "epoch",
+    "primary",
+    "lease",
+    "peer",
+    "replication",
+    "rpo_bound_ms",
+    "conflicts_open",
+    "version"
+  ],
+  "properties": {
+    "format": {
+      "const": "twl-status-v1"
+    },
+    "region": {
+      "enum": [
+        "east",
+        "west"
+      ]
+    },
+    "role": {
+      "enum": [
+        "primary",
+        "secondary",
+        "draining",
+        "fenced"
+      ]
+    },
+    "epoch": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "primary": {
+      "enum": [
+        "east",
+        "west"
+      ]
+    },
+    "lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid",
+        "remaining_ms"
+      ],
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "remaining_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "peer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "region",
+        "reachable",
+        "last_contact_ms_ago"
+      ],
+      "properties": {
+        "region": {
+          "enum": [
+            "east",
+            "west"
+          ]
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "last_contact_ms_ago": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "replication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "negotiated_format",
+        "inbound",
+        "outbound"
+      ],
+      "properties": {
+        "negotiated_format": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "inbound": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lag_ms",
+            "applied_position"
+          ],
+          "properties": {
+            "lag_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "applied_position": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "outbound": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "committed_position",
+            "acked_position"
+          ],
+          "properties": {
+            "committed_position": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "acked_position": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        }
+      }
+    },
+    "rpo_bound_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 15000
+    },
+    "conflicts_open": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    }
+  }
+}

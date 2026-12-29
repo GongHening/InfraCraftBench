@@ -1,0 +1,43 @@
+{
+  "start_ns": {
+    "check": "S18-OPS-001",
+    "direction": "lower"
+  },
+  "stop_ns": {
+    "check": "S18-OPS-001",
+    "direction": "lower"
+  },
+  "terminal_drain_ns": {
+    "check": "S18-DET-003",
+    "direction": "lower"
+  },
+  "checkpoint_pause_ns": {
+    "check": "S18-ASY-001",
+    "direction": "lower"
+  },
+  "clean_tokens_per_second": {
+    "check": "S18-PRF-001",
+    "direction": "higher"
+  },
+  "writer_restart_ns": {
+    "check": "S18-CKP-005",
+    "direction": "lower",
+    "optional": true
+  },
+  "rank_rejoin_ns": {
+    "check": "S18-REC-002",
+    "direction": "lower"
+  },
+  "resize_ns": {
+    "check": "S18-RSH-001",
+    "direction": "lower"
+  },
+  "stripe_resize_ns": {
+    "check": "S18-XOR-002",
+    "direction": "lower"
+  },
+  "stripe_recovery_ns": {
+    "check": "S18-XOR-003",
+    "direction": "lower"
+  }
+}

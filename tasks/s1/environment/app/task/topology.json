@@ -1,0 +1,14 @@
+{
+  "schema":"s1-topology-v1",
+  "scale":"full-scale design",
+  "controllers":{"ids":["c1","c2","c3"],"shared_vcpus":2,"shared_memory_bytes":4294967296},
+  "gateway":{"id":"g1","shares_controller_allocation":true},
+  "data":{"ids":["d1","d2","d3","d4","d5"],"vcpus_each":2,"memory_bytes_each":6442450944,"volume_bytes_each":171798691840},
+  "shards":16,
+  "replicas_per_shard":3,
+  "isolation":["per-node mount namespace","per-node network namespace","per-node PID namespace","independent data block devices","evaluator outside SUT uid and namespaces"],
+  "persistent_paths":"node inventory data_dir only",
+  "client_resources":"independent evaluator cpuset",
+  "single_host":{"container_vcpu_limit":2,"container_memory_bytes":1073741824,"cpuset":"shared by all nodes","volumes":"tmpfs directories behind evaluator-owned virtual disks, for data nodes and the gateway"},
+  "local_mode":"functional smoke only; not valid topology evidence"
+}

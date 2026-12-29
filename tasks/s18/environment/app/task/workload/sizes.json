@@ -1,0 +1,290 @@
+{
+  "format": "s18-sizes-v1",
+  "derived_from": "flat-layout.md",
+  "configs": {
+    "12": {
+      "num_blocks": 86,
+      "n_pad": 5636096,
+      "float32_copy_bytes": 22544384,
+      "world_sizes": {
+        "1": {
+          "blocks_per_rank": [
+            86
+          ],
+          "max_shard_elements": 5636096,
+          "max_shard_file_bytes": 67641536
+        },
+        "2": {
+          "blocks_per_rank": [
+            43,
+            43
+          ],
+          "max_shard_elements": 2818048,
+          "max_shard_file_bytes": 33820832
+        },
+        "3": {
+          "blocks_per_rank": [
+            28,
+            29,
+            29
+          ],
+          "max_shard_elements": 1900544,
+          "max_shard_file_bytes": 22809440
+        },
+        "4": {
+          "blocks_per_rank": [
+            21,
+            22,
+            21,
+            22
+          ],
+          "max_shard_elements": 1441792,
+          "max_shard_file_bytes": 17303744
+        },
+        "6": {
+          "blocks_per_rank": [
+            14,
+            14,
+            15,
+            14,
+            14,
+            15
+          ],
+          "max_shard_elements": 983040,
+          "max_shard_file_bytes": 11798048
+        },
+        "12": {
+          "blocks_per_rank": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            8,
+            7,
+            7,
+            7,
+            7,
+            7,
+            8
+          ],
+          "max_shard_elements": 524288,
+          "max_shard_file_bytes": 6292352
+        }
+      }
+    },
+    "16": {
+      "num_blocks": 146,
+      "n_pad": 9568256,
+      "float32_copy_bytes": 38273024,
+      "world_sizes": {
+        "1": {
+          "blocks_per_rank": [
+            146
+          ],
+          "max_shard_elements": 9568256,
+          "max_shard_file_bytes": 114833216
+        },
+        "2": {
+          "blocks_per_rank": [
+            73,
+            73
+          ],
+          "max_shard_elements": 4784128,
+          "max_shard_file_bytes": 57416672
+        },
+        "3": {
+          "blocks_per_rank": [
+            48,
+            49,
+            49
+          ],
+          "max_shard_elements": 3211264,
+          "max_shard_file_bytes": 38540000
+        },
+        "4": {
+          "blocks_per_rank": [
+            36,
+            37,
+            36,
+            37
+          ],
+          "max_shard_elements": 2424832,
+          "max_shard_file_bytes": 29101664
+        },
+        "6": {
+          "blocks_per_rank": [
+            24,
+            24,
+            25,
+            24,
+            24,
+            25
+          ],
+          "max_shard_elements": 1638400,
+          "max_shard_file_bytes": 19663328
+        },
+        "12": {
+          "blocks_per_rank": [
+            12,
+            12,
+            12,
+            12,
+            12,
+            13,
+            12,
+            12,
+            12,
+            12,
+            12,
+            13
+          ],
+          "max_shard_elements": 851968,
+          "max_shard_file_bytes": 10224992
+        }
+      }
+    },
+    "18": {
+      "num_blocks": 338,
+      "n_pad": 22151168,
+      "float32_copy_bytes": 88604672,
+      "world_sizes": {
+        "1": {
+          "blocks_per_rank": [
+            338
+          ],
+          "max_shard_elements": 22151168,
+          "max_shard_file_bytes": 265846592
+        },
+        "2": {
+          "blocks_per_rank": [
+            169,
+            169
+          ],
+          "max_shard_elements": 11075584,
+          "max_shard_file_bytes": 132923360
+        },
+        "3": {
+          "blocks_per_rank": [
+            112,
+            113,
+            113
+          ],
+          "max_shard_elements": 7405568,
+          "max_shard_file_bytes": 88877792
+        },
+        "4": {
+          "blocks_per_rank": [
+            84,
+            85,
+            84,
+            85
+          ],
+          "max_shard_elements": 5570560,
+          "max_shard_file_bytes": 66855008
+        },
+        "6": {
+          "blocks_per_rank": [
+            56,
+            56,
+            57,
+            56,
+            56,
+            57
+          ],
+          "max_shard_elements": 3735552,
+          "max_shard_file_bytes": 44832224
+        },
+        "12": {
+          "blocks_per_rank": [
+            28,
+            28,
+            28,
+            28,
+            28,
+            29,
+            28,
+            28,
+            28,
+            28,
+            28,
+            29
+          ],
+          "max_shard_elements": 1900544,
+          "max_shard_file_bytes": 22809440
+        }
+      }
+    },
+    "20": {
+      "num_blocks": 1106,
+      "n_pad": 72482816,
+      "float32_copy_bytes": 289931264,
+      "world_sizes": {
+        "1": {
+          "blocks_per_rank": [
+            1106
+          ],
+          "max_shard_elements": 72482816,
+          "max_shard_file_bytes": 869900096
+        },
+        "2": {
+          "blocks_per_rank": [
+            553,
+            553
+          ],
+          "max_shard_elements": 36241408,
+          "max_shard_file_bytes": 434950112
+        },
+        "3": {
+          "blocks_per_rank": [
+            368,
+            369,
+            369
+          ],
+          "max_shard_elements": 24182784,
+          "max_shard_file_bytes": 290228960
+        },
+        "4": {
+          "blocks_per_rank": [
+            276,
+            277,
+            276,
+            277
+          ],
+          "max_shard_elements": 18153472,
+          "max_shard_file_bytes": 217868384
+        },
+        "6": {
+          "blocks_per_rank": [
+            184,
+            184,
+            185,
+            184,
+            184,
+            185
+          ],
+          "max_shard_elements": 12124160,
+          "max_shard_file_bytes": 145507808
+        },
+        "12": {
+          "blocks_per_rank": [
+            92,
+            92,
+            92,
+            92,
+            92,
+            93,
+            92,
+            92,
+            92,
+            92,
+            92,
+            93
+          ],
+          "max_shard_elements": 6094848,
+          "max_shard_file_bytes": 73147232
+        }
+      }
+    }
+  }
+}

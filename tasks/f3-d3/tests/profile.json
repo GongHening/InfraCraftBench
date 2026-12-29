@@ -1,0 +1,154 @@
+{
+  "task": "F3-D3",
+  "profile": "single-host-v3.2",
+  "seeds": [
+    17
+  ],
+  "roles": [
+    "controller",
+    "worker-0",
+    "worker-1",
+    "worker-2",
+    "worker-3"
+  ],
+  "checks": [
+    {
+      "id": "F3D3-IMMUTABLE",
+      "gate": true
+    },
+    {
+      "id": "F3D3-DEPLOY",
+      "gate": true
+    },
+    {
+      "id": "F3D3-SCHEMA",
+      "gate": true
+    },
+    {
+      "id": "F3D3-LIFECYCLE",
+      "gate": true
+    },
+    {
+      "id": "F3D3-CLI",
+      "gate": true
+    },
+    {
+      "id": "F3D3-CHECKPOINT",
+      "gate": true
+    },
+    {
+      "id": "F3D3-TRAJECTORY",
+      "gate": true
+    },
+    {
+      "id": "F3D3-KILLS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-CORRUPTION",
+      "gate": true
+    },
+    {
+      "id": "F3D3-ENOSPC-RETRY",
+      "gate": true
+    },
+    {
+      "id": "F3D3-ENOSPC-FAIL",
+      "gate": true
+    },
+    {
+      "id": "F3D3-METRICS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-OBSERVABILITY",
+      "gate": true
+    },
+    {
+      "id": "F3D3-OPERATIONS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-GANG",
+      "gate": true
+    },
+    {
+      "id": "F3D3-RANKS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-SHARDING",
+      "gate": true
+    },
+    {
+      "id": "F3D3-CROSSRANK-CHECKPOINT",
+      "gate": true
+    },
+    {
+      "id": "F3D3-WORKER-RESTART",
+      "gate": true
+    },
+    {
+      "id": "F3D3-DISTRIBUTED-METRICS",
+      "gate": true
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "f3-d3-evidence/coverage.jsonl",
+        "value": "/record/seed",
+        "matches": {
+          "/record/event": "process_start"
+        },
+        "require": [
+          "/record/job_id",
+          "/record/attempt_id",
+          "/node",
+          "/pid",
+          "/at_ns",
+          "/send_trace/file"
+        ],
+        "minimum": {
+          "/pid": 1,
+          "/at_ns": 1
+        }
+      }
+    ],
+    "case_ids": [
+      "single-17-w1",
+      "single-17-w2",
+      "single-17-w4",
+      "kill-17-1",
+      "kill-17-6",
+      "corrupt-17-2",
+      "enospc-retry-17",
+      "enospc-fail-17",
+      "operations-17",
+      "rank-kill-17-0",
+      "gang-late-17",
+      "gang-absent-17",
+      "gang-capacity-17"
+    ],
+    "cases": [
+      {
+        "path": "f3-d3-evidence/coverage.jsonl",
+        "value": "/case",
+        "matches": {
+          "/outcome": "collected"
+        },
+        "require": [
+          "/job_id",
+          "/status_trace",
+          "/terminal/value/state"
+        ],
+        "minimum": {
+          "/terminal/at_ns": 1
+        }
+      }
+    ]
+  },
+  "inputs": [
+    "shared/cbtools"
+  ]
+}

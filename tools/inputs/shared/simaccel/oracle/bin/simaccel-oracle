@@ -1,0 +1,25 @@
+#!/bin/sh
+# simaccel-oracle: the oracle of simaccel.md section 15 (the expected output of a request, without a daemon).
+#
+# A wrapper around simaccel_oracle.cli.main that runs the interpreter in isolated mode (-I: no PYTHON* environment variables,
+# no user site, and no current directory on the module path, so that a file named json.py in the directory the grader happens
+# to run in is not imported by a process that holds the run salt), without bytecode files (-B) and in UTF-8 mode (-X utf8:
+# the arguments, the stop strings among them, are decoded as UTF-8 whatever the locale is). Exits with the status of the oracle
+# (simaccel_oracle/errors.py). File descriptors are inherited: the grader passes the salt as --salt-fd N.
+#
+#   simaccel-oracle --model sim-7b-v1 --prompt-tokens tokens.json --max-tokens 64
+#   SIMACCEL_PYTHON=/usr/bin/python3 simaccel-oracle ...      # another interpreter (Python 3.10 or later)
+self=$0
+while [ -h "$self" ]; do
+    dir=$(dirname -- "$self")
+    self=$(readlink -- "$self")
+    case $self in /*) ;; *) self=$dir/$self ;; esac
+done
+here=$(cd -- "$(dirname -- "$self")" && pwd -P) || exit 8
+root=$(dirname -- "$here")
+exec "${SIMACCEL_PYTHON:-python3}" -I -B -X utf8 -c '
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from simaccel_oracle.cli import main
+sys.exit(main())
+' "$root" "$@"

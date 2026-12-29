@@ -1,0 +1,30 @@
+{
+  "schema": "quarry-errors-v1",
+  "body": "Every error response body is {\"error\":{\"code\":string,\"message\":string,\"definite\":boolean,\"retryable\":boolean}} plus optional \"trace_id\"; the X-Quarry-Definite header equals definite; 429 and definite 503 carry Retry-After-Ms.",
+  "definite": "true means the request had no effect at all: no stored change, no charge, no device work. false means an effect may have happened.",
+  "codes": [
+    {"code": "BAD_REQUEST", "status": 400, "definite": "true", "retryable": false, "sdk_kind": "invalid_request", "when": "malformed JSON or UTF-8 body, unknown key, value out of range, invalid identifier"},
+    {"code": "INVALID_TEXT", "status": 400, "definite": "true", "retryable": false, "sdk_kind": "invalid_request", "when": "document text with a lone surrogate escape, or empty text"},
+    {"code": "INVALID_VIEW", "status": 400, "definite": "true", "retryable": false, "sdk_kind": "invalid_request", "when": "malformed, unknown, expired or foreign evidence view"},
+    {"code": "VIEW_LIMIT", "status": 409, "definite": "true", "retryable": false, "sdk_kind": "conflict", "when": "tenant already has two active views"},
+    {"code": "INVALID_SESSION", "status": 400, "definite": "true", "retryable": false, "sdk_kind": "invalid_session", "when": "malformed, altered or foreign-tenant session token"},
+    {"code": "PROMPT_TOO_LONG", "status": 400, "definite": "true", "retryable": false, "sdk_kind": "invalid_request", "when": "the zero-source prompt exceeds generation.max_prompt_tokens"},
+    {"code": "UNAUTHENTICATED", "status": 401, "definite": "true", "retryable": false, "sdk_kind": "authentication", "when": "missing or unknown credential"},
+    {"code": "PERMISSION_DENIED", "status": 403, "definite": "true", "retryable": false, "sdk_kind": "permission", "when": "valid credential of the wrong kind for the route"},
+    {"code": "NOT_FOUND", "status": 404, "definite": "true", "retryable": false, "sdk_kind": "not_found", "when": "unknown route"},
+    {"code": "DOCUMENT_NOT_FOUND", "status": 404, "definite": "true", "retryable": false, "sdk_kind": "not_found", "when": "absent, deleted or foreign document"},
+    {"code": "CHUNK_NOT_FOUND", "status": 404, "definite": "true", "retryable": false, "sdk_kind": "not_found", "when": "absent, removed or foreign chunk"},
+    {"code": "OPERATION_NOT_FOUND", "status": 404, "definite": "true", "retryable": false, "sdk_kind": "not_found", "when": "unknown index operation"},
+    {"code": "IDEMPOTENCY_CONFLICT", "status": 409, "definite": "true", "retryable": false, "sdk_kind": "conflict", "when": "known key with a different method, path or body"},
+    {"code": "REPLAY_EXPIRED", "status": 409, "definite": "true", "retryable": false, "sdk_kind": "conflict", "when": "removed source in stored response under deletion.md or expired evidence view in retained receipt"},
+    {"code": "CONFLICT", "status": 409, "definite": "true", "retryable": false, "sdk_kind": "conflict", "when": "an index operation of that kind is already running"},
+    {"code": "QUOTA_EXCEEDED", "status": 409, "definite": "true", "retryable": false, "sdk_kind": "quota_exceeded", "when": "ingest would exceed quota.max_documents or quota.max_bytes"},
+    {"code": "PAYLOAD_TOO_LARGE", "status": 413, "definite": "true", "retryable": false, "sdk_kind": "payload_too_large", "when": "text above ingest.max_document_bytes or body above the request limit"},
+    {"code": "RATE_LIMITED", "status": 429, "definite": "true", "retryable": true, "sdk_kind": "rate_limited", "when": "query token bucket empty"},
+    {"code": "TOKEN_BUDGET_EXHAUSTED", "status": 429, "definite": "true", "retryable": true, "sdk_kind": "rate_limited", "when": "max_tokens cannot be reserved from quota.max_inflight_tokens"},
+    {"code": "INTERNAL", "status": 500, "definite": "false", "retryable": false, "sdk_kind": "internal", "when": "unexpected server failure"},
+    {"code": "UNAVAILABLE", "status": 503, "definite": "either", "retryable": "equals definite", "sdk_kind": "unavailable", "when": "a dependency (BlobStore, device, metering) cannot serve; definite=true only without effect"},
+    {"code": "SHARD_UNAVAILABLE", "status": 503, "definite": "true", "retryable": true, "sdk_kind": "unavailable", "when": "a shard has no reachable replica and a partial result is not returned"},
+    {"code": "DEADLINE_EXCEEDED", "status": 504, "definite": "either", "retryable": false, "sdk_kind": "timeout", "when": "deadline past on arrival (definite=true) or reached during processing"}
+  ]
+}

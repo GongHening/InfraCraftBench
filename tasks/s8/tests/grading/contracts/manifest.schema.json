@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:infracraftbench:s8:publish-manifest:v1",
+  "title": "Lattice FS publish manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "files"],
+  "properties": {
+    "schema": {"const": "lattice-publish-manifest-v1"},
+    "allow_extra": {"type": "boolean", "default": false},
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "size"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "^(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\\.\\.?(/|$)).+$"
+          },
+          "size": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+        }
+      }
+    }
+  }
+}

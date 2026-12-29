@@ -1,0 +1,99 @@
+{
+  "deploy_s": {
+    "check": "S9-REG-001",
+    "direction": "lower"
+  },
+  "lease_close_s": {
+    "check": "S9-LDR-002",
+    "direction": "lower"
+  },
+  "eviction_s": {
+    "check": "S9-EVC-002",
+    "direction": "lower"
+  },
+  "eviction_publish_s": {
+    "check": "S9-EVC-002",
+    "direction": "lower"
+  },
+  "rollout_healthy_s": {
+    "check": "S9-ROL-001",
+    "direction": "lower"
+  },
+  "rollout_skew_s": {
+    "check": "S9-ROL-001",
+    "direction": "lower"
+  },
+  "rollout_hostile_s": {
+    "check": "S9-ROL-001",
+    "direction": "lower"
+  },
+  "rollout_crash_s": {
+    "check": "S9-ROL-001",
+    "direction": "lower"
+  },
+  "rollout_origin_errors_s": {
+    "check": "S9-ROL-001",
+    "direction": "lower"
+  },
+  "restart_ready_s": {
+    "check": "S9-RES-001",
+    "direction": "lower"
+  },
+  "resume_request_s": {
+    "check": "S9-RES-001",
+    "direction": "lower",
+    "optional": true
+  },
+  "canary_rollback_s": {
+    "check": "S9-RBK-001",
+    "direction": "lower"
+  },
+  "canary_stop_s": {
+    "check": "S9-RBK-001",
+    "direction": "lower"
+  },
+  "operator_rollback_s": {
+    "check": "S9-RBK-002",
+    "direction": "lower"
+  },
+  "operator_stop_s": {
+    "check": "S9-RBK-002",
+    "direction": "lower"
+  },
+  "shared_warmup_p_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "shared_warmup_q_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "shared_canary_a_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "shared_canary_b_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "shared_rollback_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "shared_bulk_s": {
+    "check": "S9-ALS-001",
+    "direction": "lower"
+  },
+  "event_delivery_s": {
+    "check": "S9-EVT-001",
+    "direction": "lower"
+  },
+  "event_retry_s": {
+    "check": "S9-EVT-001",
+    "direction": "lower"
+  },
+  "blacklist_delivery_s": {
+    "check": "S9-EVT-001",
+    "direction": "lower"
+  }
+}

@@ -1,0 +1,6 @@
+# This file is intentionally dependency-free; only the installed F2 C ABI is linked.
+version = 3
+
+[[package]]
+name = "cinder-engine"
+version = "0.8.0"

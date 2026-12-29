@@ -1,0 +1,106 @@
+{
+  "client_build_s": {
+    "check": "X5-BLD-001",
+    "direction": "lower"
+  },
+  "sdk_retry_wait_s": {
+    "check": "X5-SDK-003",
+    "direction": "lower"
+  },
+  "deployment_startup_s": {
+    "check": "X5-DEP-001",
+    "direction": "lower"
+  },
+  "marker_p95_s": {
+    "check": "X5-REP-001",
+    "direction": "lower"
+  },
+  "marker_max_s": {
+    "check": "X5-REP-001",
+    "direction": "lower"
+  },
+  "partition_catchup_s": {
+    "check": "X5-REP-004",
+    "direction": "lower"
+  },
+  "partition_write_gap_s": {
+    "check": "X5-FEN-003",
+    "direction": "lower"
+  },
+  "partition_inference_success": {
+    "check": "X5-FEN-003",
+    "direction": "higher"
+  },
+  "switchover_write_gap_s": {
+    "check": "X5-SWO-002",
+    "direction": "lower"
+  },
+  "switchover_completion_s": {
+    "check": "X5-SWO-002",
+    "direction": "lower"
+  },
+  "switchover_inference_success": {
+    "check": "X5-SWO-003",
+    "direction": "higher"
+  },
+  "switchover_first_step_s": {
+    "check": "X5-SWO-004",
+    "direction": "lower"
+  },
+  "failover_rto_s": {
+    "check": "X5-FOV-001",
+    "direction": "lower"
+  },
+  "failover_inference_success": {
+    "check": "X5-FOV-002",
+    "direction": "higher"
+  },
+  "failover_first_step_s": {
+    "check": "X5-TRN-003",
+    "direction": "lower"
+  },
+  "device_fault_inference_success": {
+    "check": "X5-INF-004",
+    "direction": "higher"
+  },
+  "failback_write_gap_s": {
+    "check": "X5-FBK-003",
+    "direction": "lower"
+  },
+  "failback_completion_s": {
+    "check": "X5-FBK-003",
+    "direction": "lower"
+  },
+  "drill_write_gap_s": {
+    "check": "X5-OPS-003",
+    "direction": "lower"
+  },
+  "drill_completion_s": {
+    "check": "X5-OPS-003",
+    "direction": "lower"
+  },
+  "commit_span_export_s": {
+    "check": "X5-OBS-004",
+    "direction": "lower"
+  },
+  "apply_span_export_s": {
+    "check": "X5-OBS-004",
+    "direction": "lower"
+  },
+  "upgrade_inference_success": {
+    "check": "X5-VER-001",
+    "direction": "higher"
+  },
+  "mixed_version_marker_max_s": {
+    "check": "X5-VER-001",
+    "direction": "lower"
+  },
+  "upgrade_negotiation_s": {
+    "check": "X5-VER-001",
+    "direction": "lower"
+  },
+  "rejected_batch_recovery_s": {
+    "check": "X5-VER-002",
+    "direction": "lower"
+  }
+}

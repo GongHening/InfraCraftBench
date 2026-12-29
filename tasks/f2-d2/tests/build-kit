@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Build the grading kit of F2-D2 in a container on a grading host.
+#   build-kit CHECKOUT NEW_KIT TRACES
+# TRACES is a directory with AzureLLMInferenceTrace_conv.csv, the trace that trace-pins.json pins.
+# The builder is the one of F1-D2. Given a trace directory it builds the F2 kit: the tools of the F1 kit
+# (F2 grading uses the node agent idnode), the Python libraries, the simulator daemon and its control
+# program, the oracle libraries, the simulator runtime (shared libraries and model store) and the trace.
+set -euo pipefail
+repo=$(realpath "${1:?checkout path}")
+exec "$repo/tasks/f1-d2/tests/build-kit" "$repo" "${2:?new kit path}" "${3:?pinned trace directory}"

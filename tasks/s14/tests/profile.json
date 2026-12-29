@@ -1,0 +1,259 @@
+{
+  "task": "S14",
+  "profile": "single-host-v1.3",
+  "seeds": [
+    140011,
+    140023,
+    140041
+  ],
+  "roles": [
+    "build",
+    "control",
+    "billing",
+    "d1",
+    "d2",
+    "d3",
+    "sim-d1",
+    "sim-d2",
+    "sim-d3",
+    "c1",
+    "c2",
+    "c3",
+    "evaluator",
+    "control-relay",
+    "sdk",
+    "ledger-export",
+    "dispatch-d1",
+    "dispatch-d2",
+    "dispatch-d3",
+    "preflight"
+  ],
+  "checks": [
+    {
+      "id": "S14-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S14-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "S14-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S14-OUT-001",
+      "gate": true
+    },
+    {
+      "id": "S14-CACHE-001",
+      "gate": true
+    },
+    {
+      "id": "S14-CACHE-002",
+      "gate": true
+    },
+    {
+      "id": "S14-SHR-001",
+      "gate": true
+    },
+    {
+      "id": "S14-SHR-002",
+      "gate": true
+    },
+    {
+      "id": "S14-SHR-003",
+      "gate": true
+    },
+    {
+      "id": "S14-SNP-001",
+      "gate": true
+    },
+    {
+      "id": "S14-TIM-001",
+      "gate": true
+    },
+    {
+      "id": "S14-TIM-002",
+      "gate": true
+    },
+    {
+      "id": "S14-TIM-003",
+      "gate": true
+    },
+    {
+      "id": "S14-HIT-001",
+      "gate": true
+    },
+    {
+      "id": "S14-HIT-002",
+      "gate": true
+    },
+    {
+      "id": "S14-EVC-001",
+      "gate": true
+    },
+    {
+      "id": "S14-EVC-002",
+      "gate": true
+    },
+    {
+      "id": "S14-REV-001",
+      "gate": true
+    },
+    {
+      "id": "S14-REV-002",
+      "gate": true
+    },
+    {
+      "id": "S14-REV-003",
+      "gate": true
+    },
+    {
+      "id": "S14-REV-004",
+      "gate": false
+    },
+    {
+      "id": "S14-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "S14-BIL-002",
+      "gate": true
+    },
+    {
+      "id": "S14-AUD-001",
+      "gate": true
+    },
+    {
+      "id": "S14-AUD-002",
+      "gate": false
+    },
+    {
+      "id": "S14-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S14-OBS-002",
+      "gate": false
+    },
+    {
+      "id": "S14-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "S14-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S14-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S14-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S14-SDK-004",
+      "gate": true
+    },
+    {
+      "id": "S14-SDK-005",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/simaccel",
+    "LICENSE"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "*/http.json",
+        "rows": "/*",
+        "value": "/request_id",
+        "pattern": "s14-([0-9]+)-.*",
+        "type": "integer",
+        "matches": {
+          "/status": 200
+        },
+        "require": [
+          "/raw",
+          "/oracle/prompt_ids"
+        ]
+      }
+    ],
+    "case_ids": [
+      "ambiguous-500",
+      "ambiguous-503",
+      "audit-int64",
+      "auth-bound",
+      "auth-early",
+      "auth-prime",
+      "auth-unavailable",
+      "cold",
+      "content-changed",
+      "content-original",
+      "definite-429",
+      "definite-503",
+      "forbidden",
+      "forbidden-usage",
+      "headers-pair",
+      "inline",
+      "partition-cold",
+      "partition-warm",
+      "pressure",
+      "pressure-prime",
+      "pressure-protect",
+      "prompt-ref",
+      "quota-first",
+      "quota-second",
+      "refused",
+      "regression",
+      "republish",
+      "reset",
+      "revoked",
+      "revoked-stream",
+      "sdk-e2e",
+      "seed-int64",
+      "shared-v1",
+      "snapshot-neighbor",
+      "snapshot-private-cold",
+      "snapshot-private-hit",
+      "snapshot-x",
+      "snapshot-y",
+      "snapshot-z",
+      "twice-503",
+      "unauthorized",
+      "unpublished",
+      "usage-int64",
+      "valid-after",
+      "valid-during",
+      "warm",
+      "whoami-int64"
+    ],
+    "cases": [
+      {
+        "path": "*/http.json",
+        "rows": "/*",
+        "value": "/phase",
+        "minimum": {
+          "/status": 100
+        },
+        "require": [
+          "/request_id",
+          "/raw"
+        ]
+      },
+      {
+        "path": "*/sdk/observations.json",
+        "rows": "/*/*",
+        "value": "/case",
+        "require": [
+          "/hello",
+          "/results"
+        ]
+      }
+    ]
+  }
+}

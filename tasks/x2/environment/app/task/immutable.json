@@ -1,0 +1,15 @@
+{
+  "schema": "quarry-immutable-v1",
+  "note": "Files that must stay byte-identical in the submission (task/spec.md section 2).",
+  "files": {
+    "hng/c/Makefile": "b954bcd467a804f2c4082a9349adc1d4c44fbf326a6c77f93e2adf7ba22015e4",
+    "hng/c/hng.c": "2978685ea207ec99ea0100e38dbc8639aa8d231c3af4f08c5178335c3981b86b",
+    "hng/c/hng.h": "6fdd2b94e189fb63ead7d93d261b231d8b12c872451b3574b7f8351d3be8c6e3",
+    "hng/c/hng_golden.c": "8c39fee8c133907b921d37ed8746763573b3b1b07a50ab8a77e25517dfcb5b5f",
+    "hng/python/hng.py": "29f14e02b201ca96724225c8da977ac0d4a20ce161453d39f174ab4b1da894ec",
+    "hng/vectors/golden-v1.tsv": "3f57228e0a13736433a0628bff4020b9fba4cf4d873cc3d242292dbec3251830",
+    "hng/vectors/golden-v2.tsv": "2ecb93175bcfaf894a690b7ceca80fcde24082256e685769b2e9dbeda2011f86",
+    "task/interfaces/prompt-templates.json": "851a346490f679ce109ef6c058154e6cbe978378100b5a8b7110b90307321362",
+    "task/workload/generate.py": "7bcc2d11edeb85443a1f935fc83b25104926d87dde72128eaef88687e89ef171"
+  }
+}

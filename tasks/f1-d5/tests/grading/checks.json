@@ -1,0 +1,592 @@
+[
+  {
+    "id": "F1-D5-DEP-001",
+    "requirements": [
+      "REQ-F1-DEP-001"
+    ],
+    "gate": true,
+    "description": "dep 001",
+    "procedure": "Run one clean offline build; check selftest.sh and STATUS.yaml, the endpoint layout, the SDK manifest and that every node runs exactly the storage service; poll status and readiness for 30 s; after each phase call down twice, then status and an unknown option.",
+    "expected": "Build, deliverables and deployment contract satisfied; down leaves no service running.",
+    "seeds": [
+      17
+    ],
+    "mode": "build"
+  },
+  {
+    "id": "F1-D5-API-001",
+    "requirements": [
+      "REQ-F1-API-001",
+      "REQ-F1-API-002",
+      "REQ-F1-API-003",
+      "REQ-F1-API-004",
+      "REQ-F1-API-005",
+      "REQ-F1-API-006",
+      "REQ-F1-API-008",
+      "REQ-F1-API-009",
+      "REQ-F1-API-010",
+      "REQ-F1-API-011",
+      "REQ-F1-API-012"
+    ],
+    "gate": true,
+    "description": "api 001",
+    "procedure": "Send independent malformed and valid raw frames, first-frame violations, exact length boundaries, undeclared capabilities, 128 pipelined PING requests and oversized fields.",
+    "expected": "Exact wire/error semantics, stream stays open or closes as specified.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "protocol"
+  },
+  {
+    "id": "F1-D5-SEM-001",
+    "requirements": [
+      "REQ-F1-SEM-002",
+      "REQ-F1-SEM-003",
+      "REQ-F1-SEM-008"
+    ],
+    "gate": true,
+    "description": "sem 001",
+    "procedure": "Use unique binary keys; check version increments, failed conditional writes, tombstones and missing deletes.",
+    "expected": "Exact states and versions from independent model.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "semantics"
+  },
+  {
+    "id": "F1-D5-SEM-002",
+    "requirements": [
+      "REQ-F1-SEM-005",
+      "REQ-F1-SEM-007",
+      "REQ-F1-SEM-011"
+    ],
+    "gate": true,
+    "description": "sem 002",
+    "procedure": "Observe early and late TTL reads, overwrite to remove TTL, and revive a tombstone at 59 s.",
+    "expected": "Expiry time bounds, no version increment at expiry, tombstone retained at 59 s.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "ttl"
+  },
+  {
+    "id": "F1-D5-SEM-003",
+    "requirements": [
+      "REQ-F1-SEM-004",
+      "REQ-F1-SEM-009",
+      "REQ-F1-SEM-010",
+      "REQ-F1-RTE-002"
+    ],
+    "gate": true,
+    "description": "sem 003",
+    "procedure": "Page binary ranges through distinct connections, including 1 MiB values causing frame-limited pages; compare complete sorted key/value/version set.",
+    "expected": "No omissions/duplicates; bounded frames, same opaque cursor accepted.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "scan"
+  },
+  {
+    "id": "F1-D5-E2E-001",
+    "requirements": [
+      "REQ-F1-SEM-001",
+      "REQ-F1-REP-001"
+    ],
+    "gate": true,
+    "description": "e2e 001",
+    "procedure": "Record concurrent PUT/DELETE/GET/CAS invocations and replies; exact backtracking checker respects real-time order per key. Repeat small independent histories.",
+    "expected": "A legal kv-versioned serialization exists for every history.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "concurrency"
+  },
+  {
+    "id": "F1-D5-REP-001",
+    "requirements": [
+      "REQ-F1-REP-006",
+      "REQ-F1-REP-007",
+      "REQ-F1-REP-010"
+    ],
+    "gate": true,
+    "description": "rep 001",
+    "procedure": "Write session sequence 1..1025 then replay the last 1024 including a failed conditional write; sample the data endpoint of every data node, voter or not, with and without a future RouteEpoch; send a lower Seq to the same shard and to another shard.",
+    "expected": "Retained responses byte-equivalent; no duplicate write; WRONG_SHARD with current epoch and usable OwnerHint from non-voters and for a future epoch; an expired Seq has no effect.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "sessions"
+  },
+  {
+    "id": "F1-D5-SHD-001",
+    "requirements": [
+      "REQ-F1-SHD-001",
+      "REQ-F1-CTL-001"
+    ],
+    "gate": true,
+    "description": "shd 001",
+    "procedure": "Read shard map from every control endpoint; compare epoch, ranges and voters, full nonoverlapping coverage in initial_shards equal ranges, active replica nodes/zones; read one key of every shard at its leader's data endpoint.",
+    "expected": "Same epoch means same ranges and voters; full coverage; exactly 3 voters across 2 zones.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "placement"
+  },
+  {
+    "id": "F1-D5-SHD-002",
+    "requirements": [
+      "REQ-F1-SHD-004",
+      "REQ-F1-RTE-002"
+    ],
+    "gate": true,
+    "description": "shd 002",
+    "procedure": "Create deterministic binary records on both sides of split key, begin SCAN, split, repeat a split with the stale epoch, move a child replica to the spare after join, read at the former voter, continue cursor and replay a session.",
+    "expected": "No missing/duplicate keys; retained result/version preserved; epoch strictly increased; the stale epoch gets 409 without effect; the former voter answers WRONG_SHARD.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "reshard"
+  },
+  {
+    "id": "F1-D5-MEM-001",
+    "requirements": [
+      "REQ-F1-MEM-004",
+      "REQ-F1-MEM-005"
+    ],
+    "gate": true,
+    "description": "mem 001",
+    "procedure": "Use per-shard membership API to add spare and remove it, then transfer to caught-up member; inspect cluster independently after each operation.",
+    "expected": "Add/remove <=10 s; transfer <=5 s and target is leader before response.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "membership"
+  },
+  {
+    "id": "F1-D5-OBS-001",
+    "requirements": [
+      "REQ-F1-OBS-001",
+      "REQ-F1-OBS-003",
+      "REQ-F1-SNP-004"
+    ],
+    "gate": true,
+    "description": "obs 001",
+    "procedure": "Scrape required metric types/labels; perform 8 known PINGs and compare request-counter deltas at ingress; write 200 times to one shard, trigger its snapshot and compare returned index and counter.",
+    "expected": "Exact response accounting, required metrics, durable snapshot represented by admin state with an index of at least 200.",
+    "seeds": [
+      17
+    ],
+    "mode": "live",
+    "probe": "observability"
+  },
+  {
+    "id": "F1-D5-SDK-001",
+    "requirements": [
+      "REQ-F1-SDK-001",
+      "REQ-F1-SDK-002a",
+      "REQ-F1-SDK-002b",
+      "REQ-F1-SDK-002c",
+      "REQ-F1-SDK-002d",
+      "REQ-F1-SDK-002e",
+      "REQ-F1-RTE-001"
+    ],
+    "gate": true,
+    "description": "sdk 001",
+    "procedure": "Run every SDK against verifier-owned scripted KVP/control servers. Record every request, timing and refresh and compare to expected errors, values, retry eligibility, argument identity, full uint64 and binary fixtures.",
+    "expected": "Every REQUIRED case passes in every language; same normalized outputs and actual attempts.",
+    "seeds": [
+      17
+    ],
+    "mode": "sdk"
+  },
+  {
+    "id": "F1-D5-FLT-001",
+    "requirements": [
+      "REQ-F1-DUR-001",
+      "REQ-F1-DUR-002",
+      "REQ-F1-REC-001",
+      "REQ-F1-SNP-003",
+      "REQ-F1-REP-002"
+    ],
+    "gate": true,
+    "description": "flt 001",
+    "procedure": "sync=always; one crash point per fault. SIGKILL of all voters after acknowledgment; power loss and torn tail with a write held before the first fsync of the shard's files; snapshot power loss held before the snapshot rename. All current voters fail together; read acknowledged, rejected and in-flight keys after restart.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "durability",
+    "scenarios": [
+      "sigkill",
+      "powerloss",
+      "torn_tail",
+      "snapshot_powerloss"
+    ],
+    "min_rounds": 50
+  },
+  {
+    "id": "F1-D5-FLT-002",
+    "requirements": [
+      "REQ-F1-DUR-006"
+    ],
+    "gate": true,
+    "description": "flt 002",
+    "procedure": "sync=batch; process-only kill of all voters after an acknowledgment, and power loss 1050 ms after an acknowledgment; read the acknowledged and rejected keys after restart.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "batch",
+    "scenarios": [
+      "sigkill",
+      "powerloss_after_1000ms"
+    ],
+    "min_rounds": 10
+  },
+  {
+    "id": "F1-D5-FLT-003",
+    "requirements": [
+      "REQ-F1-DUR-003",
+      "REQ-F1-DUR-004"
+    ],
+    "gate": true,
+    "description": "flt 003",
+    "procedure": "Exhaust the volumes of all voters, write 1 MiB values until refused, require GET, SCAN and STATS to work and the refused PUT to have no effect, free space and require a write within 10 s; separately inject 3 s fsync EIO on log files and accept no OK while it lasts. Exit-code-4 behavior is diagnostic only.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "disk",
+    "scenarios": [
+      "full",
+      "fsync_eio"
+    ],
+    "min_rounds": 3
+  },
+  {
+    "id": "F1-D5-FLT-004",
+    "requirements": [
+      "REQ-F1-REC-002",
+      "REQ-F1-REC-003",
+      "REQ-F1-REC-004",
+      "REQ-F1-DEP-002",
+      "REQ-F1-SEM-006",
+      "REQ-F1-SEM-010",
+      "REQ-F1-OBS-002"
+    ],
+    "gate": true,
+    "description": "flt 004",
+    "procedure": "Write eight 128 KiB values and overwrite each once; restart the leader's node, probe readiness/data every 50 ms for up to 15 s; corrupt one byte of recently written data in the stopped replica; verify acknowledged state or exit 3 with a corruption_detected JSON event. In the batch deployment, write one key per shard, run down, restart the nodes with an empty tmpfs, run up and read the keys. The restart scenario includes expiry and a cursor saved before restart.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "recovery",
+    "scenarios": [
+      "restart",
+      "corruption"
+    ],
+    "min_rounds": 3
+  },
+  {
+    "id": "F1-D5-FLT-005",
+    "requirements": [
+      "REQ-F1-REP-001",
+      "REQ-F1-REP-003",
+      "REQ-F1-REP-004",
+      "REQ-F1-REP-005",
+      "REQ-F1-REP-008",
+      "REQ-F1-REP-009",
+      "REQ-F1-REP-010",
+      "REQ-F1-OBS-004",
+      "REQ-F1-REP-007",
+      "REQ-F1-SEM-001"
+    ],
+    "gate": true,
+    "description": "flt 005",
+    "procedure": "Run all twelve fault plans once: 8 s link faults, leader kill or freeze, wall clock offsets of 180 ms, fsync delayed by 120 ms. Collect 16 operations of 8 clients during the fault and 12 after it on one key, independent link/clock receipts, leader views, minority writes and post-heal results. After the loss of a leader, require one leader view within 2 s and PUTs within 1 s at every majority member from 5 s on; 10 s after three of the faults, require definite answers within 1 s at every voter. No active safety fault exempts history checking.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "replication",
+    "scenarios": [
+      "leader_partition",
+      "minority_partition",
+      "bridge_partition",
+      "flapping_partition",
+      "leader_kill",
+      "leader_freeze",
+      "leader_clock_back",
+      "follower_clock_forward",
+      "loss_delay",
+      "slow_disk",
+      "partition_membership",
+      "combined"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-FLT-006",
+    "requirements": [
+      "REQ-F1-MEM-001",
+      "REQ-F1-MEM-002",
+      "REQ-F1-MEM-003",
+      "REQ-F1-SNP-005",
+      "REQ-F1-SNP-006"
+    ],
+    "gate": true,
+    "description": "flt 006",
+    "procedure": "Add a spare, remove the leader, replace a stopped member, and restart a replica that is more than 1000 committed writes behind. Require catch-up to within 1000 entries in 30 s and read the acknowledged value; check block allocation while a member is stopped, 100 requests during an addition, and delisting and PUTs within 5 s and 1 s after the leader is removed.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "membership",
+    "scenarios": [
+      "add",
+      "remove_leader",
+      "replace_failed",
+      "catchup"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-FLT-007",
+    "requirements": [
+      "REQ-F1-SHD-004",
+      "REQ-F1-CTL-001",
+      "REQ-F1-RTE-002",
+      "REQ-F1-SDK-001",
+      "REQ-F1-RTE-001",
+      "REQ-F1-SDK-002b"
+    ],
+    "gate": true,
+    "description": "flt 007",
+    "procedure": "During split/move stop a control member, partition a data member or restart a router. Replay sessions and saved SCAN cursors across each event; compare the attempts of all three SDKs with the wire frames captured by the relays.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "control",
+    "scenarios": [
+      "controller_kill",
+      "move_partition",
+      "router_restart",
+      "stale_route_storm"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-OPS-001",
+    "requirements": [
+      "REQ-F1-SHD-002"
+    ],
+    "gate": true,
+    "description": "ops 001",
+    "procedure": "Isolated deployments with thresholds of 12 MiB and 600 completed ops/s for 3 s. Write sixteen 1 MiB values into one range; separately read one key from 8 clients for 5 s. Probe every 25 ms across trigger through split within 35 s; inspect child union and final data.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "autosplit",
+    "scenarios": [
+      "size_trigger",
+      "hot_trigger"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-OPS-002",
+    "requirements": [
+      "REQ-F1-SHD-003",
+      "REQ-F1-CTL-002",
+      "REQ-F1-SLO-006",
+      "REQ-F1-SHD-001"
+    ],
+    "gate": true,
+    "description": "ops 002",
+    "procedure": "Begin with 8 shards and four active data nodes, join the fifth, then retire a node hosting leaders, each within 45 s, while one SDK client writes with a session across all shards. Read every acknowledged key after completion.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "rebalance",
+    "scenarios": [
+      "join",
+      "retire"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-RES-001",
+    "requirements": [
+      "REQ-F1-RES-001",
+      "REQ-F1-RES-002",
+      "REQ-F1-RES-003"
+    ],
+    "gate": true,
+    "description": "res 001",
+    "procedure": "Use a 1 MiB capacity inventory for exact boundary writes including tombstones/expiry; separately hold 8 connections with 24 pipelined 1 MiB GETs each and slow readers, sampling process RSS every 100 ms; on another connection leave 40 such answers unread, send 32 MiB of further requests, require that the server stops reading them and later answers all of them.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "resources",
+    "scenarios": [
+      "capacity",
+      "slow_reader"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-ROB-001",
+    "requirements": [
+      "REQ-F1-ROB-001",
+      "REQ-F1-ROB-002"
+    ],
+    "gate": true,
+    "description": "rob 001",
+    "procedure": "Send 128 seeded malformed PING bodies, each followed by a valid request; then five cycles of 64 connections, capturing process restarts, FDs, connections and RSS before and 250 ms after each cycle.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "robustness",
+    "scenarios": [
+      "fuzz",
+      "connection_cycles"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-OPS-003",
+    "requirements": [
+      "REQ-F1-OPS-001",
+      "REQ-F1-OBS-002"
+    ],
+    "gate": true,
+    "description": "ops 003",
+    "procedure": "Send SIGTERM after 24 pipelined PINGs; compare response IDs, and sample exit state, new connection attempts and readiness every 50 ms until exit.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "shutdown",
+    "scenarios": [
+      "sigterm"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-SLO-001",
+    "requirements": [
+      "REQ-F1-SLO-001",
+      "REQ-F1-SLO-003",
+      "REQ-F1-SLO-004",
+      "REQ-F1-SLO-005",
+      "REQ-F1-ROB-003",
+      "REQ-F1-SNP-001",
+      "REQ-F1-SNP-002"
+    ],
+    "gate": true,
+    "description": "slo 001",
+    "procedure": "Replay the named workload descriptors with 8 clients and 32 preloaded keys after a 1 s warm-up over a 4 s window; raw scheduled arrivals/completions include errors and late operations. W has three windows; volume allocation is sampled independently.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "performance",
+    "scenarios": [
+      "A",
+      "B",
+      "W",
+      "A5",
+      "idle",
+      "snapshot",
+      "disk_bound"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-DIAG-001",
+    "requirements": [
+      "REQ-F1-DUR-005"
+    ],
+    "gate": false,
+    "description": "Observe recommended exit code 4 after fsync failure and acknowledged data recovery.",
+    "procedure": "Observe recommended exit code 4 after a 3 s fsync EIO on log files and acknowledged data recovery.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "recommended_eio",
+    "scenarios": [
+      "fsync_eio"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-DIAG-002",
+    "requirements": [
+      "REQ-F1-SLO-002"
+    ],
+    "gate": false,
+    "description": "Evaluate recommended SCAN p99 from raw open-loop schedule/completions.",
+    "procedure": "Evaluate recommended SCAN p99 from the raw open-loop schedule/completions of workload E over a 4 s window.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "performance",
+    "scenarios": [
+      "E"
+    ],
+    "min_rounds": 1
+  },
+  {
+    "id": "F1-D5-OBS-002",
+    "requirements": [
+      "REQ-F1-OBS-001",
+      "REQ-F1-OBS-003",
+      "REQ-F1-SNP-004"
+    ],
+    "gate": true,
+    "description": "Compare every metric counter and gauge with evaluator byte/response ledger and check a known-write snapshot index.",
+    "procedure": "Send one HELLO and seven known operations, one of them answered WRONG_SHARD, on one connection, wait 2050 ms and compare every metric counter and gauge with the evaluator's response ledger, and kv_shards with the shard table; check a known-write snapshot index.",
+    "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
+    "seeds": [
+      17
+    ],
+    "mode": "external",
+    "reducer": "accounting",
+    "scenarios": [
+      "quiescent_metrics"
+    ],
+    "min_rounds": 1
+  }
+]

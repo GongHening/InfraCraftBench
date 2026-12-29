@@ -1,0 +1,13 @@
+{
+  "repository": "docker.io/congraaa/infracraftbench",
+  "platform": "linux/amd64",
+  "profile_sha256": "af4c446bc49b0cb34678952fb2efc9e1477366061b47ffac5318dbb2d6c355e1",
+  "images": {
+    "s13-runtime-5f08305d": {
+      "manifest": "sha256:5f08305d63a7460c852573f6f103e5095700c9d89321a2787c48bec707bf7464"
+    }
+  },
+  "image_environment": {
+    "CB_S13_IMAGE": "s13-runtime-5f08305d"
+  }
+}

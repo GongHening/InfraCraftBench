@@ -1,0 +1,107 @@
+{
+  "ready_ms": {
+    "check": "S2-REG-001",
+    "direction": "lower"
+  },
+  "sdk_wait_ms": {
+    "check": "S2-SDK-001",
+    "direction": "lower"
+  },
+  "sdk_deadline_reply_ms": {
+    "check": "S2-SDK-001",
+    "direction": "lower"
+  },
+  "overload_max_ms": {
+    "check": "S2-GW-001",
+    "direction": "lower"
+  },
+  "max_slow_share": {
+    "check": "S2-GW-002",
+    "direction": "lower"
+  },
+  "late_fraction": {
+    "check": "S2-DL-001",
+    "direction": "lower"
+  },
+  "other_late_fraction": {
+    "check": "S2-DL-001",
+    "direction": "lower"
+  },
+  "close_lag_ms": {
+    "check": "S2-DL-001",
+    "direction": "lower"
+  },
+  "healthy_success_ratio": {
+    "check": "S2-REC-001",
+    "direction": "higher"
+  },
+  "baseline_rps": {
+    "check": "S2-REC-001",
+    "direction": "higher"
+  },
+  "recovery_observed_ms": {
+    "check": "S2-REC-001",
+    "direction": "lower"
+  },
+  "short_rps": {
+    "check": "S2-REC-001",
+    "direction": "higher"
+  },
+  "long_rps": {
+    "check": "S2-REC-001",
+    "direction": "higher"
+  },
+  "admitted_useful_ratio": {
+    "check": "S2-GP-001",
+    "direction": "higher"
+  },
+  "interactive_rps": {
+    "check": "S2-GP-001",
+    "direction": "higher"
+  },
+  "batch_rps": {
+    "check": "S2-GP-001",
+    "direction": "higher"
+  },
+  "rejected_p99_ms": {
+    "check": "S2-GP-001",
+    "direction": "lower",
+    "optional": true
+  },
+  "ttft_p99_ms": {
+    "check": "S2-GP-001",
+    "direction": "lower"
+  },
+  "token_gap_p99_ms": {
+    "check": "S2-GP-001",
+    "direction": "lower"
+  },
+  "retry_overshoot_ms": {
+    "check": "S2-LIM-001",
+    "direction": "lower"
+  },
+  "resume_ms": {
+    "check": "S2-RES-001",
+    "direction": "lower"
+  },
+  "resume_total_ms": {
+    "check": "S2-RES-001",
+    "direction": "lower"
+  },
+  "prefix_ms": {
+    "check": "S2-FENCE-001",
+    "direction": "lower"
+  },
+  "fence_ms": {
+    "check": "S2-FENCE-001",
+    "direction": "lower"
+  },
+  "fresh_ms": {
+    "check": "S2-FENCE-001",
+    "direction": "lower"
+  },
+  "handoff_total_ms": {
+    "check": "S2-FENCE-001",
+    "direction": "lower"
+  }
+}

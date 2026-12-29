@@ -1,0 +1,57 @@
+{
+  "schema": "s14-fault-plans-v1",
+  "status": "executed by the single-host grader once per seed, in this order; T_r is the time at which the revoke call returned",
+  "plans": [
+    {
+      "id": "gateway-restart",
+      "phase": "revocation-restart",
+      "kind": "SIGKILL",
+      "target": {
+        "role": "c2",
+        "service": "gateway"
+      },
+      "at": "T_r, as soon as the revoke call returned",
+      "recovery": "the same container is started again 1000 ms later with its data directory"
+    },
+    {
+      "id": "control-partition",
+      "phase": "revocation-partition",
+      "kind": "PARTITION",
+      "between": [
+        "c3",
+        "control"
+      ],
+      "from": "just before the revoke call",
+      "until": "after the revoked-key round at T_r + 5050 ms and the two valid-key requests that follow it",
+      "effect": "the control relay of c3 answers 503 to every call; other traffic of c3 is not affected"
+    },
+    {
+      "id": "admission-snapshot",
+      "phase": "tenant-policy-snapshot",
+      "kind": "DISPATCH_HOLD",
+      "target": "capture proxies for requests X and Y (spec section 5.11)",
+      "start": "after receipt of each complete dispatch body and before forwarding, before each PATCH",
+      "release": "after Z finishes release Y, after Y finishes release X",
+      "max_hold_ms": 180000,
+      "recovery": "always release both holds on exit. A hold that reaches max_hold_ms, a redispatch or an incorrect release order fails the snapshot gate; the run continues"
+    },
+    {
+      "id": "billing-kill",
+      "phase": "settle",
+      "kind": "SIGKILL",
+      "target": {
+        "role": "billing",
+        "service": "billing"
+      },
+      "at": "5 s after the first audit queries, before the ledger export",
+      "recovery": "the same container is started again 1000 ms later with its data directory"
+    }
+  ],
+  "not_injected": [
+    "device faults",
+    "node loss",
+    "packet loss or delay other than the interrupted control connection and the two bounded dispatch holds",
+    "clock changes",
+    "disk faults"
+  ]
+}

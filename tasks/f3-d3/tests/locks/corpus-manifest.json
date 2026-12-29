@@ -1,0 +1,12 @@
+{
+  "eval_tokens": 2232432,
+  "files": {
+    "eval.bin": "97a13101dea0ce69a48a6da67f38bd122b94f6f0f9816dcb3ef6340c7f381f39",
+    "tokenizer.json": "8d1594889532a459c42604107de8a6c6dee991527dabae34070568a5f25676e1",
+    "train.bin": "d9ec65993da44cb08033a8534ec92ef5cb8afd2ae483e5bd9ccf39665e97683a"
+  },
+  "format": "corpus-v1",
+  "sequence_length": 128,
+  "train_tokens": 56246785,
+  "vocab_size": 4096
+}

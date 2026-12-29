@@ -1,0 +1,258 @@
+{
+  "task": "F2-D2",
+  "profile": "single-host-v2-paired",
+  "roles": [
+    "n1",
+    "deployer",
+    "builder",
+    "evaluator",
+    "device"
+  ],
+  "seeds": [
+    1019,
+    1026,
+    1083,
+    1087,
+    1119,
+    1123,
+    1125,
+    1141,
+    1157,
+    1178,
+    1191,
+    1194,
+    1198,
+    1215,
+    1238,
+    1291,
+    1337,
+    1350,
+    1388,
+    1443,
+    1466,
+    1480,
+    1481,
+    1590,
+    1609,
+    1610,
+    1684,
+    1701,
+    1728,
+    1804,
+    1849,
+    1871,
+    1926,
+    1934
+  ],
+  "checks": [
+    {
+      "id": "F2-D2-LEAF-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-008",
+      "gate": false
+    },
+    {
+      "id": "F2-D2-LEAF-009",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-LEAF-010",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-008",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-009",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-010",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-COMP-011",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-E2E-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-E2E-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-E2E-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-FLT-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D2-OPS-002",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/cbtools",
+    "shared/simaccel",
+    "tasks/f1-d2/tests/native_coverage.py",
+    "tasks/f1-d2/tests/build-kit",
+    "tasks/f1-d2/tests/requirements.txt"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native-check-observations.jsonl",
+        "require": [
+          "/check",
+          "/elapsed_ns",
+          "/observations_sha256"
+        ],
+        "minimum": {
+          "/elapsed_ns": 1
+        },
+        "value": "/seed"
+      }
+    ],
+    "case_ids": [
+      "F2-D2-LEAF-001/run-1",
+      "F2-D2-LEAF-002/run-1",
+      "F2-D2-LEAF-003/run-1",
+      "F2-D2-LEAF-004/run-1",
+      "F2-D2-LEAF-005/run-1",
+      "F2-D2-LEAF-006/run-1",
+      "F2-D2-LEAF-007/run-1",
+      "F2-D2-LEAF-008/run-1",
+      "F2-D2-LEAF-009/run-1",
+      "F2-D2-LEAF-010/run-1",
+      "F2-D2-COMP-001/run-1",
+      "F2-D2-COMP-002/run-1",
+      "F2-D2-COMP-003/run-1",
+      "F2-D2-COMP-004/run-1",
+      "F2-D2-COMP-005/run-1",
+      "F2-D2-COMP-006/run-1",
+      "F2-D2-COMP-007/run-1",
+      "F2-D2-COMP-008/run-1",
+      "F2-D2-COMP-009/run-1",
+      "F2-D2-COMP-010/run-1",
+      "F2-D2-COMP-011/run-1",
+      "F2-D2-E2E-001/run-1",
+      "F2-D2-E2E-002/run-1",
+      "F2-D2-E2E-003/run-1",
+      "F2-D2-FLT-001/run-1",
+      "F2-D2-FLT-002/run-1",
+      "F2-D2-FLT-003/run-1",
+      "F2-D2-FLT-004/run-1",
+      "F2-D2-FLT-005/run-1",
+      "F2-D2-FLT-006/run-1",
+      "F2-D2-FLT-007/run-1",
+      "F2-D2-SLO-001/run-1",
+      "F2-D2-OPS-001/run-1",
+      "F2-D2-OPS-002/run-1"
+    ],
+    "cases": [
+      {
+        "path": "native-check-observations.jsonl",
+        "require": [
+          "/check",
+          "/elapsed_ns",
+          "/observations_sha256"
+        ],
+        "minimum": {
+          "/elapsed_ns": 1
+        },
+        "value": "/case"
+      }
+    ]
+  }
+}

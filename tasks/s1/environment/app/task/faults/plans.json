@@ -1,0 +1,32 @@
+{
+  "schema": "s1-fault-plans-v2",
+  "scale": "Times are those of the full-scale design. interfaces/deploy.md gives the single-host times of the load plans.",
+  "seeds": [74119,74123,74131],
+  "seed_use": "development fixture; graded runs use other fixed seeds",
+  "target_rule": "For the three load plans select the node by seed modulo five and restart the next node modulo five. Relay selects one random v0 shard and uses its ordered replicas A, B, C.",
+  "baseline": {"start_s":90,"end_s":690,"rate":200},
+  "delays_ms": {"read":80,"write":80,"flush":250},
+  "plans": [
+    {"id":"sustained","on_s":690,"off_s":1290,"end_s":1590,"faults":[{"kind":"dm-delay","duration_s":600}]},
+    {"id":"jitter","on_s":690,"off_s":1410,"end_s":1710,"faults":[{"kind":"dm-delay","on_s":30,"off_s":30,"cycles":12}]},
+    {"id":"restart","on_s":690,"off_s":1290,"end_s":1590,"faults":[{"kind":"dm-delay","duration_s":600},{"kind":"SIGKILL","at_s":780,"duration_s":15,"target":"next-data-node"}]},
+    {
+      "id":"relay",
+      "workload":"separate correctness trial on an empty deployment",
+      "members":["A","B","C"],
+      "faults":[
+        {"kind":"dm-delay","target":"A","minimum_s":175,"detection":"poll","earliest_probe_s":165},
+        {"kind":"SIGKILL","target":"A","settle_s":3,"minimum_gap_s":15,"through_last_ack":true,"keys":8,"drop_first_replies":true},
+        {"kind":"crash","audit":["B","C"],"absent":["A"],"replace_gateway_volume":true},
+        {"kind":"repair","target":"A","one_source_from":["B","C"],"prefixes":["kv/","obj/"],"measure":"repair_and_readmission_s"},
+        {"kind":"crash","audit":["A","B","C"]},
+        {"kind":"dm-delay","target":"B","minimum_s":175,"detection":"poll","earliest_probe_s":165,"through_replay":true},
+        {"kind":"crash","audit":["A","C"]}
+      ],
+      "single_host":{"minimum_s":35,"detection":"poll","earliest_probe_s":33}
+    }
+  ],
+  "post_measurement": "For the three load plans capture isolated-node disk inventory, stop all processes, drop volatile device caches using evaluator-managed power-loss machinery, restart, read unique ledger keys",
+  "required_infrastructure": ["separate mounts and network namespaces","device-mapper delay target","kernel block issue/complete capture","independent HTTP ingress capture","process/cgroup event capture","durable ack ledger"],
+  "application_sleep_is_not_valid_fault_evidence": true
+}

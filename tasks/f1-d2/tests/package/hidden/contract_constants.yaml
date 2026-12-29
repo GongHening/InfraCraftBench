@@ -1,0 +1,99 @@
+$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae. Hidden tests
+  may use only these literals besides trivial ones.
+kvp:
+  magic: 19286
+  length_includes_itself: false
+  max_frame_bytes: 2097152
+  header_bytes: 14
+  limits:
+    keyMinBytes: 1
+    keyMaxBytes: 1024
+    valueMaxBytes: 1048576
+    scanLimitMin: 1
+    scanLimitMax: 1000
+    nameMaxBytes: 64
+    messageMaxBytes: 1024
+    cursorMaxBytes: 4096
+    maxInFlightPerConnection: 128
+  opcodes:
+    HELLO: 1
+    PING: 2
+    GET: 16
+    PUT: 17
+    DELETE: 18
+    SCAN: 19
+    STATS: 32
+  status_codes:
+    OK: 0
+    NOT_FOUND: 1
+    VERSION_MISMATCH: 2
+    BAD_REQUEST: 3
+    FRAME_TOO_LARGE: 4
+    KEY_TOO_LARGE: 5
+    VALUE_TOO_LARGE: 6
+    UNSUPPORTED: 7
+    OVERLOADED: 8
+    NO_SPACE: 9
+    INTERNAL: 10
+  capabilities:
+    TTL: 0
+    CONDITIONAL: 1
+    SCAN: 2
+semantics:
+  tombstone_min_retention_ms: 60000
+  ttl_early_tolerance_ms: 50
+  ttl_late_tolerance_ms: 100
+  expired_bytes_release_ms: 1000
+resources:
+  conn_backlog_bytes: 16777216
+  rss_overhead_bytes: 536870912
+  rss_per_conn_bytes: 16777216
+  rss_cycle_growth_bytes: 67108864
+robustness:
+  idle_connections: 1000
+  slowloris_connections: 10
+  slowloris_gap_ms: 1000
+  gauge_recovery_ms: 5000
+  conn_cycles: 20
+  conn_cycle_window: 5
+  conn_cycle_size: 1000
+  conn_cycle_settle_ms: 1000
+  slow_reader_max_s: 60
+operations:
+  sigterm_exit_ms: 5000
+  readiness_stability_s: 30
+  status_poll_s: 2
+  quiescence_ms: 2000
+calibration:
+  capacity_bytes: 1073741824
+  max_connections: 1200
+  window_s: 600
+  rate_A: 24000
+  p99_A_ms: 4.7
+  p99_rob_ms: 9.4
+  rate_E: 500
+  p99_E_ms: 4.7
+observability:
+  metric_prefix: kv_
+  label_op: op
+  label_code: code
+  label_peer: peer
+admin:
+  prefix: /admin/v1
+reserved:
+  node_agent_port: 7070
+  ports:
+  - 7070
+  - 7071
+  - 9464
+  env:
+  - IDD_NODE
+  - IDD_NODES_API
+  - IDD_NODE_TOKEN
+  - IDD_DATA_DIR
+  - IDD_APP_DIR
+  - IDD_TMP_DIR
+  - OTEL_EXPORTER_OTLP_ENDPOINT
+workloads:
+- WL-F1-A
+- WL-F1-E

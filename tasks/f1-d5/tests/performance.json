@@ -1,0 +1,46 @@
+{
+  "a_get_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "a_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "b_get_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "b_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "a5_get_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "a5_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "idle_get_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "idle_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "snapshot_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  },
+  "w_put_ops_s": {
+    "check": "F1-D5-SLO-001",
+    "direction": "higher"
+  },
+  "w_put_p99_ms": {
+    "check": "F1-D5-SLO-001",
+    "direction": "lower"
+  }
+}

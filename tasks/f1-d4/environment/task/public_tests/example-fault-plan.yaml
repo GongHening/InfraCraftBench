@@ -1,0 +1,14 @@
+# Format example only. Not a plan the grader uses.
+plan_id: FP-EXAMPLE-01
+seed: 1
+load: {workload: WL-F1-A, rate: from-requirement}
+phases:
+  - name: warmup
+    duration: 30s
+  - name: faults
+    duration: 30s
+    faults:
+      - {at: 10s, op: signal, target: service:any, signal: SIGTERM}
+  - name: verify
+    checks: [process_exited_with_code_0]
+self_verification: [signal_delivered]

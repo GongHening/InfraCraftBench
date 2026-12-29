@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Started by tests/execute as root. The checked runtime tree is evaluator-owned.
+set -euo pipefail
+umask 077
+here=$(dirname "$(realpath "$0")")
+# Capture and reduction must hash the same staged oracle, including the shared admin protocol.
+out=$1 app=$2 runtime=$3 assets=$4 scratch_root=$5 grading=$6 digest=$7
+# The authored starting tree: the drivers take the topology of a deployment from it, not from a submission.
+base="$(dirname "$here")/environment/app"
+sim="$assets/simaccel"
+mkdir -p "$out/trials"
+tmp=$(mktemp -d "$scratch_root/s2.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+# The drivers import cbtools from the repository copy frozen in the asset tree and, through CB_REPO_ROOT,
+# read that copy's SimAccel build and platform parameters; the copy keeps the layout it was made with.
+export PATH="$here/bin:$PATH" CB_REPO_ROOT="$assets/facility-repo" PYTHONPATH="$assets/facility-repo/src:$grading"
+export SIMACCEL_LIB="$sim/oracle/build/libsimaccel.so" SIMTOK_LIB="$sim/simtok/build/libsimtok.so"
+export SIMACCEL_VOCAB="$sim/simtok/vocab/simtok-v0.merges" SIMACCEL_SIMTOK_DIR="$sim/simtok/python"
+export PYTHONDONTWRITEBYTECODE=1
+export S2_NODE_IMAGE=sha256:d932b48b9ed003503d35fbdcc674d073de0c0ac91aac11279619555320b34bb7
+export S2_SDK_IMAGE=sha256:142de332e51468ee1fad231d1c4afc25d04fe04ab2aab888702f45a5d8e099c7
+# The CPUs of the roles of an acquisition, chosen among the CPUs this process may use; cpu_layout.py
+# states the rule.
+sut_cpus=$(python3 -B "$here/cpu_layout.py" sut)
+facility_cpus=$(python3 -B "$here/cpu_layout.py" facility)
+client_cpus=$(python3 -B "$here/cpu_layout.py" client)
+capture_cpus=$(python3 -B "$here/cpu_layout.py" capture)
+fault_cpus=$(python3 -B "$here/cpu_layout.py" fault)
+driver_cpu=$(python3 -B "$here/cpu_layout.py" driver)
+printf 'CPUs: sut %s, facility %s, client %s, capture %s, fault %s, driver %s\n' \
+    "$sut_cpus" "$facility_cpus" "$client_cpus" "$capture_cpus" "$fault_cpus" "$driver_cpu"
+seed_list=$(python3 -B -c 'from evidence import SEEDS; print(*SEEDS)')
+plan_list=$(python3 -B -c 'from evidence import PLANS; print(*PLANS)')
+read -r -a seeds <<< "$seed_list"
+read -r -a plans <<< "$plan_list"
+for seed in "${seeds[@]}"; do
+    for plan in "${plans[@]}"; do
+        trial="$out/trials/$seed-$plan"
+        mkdir "$trial"
+        date -u +%FT%TZ > "$trial/started"
+        # An acquisition that breaks off before its first call has shown nothing about the submission.
+        for attempt in 1 2; do
+            rc=0
+            # UID 1000 reads the copied SQLite files inside its read-only bind.
+            # The enclosing trial directory stays mode 0700 on the host.
+            (
+                umask 022
+                timeout --signal=INT --kill-after=30 3600 nice -n -10 taskset -c "$driver_cpu" \
+                    python3 "$grading/driver/incident.py" --base "$base" \
+                    --app "$app" --scratch "$tmp/scratch" --runtime "$runtime" --out "$trial/evidence" \
+                    --sut-cpus "$sut_cpus" --facility-cpus "$facility_cpus" \
+                    --client-cpus "$client_cpus" --capture-cpus "$capture_cpus" --fault-cpus "$fault_cpus" \
+                    --source-sha256 "$digest" \
+                    --native-daemon "$assets/native-audit-v2/simaccel-daemon" --seed "$seed" --plan "$plan"
+            ) >> "$trial/acquire.log" 2>&1 || rc=$?
+            if ((rc == 0 || attempt == 2)) || [[ -e "$trial/evidence/trial-started" ]]; then break; fi
+            mv "$trial/evidence" "$trial/evidence-1" || break
+            rm -rf -- "$tmp/scratch"
+        done
+        printf '%s\n' "$rc" > "$trial/exit"
+        date -u +%FT%TZ > "$trial/finished"
+        if [[ -d "$tmp/scratch/physical" ]]; then
+            cp -a "$tmp/scratch/physical" "$trial/physical" || :
+        fi
+        if [[ -e "$trial/evidence/topology-raw.json" ]]; then
+            sha256sum "$trial/evidence/topology-raw.json" > "$trial/topology-raw.sha256"
+        fi
+        rm -rf -- "$tmp/scratch"
+    done
+done

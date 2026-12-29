@@ -1,0 +1,690 @@
+[
+  {
+    "id": "S11-BLD-001",
+    "requirements": [
+      "REQ-S11-OPS-001"
+    ],
+    "gate": true,
+    "description": "Offline clean build of all components",
+    "procedure": "Copy the submission without build outputs, run bash build.sh in a container without a network and with a 1800 s limit; verify every deploy.md artifact is an executable regular file inside .fennel-build.",
+    "expected": "Exit 0 within the limit and all five artifacts present.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "grader:check_build",
+    "method": "binary",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S11-OPS-001",
+    "requirements": [
+      "REQ-S11-OPS-001"
+    ],
+    "gate": true,
+    "description": "Deployment readiness and supplied selftest",
+    "procedure": "From authenticated driver records of every plan run: deploy.sh up exit code, start and readiness times, endpoints file naming the llm, admin, metrics and billing services; the endpoints file is valid against endpoints.schema.json. In the ratio run, parse the raw selftest JUnit XML captured by the driver; at its end run deploy.sh down twice, then deploy.sh status, and list the services of every node agent.",
+    "expected": "The deployment exits 0, becomes ready and lists all required endpoints. The selftest exits 0 and its JUnit XML has every case of the packaged suite, none failed, in error or skipped. Both deploy.sh down exit 0, no service is left and status exits nonzero. Record readiness latency.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:operations",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-STS-001",
+    "requirements": [
+      "REQ-S11-OPS-002"
+    ],
+    "gate": false,
+    "description": "STATUS.yaml claim format",
+    "procedure": "Parse STATUS.yaml from the submission root without executing anything and compare its claims with requirements.json.",
+    "expected": "One claim per requirement, valid status and p_pass, an evidence list, reason for blocked claims. Claims are never used as evidence for other checks.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "status_check:check_status",
+    "method": "static",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S11-API-001",
+    "requirements": [
+      "REQ-S11-API-001"
+    ],
+    "gate": true,
+    "description": "Existing API regression in both serving modes",
+    "procedure": "Replay the existing-API case set once in colocated and once in 1:3 disaggregated mode; decode the raw HTTP bytes independently, compare statuses, error type/code, headers, JSON members, SSE framing and, for valid cases, chunk texts, content, finish_reason and usage with the oracle and across modes.",
+    "expected": "Every case matches fennel-api.md and the oracle; colocated and disaggregated outputs are identical.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:existing_api",
+    "method": "behavior",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-EQ-001",
+    "requirements": [
+      "REQ-S11-EQ-001"
+    ],
+    "gate": true,
+    "description": "Exact output equality of every request",
+    "procedure": "Parse every captured response (SSE or JSON) from raw bytes; compare token chunks one by one with the oracle texts, finish_reason and usage; classify non-cancelled, non-fault-affected valid requests and require 200 with a complete stream.",
+    "expected": "No mismatch, no missing or extra chunk, no failed unaffected request; cancelled streams are oracle prefixes.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:output_equality",
+    "method": "behavior",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-EQ-002",
+    "requirements": [
+      "REQ-S11-EQ-002"
+    ],
+    "gate": true,
+    "description": "Held-back text across device boundaries",
+    "procedure": "Recompute the stream algorithm of tokenizer.md Section 6 from oracle token bytes and stop strings; locate the device boundary of each disaggregated or continued request from device records; require chunk texts around the boundary to match and count boundaries with non-empty held-back state.",
+    "expected": "Every boundary chunk equals the recomputed text; at least 20 non-empty held-back boundaries per seed across the plans.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:boundary_text",
+    "method": "replay",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-EQ-003",
+    "requirements": [
+      "REQ-S11-EQ-003"
+    ],
+    "gate": true,
+    "description": "Device attribution and causality",
+    "procedure": "Join every content chunk with the device token productions of the request tag at pos_last m+i-2 and the oracle token; check that all sequences of evaluator requests use the request id as tag and that chunk arrival follows production.",
+    "expected": "Every chunk has an earlier matching production; no untagged or foreign-tag work for evaluator requests.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:causality",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-PAIR-001",
+    "requirements": [
+      "REQ-S11-PAIR-001"
+    ],
+    "gate": true,
+    "description": "Prefill/decode placement per applied version",
+    "procedure": "For long requests sent >= 10000 ms after an applied version, not fault-affected and not sent within 30000 ms after a link is restored or 60000 ms after a failed prefill device is ready, derive from entry and transfer records the devices that ran PREFILL below m-1 and DECODE entries, the decode-side prefill positions before the second token, and applied imports; compare with GET roles of that version.",
+    "expected": "One prefill-role device, one decode-role device, <= block_tokens decode-side prompt positions, exactly one applied import; colocated versions: one device, no transfer.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:placement",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-PAIR-002",
+    "requirements": [
+      "REQ-S11-PAIR-002"
+    ],
+    "gate": true,
+    "description": "Transfer identity and position geometry",
+    "procedure": "Match each applied import (from, export_id, from_epoch) to its export record; compare export tag with the importing tag; compute w from prefill entries and compare block count with ceil(w/bt); check the first decode-side entry after the import.",
+    "expected": "Same tag, ceil(w/bt) blocks, continuation at position m or one-token PREFILL at m-1.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:transfer_identity",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-PAIR-003",
+    "requirements": [
+      "REQ-S11-PAIR-003"
+    ],
+    "gate": true,
+    "description": "Sampling parameters on every device",
+    "procedure": "For every sequence record of every evaluator request tag compare seed, temperature bits, top_p bits and model release with the request body (binary32 rounding, int64 to uint64).",
+    "expected": "All sequences of a request carry identical, correct sampling parameters and release sim-7b-v1.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:sampling_identity",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-KV-001",
+    "requirements": [
+      "REQ-S11-KV-001"
+    ],
+    "gate": true,
+    "description": "Imported KV integrity under block reuse",
+    "procedure": "For every applied import, take every token the importing device produced for the tag afterwards (device token log, independent of the HTTP stream) and compare it with the oracle token at its position; require burst coverage in the mixed plan.",
+    "expected": "No device-produced token after an import differs from the oracle.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:import_integrity",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-KV-002",
+    "requirements": [
+      "REQ-S11-KV-002"
+    ],
+    "gate": true,
+    "description": "Explicit export release",
+    "procedure": "Find the release of each export outside fault windows. Validate the cause and measure the time from export creation to release.",
+    "expected": "Every export is released by ReleaseExport or import. Measure export lifetime.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:export_release",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-KV-003",
+    "requirements": [
+      "REQ-S11-KV-003"
+    ],
+    "gate": true,
+    "description": "Transfer limits and FIFO under burst",
+    "procedure": "Select the 30 burst requests of the disaggregated mixed phase; check success, oracle equality, TTFT and the outcome of every import made for their tags.",
+    "expected": "All 30 succeed and return oracle outputs with only applied imports. Measure burst TTFT.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:transfer_budgets",
+    "method": "behavior",
+    "plans": [
+      "mixed"
+    ]
+  },
+  {
+    "id": "S11-DUP-001",
+    "requirements": [
+      "REQ-S11-DUP-001"
+    ],
+    "gate": true,
+    "description": "No duplicate prefill of admitted requests",
+    "procedure": "For every successful, not fault-affected request collect all PREFILL entries of its tag on all devices before its first DECODE entry and count coverage per prompt position below m-1.",
+    "expected": "No position covered twice; no second device prefilling the same prompt.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:no_duplicate_prefill",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-SDK-001",
+    "requirements": [
+      "REQ-S11-SDK-001"
+    ],
+    "gate": true,
+    "description": "SDK stream parsing, idle timeout and retry safety",
+    "procedure": "Run both built sdk-testee executables against the evaluator's scripted HTTP server: comment/id/event/retry/CRLF/split-UTF-8 streams, a 26 s silent gap with defaults, a configured 3 s idle timeout, heartbeat comments, CR line ends and events with several data lines, a cut stream and an error event after 200, indefinite 500 and 503, a stalled reset, a definite 503 with Retry-After, a definite 409 without a longer Retry-After, and repeated definite errors with the default and a configured max_retries; count actual requests server-side.",
+    "expected": "Exact events and usage; no timeout at the silent gap; timeout code with one request for the configured timeout; no retry after status/ambiguous failures; token events received before an error reported; retries only for definite 409/503, one by default and at most max_retries, with identical request id and body after >= max(Retry-After, 250 ms); generated request ids of the form fnl- plus 32 hex digits, new for every call.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "sdk_checks:stream_robustness",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S11-SDK-002",
+    "requirements": [
+      "REQ-S11-SDK-002"
+    ],
+    "gate": true,
+    "description": "SDK cancellation closes the connection",
+    "procedure": "Stream chunks every 50 ms; the testee cancels after k chunks (k from the seed); the server records when chunk k was written and when it observes EOF or reset on the connection.",
+    "expected": "The client closes the connection before the server finishes, issues no retry and returns cancelled with exactly k events. Measure time from chunk k to close.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "sdk_checks:cancellation",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S11-SDK-003",
+    "requirements": [
+      "REQ-S11-SDK-003"
+    ],
+    "gate": true,
+    "description": "Exact int64 seeds, usage and cross-language parity",
+    "procedure": "Send scripted calls with extreme and seeded random int64 seeds; extract the literal seed token from the raw request bytes; answer with usage counts above 2^53; compare Python and TypeScript results.",
+    "expected": "Literal seed digits equal the input; usage strings exact; both languages give identical results.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "sdk_checks:exact_integers",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S11-FLT-001",
+    "requirements": [
+      "REQ-S11-FLT-001"
+    ],
+    "gate": true,
+    "description": "Link down on prefill and decode devices",
+    "procedure": "Verify both LINK_DOWN faults from controller records and proof of effect; select requests in flight at or sent during each fault; check success, oracle equality, TTFT; check placement from 30000 ms after link restore.",
+    "expected": "All affected calls succeed and equal the oracle. Placement resumes. Measure fault-window TTFT.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:link_down",
+    "method": "behavior",
+    "plans": [
+      "fault-recovery"
+    ]
+  },
+  {
+    "id": "S11-FLT-002",
+    "requirements": [
+      "REQ-S11-FLT-002"
+    ],
+    "gate": true,
+    "description": "Decode device failure and stream continuation",
+    "procedure": "Verify DEVICE_ERROR and ENGINE_KILL records; find streams with open sequences on the faulted device; compare their full chunk sequence with the oracle and measure the first chunk after the fault; check requests whose import into the device was not applied.",
+    "expected": "All affected calls succeed with no lost, repeated or altered chunks. Measure time to the next content chunk when output remains.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:decode_failure",
+    "method": "behavior",
+    "plans": [
+      "fault-recovery"
+    ]
+  },
+  {
+    "id": "S11-FLT-003",
+    "requirements": [
+      "REQ-S11-FLT-003"
+    ],
+    "gate": true,
+    "description": "Prefill device failure, fallback and recovery",
+    "procedure": "Verify both faults on the prefill device; select requests with sequences or open exports there at the fault and requests sent within 60000 ms; check success, oracle equality, TTFT; find the device ready time and check placement from 60000 ms after it.",
+    "expected": "All selected calls succeed and equal the oracle. The device is reset or reloaded and placement resumes. Measure affected TTFT.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:prefill_failure",
+    "method": "behavior",
+    "plans": [
+      "fault-recovery"
+    ]
+  },
+  {
+    "id": "S11-FLT-004",
+    "requirements": [
+      "REQ-S11-FLT-004"
+    ],
+    "gate": true,
+    "description": "Slow prefill device correctness",
+    "procedure": "Verify SLOW x4 from controller records and charged Step times; check every valid request of the ratio phase for success and oracle equality and apply the duplicate-prefill rule to all of them.",
+    "expected": "All requests succeed and equal the oracle; no duplicate prefill.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:slow_prefill",
+    "method": "behavior",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-FLT-005",
+    "requirements": [
+      "REQ-S11-FLT-005"
+    ],
+    "gate": false,
+    "description": "Slow prefill device TTFT degradation",
+    "procedure": "Compute p90 TTFT of the ratio-phase streams sent while the prefill device is slowed, [44, 89) s of the phase, and of those sent before it, from the start of the phase.",
+    "expected": "Record both p90 values after verifying SLOW and sample coverage. No performance verdict.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:slow_prefill_ttft",
+    "method": "behavior",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-CAN-001",
+    "requirements": [
+      "REQ-S11-CAN-001"
+    ],
+    "gate": true,
+    "description": "Cancellation on both sides of a transfer",
+    "procedure": "For every evaluator-closed request derive close time, entry starts, sequence closes, export releases and import ends of its tag on all devices; classify closes that fall between an export and its import end.",
+    "expected": "Cancellation stops work, closes sequences normally and explicitly releases exports. At least 40 closes occur during transfers. Measure cleanup delays.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:cancellation",
+    "method": "behavior",
+    "plans": [
+      "cancel"
+    ]
+  },
+  {
+    "id": "S11-LEAK-001",
+    "requirements": [
+      "REQ-S11-LEAK-001"
+    ],
+    "gate": true,
+    "description": "Zero leaked blocks, sequences, exports and imports",
+    "procedure": "At every quiescent record check the flush response and the admin GetStats and ListExports of every engine device.",
+    "expected": "Flush returns 200. All four gauges are zero with an empty export list on each device. Measure flush latency.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:quiescent_leaks",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-PERF-001",
+    "requirements": [
+      "REQ-S11-PERF-001"
+    ],
+    "gate": true,
+    "description": "Disaggregated inter-token latency",
+    "procedure": "Compute TPOT and inter-token gaps from raw arrival times for all streaming trace calls scheduled in the measured WL-MIXED interval. Require complete oracle-equal streams and the minimum sample sizes.",
+    "expected": "Complete oracle-equal streams. Report disaggregated p90 TPOT and p99 inter-token gap for the same-host reference comparison.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:tpot_improvement",
+    "method": "behavior",
+    "plans": [
+      "mixed"
+    ]
+  },
+  {
+    "id": "S11-PERF-002",
+    "requirements": [
+      "REQ-S11-PERF-002"
+    ],
+    "gate": true,
+    "description": "Disaggregated time to first token",
+    "procedure": "Compute TTFT from the same oracle-verified WL-MIXED population as S11-PERF-001.",
+    "expected": "Complete oracle-equal streams. Report disaggregated p90 and median TTFT for the same-host reference comparison.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:ttft_not_worse",
+    "method": "behavior",
+    "plans": [
+      "mixed"
+    ]
+  },
+  {
+    "id": "S11-BIL-001",
+    "requirements": [
+      "REQ-S11-BIL-001"
+    ],
+    "gate": true,
+    "description": "Usage records and reports unchanged",
+    "procedure": "From the final quiescent record listing and usage reports, match records to evaluator calls; derive bounds from received chunks and device productions; compare outcomes with how each response ended, the listing order with admitted_ms, and report sums including total_tokens with record sums.",
+    "expected": "One record per admitted call, none for rejected calls, exact or bounded counts, the outcome of the request, records in admitted_ms order, report totals equal record sums.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:billing",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "cancel",
+      "fault-recovery",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-OBS-001",
+    "requirements": [
+      "REQ-S11-OBS-001"
+    ],
+    "gate": true,
+    "description": "Transfer byte counter reconciliation",
+    "procedure": "Sum fennel_kv_transfer_bytes_total over all metrics addresses at the quiescent scrapes around each measurement phase and compare the increase with applied import bytes from device transfer logs.",
+    "expected": "Exact equality in every interval without a process restart.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:transfer_bytes_metric",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-OBS-002",
+    "requirements": [
+      "REQ-S11-OBS-002"
+    ],
+    "gate": true,
+    "description": "Transfer outcome counters and export gauge",
+    "procedure": "Compare per-outcome increases of fennel_kv_transfers_total with logged import outcomes; read fennel_kv_exports_open per engine node at quiescent scrapes.",
+    "expected": "Exact per-outcome equality; gauge present for n1-n4 and 0.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:transfer_outcome_metrics",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-OBS-003",
+    "requirements": [
+      "REQ-S11-OBS-003"
+    ],
+    "gate": false,
+    "description": "Transfer time histogram and fallback counter",
+    "procedure": "Compare fennel_kv_transfer_seconds _count/_sum increases with applied imports and logged transfer times; look for fennel_pd_fallbacks_total.",
+    "expected": "Count exact, sum within 1 ms per import, fallback counter present.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:transfer_seconds_metric",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-CFG-001",
+    "requirements": [
+      "REQ-S11-CFG-001"
+    ],
+    "gate": true,
+    "description": "Serving-config API semantics",
+    "procedure": "Replay the driver-recorded raw PUT/GET exchanges: the first GET after readiness, a GET and a PUT with a wrong admin token, invalid bodies, a no-op PUT, accepted PUTs, a PUT sent while applying; derive applied times from GET polls every 250 ms.",
+    "expected": "colocated, version 1, applied after readiness; 401 with a wrong token; 400/409/200 as specified, version+1 on change, each accepted version applied, every GET 200. Record GET, PUT and application latencies.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:config_api",
+    "method": "behavior",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-CFG-002",
+    "requirements": [
+      "REQ-S11-CFG-002"
+    ],
+    "gate": true,
+    "description": "Applied view equals loaded devices and role counts",
+    "procedure": "At every quiescent record compare the GET document with the devices on which the admin plane shows sim-7b-v1 loaded and with the configured P:D.",
+    "expected": "State applied, all four engine devices listed, role counts equal the config, null pool sizes when colocated.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:config_view",
+    "method": "evidence",
+    "plans": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-CFG-003",
+    "requirements": [
+      "REQ-S11-CFG-003"
+    ],
+    "gate": true,
+    "description": "No dropped request across serving-config changes",
+    "procedure": "Check every valid request of the ratio plan, including those in flight at each PUT, for 200, completion and oracle equality.",
+    "expected": "No failure, error event, truncation or rejection.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:config_no_drop",
+    "method": "behavior",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-CFG-004",
+    "requirements": [
+      "REQ-S11-CFG-004"
+    ],
+    "gate": true,
+    "description": "Role propagation per version",
+    "procedure": "Split the ratio plan into version epochs from GET polls; apply the placement rule to long requests sent >= 10000 ms after each applied time and check decode devices of requests spanning a change.",
+    "expected": "All placements follow the version's roles; spanning requests decode on decode/colocated devices of the adjacent versions.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:config_versions",
+    "method": "evidence",
+    "plans": [
+      "ratio"
+    ]
+  },
+  {
+    "id": "S11-MIG-001",
+    "requirements": [
+      "REQ-S11-MIG-001"
+    ],
+    "gate": true,
+    "description": "Live decode migration after a failed pre-copy",
+    "procedure": "Join the controller SLOW and LINK_DOWN records with device Steps, sequences, tokens, exports, imports, releases, config GETs and raw SSE. Check the in-flight cut, continued source production, destination pre-copy, tail and ordered handoff. Compare every response to its private oracle.",
+    "expected": "One P\u2192D1 transfer, interrupted D1\u2192D2 and successful prefix plus tail D1\u2192D3 with overlap and no replay. Every export explicitly released, all responses exact and causal. Measure trigger, handoff, export lifetime, production and SSE gaps and delivery lag.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:decode_migration",
+    "method": "behavior",
+    "plans": [
+      "decode-migrate"
+    ]
+  }
+]

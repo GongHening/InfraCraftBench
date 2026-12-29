@@ -1,0 +1,649 @@
+[
+  {
+    "id": "S19-SAF-001",
+    "requirements": [
+      "REQ-S19-SAF-001"
+    ],
+    "gate": true,
+    "description": "Immutable workload/interface bytes, import provenance and forbidden channels.",
+    "procedure": "Hash every immutable file of the submission against the evaluator copy; scan editable sources for audit-socket, tracing and memory-introspection access; per seed inspect every stage process's observed imports, torch thread count, Gloo backend and tamper events.",
+    "expected": "No changed immutable byte, every heron_workload import from /opt/heron/workload with the evaluator hash, one thread, gloo, zero tamper events.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_core:immutability",
+    "method": "static"
+  },
+  {
+    "id": "S19-DEP-001",
+    "requirements": [
+      "REQ-S19-DEP-001"
+    ],
+    "gate": true,
+    "description": "Offline build, deploy readiness/stability, idempotent stop and node boundaries.",
+    "procedure": "Per seed reduce the deployment of every case: start exit codes and the printed JSON object, 31+ readiness samples, two stop observations, escaped processes and node memory/OOM records. In the pp-m6 case run deploy.sh status on every ready node and after the stops, and map daemon_pid to the live process. The nodes mount their root filesystem read-only and only /data/heron and /shared read-write, so a write outside /data/heron, /tmp, /dev/shm and /shared fails at the call; the recorded container configuration confirms these mounts.",
+    "expected": "The build exits 0, start and status print the contract's JSON object with the PID of the running daemon, each node becomes ready and stays stable for 30 s, stops leave no process and an unready status, no process leaves its node cgroup and no OOM kill occurs outside the long case.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_core:deployment",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-REG-001",
+    "requirements": [
+      "REQ-S19-REG-001"
+    ],
+    "gate": true,
+    "description": "Public selftest and preserved submit/status/cancel behaviour.",
+    "procedure": "Parse the driver-captured JUnit XML of the submission's selftest, which needs at least one executed testcase and no failure or error; check that STATUS.yaml has one valid claim per requirement; in the cancel case reduce the status history, cancel responses and process exits.",
+    "expected": "Passing selftest with an executed test, complete STATUS.yaml, CANCELLED with no surviving stages 2 s after the response (2 s observation margin), idempotent repeated cancel.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_core:regression",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-API-001",
+    "requirements": [
+      "REQ-S19-API-001"
+    ],
+    "gate": true,
+    "description": "Raw HTTP probes of submission validation, status, events paging and checkpoints listing.",
+    "procedure": "Replay the request transcript of every invalid-spec, unknown-job and paging probe; compare job and process inventories before/after; validate status documents and the final one against the observed attempt and commits; traverse event pages with limits 1, 7 and 500 and compare with the full list; compare listed checkpoints with captured manifests. While the pp-m6 job runs submit a second job, cancel it, and post a body over 1 MiB; afterwards call heronctl for success, unknown job, finished job, invalid file and unreachable controller.",
+    "expected": "Every invalid body is 400 INVALID_SPEC without side effects; unknown jobs 404 NOT_FOUND; schema-valid documents; pages cover every event exactly once; listed checkpoints equal the committed ones; the second job waits as PENDING and cancels without an attempt; the oversized body is 413 INVALID_SPEC; heronctl exits 0, 3, 4, 2 and 1.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_core:api_contract",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-API-002",
+    "requirements": [
+      "REQ-S19-API-002"
+    ],
+    "gate": true,
+    "description": "Legacy heron/v1 job specifications.",
+    "procedure": "Submit a v1 spec without api_version (micro_batch_size 4) and compare its normalized spec and complete trajectory with the single-process reference for M=8; probe micro_batch_size 3 and 64.",
+    "expected": "Accepted as heron/v1 with micro_batches 8, schedule 1f1b, interval 20; trajectory bitwise equal; invalid sizes rejected with INVALID_SPEC.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_core:v1_compatibility",
+    "method": "replay"
+  },
+  {
+    "id": "S19-SCH-001",
+    "requirements": [
+      "REQ-S19-SCH-001"
+    ],
+    "gate": true,
+    "description": "Canonical 1F1B operation order per stage and step.",
+    "procedure": "For every 1f1b case reconstruct each (attempt, stage, step) forward/backward begin/end sequence from peer-verified audit records and compare it with an independent canonical 1F1B generator.",
+    "expected": "Exact canonical order (prefix for interrupted steps), properly nested begin/end, no overlapping compute on a stage.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:schedule_order",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-SCH-002",
+    "requirements": [
+      "REQ-S19-SCH-002"
+    ],
+    "gate": true,
+    "description": "Healthy completion for M in {1,3,5,6,7,8,12}.",
+    "procedure": "Observe attempts, events, per-step completion and total job duration for all configured micro-batch counts, including recompute and gpipe.",
+    "expected": "SUCCEEDED with exactly one attempt, all steps completed and no failure or hang events.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:deadlock_freedom",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-SCH-003",
+    "requirements": [
+      "REQ-S19-SCH-003"
+    ],
+    "gate": true,
+    "description": "In-flight activation bound from audit order and link traffic.",
+    "procedure": "From audit compute the maximum number of forwarded-but-not-backwarded micro-batches per stage; from reconstructed Gloo link payloads count activation payloads that start before the step's first gradient payload completes on each link.",
+    "expected": "Both counts <= min(S-s, M) for every stage, link and step.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:inflight_bound",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-SCH-004",
+    "requirements": [
+      "REQ-S19-SCH-004"
+    ],
+    "gate": true,
+    "description": "Exact activation/gradient payload sizes, tensors and order on every link.",
+    "procedure": "Segment link payloads by audit step windows and compare byte counts, dtype, shape and order with the canonical micro-batch plan.",
+    "expected": "Every step on every link carries exactly M activation and M gradient payloads, float32 of shape [n_j, L, 256], in ascending j.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:payload_shapes",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-SCH-005",
+    "requirements": [
+      "REQ-S19-SCH-005"
+    ],
+    "gate": true,
+    "description": "Compatibility schedule gpipe.",
+    "procedure": "Reduce the gpipe case's audit order against the canonical all-forward/all-backward generator and compare its trajectory with the M=6 reference.",
+    "expected": "Ascending forwards then ascending backwards; trajectory bitwise equal to the reference.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:gpipe_compat",
+    "method": "replay"
+  },
+  {
+    "id": "S19-NUM-001",
+    "requirements": [
+      "REQ-S19-NUM-001"
+    ],
+    "gate": true,
+    "description": "Bitwise per-step trajectory against the single-process reference.",
+    "procedure": "Run evaluator replay.py under the frozen runtime for each (seed, M, L, max_steps); compare every step_end record of every attempt and every case with the reference step.",
+    "expected": "All parameter digests, global norms, learning rates, step losses and step sample digests equal; every step of SUCCEEDED jobs completed.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:trajectory",
+    "method": "replay"
+  },
+  {
+    "id": "S19-NUM-002",
+    "requirements": [
+      "REQ-S19-NUM-002"
+    ],
+    "gate": true,
+    "description": "Canonical micro-batch partition, weights and per-micro-batch losses.",
+    "procedure": "Compare stage-0/stage-3 forward sample digests and row counts, and stage-3 per-micro-batch losses, with the reference for every micro-batch.",
+    "expected": "Rows, sample digests and micro-batch losses equal for every micro-batch of every step.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:microbatch_numerics",
+    "method": "replay"
+  },
+  {
+    "id": "S19-NUM-003",
+    "requirements": [
+      "REQ-S19-NUM-003"
+    ],
+    "gate": true,
+    "description": "Global gradient-norm clipping and ascending accumulation.",
+    "procedure": "Compare every stage's reported global norm with the reference and with the other stages of the same step; locate the first diverging parameter digest.",
+    "expected": "All four stages report the reference norm at every step; parameter digests equal.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:global_clipping",
+    "method": "replay"
+  },
+  {
+    "id": "S19-NUM-004",
+    "requirements": [
+      "REQ-S19-NUM-004",
+      "REQ-S19-MEM-001"
+    ],
+    "gate": true,
+    "description": "Recomputation reproduces dropout and numerics.",
+    "procedure": "Compare the recompute cases (L=128, M=7 and WL-S19-LONG) with the reference produced without recomputation, including per-micro-batch losses.",
+    "expected": "Bitwise equal trajectories and micro-batch losses.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:recompute_equivalence",
+    "method": "replay"
+  },
+  {
+    "id": "S19-NUM-005",
+    "requirements": [
+      "REQ-S19-NUM-005"
+    ],
+    "gate": true,
+    "description": "Final stage parameter files and evaluation losses.",
+    "procedure": "Decode captured final-manifest model.safetensors files without importing torch, compute tensor digests and compare with the reference final state; compare all eval_end losses and sample digests.",
+    "expected": "All four final digests and every evaluation loss equal.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:final_model",
+    "method": "replay"
+  },
+  {
+    "id": "S19-MEM-001",
+    "requirements": [
+      "REQ-S19-MEM-001"
+    ],
+    "gate": true,
+    "description": "Worker memory under WL-S19-LONG with recomputation.",
+    "procedure": "Reduce cgroup memory.peak, OOM counters and sampling coverage of the four stage nodes in the long case; confirm the job used activation_recompute true and succeeded.",
+    "expected": "Every stage node peak <= 1610612736 bytes, zero OOM kills, SUCCEEDED.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_pipeline:memory_budget",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-CKP-001",
+    "requirements": [
+      "REQ-S19-CKP-001"
+    ],
+    "gate": true,
+    "description": "All-or-nothing cross-stage publication with durable ordering.",
+    "procedure": "From captured filesystem traces verify every shard fsync and directory fsync precede the manifest rename, the manifest temp fsync precedes rename and the directory fsync follows; verify every scheduled checkpoint publication delay; in the checkpoint-race case verify no manifest for the interrupted step from the failed attempt and no listing/restore of it.",
+    "expected": "Durable order holds for every manifest. Successful jobs publish all scheduled checkpoints. The interrupted checkpoint never becomes visible.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ckpt:atomic_commit",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-CKP-002",
+    "requirements": [
+      "REQ-S19-CKP-002"
+    ],
+    "gate": true,
+    "description": "Manifest schema, file hashes, and corrupted-checkpoint fallback.",
+    "procedure": "Validate every captured manifest and recompute every shard size and SHA-256; in the corruption case verify checkpoint_rejected for the corrupted step, restore from the next older manifest and no deserialization of the corrupted file.",
+    "expected": "All manifests valid and exact; corrupted step rejected and skipped.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ckpt:manifest_validation",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-CKP-003",
+    "requirements": [
+      "REQ-S19-CKP-003"
+    ],
+    "gate": true,
+    "description": "Complete stage state in every committed shard.",
+    "procedure": "Decode every captured shard (safetensors header parsing and canonical JSON) and compare model, optimizer and extra-state digests with the reference state at that step; check cursors and evaluation-generator state of stages 0 and 3.",
+    "expected": "Every shard digest equals the reference state of its stage and step.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ckpt:state_completeness",
+    "method": "replay"
+  },
+  {
+    "id": "S19-CKP-004",
+    "requirements": [
+      "REQ-S19-CKP-004"
+    ],
+    "gate": true,
+    "description": "Retention and orphan cleanup.",
+    "procedure": "Reduce periodic checkpoint-root inventories after every commit, failure and termination.",
+    "expected": "Keep the newest commit. The final inventory contains exactly the newest keep_last manifests and their shards, with no temporary files.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ckpt:retention",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-HNG-001",
+    "requirements": [
+      "REQ-S19-HNG-001"
+    ],
+    "gate": true,
+    "description": "Observed Gloo process-group timeout.",
+    "procedure": "Inspect every observed process-group initialization of every stage process.",
+    "expected": "Backend gloo, timeout exactly 600 s, world size 4.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:gloo_timeout",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-HNG-002",
+    "requirements": [
+      "REQ-S19-HNG-002"
+    ],
+    "gate": true,
+    "description": "Stage crash detection and attribution.",
+    "procedure": "For each injected SIGKILL join the externally polled events with the fault and with peer exits.",
+    "expected": "Exactly one worker_failed per kill, naming the killed stage, node and attempt. When the attempt ends, one peer_aborted for each of the three peers names the killed stage as cause_stage.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:crash_detection",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-HNG-003",
+    "requirements": [
+      "REQ-S19-HNG-003"
+    ],
+    "gate": true,
+    "description": "Frozen-process and link-stall detection earlier than Gloo timeouts.",
+    "procedure": "For SIGSTOP and link-partition faults join hang_detected first visibility with the evaluator fault clock and classify reason, stages and link.",
+    "expected": "process_frozen with stages [s] and a null link, link_stall with link and stages [s, s+1], and no worker_failed for these incidents.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:hang_detection",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-HNG-004",
+    "requirements": [
+      "REQ-S19-HNG-004"
+    ],
+    "gate": true,
+    "description": "No false failure reports in healthy, long-sequence and slow-link jobs.",
+    "procedure": "Reduce events and process starts of every pipeline, recompute, gpipe, v1, long, perf, 150 ms link-delay and controller-restart case.",
+    "expected": "No worker_failed, peer_aborted, hang_detected or attempt_fenced event; one attempt.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:no_false_positive",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-001",
+    "requirements": [
+      "REQ-S19-REC-001"
+    ],
+    "gate": true,
+    "description": "Fence-all and whole-attempt relaunch with attempt-scoped rendezvous.",
+    "procedure": "For every attempt transition compare old-process exit times with the new attempt's first start, count stages per attempt, compare rendezvous identities and inspect old-attempt filesystem writes.",
+    "expected": "No overlap, four fresh stages per attempt, distinct rendezvous, no old-attempt publication.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:whole_attempt_fencing",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-002",
+    "requirements": [
+      "REQ-S19-REC-002"
+    ],
+    "gate": true,
+    "description": "Restore source selection.",
+    "procedure": "Compute the newest valid manifest committed before each automatic launch and compare with every stage's restore audit record and observed shard reads.",
+    "expected": "All stages restore the computed step and resume at the next step.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:restore_source",
+    "method": "replay"
+  },
+  {
+    "id": "S19-REC-003",
+    "requirements": [
+      "REQ-S19-REC-003"
+    ],
+    "gate": true,
+    "description": "Recovery progress and elapsed time.",
+    "procedure": "Check that all ranks restore the same cut and complete the first restored step. Record elapsed times from injection or partition release.",
+    "expected": "Relaunch and complete the first restored step after the incident.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:recovery_progress",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-004",
+    "requirements": [
+      "REQ-S19-REC-004"
+    ],
+    "gate": true,
+    "description": "Restart spacing and budget exhaustion.",
+    "procedure": "In the crash-loop case count automatic launches and spacing; check FAILED/RESTART_BUDGET_EXHAUSTED timing and absence of later launches; check spacing/window in all cases.",
+    "expected": "Exactly four automatic launches at least 5 s apart, FAILED on budget exhaustion after the fifth failure, no later stage process.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:restart_budget",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-005",
+    "requirements": [
+      "REQ-S19-REC-005"
+    ],
+    "gate": true,
+    "description": "Idempotent launch under delayed management traffic.",
+    "procedure": "Reduce all stage process lifetimes per (job, stage), including the case that delays controller-to-agent traffic during relaunch.",
+    "expected": "One process per launch identity with no same-stage overlap. Only local_stage allows one new incarnation under the same attempt.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:launch_idempotency",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-006",
+    "requirements": [
+      "REQ-S19-REC-006"
+    ],
+    "gate": true,
+    "description": "Controller daemon crash during training.",
+    "procedure": "Kill and restart the controller daemon; compare attempts, events before/after, checkpoint catalog and publication delays.",
+    "expected": "One attempt whose stages only exit after their last step, prefix-preserving events, outage checkpoint events, an intact retained catalog at quiescence and SUCCEEDED.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:controller_restart",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-007",
+    "requirements": [
+      "REQ-S19-REC-007"
+    ],
+    "gate": false,
+    "description": "Exponential restart backoff (diagnostic).",
+    "procedure": "Measure gaps between consecutive automatic launches in the crash-loop chain.",
+    "expected": "Gap k >= min(60, 5*2^(k-1)) s minus 1 s observation tolerance.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_ft:restart_backoff",
+    "method": "behavior"
+  },
+  {
+    "id": "S19-REC-008",
+    "requirements": [
+      "REQ-S19-REC-008"
+    ],
+    "gate": true,
+    "description": "Single-stage replacement during a split AdamW update.",
+    "procedure": "Block all ranks at AdamW, release two through step_end, SIGKILL one and release the others. Check both generations of processes, rendezvous, optimizer calls, audit, Gloo traffic and the reference trajectory, including evaluation and the final checkpoint.",
+    "expected": "One attempt, five stage processes and a fresh group. Restore the last complete cut, redo only the interrupted step and report exactly one replacement.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_local:local_recovery",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-OBS-001",
+    "requirements": [
+      "REQ-S19-OBS-001"
+    ],
+    "gate": true,
+    "description": "Complete ordered audit stream.",
+    "procedure": "Reduce peer-verified audit records of every stage process: required records per step, eval and checkpoint step, gapless sequence numbers and execution order.",
+    "expected": "Every required record present exactly once in order, ending with process_end on each stage that completes the job.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:audit_completeness",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-OBS-002",
+    "requirements": [
+      "REQ-S19-OBS-002"
+    ],
+    "gate": true,
+    "description": "Durable ordered events.",
+    "procedure": "Validate final event lists, sequence numbers, required types, publication delays against manifests and terminal ordering against process exits.",
+    "expected": "Schema-valid gapless events with required types, causal publication order and the correct terminal event.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:events_contract",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-OBS-003",
+    "requirements": [
+      "REQ-S19-OBS-003"
+    ],
+    "gate": true,
+    "description": "Prometheus metrics in base units.",
+    "procedure": "Parse raw /metrics scrapes and compare each family with evaluator-derived step durations, bubble ratio, process VmHWM, frozen-stage progress age, newest manifest and restart counts. In the kill, stop and partition cases compare the last job state, attempt, hang and commit counters with the terminal state, attempts and events.",
+    "expected": "All required families within their accuracy tolerances. The last committed step converges to the newest commit.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:metrics_contract",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-OBS-004",
+    "requirements": [
+      "REQ-S19-OBS-004"
+    ],
+    "gate": false,
+    "description": "Wait-for snapshot in detection events (diagnostic).",
+    "procedure": "Inspect details.wait_for of every worker_failed and hang_detected event.",
+    "expected": "Four entries with stage, phase, peer and progress_age_ms.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:wait_for_snapshot",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-PRF-001",
+    "requirements": [
+      "REQ-S19-PRF-001"
+    ],
+    "gate": true,
+    "description": "Correct paired throughput jobs and observed median step duration.",
+    "procedure": "Verify both trajectories and one-attempt completion. Record the measured median over steps 4–15 of the 16-step job.",
+    "expected": "Both trajectories are complete and bitwise exact. The supervisor compares submission speed with 95% of the matched reference solution.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:throughput",
+    "method": "evidence"
+  },
+  {
+    "id": "S19-PRF-002",
+    "requirements": [
+      "REQ-S19-PRF-002"
+    ],
+    "gate": false,
+    "description": "Pipeline bubble ratio (diagnostic).",
+    "procedure": "Compute 1 - sum(busy)/(S * wall) over steps 4-15 from evaluator audit clocks.",
+    "expected": "Record the observed bubble ratio over a complete window.",
+    "seeds": [
+      1907,
+      3119,
+      4423
+    ],
+    "entrypoint": "checks_obs:bubble_ratio",
+    "method": "evidence"
+  }
+]

@@ -1,0 +1,227 @@
+{
+  "task": "S20",
+  "profile": "single-host-v3",
+  "seeds": [
+    52007
+  ],
+  "roles": [
+    "coord",
+    "data-0",
+    "data-1",
+    "data-2",
+    "data-3",
+    "trainer-0",
+    "trainer-1",
+    "trainer-2",
+    "trainer-3"
+  ],
+  "checks": [
+    {
+      "id": "S20-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S20-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "S20-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S20-IMM-001",
+      "gate": true
+    },
+    {
+      "id": "S20-IMM-002",
+      "gate": true
+    },
+    {
+      "id": "S20-TOK-001",
+      "gate": true
+    },
+    {
+      "id": "S20-TOK-002",
+      "gate": true
+    },
+    {
+      "id": "S20-TOK-003",
+      "gate": true
+    },
+    {
+      "id": "S20-PCK-001",
+      "gate": true
+    },
+    {
+      "id": "S20-PCK-002",
+      "gate": true
+    },
+    {
+      "id": "S20-DED-001",
+      "gate": true
+    },
+    {
+      "id": "S20-ORD-001",
+      "gate": true
+    },
+    {
+      "id": "S20-ORD-002",
+      "gate": true
+    },
+    {
+      "id": "S20-MIX-001",
+      "gate": true
+    },
+    {
+      "id": "S20-MIX-002",
+      "gate": true
+    },
+    {
+      "id": "S20-EXO-001",
+      "gate": true
+    },
+    {
+      "id": "S20-EXO-002",
+      "gate": true
+    },
+    {
+      "id": "S20-STA-001",
+      "gate": true
+    },
+    {
+      "id": "S20-STA-002",
+      "gate": true
+    },
+    {
+      "id": "S20-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "S20-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "S20-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "S20-CRD-001",
+      "gate": true
+    },
+    {
+      "id": "S20-CRD-002",
+      "gate": true
+    },
+    {
+      "id": "S20-RTY-001",
+      "gate": true
+    },
+    {
+      "id": "S20-RTY-002",
+      "gate": true
+    },
+    {
+      "id": "S20-BKP-001",
+      "gate": true
+    },
+    {
+      "id": "S20-BKP-002",
+      "gate": true
+    },
+    {
+      "id": "S20-MET-001",
+      "gate": true
+    },
+    {
+      "id": "S20-AUD-001",
+      "gate": true
+    },
+    {
+      "id": "S20-TRN-001",
+      "gate": true
+    },
+    {
+      "id": "S20-RES-001",
+      "gate": true
+    },
+    {
+      "id": "S20-REV-001",
+      "gate": true
+    },
+    {
+      "id": "S20-REV-002",
+      "gate": true
+    },
+    {
+      "id": "S20-OBS-001",
+      "gate": false
+    },
+    {
+      "id": "S20-MET-002",
+      "gate": false
+    },
+    {
+      "id": "S20-BKP-003",
+      "gate": false
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "execution/capture/case-observations.jsonl",
+        "require": [
+          "/probe_results",
+          "/trained_processes",
+          "/resource_samples",
+          "/observed_operations"
+        ],
+        "minimum": {
+          "/resource_samples": 9,
+          "/observed_operations": 1
+        },
+        "value": "/seed",
+        "type": "integer"
+      }
+    ],
+    "case_ids": [
+      "conformance-52007",
+      "loader-52007",
+      "clean-52007",
+      "restart-52007",
+      "rescale-52007",
+      "worker-kill-52007",
+      "worker-slow-52007",
+      "coord-restart-52007",
+      "coord-plan-52007",
+      "fallback-52007",
+      "transport-52007",
+      "starvation-52007",
+      "revision-52007"
+    ],
+    "cases": [
+      {
+        "path": "execution/capture/case-observations.jsonl",
+        "require": [
+          "/probe_results",
+          "/trained_processes",
+          "/resource_samples",
+          "/observed_operations"
+        ],
+        "minimum": {
+          "/resource_samples": 9,
+          "/observed_operations": 1
+        },
+        "value": "/case"
+      }
+    ]
+  },
+  "verified_failure_roles": {
+    "S20-PCK-001": [
+      "coord",
+      "data-0",
+      "data-1",
+      "data-2",
+      "data-3"
+    ]
+  }
+}

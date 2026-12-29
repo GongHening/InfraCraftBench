@@ -1,0 +1,41 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-EARLYSTOP: requests that ask for far more tokens than they generate. It is used by
+# REQ-F2-KV-001. Field meanings: README.md.
+name: WL-F2-EARLYSTOP
+since: 3
+description: >-
+  Closed-loop streaming requests with a short prompt, a large max_tokens and a stop string that ends
+  the generation after 16 to 64 completion tokens. The clients in flight together ask for
+  65536 tokens of max_tokens (more than the 64512 tokens of KV of the devices together) but use at most 4096 tokens of KV.
+loop: closed
+arrival: closed-loop              # a client sends its next request when the previous response has ended
+clients: from-requirement         # REQ-F2-KV-001: 16
+think_time_ms: 0
+connections: "one HTTP/1.1 keep-alive connection per client; a client reconnects after a response that closed the connection"
+request:
+  model: "sim-7b-v1"
+  messages: "one message with role user"
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8.
+  prompt_tokens: {min: 64, max: 192, distribution: uniform, note: "counted with the chat template, tokenizer.md"}
+  max_tokens: {min: 4096, max: 4096}
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5, temperature: 0}
+  - {share: 0.5, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+stop:
+  share: 1.0                      # every request carries the member stop
+  strings: >-
+    One string, taken from the expected output of the request: the grader runs the oracle for the
+    run's salt with the request's own sampling parameters and seed, and picks a substring of the
+    expected text (it may start or end inside the text of a token) that first completes at completion
+    token 16 to 64, so that the generation ends with finish_reason stop within 64 completion tokens.
+statuses: >-
+  A response with status 503 fails REQ-F2-KV-001, whatever the load.
+tenant: bench                     # every request carries Authorization: Bearer <key of this tenant> (tenants.yaml, interfaces/tenancy.md)
+warmup_s: 2
+window_s: 10                      # REQ-F2-KV-001 judges the warm-up too
+seed: per-run                     # the fixed seed of the check
+

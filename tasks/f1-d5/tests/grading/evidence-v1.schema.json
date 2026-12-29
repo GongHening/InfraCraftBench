@@ -1,0 +1,1622 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "f1-d5-evidence-v1.schema.json",
+  "title": "F1-D5 trusted evaluator evidence v1",
+  "description": "Structural schema. evidence-v1.md and evidence.py define scenario-specific fields and executable semantic predicates. Partial envelopes are allowed for partial evaluation; missing checks become INCONCLUSIVE.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "submission_sha256",
+    "collector_versions",
+    "inventory_nodes",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "f1-d5-evidence-v1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "submission_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "collector_versions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "source_digest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "source_digest"
+        ],
+        "additionalProperties": true
+      },
+      "minItems": 1
+    },
+    "inventory_nodes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "minItems": 8
+    },
+    "checks": {
+      "type": "object",
+      "properties": {
+        "F1-D5-FLT-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "sigkill",
+                      "powerloss",
+                      "torn_tail",
+                      "snapshot_powerloss"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 49
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "sync": {
+                    "type": "string"
+                  },
+                  "voters": {
+                    "type": "array"
+                  },
+                  "durable_events": {
+                    "type": "array"
+                  },
+                  "restarted_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "sync",
+                  "histories",
+                  "ledger",
+                  "voters",
+                  "durable_events",
+                  "restarted_ns"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 600
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-002": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "sigkill",
+                      "powerloss_after_1000ms"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "sync": {
+                    "type": "string"
+                  },
+                  "voters": {
+                    "type": "array"
+                  },
+                  "durable_events": {
+                    "type": "array"
+                  },
+                  "restarted_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "sync",
+                  "histories",
+                  "ledger",
+                  "voters",
+                  "durable_events",
+                  "restarted_ns"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 60
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-003": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "full",
+                      "fsync_eio"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "recovered_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "histories",
+                  "ledger",
+                  "recovered_ns"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 18
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-004": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "restart",
+                      "corruption"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "prefill_live_bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "overwrite_bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "restarted_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "write_path_audit": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "prefill_live_bytes",
+                  "overwrite_bytes",
+                  "restarted_ns",
+                  "ledger",
+                  "write_path_audit"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 18
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-005": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "leader_partition",
+                      "minority_partition",
+                      "bridge_partition",
+                      "flapping_partition",
+                      "leader_kill",
+                      "leader_freeze",
+                      "leader_clock_back",
+                      "follower_clock_forward",
+                      "loss_delay",
+                      "slow_disk",
+                      "partition_membership",
+                      "combined"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "clients": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "session_replays": {
+                    "type": "array"
+                  },
+                  "healed_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "leader_first_seen_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "new_leader": {
+                    "type": "string"
+                  },
+                  "leader_samples": {
+                    "type": "array"
+                  },
+                  "redirect_samples": {
+                    "type": "array"
+                  },
+                  "post_heal_probes": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "clients",
+                  "histories",
+                  "ledger",
+                  "session_replays",
+                  "healed_ns",
+                  "leader_first_seen_ns",
+                  "new_leader",
+                  "leader_samples",
+                  "redirect_samples",
+                  "post_heal_probes"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 36
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-006": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "add",
+                      "remove_leader",
+                      "replace_failed",
+                      "catchup"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "completed_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "load_ops": {
+                    "type": "array"
+                  },
+                  "member_samples": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "histories",
+                  "ledger",
+                  "completed_ns",
+                  "load_ops",
+                  "member_samples"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 12
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-FLT-007": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "controller_kill",
+                      "move_partition",
+                      "router_restart",
+                      "stale_route_storm"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "metadata_history": {
+                    "type": "array"
+                  },
+                  "mutations": {
+                    "type": "array"
+                  },
+                  "session_replays": {
+                    "type": "array"
+                  },
+                  "scans": {
+                    "type": "array"
+                  },
+                  "completed_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sdk_runs": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "histories",
+                  "metadata_history",
+                  "mutations",
+                  "session_replays",
+                  "scans",
+                  "ledger",
+                  "completed_ns",
+                  "sdk_runs"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 12
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-OPS-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "size_trigger",
+                      "hot_trigger"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "metadata_history": {
+                    "type": "array"
+                  },
+                  "mutations": {
+                    "type": "array"
+                  },
+                  "completed_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "before_shards": {
+                    "type": "array"
+                  },
+                  "after_shards": {
+                    "type": "array"
+                  },
+                  "target_shard": {
+                    "type": "string"
+                  },
+                  "child_ids": {
+                    "type": "array"
+                  },
+                  "availability_probes": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "metadata_history",
+                  "mutations",
+                  "ledger",
+                  "completed_ns",
+                  "before_shards",
+                  "after_shards",
+                  "target_shard",
+                  "child_ids",
+                  "availability_probes"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 6
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-OPS-002": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "join",
+                      "retire"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "metadata_history": {
+                    "type": "array"
+                  },
+                  "mutations": {
+                    "type": "array"
+                  },
+                  "completed_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "node": {
+                    "type": "string"
+                  },
+                  "placement_samples": {
+                    "type": "array"
+                  },
+                  "load_ops": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "metadata_history",
+                  "mutations",
+                  "histories",
+                  "ledger",
+                  "completed_ns",
+                  "node",
+                  "placement_samples",
+                  "load_ops"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 6
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-RES-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "capacity",
+                      "slow_reader"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 6
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-ROB-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "fuzz",
+                      "connection_cycles"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 6
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-OPS-003": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "sigterm"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "exit": {
+                    "type": "object"
+                  },
+                  "fully_received_request_ids": {
+                    "type": "array"
+                  },
+                  "response_ids": {
+                    "type": "array"
+                  },
+                  "new_connection_probes": {
+                    "type": "array"
+                  },
+                  "readiness_samples": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "exit",
+                  "fully_received_request_ids",
+                  "response_ids",
+                  "new_connection_probes",
+                  "readiness_samples"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 3
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-SLO-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "A",
+                      "B",
+                      "W",
+                      "A5",
+                      "idle",
+                      "snapshot",
+                      "disk_bound"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "calibration": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "calibration"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 21
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-DIAG-001": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "fsync_eio"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "process_exits": {
+                    "type": "array"
+                  },
+                  "recovered_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "process_exits",
+                  "ledger",
+                  "recovered_ns"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 3
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-DIAG-002": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "E"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "calibration": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "calibration"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 3
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        },
+        "F1-D5-OBS-002": {
+          "type": "object",
+          "properties": {
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scenario": {
+                    "enum": [
+                      "quiescent_metrics"
+                    ]
+                  },
+                  "seed": {
+                    "enum": [
+                      17,
+                      71,
+                      211
+                    ]
+                  },
+                  "round": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 0
+                  },
+                  "start_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fault": {
+                    "$ref": "#/$defs/fault"
+                  },
+                  "histories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/history"
+                    },
+                    "minItems": 1
+                  },
+                  "ledger": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "minItems": 20
+                  },
+                  "nodes_observed": {
+                    "type": "array"
+                  },
+                  "snapshot_write_history": {
+                    "type": "array"
+                  },
+                  "snapshot": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scenario",
+                  "seed",
+                  "round",
+                  "start_ns",
+                  "end_ns",
+                  "fault",
+                  "nodes_observed",
+                  "snapshot_write_history",
+                  "snapshot"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 3
+            }
+          },
+          "required": [
+            "records"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "history": {
+      "type": "object",
+      "properties": {
+        "initial": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 20
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "value"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "op": {
+                "enum": [
+                  "GET",
+                  "PUT",
+                  "DELETE"
+                ]
+              },
+              "key": {
+                "type": "string",
+                "contentEncoding": "base64"
+              },
+              "value": {
+                "type": "string",
+                "contentEncoding": "base64"
+              },
+              "expected": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 20
+              },
+              "client_id": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 20
+              },
+              "seq": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 20
+              },
+              "start_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 20
+              },
+              "result_value": {
+                "type": "string",
+                "contentEncoding": "base64"
+              }
+            },
+            "required": [
+              "id",
+              "op",
+              "key",
+              "start_ns",
+              "end_ns",
+              "status"
+            ],
+            "additionalProperties": true
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "initial",
+        "operations"
+      ],
+      "additionalProperties": true
+    },
+    "fault": {
+      "type": "object",
+      "properties": {
+        "scenario": {
+          "type": "string"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "start_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "witness": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "process",
+                "powerloss",
+                "network",
+                "freeze",
+                "clock",
+                "disk",
+                "admin",
+                "corruption",
+                "workload",
+                "compound"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "scenario",
+        "targets",
+        "start_ns",
+        "end_ns",
+        "witness"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,9 @@
+elapsed_s,kind,synthetic_scenario_event
+0,arrival,begin open-loop 12 logical calls per second
+60,measurement,begin healthy baseline window
+120,trigger,raise demand to 36 calls per second and slow one device by factor four
+150,deadline,slow replica routing must satisfy speed-adjusted fair share
+180,fault,kill the billing service main process
+240,withdrawal,restore 12 calls per second and remove device slowdown
+300,recovery_deadline,last permitted recovery start time
+600,measurement,last recovery five-minute window ends

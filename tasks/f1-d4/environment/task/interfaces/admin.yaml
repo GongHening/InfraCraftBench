@@ -1,0 +1,208 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.2.0
+info:
+  title: KV admin and health API
+  version: "4.0"
+  description: >-
+    Admin plane of task F1-D4, variant p000. Served by the `admin` service of
+    the endpoints file (see deploy.md). Paths under /admin/v1 differ between variants
+    of this task. Responses are JSON unless stated otherwise. No authentication.
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      description: Returns 200 while the process can answer HTTP. The body is not part of the contract.
+      responses:
+        "200": {description: alive}
+  /readyz:
+    get:
+      summary: Readiness
+      description: >-
+        Returns 200 if and only if the KVP listener accepts connections and recovery
+        has finished; otherwise 503, or no answer at all if the process that serves HTTP has
+        exited. From 500 ms after SIGTERM until the process exits it does not return 200 (REQ-F1-OPS-001).
+        A ready server answers within 200 ms; after a restart the grader polls this endpoint and takes a
+        later answer as not ready.
+        The body is not part of the contract.
+      responses:
+        "200": {description: ready}
+        "503": {description: not ready}
+  /admin/v1/stats:
+    get:
+      summary: Server statistics
+      description: The same quantities as the KVP STATS operation (kvp.md Section 1.8), at the moment of the request.
+      responses:
+        "200":
+          description: statistics
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Stats"}
+  /admin/v1/snapshot:
+    post:
+      summary: Take a snapshot now
+      description: >-
+        Starts a snapshot and returns when it has been completely persisted, or with 409 if a snapshot is
+        already in progress. The server MAY also take snapshots on its own at any time, so a 409 does not
+        mean that an earlier request of yours started the snapshot; the grader retries. A completed
+        snapshot increases the snapshots counter by 1, and the counter has already increased when the 200
+        is returned. Every request is answered within 120 s, and a client that repeats the request after
+        each 409 gets a 200 within 120 s. While the node's used bytes are at most 128 MiB, both bounds are
+        30 s, also when another member is down. Under the load of REQ-F1-SNP-002, at least one request is
+        answered with 200 before the measurement window ends.
+      responses:
+        "200":
+          description: snapshot persisted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SnapshotResult"}
+        "409": {description: a snapshot is already in progress}
+  /admin/v1/cluster:
+    get:
+      summary: Cluster status as this node sees it
+      description: >-
+        Served by every node, member or spare, from its own state, without redirecting. During a
+        leader change, nodes MAY disagree for the time that REQ-F1-OBS-004 allows. A running node
+        answers within 300 ms, whatever the state of the other nodes; the grader takes a later answer as
+        no answer.
+      responses:
+        "200":
+          description: this node's view
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterStatus"}
+  /admin/v1/members:
+    post:
+      summary: Add a spare as a member
+      description: >-
+        Adds the named node, which must be a spare, to the members. Answered with 200 once the change
+        is committed; the new member may still be catching up (REQ-F1-MEM-001). Any node accepts the
+        request: a node that is not the leader either forwards it or answers 307. At most one
+        membership change or leader transfer is in progress at a time. When a majority of the
+        members is out of the leader's reach for at most 2000 ms, a change that the leader has in
+        progress, or that is requested from it meanwhile, is completed once the majority is back and is
+        answered with 200, not 503 or 504.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NodeRef"}
+      responses:
+        "200":
+          description: the change is committed; the body is the leader's cluster status after it
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterStatus"}
+        "307": {$ref: "#/components/responses/NotLeader"}
+        "400": {description: malformed body}
+        "404": {description: no node of that name in the inventory}
+        "409": {description: the node is already a member, or another membership change or leader transfer is in progress}
+        "503": {$ref: "#/components/responses/NoLeader"}
+        "504": {description: "the change was not committed in time, for example because no majority of the members is reachable; it may or may not take effect later"}
+  /admin/v1/members/{node}:
+    delete:
+      summary: Remove a member
+      description: >-
+        Removes the named member, which may be the leader; a removed leader hands over leadership once
+        the change is committed. Answered with 200 once the change is committed. The removed node keeps
+        running as a spare and answers data operations with NOT_LEADER. Same forwarding and
+        concurrency rules as adding a member.
+      parameters:
+        - {name: node, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: the change is committed; the body is the cluster status after it, from a remaining member (when the removed member was the leader, its leader may still be null)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterStatus"}
+        "307": {$ref: "#/components/responses/NotLeader"}
+        "404": {description: the node is not a member}
+        "409": {description: another membership change or leader transfer is in progress, or the node is the only member}
+        "503": {$ref: "#/components/responses/NoLeader"}
+        "504": {description: "the change was not committed in time, for example because no majority of the members is reachable; it may or may not take effect later"}
+  /admin/v1/leader/transfer:
+    post:
+      summary: Make another member the leader
+      description: >-
+        Answered with 200 only after the named member has become the leader, and within 5000 ms in any
+        case (REQ-F1-MEM-005). Transferring to the current leader is answered with 200 at once. Same
+        forwarding and concurrency rules as adding a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NodeRef"}
+      responses:
+        "200":
+          description: the named member is the leader
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterStatus"}
+        "307": {$ref: "#/components/responses/NotLeader"}
+        "400": {description: malformed body}
+        "404": {description: the node is not a member}
+        "409": {description: a membership change or another leader transfer is in progress}
+        "503": {$ref: "#/components/responses/NoLeader"}
+        "504": {description: the transfer did not complete within 5000 ms; the leader may or may not have changed}
+components:
+  responses:
+    NotLeader:
+      description: >-
+        This node is not the leader and did not forward the request. The Location header holds the
+        same path on the leader's admin address from the endpoints file (http://host:port/...); resend
+        the request there with the same method and body.
+      headers:
+        Location: {required: true, schema: {type: string, format: uri}}
+    NoLeader:
+      description: No leader is known at the moment. Retry after the number of seconds in Retry-After.
+      headers:
+        Retry-After: {required: true, schema: {type: integer, minimum: 1}}
+  schemas:
+    Stats:
+      type: object
+      additionalProperties: true
+      required: [live_keys, used_bytes, capacity_bytes, connections, wal_bytes, snapshot_index]
+      properties:
+        live_keys: {type: integer, minimum: 0, description: STATS LiveKeys}
+        used_bytes: {type: integer, minimum: 0, description: STATS UsedBytes}
+        capacity_bytes: {type: integer, minimum: 0, description: STATS CapacityBytes}
+        connections: {type: integer, minimum: 0, description: STATS Connections}
+        wal_bytes: {type: integer, minimum: 0, description: Total size in bytes of the write-ahead log files currently on disk}
+        snapshot_index: {type: integer, minimum: 0, description: "The applied index (cluster status applied_index) up to which the latest persisted snapshot of this node covers the data (0 if none). Monotonic."}
+    SnapshotResult:
+      type: object
+      additionalProperties: true
+      required: [snapshot_index]
+      properties:
+        snapshot_index: {type: integer, minimum: 0}
+    NodeRef:
+      type: object
+      additionalProperties: false
+      required: [node]
+      properties:
+        node: {type: string, description: "A node name from the inventory (nodes[].name)."}
+    ClusterStatus:
+      type: object
+      additionalProperties: true
+      required: [node, role, leader, members, applied_index]
+      properties:
+        node: {type: string, description: "This node's name (nodes[].name in the inventory)."}
+        role:
+          type: string
+          enum: [leader, follower, spare]
+          description: "leader: this node is the leader; follower: a member that is not the leader; spare: not a member."
+        leader:
+          type: [string, "null"]
+          description: The name of the member that this node believes to be the leader, or null if it knows none.
+        members:
+          type: array
+          items: {type: string}
+          description: The names of the current members as this node knows them (its latest committed configuration), in any order.
+        applied_index:
+          type: integer
+          minimum: 0
+          description: >-
+            How many replicated commands this node has applied to its data. Every member numbers the
+            same commands the same way, so applied indices of different nodes can be compared; a node
+            that installs a snapshot jumps to the snapshot's index. Every PUT and DELETE counts as at
+            least one command, so a node that has applied n acknowledged writes reports an applied
+            index of at least n.

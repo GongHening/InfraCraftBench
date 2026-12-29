@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /geo/v1/conflicts",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "conflicts"
+  ],
+  "properties": {
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "tenant",
+          "kind",
+          "old_epoch",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "object",
+              "delete",
+              "alias",
+              "version",
+              "job",
+              "internal"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "old_epoch": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "reapplied",
+              "discarded"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "format": "twl-runbook-v1",
+  "scenario": "planned-switchover",
+  "description": "Inspect both regions, transfer the primary and wait for completion.",
+  "steps": [
+    {
+      "id": "inspect",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "status",
+        "--json"
+      ],
+      "expect_exit": [
+        0
+      ],
+      "timeout_s": 25,
+      "on_failure": "abort"
+    },
+    {
+      "id": "promote",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "switchover",
+        "--to",
+        "{target}",
+        "--wait",
+        "--timeout",
+        "120"
+      ],
+      "expect_exit": [
+        0
+      ],
+      "timeout_s": 140,
+      "on_failure": "abort"
+    }
+  ]
+}

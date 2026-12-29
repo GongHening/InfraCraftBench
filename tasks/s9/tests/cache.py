@@ -1,0 +1,122 @@
+"""Private idfs writes, fsyncs and a proven drop-mode power cut."""
+import http.client
+import json
+import os
+import secrets
+import socket
+import subprocess
+import time
+
+
+def unmount(path):
+    """A just-removed container can hold its mount for a moment. Detach it at the latest on the third try."""
+    for options in ((), (), ("-l",)):
+        result = subprocess.run(["sudo", "-n", "umount", *options, str(path)], text=True, capture_output=True, timeout=10)
+        if result.returncode == 0:
+            return
+        time.sleep(1)
+    raise RuntimeError(f"umount {path}: {result.stderr.strip()}")
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("idfs", timeout=2)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
+class PowerCache:
+    def __init__(self, mount, backing, trial, limit, binary):
+        self.mount = mount
+        self.control = trial / ".power.sock"
+        self.token = secrets.token_urlsafe(24)
+        self.trace = trial / "power-write-trace.jsonl"
+        self.trace.touch(mode=0o600)
+        self.log = trial / "power-device.log"
+        with self.log.open("wb") as stream:
+            self.process = subprocess.Popen(
+                ["sudo", "-n", str(binary), "--mount", str(mount), "--backing", str(backing),
+                 "--control", str(self.control), "--token", self.token, "--quota-bytes", str(limit),
+                 "--allow-other", "--reclaim-unlinked", "--oplog", str(self.trace)], stdout=stream, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        try:
+            for _ in range(100):
+                if self.control.is_socket() and self.mount.is_mount():
+                    break
+                if self.process.poll() is not None:
+                    raise RuntimeError(f"idfs launch failed: {self.log.read_text()}")
+                time.sleep(.05)
+            else:
+                raise RuntimeError("idfs did not mount and open its controller")
+            subprocess.run(["sudo", "-n", "chown", str(os.getuid()), str(self.control)], check=True, timeout=5)
+            if self.stats()["quota_bytes"] != limit:
+                raise RuntimeError("idfs effective quota differs from its profile")
+        except Exception:
+            self.close()
+            raise
+
+    def call(self, method, path, body=None):
+        client = UnixHTTP(self.control)
+        try:
+            headers = {"Authorization": "Bearer " + self.token}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            client.request(method, path, json.dumps(body) if body is not None else None, headers)
+            response = client.getresponse()
+            raw = response.read()
+            if response.status != 200:
+                raise RuntimeError(f"virtual cache {method} {path}: {response.status} {raw!r}")
+            return json.loads(raw)
+        finally:
+            client.close()
+
+    def stats(self):
+        return self.call("GET", "/stats")
+
+    def arm(self):
+        # The gate holds a real fsync before it commits. At 30% network
+        # progress any subsequent weight-file fsync is within the intended
+        # mid-download window, while isolating the dirty-data witness.
+        return self.call("POST", "/arm", {"op": "fsync", "when": "before", "nth": 1})
+
+    def wait_dirty(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            snapshot = self.stats()
+            if snapshot["armed_hit"] and snapshot["dirty_bytes"] > 0:
+                break
+            time.sleep(.02)
+        # A daemon that never reaches an fsync here loses its unsynced bytes in the same way.
+        return snapshot
+
+    def discard(self, seed):
+        before = self.stats()
+        dropped = self.call("POST", "/crash", {"mode": "drop", "seed": seed})
+        after = self.stats()
+        if after["dirty_bytes"] or after["crashes"] != before["crashes"] + 1:
+            raise RuntimeError(f"private cache did not discard dirty pages: {before}, {dropped}, {after}")
+        return {"observer": "idfs POSIX file cache", "pre_cut": before, "operation": dropped,
+                "post_cut": after, "trace": self.trace.name}
+
+    def release(self):
+        """Let a held fsync go, so that its process can exit."""
+        if self.control.is_socket() and self.stats()["armed"]:
+            self.call("POST", "/crash", {"mode": "drop", "seed": 0})
+
+    def close(self):
+        if self.mount.is_mount():
+            unmount(self.mount)
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["sudo", "-n", "kill", "-TERM", "--", str(-self.process.pid)], check=True, timeout=5)
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("private idfs process did not exit after unmount") from None
+        if self.control.exists():
+            self.control.unlink()

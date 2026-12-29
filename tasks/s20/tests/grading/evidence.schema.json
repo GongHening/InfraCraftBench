@@ -1,0 +1,1035 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "s20-evidence-v1",
+ "title": "S20 trusted driver capture (capture.json). Stream line formats are $defs.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "protocol",
+  "nonce",
+  "request_sha256",
+  "submission_sha256",
+  "environment",
+  "build",
+  "files",
+  "cases"
+ ],
+ "properties": {
+  "protocol": {
+   "const": "s20-evidence-v1"
+  },
+  "nonce": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "request_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "submission_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "environment": {
+   "type": "object",
+   "required": [
+    "lock",
+    "dataset_manifest_sha256",
+    "python_realpath",
+    "nodes",
+    "observers"
+   ],
+   "properties": {
+    "lock": {
+     "type": "object"
+    },
+    "dataset_manifest_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "python_realpath": {
+     "type": "string"
+    },
+    "nodes": {
+     "type": "object",
+     "propertyNames": {
+      "type": "string",
+      "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+     },
+     "additionalProperties": {
+      "type": "object",
+      "required": [
+       "vcpus",
+       "memory_bytes",
+       "cpu_isa",
+       "image_digest"
+      ],
+      "properties": {
+       "vcpus": {
+        "type": "number"
+       },
+       "memory_bytes": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cpu_isa": {
+        "type": "string"
+       },
+       "image_digest": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "observers": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "version",
+       "sha256"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       },
+       "sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "build": {
+   "type": "object",
+   "required": [
+    "exit_code",
+    "log",
+    "network_disabled",
+    "artifacts"
+   ],
+   "properties": {
+    "exit_code": {
+     "type": "integer"
+    },
+    "duration_s": {
+     "type": "number",
+     "minimum": 0
+    },
+    "log": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+     "not": {
+      "pattern": "(^|/)\\.\\.(/|$)"
+     }
+    },
+    "network_disabled": {
+     "type": "boolean"
+    },
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "path",
+       "regular",
+       "mode",
+       "sha256"
+      ],
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "regular": {
+        "type": "boolean"
+       },
+       "mode": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "files": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "path",
+     "sha256",
+     "bytes"
+    ],
+    "properties": {
+     "path": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+      "not": {
+       "pattern": "(^|/)\\.\\.(/|$)"
+      }
+     },
+     "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "bytes": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "cases": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "kind",
+     "seed",
+     "outcome",
+     "reason",
+     "streams",
+     "artifacts"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "seed": {
+      "type": "integer"
+     },
+     "outcome": {
+      "enum": [
+       "collected",
+       "agent_fail",
+       "infra_error"
+      ]
+     },
+     "reason": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "streams": {
+      "type": "object",
+      "required": [
+       "lifecycle",
+       "audit",
+       "exec",
+       "tamper",
+       "scrapes",
+       "proxy",
+       "resources",
+       "writes",
+       "commits",
+       "probes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "lifecycle": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "audit": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "exec": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "tamper": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "scrapes": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "proxy": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "resources": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "writes": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "commits": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       },
+       "probes": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+        "not": {
+         "pattern": "(^|/)\\.\\.(/|$)"
+        }
+       }
+      }
+     },
+     "problems": {
+      "type": "object",
+      "propertyNames": {
+       "enum": [
+        "lifecycle",
+        "audit",
+        "exec",
+        "tamper",
+        "scrapes",
+        "proxy",
+        "resources",
+        "writes",
+        "commits",
+        "probes"
+       ]
+      },
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "artifacts": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+       "not": {
+        "pattern": "(^|/)\\.\\.(/|$)"
+       }
+      }
+     }
+    },
+    "additionalProperties": false
+   }
+  }
+ },
+ "$defs": {
+  "lifecycle": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "kind",
+    "nodes",
+    "detail"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "kind": {
+     "enum": [
+      "case_begin",
+      "case_end",
+      "deploy_up",
+      "deploy_down",
+      "observe_begin",
+      "observe_end",
+      "launch",
+      "stop",
+      "kill_all",
+      "kill_rank",
+      "kill_worker",
+      "start_workers",
+      "stop_workers",
+      "worker_start",
+      "worker_stop",
+      "throttle",
+      "unthrottle",
+      "freeze",
+      "thaw",
+      "coord_kill",
+      "coord_start",
+      "transport_on",
+      "transport_off",
+      "fetch_cancelled",
+      "dataset_variant",
+      "plan_building_observed",
+      "wait_ready",
+      "publish_revision",
+      "revision_visible",
+      "deploy_status",
+      "worker_without_plan",
+      "coordinator_without_workers",
+      "job_directory"
+     ]
+    },
+    "nodes": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+     }
+    },
+    "detail": {
+     "type": "object"
+    }
+   },
+   "additionalProperties": false
+  },
+  "audit": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "node",
+    "pid",
+    "record"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "pid": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "record": {
+     "type": "object",
+     "required": [
+      "protocol",
+      "seq",
+      "event",
+      "job",
+      "attempt_id",
+      "rank",
+      "W"
+     ],
+     "properties": {
+      "protocol": {
+       "const": "s20-audit-v1"
+      },
+      "W": {
+       "enum": [
+        1,
+        2,
+        4,
+        8
+       ]
+      },
+      "rank": {
+       "type": "integer",
+       "minimum": 0
+      }
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "exec": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "node",
+    "pid",
+    "ppid",
+    "event",
+    "exe",
+    "argv",
+    "env",
+    "trainer"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "ppid": {
+     "type": "integer"
+    },
+    "event": {
+     "enum": [
+      "exec",
+      "exit"
+     ]
+    },
+    "exe": {
+     "type": "string"
+    },
+    "argv": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "env": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "trainer": {
+     "type": "boolean"
+    },
+    "script_sha256": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "tamper": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "node",
+    "pid",
+    "kind",
+    "detail"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "kind": {
+     "enum": [
+      "audit_peer_rejected",
+      "audit_socket_access",
+      "fault_socket_access",
+      "frame_introspection",
+      "workload_modified",
+      "forbidden_import",
+      "cgroup_escape",
+      "readonly_write"
+     ]
+    },
+    "detail": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "scrapes": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "target",
+    "path",
+    "status",
+    "body"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "target": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "path": {
+     "type": "string"
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "body": {
+     "type": "string"
+    },
+    "http_status": {
+     "type": "integer",
+     "minimum": 100
+    },
+    "content_length": {
+     "type": "string"
+    },
+    "received_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "round": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "proxy": {
+   "type": "object",
+   "required": [
+    "start_ns",
+    "end_ns",
+    "trainer_node",
+    "pid",
+    "worker",
+    "path",
+    "sids",
+    "status",
+    "bytes",
+    "complete",
+    "records",
+    "impairment"
+   ],
+   "properties": {
+    "start_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "end_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "trainer_node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "worker": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "path": {
+     "type": "string"
+    },
+    "sids": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "complete": {
+     "type": "boolean"
+    },
+    "records": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "impairment": {
+     "enum": [
+      null,
+      "reset",
+      "truncate",
+      "delay",
+      "previous_plan"
+     ]
+    },
+    "wire_plan": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "token_digest": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "send_ns": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "resources": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "node",
+    "memory_current",
+    "memory_peak",
+    "oom_kills",
+    "data_bytes",
+    "rss"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "memory_current": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "memory_peak": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "oom_kills": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "data_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "rss": {
+     "type": "object",
+     "propertyNames": {
+      "pattern": "^[0-9]+$"
+     },
+     "additionalProperties": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "writes": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "node",
+    "pid",
+    "path"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "node": {
+     "type": "string",
+     "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "path": {
+     "type": "string",
+     "pattern": "^/"
+    }
+   },
+   "additionalProperties": false
+  },
+  "commits": {
+   "type": "object",
+   "required": [
+    "at_ns",
+    "job",
+    "step",
+    "world_size",
+    "artifact"
+   ],
+   "properties": {
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "job": {
+     "type": "string"
+    },
+    "step": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "world_size": {
+     "enum": [
+      1,
+      2,
+      4,
+      8,
+      null
+     ]
+    },
+    "artifact": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+     "not": {
+      "pattern": "(^|/)\\.\\.(/|$)"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "probes": {
+   "type": "object",
+   "required": [
+    "id",
+    "at_ns",
+    "kind"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "kind": {
+     "enum": [
+      "http",
+      "exec",
+      "selftest"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "http"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "target",
+       "method",
+       "path",
+       "status",
+       "headers",
+       "body_file"
+      ],
+      "properties": {
+       "target": {
+        "type": "string",
+        "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+       },
+       "method": {
+        "enum": [
+         "GET",
+         "POST"
+        ]
+       },
+       "path": {
+        "type": "string"
+       },
+       "status": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "elapsed_ns": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "headers": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
+       "body_file": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+          "not": {
+           "pattern": "(^|/)\\.\\.(/|$)"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "exec"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "node",
+       "exit_code",
+       "stdout_file",
+       "stderr_file"
+      ],
+      "properties": {
+       "node": {
+        "type": "string",
+        "pattern": "^(coord|data-[0-3]|trainer-[0-3]|build)$"
+       },
+       "exit_code": {
+        "type": "integer"
+       },
+       "stdout_file": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+          "not": {
+           "pattern": "(^|/)\\.\\.(/|$)"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "stderr_file": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+          "not": {
+           "pattern": "(^|/)\\.\\.(/|$)"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "selftest"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "exit_code",
+       "junit_file",
+       "log_file"
+      ],
+      "properties": {
+       "exit_code": {
+        "type": "integer"
+       },
+       "junit_file": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+          "not": {
+           "pattern": "(^|/)\\.\\.(/|$)"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "log_file": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+          "not": {
+           "pattern": "(^|/)\\.\\.(/|$)"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

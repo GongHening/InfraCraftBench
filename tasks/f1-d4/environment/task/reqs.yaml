@@ -1,0 +1,730 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+- id: REQ-F1-API-001
+  level: MUST
+  ears: event-driven
+  text: When the first frame on a connection is a HELLO request whose range [MinVersion, MaxVersion] includes
+    1, the server MUST respond with Status OK, Version 1, MaxFrameBytes 2097152, and Capabilities equal
+    to the requested capability bits restricted to TTL, CONDITIONAL, SCAN and SESSION.
+  interfaces:
+  - interfaces/kvp.md#hello
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-005
+  level: MUST
+  ears: unwanted
+  text: If the first frame on a connection is not a HELLO request, then the server MUST respond with Status
+    BAD_REQUEST and close the connection.
+  interfaces:
+  - interfaces/kvp.md#connection-lifecycle
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-008
+  level: MUST
+  ears: unwanted
+  text: If the first frame on a connection is a HELLO request whose range [MinVersion, MaxVersion] does
+    not include 1, then the server MUST respond with Status UNSUPPORTED and close the connection.
+  interfaces:
+  - interfaces/kvp.md#hello
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-002
+  level: MUST
+  ears: ubiquitous
+  text: The server MUST decode requests and encode responses exactly as specified in interfaces/kvp.md
+    and interfaces/kvp.json, including byte order, the semantics of the Length field, the header layout,
+    the response Opcode, the echoed RequestId, and a response body that starts with Status.
+  interfaces:
+  - interfaces/kvp.md#framing
+  - interfaces/kvp.json
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-006
+  level: MUST
+  ears: unwanted
+  text: If the Header and Body of a request frame together exceed 2097152 bytes, then the server MUST
+    respond with Status FRAME_TOO_LARGE and the request's RequestId, and then close the connection without
+    waiting for the rest of the frame. A request frame whose Header and Body together are exactly 2097152
+    bytes MUST NOT be answered with FRAME_TOO_LARGE.
+  interfaces:
+  - interfaces/kvp.md#framing
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-009
+  level: MUST
+  ears: unwanted
+  text: If a request frame carries a Magic other than the one in interfaces/kvp.json, or a Length that
+    leaves fewer than 14 bytes for the header, then the server MUST close the connection.
+  interfaces:
+  - interfaces/kvp.md#connection-lifecycle
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-003
+  level: MUST
+  ears: ubiquitous
+  text: The server MUST accept at least 128 requests in flight on one connection and MUST answer every
+    request with exactly one response that carries the request's RequestId. Responses MAY be sent in any
+    order.
+  interfaces:
+  - interfaces/kvp.md#pipelining
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-004
+  level: MUST
+  ears: unwanted
+  text: If a request carries an Opcode that is not defined in interfaces/kvp.json, then the server MUST
+    respond with Status UNSUPPORTED and keep the connection open.
+  interfaces:
+  - interfaces/kvp.md#validation-order
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-010
+  level: MUST
+  ears: unwanted
+  text: If a request after HELLO is malformed in any of the ways listed under "Malformed requests" in
+    interfaces/kvp.md, then the server MUST respond with Status BAD_REQUEST and keep the connection open.
+  interfaces:
+  - interfaces/kvp.md#validation-order
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-011
+  level: MUST
+  ears: unwanted
+  text: If a request sets a flag, or uses an operation, whose capability was not granted by the HELLO
+    exchange on the same connection, then the server MUST respond with Status UNSUPPORTED and keep the
+    connection open.
+  interfaces:
+  - interfaces/kvp.md#capabilities
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-API-012
+  level: MUST
+  ears: unwanted
+  text: If a request carries a Key longer than 1024 bytes, then the server MUST respond with Status KEY_TOO_LARGE;
+    if a PUT carries a Value longer than 1048576 bytes, then the server MUST respond with Status VALUE_TOO_LARGE;
+    in both cases the request MUST have no effect and the connection MUST stay open.
+  interfaces:
+  - interfaces/kvp.md#validation-order
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-001
+  level: MUST
+  ears: ubiquitous
+  text: Every GET, PUT and DELETE MUST be linearizable with respect to all other GET, PUT and DELETE operations
+    on the same key, for any number of concurrent connections and pipelined requests, under the data model
+    in interfaces/kvp.md.
+  interfaces:
+  - interfaces/kvp.md#semantics
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-002
+  level: MUST
+  ears: ubiquitous
+  text: A key's version MUST be 1 after the first successful write of the key and MUST increase by exactly
+    1 with every successful PUT or DELETE of the key. A PUT of a key that is not live but whose tombstone
+    is still retained MUST yield the tombstone's version plus 1.
+  interfaces:
+  - interfaces/kvp.md#versions
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-007
+  level: MUST
+  ears: ubiquitous
+  text: A tombstone MUST be retained for at least 60000 ms after it is created by a DELETE or by an expiry.
+    After a tombstone has been retained for 60000 ms, the server MAY reclaim it, after which the key's
+    next successful PUT yields version 1.
+  interfaces:
+  - interfaces/kvp.md#versions
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-008
+  level: MUST
+  ears: unwanted
+  text: If a GET or an unconditional DELETE targets a key that is not live, then the server MUST respond
+    with Status NOT_FOUND, and a DELETE answered this way MUST NOT change the key's version.
+  interfaces:
+  - interfaces/kvp.md#operations
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-003
+  level: MUST
+  ears: event-driven
+  text: When a PUT or DELETE carries the CONDITIONAL flag, the server MUST apply it only if ExpectedVersion
+    equals the key's match version (the current version of a live key, and 0 for a key that is not live),
+    and otherwise MUST respond with Status VERSION_MISMATCH without effect.
+  interfaces:
+  - interfaces/kvp.md#conditional-writes
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-004
+  level: MUST
+  ears: ubiquitous
+  text: Across all pages of one paginated SCAN, keys MUST be returned in strictly increasing unsigned
+    byte order within [Start, End), and no key may appear more than once. Each page MUST contain at most
+    Limit entries and MUST fit in one frame; a page with no entries MUST carry an empty NextCursor.
+  interfaces:
+  - interfaces/kvp.md#scan
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-009
+  level: MUST
+  ears: ubiquitous
+  text: A key that is live and unmodified from the first page request until the last page response of
+    a paginated SCAN, and lies within [Start, End), MUST appear exactly once with its current version
+    and value. A key that is not live when the first page is requested, and is not written before the
+    last page response, MUST NOT appear.
+  interfaces:
+  - interfaces/kvp.md#scan
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-010
+  level: MUST
+  ears: ubiquitous
+  text: A NextCursor MUST remain valid when it is presented on a different connection or after the server
+    restarts, so that the server holds no per-scan state.
+  interfaces:
+  - interfaces/kvp.md#scan
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-005
+  level: MUST
+  ears: event-driven
+  text: "When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment\
+    \ and completes no later than t \u2212 50 ms after the PUT was issued MUST return the key, and a GET\
+    \ issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write\
+    \ of the key intervenes; times are measured by the grader."
+  interfaces:
+  - interfaces/kvp.md#ttl
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-011
+  level: MUST
+  ears: event-driven
+  text: When a PUT without the TTL flag succeeds, the key MUST NOT expire, even if an earlier PUT had
+    set an expiry.
+  interfaces:
+  - interfaces/kvp.md#ttl
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-RES-001
+  level: MUST
+  ears: unwanted
+  text: If a PUT would make the used bytes defined in interfaces/kvp.md exceed the capacity given by `config.capacity_bytes`
+    in the inventory, then the server MUST respond with Status NO_SPACE without effect. A PUT that keeps
+    the used bytes at or below the capacity MUST NOT be rejected with NO_SPACE.
+  interfaces:
+  - interfaces/kvp.md#capacity
+  - interfaces/deploy.md#inventory
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-RES-002
+  level: MUST
+  ears: ubiquitous
+  text: The resident set size of all server processes on any one node together MUST stay at or below the
+    capacity plus 16 MiB per open connection to that node plus 512 MiB.
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-RES-003
+  level: MUST
+  ears: state-driven
+  text: While the request bytes received but not yet processed plus the response bytes not yet written
+    on a connection exceed 16 MiB, the server MUST stop reading from that connection. Such a connection
+    MUST NOT be closed or answered with an error because of the backlog, and MUST resume being served
+    once the client reads its responses.
+  interfaces:
+  - interfaces/kvp.md#pipelining
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-ROB-001
+  level: MUST
+  ears: unwanted
+  text: 'If a connection sends malformed bytes of any kind, then only that connection may be affected:
+    the server process MUST NOT exit or restart, and other connections MUST continue to be served.'
+  interfaces:
+  - interfaces/kvp.md#connection-lifecycle
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-ROB-002
+  level: MUST
+  ears: event-driven
+  text: When clients disconnect, the connections gauge and the number of open file descriptors of the
+    server processes MUST return to their previous values within 5000 ms. Over twenty consecutive cycles
+    of opening 1000 connections, completing HELLO on each, and closing them all, with the resident set
+    size of the server processes measured 1000 ms after each cycle, the smallest measurement of the last
+    five cycles MUST NOT exceed the largest measurement of the first five cycles by more than 64 MiB.
+  interfaces:
+  - interfaces/observability.md#metrics
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-ROB-003
+  level: MUST
+  ears: state-driven
+  text: While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99
+    latency of GET and of PUT under workload WL-F1-A at 4000 operations per second, measured client-side
+    by the grader from the scheduled send time over a 30 s window after warm-up, MUST be at most 50 ms,
+    with no error responses.
+  interfaces:
+  - workload/WL-F1-A.yaml
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SLO-001
+  level: MUST
+  ears: ubiquitous
+  text: Under workload WL-F1-A at 4000 operations per second, the p99 latency of GET and, separately,
+    of PUT, measured client-side by the grader from the scheduled send time over a 30 s window after
+    warm-up, MUST be at most 25 ms. During that window the server MUST NOT return any status other than
+    OK and NOT_FOUND.
+  interfaces:
+  - workload/WL-F1-A.yaml
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-SLO-002
+  level: SHOULD
+  ears: ubiquitous
+  text: Under workload WL-F1-E at 300 operations per second, the p99 latency of SCAN, measured client-side
+    by the grader from the scheduled send time over a 30 s window after warm-up, SHOULD be at most 25
+    ms.
+  interfaces:
+  - workload/WL-F1-E.yaml
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-OPS-001
+  level: MUST
+  ears: event-driven
+  text: When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response
+    to every request frame it had fully received (that is, whose bytes the server process had read), and
+    MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it
+    exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+  interfaces:
+  - interfaces/deploy.md#signals
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-OBS-001
+  level: MUST
+  ears: ubiquitous
+  text: The metrics endpoint MUST expose every metric listed for this task in interfaces/observability.md
+    with the specified name, type and label names, in the Prometheus text exposition format.
+  interfaces:
+  - interfaces/observability.md#metrics
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-OBS-003
+  level: MUST
+  ears: ubiquitous
+  text: In a quiescent window as defined in interfaces/observability.md, the request counters MUST equal
+    the responses observed by the grader per operation and status name, and the gauges, the STATS response
+    and the admin stats endpoint MUST agree with each other and with the grader's own accounting.
+  interfaces:
+  - interfaces/observability.md#accuracy
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-OBS-002
+  level: MUST
+  ears: state-driven
+  text: While the KVP listener is not accepting connections or recovery has not finished, the readiness
+    endpoint MUST NOT return 200; while the process is serving, it MUST return 200, except from 500 ms
+    after SIGTERM (REQ-F1-OPS-001).
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-DEP-001
+  level: MUST
+  ears: ubiquitous
+  text: The submission MUST implement the deploy.sh subcommands build, up, status and down as specified
+    in interfaces/deploy.md, and `deploy.sh up` MUST write an endpoints file that lists the services kv,
+    admin and metrics.
+  interfaces:
+  - interfaces/deploy.md
+  faq: []
+  introduced_at: 2
+- id: REQ-F1-DUR-001
+  level: MUST
+  ears: unwanted
+  text: If the deployment runs with `config.sync` = `always` and every server process is killed, or the
+    node loses power as described in Section 5, then every PUT and DELETE that had been answered with
+    Status OK MUST still be in effect after the server restarts.
+  interfaces:
+  - interfaces/deploy.md#inventory
+  - FAQ.md
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DUR-002
+  level: MUST
+  ears: ubiquitous
+  text: 'With `config.sync` = `always`, the server MUST NOT answer a PUT or DELETE with Status OK before
+    the write is durable: before an fsync or fdatasync that makes it durable has returned successfully,
+    or before the call that writes it to a file opened with O_SYNC or O_DSYNC has returned (FAQ-08); one
+    such call MAY cover more than one write.'
+  interfaces:
+  - interfaces/deploy.md#inventory
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DUR-006
+  level: MUST
+  ears: unwanted
+  text: If the deployment runs with `config.sync` = `batch` and every server process is killed with SIGKILL
+    (without a power loss), then every PUT and DELETE that had been answered with Status OK MUST still
+    be in effect after the server restarts. With `config.sync` = `batch` the server MUST make acknowledged
+    writes durable within 1000 ms of acknowledging them.
+  interfaces:
+  - interfaces/deploy.md#inventory
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DUR-003
+  level: MUST
+  ears: unwanted
+  text: If a PUT or DELETE cannot be made durable because the data volume is full, then it MUST be answered
+    with Status NO_SPACE without effect, while GET, SCAN and STATS MUST continue to be answered as `interfaces/kvp.md`
+    specifies, never with a status caused by the full volume. When space becomes available again, PUT
+    and DELETE MUST succeed within 10000 ms, without a restart of any server process. In a cluster, the
+    two sentences above apply when the data volumes of all members are full, and when space becomes available
+    again on all of them; while only some members' volumes are full, this requirement does not constrain
+    the answers.
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DUR-004
+  level: MUST
+  ears: unwanted
+  text: If an fsync or fdatasync that a write depends on fails, then the server MUST NOT answer that write
+    with Status OK.
+  interfaces:
+  - FAQ.md
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DUR-005
+  level: SHOULD
+  ears: unwanted
+  text: If an fsync or fdatasync fails, then the server SHOULD exit with code 4, and after a restart it
+    SHOULD recover every acknowledged write.
+  interfaces:
+  - interfaces/deploy.md#signals
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-REC-001
+  level: MUST
+  ears: event-driven
+  text: When the deployment runs with `config.sync` = `always` and a server process restarts after a crash
+    or a power loss, including one that tore the last write in progress, it MUST start and become ready,
+    every acknowledged write MUST be in effect, and every write that was in flight at the crash MUST have
+    either taken full effect or no effect, so that the whole history stays linearizable.
+  interfaces:
+  - interfaces/kvp.md#semantics
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-REC-002
+  level: MUST
+  ears: event-driven
+  text: When a server process restarts after a crash that followed 1024 MiB of live data (used bytes,
+    as defined in interfaces/kvp.md) written and then overwritten once, the readiness endpoint MUST answer
+    200 within 30 s of the process start.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-REC-003
+  level: MUST
+  ears: state-driven
+  text: While recovery has not finished, the readiness endpoint MUST NOT answer 200, and the server MUST
+    NOT give a wrong or incomplete answer to any request on the KVP port; it MAY refuse connections or
+    answer with Status UNAVAILABLE. Whether the server starts serving before or after the readiness endpoint
+    answers 200 is up to you.
+  interfaces:
+  - interfaces/admin.yaml
+  - interfaces/kvp.md#errors
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-REC-004
+  level: MUST
+  ears: unwanted
+  text: If bytes of the files under a node's `$IDD_DATA_DIR` are changed while the server processes of
+    that node are stopped, then on restart they MUST either exit with code 3 after logging a `corruption_detected`
+    event with the fields `file` and `offset`, or serve exactly the acknowledged data. The server MUST
+    NOT return a value or version that differs from the acknowledged one.
+  interfaces:
+  - interfaces/observability.md#logs
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SNP-001
+  level: MUST
+  ears: ubiquitous
+  text: "After one key has been overwritten with random 64 KiB values until three times 1040000000 bytes\
+    \ plus 256 MiB have been acknowledged and has then been deleted, and after the load phase of workload\
+    \ WL-F1-A and 30 s of that workload at 1000 operations per second have followed, the files under\
+    \ `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, where occupied space\
+    \ is the allocated disk blocks (`st_blocks` \xD7 512 bytes; a file with two or more hard links counted\
+    \ once)."
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SNP-002
+  level: MUST
+  ears: state-driven
+  text: While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 4000 operations
+    per second, measured client-side by the grader, MUST be at most 75 ms. For this requirement the grader
+    requests a snapshot through the admin API every 5000 ms over the whole 45 s measurement window (each
+    request is sent 5000 ms after the previous one was answered), and the whole window is judged.
+  interfaces:
+  - interfaces/admin.yaml
+  - workload/WL-F1-A.yaml
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SNP-003
+  level: MUST
+  ears: unwanted
+  text: If a crash or a power loss happens at any moment while a snapshot is being written, then the server
+    MUST NOT lose any acknowledged write.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SNP-004
+  level: MUST
+  ears: event-driven
+  text: When `POST /admin/v1/snapshot` is answered with 200, a snapshot MUST have been persisted, the
+    snapshots counter MUST have increased by at least 1 (a snapshot that the server takes on its own may
+    add to it), and `snapshot_index` in the admin stats MUST be at least the number of writes acknowledged
+    before the request was sent.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SEM-006
+  level: MUST
+  ears: ubiquitous
+  text: Expiry MUST keep the meaning of REQ-F1-SEM-005 across server restarts, measured against the time
+    of the original PUT.
+  interfaces:
+  - interfaces/kvp.md#ttl
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-DEP-002
+  level: MUST
+  ears: ubiquitous
+  text: Server processes MUST keep all persistent state under `$IDD_DATA_DIR`; the contents of `$IDD_TMP_DIR`
+    are lost on every crash and power loss.
+  interfaces:
+  - interfaces/deploy.md#node-agent
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-SLO-003
+  level: MUST
+  ears: ubiquitous
+  text: Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the PUT throughput
+    over a 30 s window after warm-up MUST be at least 4000 operations per second and the p99 latency
+    of PUT in the same window MUST be at most 250 ms.
+  interfaces:
+  - workload/WL-F1-W.yaml
+  faq: []
+  introduced_at: 3
+- id: REQ-F1-REP-001
+  level: MUST
+  ears: ubiquitous
+  text: Under every combination of the faults in Section 5, the history of the KVP operations that the
+    grader's clients send to any of the nodes MUST be linearizable, where an operation with an indefinite
+    outcome may or may not have taken effect and a session write takes effect at most once however often
+    it is retried.
+  interfaces:
+  - interfaces/kvp.md#members
+  - interfaces/kvp.md#sessions
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-002
+  level: MUST
+  ears: ubiquitous
+  text: With `config.sync` = `always`, the server MUST NOT answer a PUT or DELETE with Status OK before
+    the write has been made durable, as REQ-F1-DUR-002 defines it, on a majority of the members.
+  interfaces:
+  - interfaces/kvp.md#members
+  - interfaces/deploy.md#inventory
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-003
+  level: MUST
+  ears: unwanted
+  text: If a member is partitioned from a majority of the members, then, for as long as the partition
+    lasts, it MUST NOT answer with Status OK any PUT or DELETE that it receives more than 100 ms after
+    the partition began, except a repeated session write that it answers with the result recorded when
+    the write was executed before the partition (`kvp.md` Section 1.9).
+  interfaces:
+  - interfaces/kvp.md#members
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-004
+  level: MUST
+  ears: event-driven
+  text: When every fault has ended and a majority of the members is running and connected, every request
+    that the grader sends to a node of that majority later than 10000 ms after the end of the last fault
+    MUST be answered with a definite status, after at most 3 NOT_LEADER redirects, within 1000 ms of being
+    sent. Within 10000 ms after the readiness gate (`interfaces/deploy.md`) has passed, the cluster status
+    of every running member MUST report one and the same leader; from then on this requirement applies
+    as if the last fault had just ended.
+  interfaces:
+  - interfaces/kvp.md#members
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-005
+  level: MUST
+  ears: unwanted
+  text: If the leader crashes, is paused, its node goes down or it is partitioned from the other members,
+    then every PUT that the grader sends to a member of the majority later than 5000 ms after the fault
+    began MUST be answered with Status OK, after at most 3 NOT_LEADER redirects, within 1000 ms of being
+    sent.
+  interfaces:
+  - interfaces/kvp.md#members
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-006
+  level: MUST
+  ears: ubiquitous
+  text: Every node, member or spare, MUST answer each GET, PUT, DELETE and SCAN either as `kvp.md` Section
+    1 specifies (which includes the indefinite statuses TIMEOUT and UNAVAILABLE, Sections 1.3 and 1.10)
+    or with Status NOT_LEADER, and an operation answered with NOT_LEADER MUST have no effect.
+  interfaces:
+  - interfaces/kvp.md#members
+  - interfaces/kvp.md#errors
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-010
+  level: MUST
+  ears: state-driven
+  text: While a member has been the leader for at least 2000 ms and no fault is in progress, every NOT_LEADER
+    response MUST carry that leader's KVP address, exactly as the endpoints file lists it, in LeaderHint.
+  interfaces:
+  - interfaces/kvp.md#members
+  - interfaces/deploy.md#endpoints
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-007
+  level: MUST
+  ears: event-driven
+  text: When a session write repeats the ClientId and Seq of an earlier session write less than 600000
+    ms after that ClientId's latest session write, it MUST NOT take effect again, also across leader changes,
+    crashes and restarts of any members. While the earlier write's result is retained (`kvp.md` Section
+    1.9), the repeat MUST be answered with the status and response fields of the earlier write; after
+    that, it MUST be answered with Status SESSION_EXPIRED.
+  interfaces:
+  - interfaces/kvp.md#sessions
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-008
+  level: MUST
+  ears: unwanted
+  text: If any member, including the leader, is paused for up to 10000 ms, then the history MUST still
+    satisfy REQ-F1-REP-001, also for the operations that the paused member answers after it resumes.
+  interfaces:
+  - interfaces/kvp.md#members
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-REP-009
+  level: MUST
+  ears: unwanted
+  text: If the wall clock (CLOCK_REALTIME) seen by the server processes of one or more nodes is offset
+    by up to 200 ms in either direction, then the history MUST still satisfy REQ-F1-REP-001.
+  interfaces:
+  - interfaces/kvp.md#members
+  - FAQ.md
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-MEM-004
+  level: MUST
+  ears: ubiquitous
+  text: Every node MUST serve the cluster endpoints of `interfaces/admin.yaml` (cluster status, adding
+    and removing members, leader transfer) with the status codes and bodies defined there. While a majority
+    of the members is connected and no other membership change or leader transfer is in progress, a request
+    to add or to remove a member MUST be answered within 10000 ms.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-MEM-001
+  level: MUST
+  ears: event-driven
+  text: When a spare is added as a member while workload WL-F1-A runs at 1000 operations per second, its
+    applied index MUST come within 1000 of the leader's applied index within 300000 ms of the add request.
+    Until then, at least 99% of the operations of that workload MUST be answered with Status OK or NOT_FOUND
+    within 1000 ms of being sent, after at most 3 NOT_LEADER redirects.
+  interfaces:
+  - interfaces/admin.yaml
+  - workload/WL-F1-A.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-MEM-002
+  level: MUST
+  ears: event-driven
+  text: When a member, including the leader, is removed, every remaining member MUST stop listing it in
+    `members` within 5000 ms of the removal request being answered with 200. When the removed member was
+    the leader, every PUT that the grader sends to a remaining member later than 5000 ms after the removal
+    request was answered MUST be answered with Status OK, after at most 3 NOT_LEADER redirects, within
+    1000 ms of being sent.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-MEM-003
+  level: MUST
+  ears: event-driven
+  text: When the node of a member is down and the grader replaces that member by removing it and adding
+    a spare, the new member's applied index MUST come within 1000 of the leader's applied index within
+    300000 ms of the add request, and every write acknowledged before or during the replacement MUST remain
+    in effect.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-MEM-005
+  level: MUST
+  ears: event-driven
+  text: When a leader transfer to a member is requested, the server MUST answer the request with 200 only
+    after that member has become the leader, and MUST answer within 5000 ms. If no fault is active, a
+    majority of the members is connected and the target member's applied index is within 1000 of the leader's
+    applied index, the server MUST answer the request with 200 (within those 5000 ms).
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-SNP-005
+  level: MUST
+  ears: event-driven
+  text: When a member restarts more than 1000 commands behind the leader, its applied index MUST come
+    within 1000 of the leader's applied index within 300000 ms of the restart.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-SNP-006
+  level: MUST
+  ears: state-driven
+  text: "While a member is down for up to 45 s under workload WL-F1-A at 1000 operations per second, the\
+    \ data volume of every running member MUST hold at most 3 times its used bytes plus 512 MiB, sampled\
+    \ every 5000 ms; held space is the allocated disk blocks (`st_blocks` \xD7 512 bytes; a file with\
+    \ two or more hard links counted once)."
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-OBS-004
+  level: MUST
+  ears: event-driven
+  text: When a node first reports a new leader in its cluster status, every other running member that
+    is connected to the new leader MUST report the same leader within 2000 ms, unless another leader has
+    taken over by then.
+  interfaces:
+  - interfaces/admin.yaml
+  faq: []
+  introduced_at: 4
+- id: REQ-F1-SLO-004
+  level: MUST
+  ears: ubiquitous
+  text: With three members, under workload WL-F1-B at 4000 operations per second sent to the leader, the
+    p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled
+    send time over a 30 s window after warm-up, MUST be at most 15 ms, with no status other than OK and
+    NOT_FOUND.
+  interfaces:
+  - workload/WL-F1-B.yaml
+  faq: []
+  introduced_at: 4

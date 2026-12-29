@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Build the grading kit of F2-D3 in a container on a grading host.
+#   build-kit CHECKOUT NEW_KIT [TRACES]
+# TRACES is a directory with the two trace files that trace-pins.json pins; without it they are fetched
+# from the pinned source. The sources are copied to NEW_KIT/work in the layout of the checkout and built in
+# its shared directory. The simulator is built with the change that native.patch makes to it. The Go
+# modules and the Python libraries are downloaded while the kit is built.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+repo=$(realpath "${1:?checkout path}")
+kit=$(realpath -m "${2:?new kit path}")
+traces=${3:-}
+mkdir "$kit"
+work="$kit/work"
+mkdir -p "$kit"/{bin,oracle,python,runtime} "$work/shared"
+cp -a "$repo/shared/cbtools" "$repo/shared/f1-tools" "$repo/shared/simaccel" "$repo/shared/Makefile" "$work/shared/"
+# The Python libraries of the kit: requirements.txt pins each version and the SHA-256 of its wheel, and pip
+# installs nothing whose digest differs.
+cp "$here/requirements.txt" "$work/"
+awk '/^diff --git/ {selected = ($0 ~ /^diff --git a\/shared\/simaccel\//)} selected' \
+    "$here/native.patch" | patch -s -d "$work" -p1
+python3 "$here/prepare-traces.py" "$kit/runtime/traces" "$traces"
+read -r -a engine <<< "${CB_DOCKER:-docker}"
+"${engine[@]}" run --rm --init --cpus 4 --memory 6g --pids-limit 1024 \
+    --label "org.infracraftbench.run=${CB_SINGLE_HOST_RUN:-f2-d3-kit-$$}" \
+    --label org.infracraftbench.role=runtime-builder --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-modules \
+    -v "$kit:/kit" -w /kit/work/shared "${CB_BUILD_IMAGE:-infracraftbench-build:dev}" bash -euc '
+        python3 -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+            --target /kit/python -r ../requirements.txt
+        export CB_REPO_ROOT=/kit/work PYTHONPATH=/kit/python:/kit/work/shared
+        python3 -m cbtools runtime --build --out /kit/runtime
+        sim=simaccel
+        install -m 755 build/bin/idnode "$sim"/daemon/bin/{simaccel-daemon,simaccel-control} /kit/bin/
+        install -m 644 "$sim"/oracle/build/lib*.so /kit/oracle/
+    ' > "$kit/build.log" 2>&1
+"$here/seal-kit" "$kit"

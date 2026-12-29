@@ -1,0 +1,57 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Reference implementation claims. Probabilities are subjective estimates. Evidence lists source files.
+task: S3
+variant: p000
+claims:
+- req: REQ-S3-CKP-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py"]
+- req: REQ-S3-CKP-002
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py", "codebase/juniper_store.py"]
+- req: REQ-S3-CKP-003
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/juniper_store.py", "codebase/idtrain.py"]
+- req: REQ-S3-REC-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/controller/main.go", "codebase/juniper_store.py"]
+- req: REQ-S3-RES-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py"]
+- req: REQ-S3-STO-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/juniper_store.py"]
+- req: REQ-S3-GDP-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py", "codebase/controller/main.go"]
+- req: REQ-S3-REG-001
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py"]
+- req: REQ-S3-REG-002
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/controller/main.go", "codebase/trainctl"]
+- req: REQ-S3-OPS-001
+  status: done
+  p_pass: 0.8
+  evidence: ["deploy.sh", "codebase/node.py"]
+- req: REQ-S3-OPS-002
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py", "codebase/juniper_store.py"]
+- req: REQ-S3-OPS-003
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/idtrain.py", "codebase/controller/main.go"]
+- req: REQ-S3-REC-002
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/juniper_store.py", "codebase/checkpoint-transport.md"]

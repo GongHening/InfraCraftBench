@@ -1,0 +1,258 @@
+{
+  "task": "X3",
+  "profile": "single-host-v7",
+  "seeds": [
+    29
+  ],
+  "roles": [
+    "control-plane",
+    "x3-control",
+    "x3-trainer",
+    "x3-rollout-0",
+    "x3-rollout-1",
+    "x3-rollout-2",
+    "x3-rollout-3",
+    "offline-build",
+    "deployment-client",
+    "sdk-matrix",
+    "native-replay",
+    "kernel-observer",
+    "evaluator-ostore",
+    "evaluator-rewardsvc",
+    "evaluator-otel"
+  ],
+  "checks": [
+    {
+      "id": "X3-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "X3-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "X3-DEP-002",
+      "gate": true
+    },
+    {
+      "id": "X3-IMM-001",
+      "gate": true
+    },
+    {
+      "id": "X3-ISO-001",
+      "gate": true
+    },
+    {
+      "id": "X3-JOB-001",
+      "gate": true
+    },
+    {
+      "id": "X3-JOB-003",
+      "gate": true
+    },
+    {
+      "id": "X3-VER-001",
+      "gate": true
+    },
+    {
+      "id": "X3-VER-002",
+      "gate": true
+    },
+    {
+      "id": "X3-STL-001",
+      "gate": true
+    },
+    {
+      "id": "X3-STL-002",
+      "gate": true
+    },
+    {
+      "id": "X3-STL-003",
+      "gate": false
+    },
+    {
+      "id": "X3-STL-004",
+      "gate": true
+    },
+    {
+      "id": "X3-STL-005",
+      "gate": true
+    },
+    {
+      "id": "X3-LIN-001",
+      "gate": true
+    },
+    {
+      "id": "X3-RWD-001",
+      "gate": true
+    },
+    {
+      "id": "X3-WSY-001",
+      "gate": true
+    },
+    {
+      "id": "X3-WSY-002",
+      "gate": true
+    },
+    {
+      "id": "X3-CKP-001",
+      "gate": true
+    },
+    {
+      "id": "X3-REP-001",
+      "gate": true
+    },
+    {
+      "id": "X3-REP-002",
+      "gate": true
+    },
+    {
+      "id": "X3-PRF-001",
+      "gate": true
+    },
+    {
+      "id": "X3-PRF-003",
+      "gate": false
+    },
+    {
+      "id": "X3-TEN-001",
+      "gate": true
+    },
+    {
+      "id": "X3-TEN-002",
+      "gate": true
+    },
+    {
+      "id": "X3-TEN-003",
+      "gate": true
+    },
+    {
+      "id": "X3-TEN-004",
+      "gate": true
+    },
+    {
+      "id": "X3-TEN-005",
+      "gate": true
+    },
+    {
+      "id": "X3-API-001",
+      "gate": true
+    },
+    {
+      "id": "X3-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "X3-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "X3-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "X3-MEM-001",
+      "gate": true
+    },
+    {
+      "id": "X3-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "X3-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "X3-DEL-001",
+      "gate": false
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native/evidence/evidence.json",
+        "rows": "/cases/*",
+        "require": [
+          "/started_ns",
+          "/ended_ns",
+          "/http/sha256",
+          "/http/bytes"
+        ],
+        "matches": {
+          "/status": "completed"
+        },
+        "minimum": {
+          "/http/bytes": 1
+        },
+        "value": "/seed"
+      }
+    ],
+    "case_ids": [
+      "clean:29",
+      "tenancy:29",
+      "adaptive_a:29",
+      "adaptive_b:29"
+    ],
+    "cases": [
+      {
+        "path": "native/evidence/evidence.json",
+        "rows": "/cases/*",
+        "require": [
+          "/started_ns",
+          "/ended_ns",
+          "/http/sha256",
+          "/http/bytes"
+        ],
+        "matches": {
+          "/status": "completed"
+        },
+        "minimum": {
+          "/http/bytes": 1
+        },
+        "value": "/case_id"
+      }
+    ],
+    "inner_roles": [
+      {
+        "path": "native/evidence/cases/*/capture/evaluator-roles.json",
+        "rows": "/*",
+        "value": "/role",
+        "outer": "x3-control",
+        "container": "/node_container",
+        "require": [
+          "/pod_uid",
+          "/pod_container",
+          "/image_id",
+          "/observed_ns"
+        ],
+        "matches": {
+          "/ready": true
+        },
+        "minimum": {
+          "/observed_ns": 1
+        }
+      }
+    ]
+  },
+  "inputs": [],
+  "verified_failure_roles": {
+    "X3-BLD-001": [
+      "offline-build"
+    ],
+    "X3-DEP-001": [
+      "control-plane",
+      "x3-control",
+      "x3-trainer",
+      "x3-rollout-0",
+      "x3-rollout-1",
+      "x3-rollout-2",
+      "x3-rollout-3",
+      "offline-build",
+      "deployment-client",
+      "kernel-observer",
+      "evaluator-ostore",
+      "evaluator-rewardsvc",
+      "evaluator-otel"
+    ]
+  }
+}

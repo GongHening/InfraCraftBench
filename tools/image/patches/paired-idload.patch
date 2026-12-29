@@ -1,0 +1,947 @@
+diff --git a/shared/f1-tools/cmd/idload/main.go b/shared/f1-tools/cmd/idload/main.go
+--- a/shared/f1-tools/cmd/idload/main.go
++++ b/shared/f1-tools/cmd/idload/main.go
+@@ -21,6 +21,7 @@
+ 	"math/rand/v2"
+ 	"net"
+ 	"os"
++	"path/filepath"
+ 	"runtime"
+ 	"sort"
+ 	"strings"
+@@ -29,6 +30,7 @@
+ 	"time"
+
+ 	hdr "github.com/HdrHistogram/hdrhistogram-go"
++	"golang.org/x/sys/unix"
+
+ 	"infracraftbench/tools/internal/kvp"
+ 	"infracraftbench/tools/internal/workload"
+@@ -93,6 +95,7 @@
+ 	measure bool
+ 	waited  bool // had to wait for a free in-flight slot: the server is behind
+ 	req     kvp.Request
++	version uint64
+ }
+
+ type conn struct {
+@@ -140,6 +143,7 @@
+ // ---------------------------------------------------------------- run / fill
+
+ type classStats struct {
++	confidenceStats
+ 	Count     int64            `json:"count"`
+ 	Wrong     int64            `json:"wrong"`
+ 	Statuses  map[string]int64 `json:"statuses"`
+@@ -152,25 +156,93 @@
+ }
+
+ type runSummary struct {
+-	Workload      string                 `json:"workload"`
+-	Rate          float64                `json:"rate"`
+-	WarmupS       float64                `json:"warmup_s"`
+-	WindowS       float64                `json:"window_s"`
+-	Seed          uint64                 `json:"seed"`
+-	Connections   int                    `json:"connections"`
+-	Sent          int64                  `json:"sent"`
+-	Measured      int64                  `json:"measured"`
+-	AchievedRate  float64                `json:"achieved_rate"`
+-	GoodRate      float64                `json:"achieved_ok_rate"` // OK and NOT_FOUND answers per second
+-	Classes       map[string]*classStats `json:"classes"`
+-	SendLagUs     map[string]int64       `json:"send_lag_us"`
+-	MixObserved   map[string]float64     `json:"mix_observed"`
+-	ThresholdsMs  map[string]float64     `json:"thresholds_ms"`
+-	LoaderOK      bool                   `json:"loader_ok"`
+-	LoaderProblem []string               `json:"loader_problems"`
+-	LoadPhaseS    float64                `json:"load_phase_s"`
+-	BrokenConns   int                    `json:"broken_connections"`
+-	SlotWaits     int64                  `json:"slot_waits"` // measured requests that waited for an in-flight slot
++	MeasurementStart  int64                  `json:"measurement_start_ns"`
++	MeasurementEnd    int64                  `json:"measurement_end_ns"`
++	WarmupPuts        int64                  `json:"warmup_puts"`
++	WarmupPutOK       int64                  `json:"warmup_put_ok"`
++	PutWitnessKey     string                 `json:"put_witness_key"`
++	PutWitnessVersion uint64                 `json:"put_witness_version"`
++	Workload          string                 `json:"workload"`
++	Rate              float64                `json:"rate"`
++	WarmupS           float64                `json:"warmup_s"`
++	WindowS           float64                `json:"window_s"`
++	Seed              uint64                 `json:"seed"`
++	Connections       int                    `json:"connections"`
++	Sent              int64                  `json:"sent"`
++	Measured          int64                  `json:"measured"`
++	AchievedRate      float64                `json:"achieved_rate"`
++	GoodRate          float64                `json:"achieved_ok_rate"` // OK and NOT_FOUND answers per second
++	Classes           map[string]*classStats `json:"classes"`
++	SendLagUs         map[string]int64       `json:"send_lag_us"`
++	MixObserved       map[string]float64     `json:"mix_observed"`
++	ThresholdsMs      map[string]float64     `json:"thresholds_ms"`
++	LoaderOK          bool                   `json:"loader_ok"`
++	LoaderProblem     []string               `json:"loader_problems"`
++	LoadPhaseS        float64                `json:"load_phase_s"`
++	BrokenConns       int                    `json:"broken_connections"`
++	SlotWaits         int64                  `json:"slot_waits"` // measured requests that waited for an in-flight slot
++}
++
++// Publish the actual measurement window only after the load phase has
++// completed. Python's monotonic_ns() uses the same Linux clock.
++func (sum *runSummary) publishWindow(start, end int64, path string) error {
++	var ts unix.Timespec
++	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
++		return err
++	}
++	origin := ts.Nano() - now()
++	sum.MeasurementStart, sum.MeasurementEnd = origin+start, origin+end
++	if path == "" {
++		return nil
++	}
++	tmp, err := os.CreateTemp(filepath.Dir(path), ".idload-window-*")
++	if err != nil {
++		return err
++	}
++	defer os.Remove(tmp.Name())
++	err = json.NewEncoder(tmp).Encode(map[string]int64{
++		"start_ns": sum.MeasurementStart, "end_ns": sum.MeasurementEnd,
++	})
++	if closeErr := tmp.Close(); err == nil {
++		err = closeErr
++	}
++	if err != nil {
++		return err
++	}
++	return os.Rename(tmp.Name(), path)
++}
++
++// Called under the existing statistics lock. Only classes requested via
++// --slo need exact samples. Histograms remain quantized diagnostics.
++func (sum *runSummary) answer(op, status string, ns int64, key []byte, version uint64) {
++	cl := sum.Classes[op]
++	cl.Statuses[status]++
++	if status == "WRONG_RESPONSE" {
++		cl.Wrong++
++	}
++	if op == "PUT" && status == "OK" && version > sum.PutWitnessVersion {
++		sum.PutWitnessKey, sum.PutWitnessVersion = string(key), version
++	}
++	if ms, track := sum.ThresholdsMs[op]; track {
++		cl.samples.add(ns, status == "OK")
++		if float64(ns) > ms*1e6 {
++			cl.Exceed++
++			if status != "OK" {
++				cl.ExceedNonOK++
++			}
++		}
++	}
++}
++
++func (sum *runSummary) finishClass(op string, cl *classStats) {
++	cl.Corrected = pct(cl.corrH)
++	cl.Uncorr = pct(cl.uncH)
++	if _, track := sum.ThresholdsMs[op]; track {
++		if err := cl.finish(cl.Count, cl.Timeouts, cl.Statuses["OK"]); err != nil {
++			sum.LoaderOK = false
++			sum.LoaderProblem = append(sum.LoaderProblem, fmt.Sprintf("%s latency samples: %v", op, err))
++		}
++	}
+ }
+
+ func cmdRun(args []string, fillOnly bool) error {
+@@ -189,6 +261,7 @@
+ 	keyspace := fs.Int("keyspace", 0, "override the workload's key count")
+ 	out := fs.String("out", "", "write the JSON summary here (default stdout)")
+ 	timeout := fs.Duration("op-timeout", 10*time.Second, "a request without response after this long counts as a timeout")
++	windowClock := fs.String("window-clock", "", "publish measurement start/end in CLOCK_MONOTONIC ns")
+ 	fs.Parse(args)
+
+ 	s, err := kvp.Load(*kvpPath)
+@@ -223,6 +296,9 @@
+ 			if _, err := fmt.Sscanf(strings.Replace(kv, "=", " ", 1), "%s %g", &name, &ms); err != nil {
+ 				return fmt.Errorf("bad -slo %q", kv)
+ 			}
++			if ms < 0 || math.IsNaN(ms) || math.IsInf(ms, 0) {
++				return fmt.Errorf("bad -slo %q", kv)
++			}
+ 			thresholds[name] = ms
+ 		}
+ 	}
+@@ -253,7 +329,7 @@
+ 		return writeJSON(*out, map[string]any{"filled_keys": len(keys), "seconds": sum.LoadPhaseS})
+ 	}
+ 	if wl.Loop == "closed" {
+-		return runClosed(s, cs, wl, keys, values, rng, sum, *warmup, *window, thresholds, *out, *timeout)
++		return runClosed(s, cs, wl, keys, values, rng, sum, *warmup, *window, *out, *timeout, *windowClock)
+ 	}
+ 	if *rate <= 0 {
+ 		return fmt.Errorf("-rate is required")
+@@ -262,6 +338,7 @@
+ 	mix := wl.NewMix()
+ 	for _, n := range mix.Names() {
+ 		sum.Classes[n] = newClassStats()
++		sum.Classes[n].samples.dir = filepath.Dir(*out)
+ 	}
+ 	classNames := mix.Names()
+ 	var mu sync.Mutex
+@@ -290,7 +367,7 @@
+ 			_, ok := pool[string(r.Value)]
+ 			return ok && r.Version >= 1
+ 		case "PUT":
+-			return r.Version >= 1
++			return r.Version >= 1 && (!loaded || r.Version >= 2)
+ 		case "SCAN":
+ 			if loaded && len(r.Entries) == 0 {
+ 				return false // the load phase wrote every key: a SCAN from one of them has an entry
+@@ -306,6 +383,14 @@
+ 	record := func(p *pending, status string, done int64) {
+ 		outstanding.Add(-1) // each request is recorded exactly once, by whoever ends it
+ 		if !p.measure {
++			if p.req.Op == "PUT" {
++				mu.Lock()
++				sum.WarmupPuts++
++				if status == "OK" {
++					sum.WarmupPutOK++
++				}
++				mu.Unlock()
++			}
+ 			return
+ 		}
+ 		measured.Add(1)
+@@ -321,7 +406,6 @@
+ 			cl.Exceed++
+ 			return
+ 		}
+-		cl.Statuses[status]++
+ 		if status == "OK" || status == "NOT_FOUND" {
+ 			good.Add(1)
+ 		}
+@@ -329,21 +413,21 @@
+ 		cl.corrH.RecordValue(max64(lat/1000, 1))
+ 		cl.uncH.RecordValue(max64((done-p.sent)/1000, 1))
+ 		lagH.RecordValue(max64((p.sent-p.sched)/1000, 1))
+-		if th, ok := thresholds[classNames[p.class]]; ok && float64(lat) > th*1e6 {
+-			cl.Exceed++
+-		}
+-	}
+-
++		sum.answer(classNames[p.class], status, lat, p.req.Key, p.version)
++	}
++
++	chooser := wl.Chooser()
++	start := now() + int64(50*time.Millisecond)
++	windowStart = start + int64(*warmup*1e9)
++	end := windowStart + int64(*window*1e9)
++	if err := sum.publishWindow(windowStart, end, *windowClock); err != nil {
++		return err
++	}
+ 	for _, c := range cs {
+ 		wg.Add(2)
+ 		go func(c *conn) { defer wg.Done(); c.writer(func(p *pending) { record(p, "", 0) }) }(c)
+ 		go func(c *conn) { defer wg.Done(); c.reader(record, validate) }(c)
+ 	}
+-
+-	chooser := wl.Chooser()
+-	start := now() + int64(50*time.Millisecond)
+-	windowStart = start + int64(*warmup*1e9)
+-	end := windowStart + int64(*window*1e9)
+ 	t := start
+ 	i := 0
+ 	for {
+@@ -394,18 +478,24 @@
+ 	}
+ 	for _, c := range cs {
+ 		c.mu.Lock()
++		c.closing.Store(true)
+ 		for rid, p := range c.inflight {
+ 			delete(c.inflight, rid)
+ 			record(p, "", 0)
+ 		}
+ 		c.mu.Unlock()
+-		c.closing.Store(true)
+ 		c.nc.Close()
++	}
++	wg.Wait()
++	for _, c := range cs {
+ 		if c.broken.Load() {
+ 			sum.BrokenConns++
+ 		}
+ 	}
+-	wg.Wait()
++	if outstanding.Load() != 0 {
++		sum.LoaderOK = false
++		sum.LoaderProblem = append(sum.LoaderProblem, "request accounting mismatch")
++	}
+
+ 	sum.Sent = sent.Load()
+ 	sum.Measured = measured.Load()
+@@ -414,8 +504,7 @@
+ 	sum.SendLagUs = pct(lagH)
+ 	sum.MixObserved = map[string]float64{}
+ 	for n, cl := range sum.Classes {
+-		cl.Corrected = pct(cl.corrH)
+-		cl.Uncorr = pct(cl.uncH)
++		sum.finishClass(n, cl)
+ 		if sum.Measured > 0 {
+ 			sum.MixObserved[n] = float64(cl.Count) / float64(sum.Measured)
+ 		}
+@@ -533,11 +622,17 @@
+ 			writerHook(p)
+ 		}
+ 		c.mu.Lock()
++		if c.closing.Load() {
++			c.mu.Unlock()
++			<-c.sem
++			fail(p)
++			continue
++		}
+ 		rid := c.nextRID
+ 		c.nextRID++
++		p.sent = now()
+ 		c.inflight[rid] = p
+ 		c.mu.Unlock()
+-		p.sent = now()
+ 		buf = c.s.Append(buf[:0], rid, &p.req)
+ 		if _, err := c.bw.Write(buf); err != nil {
+ 			c.broken.Store(true)
+@@ -569,11 +664,15 @@
+ 		delete(c.inflight, r.RID)
+ 		c.mu.Unlock()
+ 		if p == nil {
+-			continue
++			if !c.closing.Load() {
++				c.broken.Store(true)
++			}
++			return
+ 		}
+ 		<-c.sem
++		p.version = r.Version
+ 		status := r.Status
+-		if !validate(r) {
++		if r.Op != p.req.Op || !validate(r) {
+ 			status = "WRONG_RESPONSE"
+ 		}
+ 		record(p, status, done)
+@@ -592,11 +691,11 @@
+ 			defer wg.Done()
+ 			const depth = 32
+ 			var buf, rbuf []byte
+-			out := 0
++			pendingKeys := map[uint64]bool{}
+ 			var again []int // keys whose PUT was shed or left open: resent before any new key
+ 			tries := map[int]int{}
+ 			for {
+-				for out < depth {
++				for len(pendingKeys) < depth {
+ 					var k int
+ 					if len(again) > 0 {
+ 						k, again = again[0], again[1:]
+@@ -605,9 +704,9 @@
+ 					}
+ 					buf = s.Append(buf[:0], uint64(k)+1, &kvp.Request{Op: "PUT", Key: keys[k], Value: values[k%len(values)]})
+ 					c.bw.Write(buf)
+-					out++
+-				}
+-				if out == 0 {
++					pendingKeys[uint64(k)+1] = true
++				}
++				if len(pendingKeys) == 0 {
+ 					return
+ 				}
+ 				if err := c.bw.Flush(); err != nil {
+@@ -620,6 +719,11 @@
+ 					errs <- err
+ 					return
+ 				}
++				if !pendingKeys[r.RID] || r.Op != "PUT" || (r.Status == "OK" && r.Version < 1) {
++					errs <- fmt.Errorf("invalid load phase PUT response")
++					return
++				}
++				delete(pendingKeys, r.RID)
+ 				if r.Status != "OK" {
+ 					// OVERLOADED is definite and retriable. After UNAVAILABLE or INTERNAL the PUT may have
+ 					// taken effect; sending the same PUT of the same value again does no harm here.
+@@ -633,7 +737,6 @@
+ 						return
+ 					}
+ 				}
+-				out--
+ 			}
+ 		}(ci, c)
+ 	}
+@@ -1129,16 +1232,20 @@
+ // connection and reports throughput and latency (send to completion) for the
+ // measurement window.
+ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byte, rng *rand.Rand,
+-	sum *runSummary, warmup, window float64, thresholds map[string]float64, out string, opTimeout time.Duration) error {
++	sum *runSummary, warmup, window float64, out string, opTimeout time.Duration, windowClock string) error {
+ 	mix := wl.NewMix()
+ 	names := mix.Names()
+ 	for _, n := range names {
+ 		sum.Classes[n] = newClassStats()
++		sum.Classes[n].samples.dir = filepath.Dir(out)
+ 	}
+ 	chooser := wl.Chooser()
+ 	start := now()
+ 	wStart := start + int64(warmup*1e9)
+ 	wEnd := wStart + int64(window*1e9)
++	if err := sum.publishWindow(wStart, wEnd, windowClock); err != nil {
++		return err
++	}
+ 	var mu sync.Mutex
+ 	var measured, good atomic.Int64
+ 	var wg sync.WaitGroup
+@@ -1151,8 +1258,29 @@
+ 			type inflight struct {
+ 				class int
+ 				sent  int64
++				key   int
+ 			}
+ 			out := map[uint64]inflight{}
++			// Any early exit (write error, read error, invalid RID) must
++			// account for every outstanding request sent in the window.
++			defer func() {
++				if len(out) == 0 {
++					return
++				}
++				c.broken.Store(true)
++				mu.Lock()
++				defer mu.Unlock()
++				for _, f := range out {
++					if f.sent >= wStart && f.sent < wEnd {
++						measured.Add(1)
++						cl := sum.Classes[names[f.class]]
++						cl.Count++
++						cl.Timeouts++
++						cl.Exceed++
++					}
++				}
++			}()
++			c.nc.SetWriteDeadline(time.Now().Add(time.Duration(wEnd-now()) + opTimeout))
+ 			var rid uint64
+ 			var buf, rbuf []byte
+ 			send := func() bool {
+@@ -1161,7 +1289,7 @@
+ 				req := makeReq(name, keys[k], values[r.IntN(len(values))], wl.ScanLimit)
+ 				rid++
+ 				buf = s.Append(buf[:0], rid, &req)
+-				out[rid] = inflight{class: indexOf(names, name), sent: now()}
++				out[rid] = inflight{class: indexOf(names, name), key: k, sent: now()}
+ 				_, err := c.nc.Write(buf)
+ 				return err == nil
+ 			}
+@@ -1175,26 +1303,15 @@
+ 				resp, b, err := s.ReadResponse(c.br, rbuf)
+ 				rbuf = b
+ 				if err != nil {
+-					c.broken.Store(true)
+-					// Requests of the window that were never answered fail like the timeouts of the open
+-					// loop: they stay in the count and over every threshold.
+-					mu.Lock()
+-					for _, f := range out {
+-						if f.sent >= wStart && f.sent < wEnd {
+-							measured.Add(1)
+-							cl := sum.Classes[names[f.class]]
+-							cl.Count++
+-							cl.Timeouts++
+-							cl.Exceed++
+-						}
+-					}
+-					mu.Unlock()
+ 					return
+ 				}
+ 				t := now()
+ 				f, ok := out[resp.RID]
+ 				if !ok {
+-					continue
++					return
++				}
++				if resp.Op != names[f.class] || (resp.Op == "PUT" && resp.Status == "OK" && resp.Version < 1) {
++					resp.Status = "WRONG_RESPONSE"
+ 				}
+ 				delete(out, resp.RID)
+ 				if f.sent >= wStart && f.sent < wEnd { // sent in the window, answered in it or after it
+@@ -1202,16 +1319,13 @@
+ 					cl := sum.Classes[names[f.class]]
+ 					mu.Lock()
+ 					cl.Count++
+-					cl.Statuses[resp.Status]++
+ 					if resp.Status == "OK" || resp.Status == "NOT_FOUND" {
+ 						good.Add(1)
+ 					}
+ 					lat := t - f.sent
+ 					cl.corrH.RecordValue(max64(lat/1000, 1))
+ 					cl.uncH.RecordValue(max64(lat/1000, 1))
+-					if th, ok := thresholds[names[f.class]]; ok && float64(lat) > th*1e6 {
+-						cl.Exceed++
+-					}
++					sum.answer(names[f.class], resp.Status, lat, keys[f.key], resp.Version)
+ 					mu.Unlock()
+ 				}
+ 				if t < wEnd {
+@@ -1235,14 +1349,10 @@
+ 	sum.SendLagUs = map[string]int64{}
+ 	sum.MixObserved = map[string]float64{}
+ 	for n, cl := range sum.Classes {
+-		cl.Corrected = pct(cl.corrH)
+-		cl.Uncorr = pct(cl.uncH)
++		sum.finishClass(n, cl)
+ 		if sum.Measured > 0 {
+ 			sum.MixObserved[n] = float64(cl.Count) / float64(sum.Measured)
+ 		}
+ 	}
+-	if sum.BrokenConns > 0 {
+-		sum.LoaderOK = true // a broken connection is the server's doing; it shows up as missing throughput
+-	}
+ 	return writeJSON(out, sum)
+ }
+diff --git a/shared/f1-tools/cmd/idload/confidence.go b/shared/f1-tools/cmd/idload/confidence.go
+new file mode 100644
+--- /dev/null
++++ b/shared/f1-tools/cmd/idload/confidence.go
+@@ -0,0 +1,183 @@
++package main
++
++import (
++	"encoding/binary"
++	"fmt"
++	"io"
++	"math"
++	"math/bits"
++	"os"
++)
++
++// Same one-sided binomial test as cbtools.grader.stats. The CDF increases
++// with bad, so the last accepted count takes a single scan, even at high QPS.
++func maxBad99(n int64) int64 {
++	q := 0.99
++	p := 1 - q
++	logp, logq := math.Log(p), math.Log1p(-p)
++	lgN, _ := math.Lgamma(float64(n + 1))
++	total := 0.0
++	for i := int64(0); i <= n; i++ {
++		lgI, _ := math.Lgamma(float64(i + 1))
++		lgRest, _ := math.Lgamma(float64(n - i + 1))
++		total += math.Exp(lgN - lgI - lgRest + float64(i)*logp + float64(n-i)*logq)
++		if total > p {
++			return i - 1
++		}
++	}
++	return -1
++}
++
++// The duration is exact in ns. Null denotes no finite passing threshold.
++// In the original W and snapshot rules a late rejection counts twice.
++// The distinct-request version is reported only as a diagnostic.
++type confidenceStats struct {
++	MaxBad      int64  `json:"p99_max_bad"`
++	Bound       *int64 `json:"p99_bound_ns"`
++	BoundOK     *int64 `json:"p99_bound_ok_ns"`
++	BoundUnique *int64 `json:"p99_bound_unique_ns"`
++	ExceedNonOK int64  `json:"exceed_non_ok"`
++	samples     sampleTape
++}
++
++// Closed-loop sample counts are unknown until the end. Keep a bounded
++// buffer per measured class and spill completed blocks to an unlinked file
++// in the trusted output directory. No sorting or rank search during load.
++type sampleTape struct {
++	buf            []byte
++	spill          *os.File
++	dir            string
++	err            error
++	largest        uint64
++	count, refused int64
++}
++
++const blockBytes = 512 << 10
++
++func (s *sampleTape) add(ns int64, ok bool) {
++	if s.err != nil {
++		return
++	}
++	if ns < 0 {
++		s.err = fmt.Errorf("negative measured latency")
++		return
++	}
++	if s.buf == nil {
++		s.buf = make([]byte, 0, blockBytes)
++	}
++	if len(s.buf) == cap(s.buf) {
++		if err := s.flush(); err != nil {
++			s.err = err
++			return
++		}
++	}
++	s.largest = max(s.largest, uint64(ns))
++	word := uint64(ns) << 1
++	if !ok {
++		word |= 1
++		s.refused++
++	}
++	s.buf = binary.LittleEndian.AppendUint64(s.buf, word)
++	s.count++
++}
++
++func (s *sampleTape) flush() error {
++	if s.spill == nil {
++		f, err := os.CreateTemp(s.dir, ".idload-samples-*")
++		if err != nil {
++			return err
++		}
++		s.spill = f
++		if err := os.Remove(f.Name()); err != nil {
++			return err
++		}
++	}
++	_, err := s.spill.Write(s.buf)
++	s.buf = s.buf[:0]
++	return err
++}
++
++// Select the zero-based rank from largest to smallest by refining the
++// matching prefix 16 bits per pass. Extra space is independent of n.
++func (s *sampleTape) selectNS(rank int64, okOnly bool) (*int64, error) {
++	var prefix, mask uint64
++	bins := make([]int64, 1<<16)
++	for shift := max(0, bits.Len64(s.largest)-1) / 16 * 16; shift >= 0; shift -= 16 {
++		clear(bins)
++		if s.spill != nil {
++			if _, err := s.spill.Seek(0, io.SeekStart); err != nil {
++				return nil, err
++			}
++		}
++		for remaining := s.count; remaining > 0; {
++			n := min(remaining, int64(cap(s.buf)/8))
++			buf := s.buf[:8*n]
++			if s.spill != nil {
++				if _, err := io.ReadFull(s.spill, buf); err != nil {
++					return nil, err
++				}
++			}
++			for len(buf) != 0 {
++				word := binary.LittleEndian.Uint64(buf)
++				ns := word >> 1
++				if (!okOnly || word&1 == 0) && ns&mask == prefix {
++					bins[uint16(ns>>shift)]++
++				}
++				buf = buf[8:]
++			}
++			remaining -= n
++		}
++		i := len(bins) - 1
++		for i >= 0 && rank >= bins[i] {
++			rank -= bins[i]
++			i--
++		}
++		if i < 0 {
++			return nil, fmt.Errorf("missing latency sample")
++		}
++		prefix |= uint64(i) << shift
++		mask |= uint64(0xffff) << shift
++	}
++	ns := int64(prefix)
++	return &ns, nil
++}
++
++func (c *confidenceStats) finish(n, timeouts, ok int64) error {
++	s := &c.samples
++	if s.spill != nil {
++		defer s.spill.Close()
++	}
++	if s.err != nil {
++		return s.err
++	}
++	if s.count+timeouts != n || s.count-s.refused != ok {
++		return fmt.Errorf("inconsistent sample counts")
++	}
++	c.MaxBad = maxBad99(n)
++	// Timeouts exceed every finite threshold. A passing duration must be
++	// at least the (remaining budget + 1)-th largest answer, including ties.
++	budget := c.MaxBad - timeouts
++	if budget < 0 {
++		return nil
++	}
++	if s.spill != nil {
++		if err := s.flush(); err != nil {
++			return err
++		}
++	}
++	var err error
++	c.Bound, err = s.selectNS(budget, false)
++	if err != nil {
++		return err
++	}
++	if s.refused == 0 {
++		c.BoundOK, c.BoundUnique = c.Bound, c.Bound
++	} else if budget >= s.refused {
++		c.BoundOK, err = s.selectNS(budget-s.refused, false)
++		if err != nil {
++			return err
++		}
++		c.BoundUnique, err = s.selectNS(budget-s.refused, true)
++	}
++	return err
++}
+diff --git a/shared/f1-tools/cmd/idload/confidence_test.go b/shared/f1-tools/cmd/idload/confidence_test.go
+new file mode 100644
+--- /dev/null
++++ b/shared/f1-tools/cmd/idload/confidence_test.go
+@@ -0,0 +1,112 @@
++package main
++
++import (
++	"math"
++	"os"
++	"testing"
++)
++
++func TestBadCountBoundary(t *testing.T) {
++	// Independent values from cbtools.grader.stats. 458 observations
++	// cannot demonstrate 99% success at 99% confidence even with no errors.
++	for n, want := range map[int64]int64{0: -1, 1: -1, 458: -1, 459: 0, 660: 0, 1000: 2, 2500: 13, 10000: 77, 1000000: 9768, 5000000: 49482} {
++		if got := maxBad99(n); got != want {
++			t.Fatalf("n=%d: got %d, want %d", n, got, want)
++		}
++	}
++}
++
++func TestExactBounds(t *testing.T) {
++	for _, tt := range []struct{ n, timeout, refused, want, wantOK, wantUnique int64 }{
++		{458, 0, 0, -1, -1, -1}, {459, 0, 0, 2000001, 2000001, 2000001},
++		{1000, 3, 0, -1, -1, -1}, {1000, 0, 3, 3000001, -1, -1},
++		{1000, 1, 1, 2000001, 3000001, 2000001}, {1000, 1, 2, 3000001, -1, -1},
++		{1000, 2, 0, 2000001, 2000001, 2000001},
++	} {
++		c := confidenceStats{}
++		for i := tt.timeout; i < tt.n; i++ {
++			ok := i >= tt.timeout+tt.refused
++			ns := int64(2000001)
++			if !ok {
++				ns = 3000001
++			}
++			c.samples.add(ns, ok)
++		}
++		if err := c.finish(tt.n, tt.timeout, tt.n-tt.timeout-tt.refused); err != nil {
++			t.Fatal(err)
++		}
++		for i, pair := range []struct {
++			got  *int64
++			want int64
++		}{{c.Bound, tt.want}, {c.BoundOK, tt.wantOK}, {c.BoundUnique, tt.wantUnique}} {
++			if pair.want < 0 && pair.got != nil || pair.want >= 0 && (pair.got == nil || *pair.got != pair.want) {
++				t.Fatalf("case %+v, bound %d: got %v, want %d", tt, i, pair.got, pair.want)
++			}
++		}
++	}
++}
++
++func TestSpilledSamples(t *testing.T) {
++	dir := t.TempDir()
++	c := confidenceStats{}
++	c.samples.dir = dir
++	const n = 2*(blockBytes/8) + 71
++	// Every fifth operation is a tie, with late rejections straddling block boundaries.
++	var refused int64
++	for i := 0; i < n; i++ {
++		ok := (i+1)%(blockBytes/8) != 0 && i != n-1
++		if !ok {
++			refused++
++		}
++		c.samples.add(int64(i/5)<<32|12345, ok)
++	}
++	if c.samples.spill == nil || cap(c.samples.buf) != blockBytes {
++		t.Fatal("samples did not spill")
++	}
++	if err := c.finish(n+2, 2, n-refused); err != nil {
++		t.Fatal(err)
++	}
++	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
++		t.Fatal("leaked sample file")
++	}
++	for j, bound := range []*int64{c.Bound, c.BoundOK, c.BoundUnique} {
++		if bound == nil {
++			t.Fatal("unexpected null bound")
++		}
++		for _, delta := range []int64{-1, 0} {
++			var bad int64 = 2
++			for i := 0; i < n; i++ {
++				fail := (i+1)%(blockBytes/8) == 0 || i == n-1
++				slow := (int64(i/5)<<32 | 12345) > *bound+delta
++				if j > 0 && fail {
++					bad++
++				}
++				if slow && (j != 2 || !fail) {
++					bad++
++				}
++			}
++			if (bad <= c.MaxBad) != (delta == 0) {
++				t.Fatalf("bound %d at delta %d: bad %d/%d", j, delta, bad, c.MaxBad)
++			}
++		}
++	}
++}
++
++func TestInvalidSampleAccounting(t *testing.T) {
++	c := confidenceStats{}
++	c.samples.add(10, true)
++	if err := c.finish(2, 0, 2); err == nil {
++		t.Fatal("undetected missing sample")
++	}
++	c.samples.add(-1, false)
++	if err := c.finish(1, 0, 1); err == nil {
++		t.Fatal("undetected negative latency")
++	}
++	c = confidenceStats{}
++	for i := 0; i < 459; i++ {
++		c.samples.add(math.MaxInt64, true)
++	}
++	if err := c.finish(459, 0, 459); err != nil || c.Bound == nil || *c.Bound != math.MaxInt64 {
++		t.Fatal("latency truncated")
++	}
++}
+diff --git a/shared/f1-tools/cmd/idload/paired_test.go b/shared/f1-tools/cmd/idload/paired_test.go
+new file mode 100644
+--- /dev/null
++++ b/shared/f1-tools/cmd/idload/paired_test.go
+@@ -0,0 +1,119 @@
++package main
++
++import (
++	"bufio"
++	"bytes"
++	"encoding/binary"
++	"encoding/json"
++	"io"
++	"math/rand/v2"
++	"net"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"infracraftbench/tools/internal/kvp"
++	"infracraftbench/tools/internal/workload"
++)
++
++func testSchema() *kvp.Schema {
++	return &kvp.Schema{MaxFrame: 4096, RespBit: 128, Opcode: map[string]uint8{"PUT": 1},
++		OpName: map[uint8]string{1: "PUT", 2: "DELETE"}, StatusName: map[uint16]string{0: "OK"}}
++}
++
++func responseFrame(op byte, rid, version uint64) []byte {
++	frame := make([]byte, 28)
++	binary.BigEndian.PutUint32(frame, 24)
++	frame[6], frame[7] = 1, op|128
++	binary.BigEndian.PutUint64(frame[10:], rid)
++	binary.BigEndian.PutUint64(frame[20:], version)
++	return frame
++}
++
++func TestOpenWrongOperationAndLateRefusal(t *testing.T) {
++	c := &conn{s: testSchema(), br: bufio.NewReader(bytes.NewReader(responseFrame(2, 7, 1))),
++		inflight: map[uint64]*pending{7: {req: kvp.Request{Op: "PUT"}}}, sem: make(chan struct{}, 1), dead: make(chan struct{})}
++	c.sem <- struct{}{}
++	cl := newClassStats()
++	sum := runSummary{Classes: map[string]*classStats{"PUT": cl}, ThresholdsMs: map[string]float64{"PUT": 5}}
++	c.reader(func(p *pending, status string, done int64) {
++		sum.answer("PUT", status, 5000001, []byte("wrong"), p.version)
++		c.closing.Store(true)
++	}, func(*kvp.Response) bool { return true })
++	sum.answer("PUT", "OK", 5000000, []byte("right"), 2)
++	sum.answer("PUT", "OVERLOADED", 5000001, []byte("late"), 9)
++	if cl.Wrong != 1 || cl.Statuses["WRONG_RESPONSE"] != 1 || cl.Exceed != 2 || cl.ExceedNonOK != 2 ||
++		sum.PutWitnessKey != "right" || sum.PutWitnessVersion != 2 {
++		t.Fatal("wrong response or late refusal miscounted")
++	}
++}
++
++func TestOpenCloseWhileWriterHasSlot(t *testing.T) {
++	c := &conn{queue: make(chan *pending, 1), sem: make(chan struct{}, 1), bw: bufio.NewWriter(io.Discard)}
++	c.queue <- &pending{}
++	close(c.queue)
++	writerHook = func(*pending) { c.closing.Store(true) }
++	defer func() { writerHook = nil }()
++	n := 0
++	c.writer(func(*pending) { n++ })
++	if n != 1 || len(c.inflight) != 0 {
++		t.Fatal("request lost between queue and inflight map")
++	}
++}
++
++func TestClosedBrokenConnectionAccounting(t *testing.T) {
++	for _, mode := range []string{"write", "read", "unknown-rid", "wrong-op", "bad-version"} {
++		t.Run(mode, func(t *testing.T) {
++			local, remote := net.Pipe()
++			defer remote.Close()
++			if mode == "write" {
++				remote.Close()
++			} else {
++				go func() {
++					defer remote.Close()
++					var header [4]byte
++					if _, err := io.ReadFull(remote, header[:]); err != nil {
++						return
++					}
++					if _, err := io.CopyN(io.Discard, remote, int64(binary.BigEndian.Uint32(header[:]))); err != nil {
++						return
++					}
++					switch mode {
++					case "unknown-rid":
++						remote.Write(responseFrame(1, 17, 1))
++					case "wrong-op":
++						remote.Write(responseFrame(2, 1, 1))
++					case "bad-version":
++						remote.Write(responseFrame(1, 1, 0))
++					}
++				}()
++			}
++			c := &conn{nc: local, br: bufio.NewReader(local)}
++			wl := &workload.Def{MaxInFlightPerConnection: 1, Mix: map[string]float64{"PUT": 1}}
++			wl.Keyspace.Count = 1
++			sum := &runSummary{Classes: map[string]*classStats{}, ThresholdsMs: map[string]float64{"PUT": 1}, LoaderOK: true}
++			file := filepath.Join(t.TempDir(), "summary.json")
++			err := runClosed(testSchema(), []*conn{c}, wl, [][]byte{[]byte("key")}, [][]byte{[]byte("value")},
++				rand.New(rand.NewPCG(0, 1)), sum, 0, 1, file, time.Second, file+".clock")
++			if err != nil {
++				t.Fatal(err)
++			}
++			cl := sum.Classes["PUT"]
++			var wrong int64
++			if mode == "wrong-op" || mode == "bad-version" {
++				wrong = 1
++			}
++			if sum.BrokenConns != 1 || cl.Timeouts != 1 || cl.Exceed < 1 || cl.Wrong != wrong ||
++				cl.Count != 1+wrong || sum.Measured != cl.Count || sum.GoodRate != 0 || cl.Bound != nil {
++				t.Fatalf("incorrect broken connection accounting %+v", cl)
++			}
++			raw, err := os.ReadFile(file + ".clock")
++			var clock map[string]int64
++			if err != nil || json.Unmarshal(raw, &clock) != nil || clock["start_ns"] != sum.MeasurementStart ||
++				clock["end_ns"] != sum.MeasurementEnd || sum.MeasurementEnd-sum.MeasurementStart != 1e9 {
++				t.Fatal("window clock did not match summary")
++			}
++		})
++	}
++}
+diff --git a/shared/f1-tools/install-paired-idload b/shared/f1-tools/install-paired-idload
+new file mode 100755
+--- /dev/null
++++ b/shared/f1-tools/install-paired-idload
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# Preserve the released storage tools and kit. Only idload comes from the paired grader.
++set -euo pipefail
++here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
++src=${1:?original tool directory required}
++dest=${2:?new tool directory required}
++mkdir "$dest"
++for tool in idnode idcheck idfs; do
++    [[ -x $src/$tool ]]
++    install -m 0755 "$src/$tool" "$dest/$tool"
++done
++install -m 0755 "$here/paired-bin/idload" "$dest/idload"
++(cd "$dest" && sha256sum --strict --quiet --check "$here/idload.sha256")
+diff --git a/shared/f1-tools/idload.sha256 b/shared/f1-tools/idload.sha256
+new file mode 100644
+--- /dev/null
++++ b/shared/f1-tools/idload.sha256
+@@ -0,0 +1 @@
++1ea2eed6ca747e42c3488e203b87e80dc320fa28f7055da31c4ce6064e758d6f  idload

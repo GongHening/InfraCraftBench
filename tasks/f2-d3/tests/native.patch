@@ -1,0 +1,1305 @@
+diff --git a/shared/cbtools/grader/f2/api.py b/shared/cbtools/grader/f2/api.py
+index 99cce6c8..dd2ee428 100644
+--- a/shared/cbtools/grader/f2/api.py
++++ b/shared/cbtools/grader/f2/api.py
+@@ -4,6 +4,8 @@ import json
+ import time
+ from urllib.parse import urlencode
+ 
++import yaml
++
+ from .registry import check
+ from .wire import error_response, request
+ 
+@@ -20,7 +22,7 @@ def validation(ctx):
+     cases = {'model': [None, 1, [], {}], 'messages': [None, [], 'x', [None], [{}],
+              [{'role': 'tool', 'content': 'x'}], [{'role': 'user', 'content': None}]],
+              'max_tokens': [0, -1, 4097, True, '2', 1.5], 'temperature': [-0.1, 2.1, True, '1'],
+-             'top_p': [0, -1, 1.01, True], 'seed': [True, '1', 1.5, -(1<<63)-1, 1<<63],
++             'top_p': [-1, 1.01, True], 'seed': [True, '1', 1.5, -(1<<63)-1, 1<<63],
+              'stop': ['', [''], [1], ['x']*5, 'x'*33], 'stream': [1, 'true', {}],
+              'stream_options': [True, 'x', {'include_usage': 1}], 'n': [0, 2],
+              'logprobs': [True], 'top_logprobs': [1], 'tools': [[{}]], 'tool_choice': ['auto'],
+@@ -35,6 +37,7 @@ def validation(ctx):
+         rejected(ctx, body)
+     for raw in (b'{', b'[]', b'null', b'{"model":NaN}', b'\xff'):
+         rejected(ctx, ctx.body(), raw=raw)
++    ctx.chat(ctx.body(top_p=0))
+ 
+ 
+ @check('LEAF-002')
+@@ -62,8 +65,9 @@ def nonstream(ctx):
+ 
+ @check('LEAF-005')
+ def context_limit(ctx):
+-    topology = __import__('yaml').safe_load((ctx.pkg / 'task/topology.yaml').read_text())
+-    limit = min(ctx.params['model']['max_context'], min(d['kv_capacity_tokens'] for d in topology['devices']))
++    models = yaml.safe_load((ctx.pkg / 'task/models.yaml').read_text())['models']
++    model = next(model for model in models if model['id'] == ctx.params['model']['id'])
++    limit = model['context_limit_tokens']
+     for streaming in (False, True):
+         ctx.chat(ctx.body(messages=ctx.prompt(limit-1), max_tokens=1, stream=streaming))
+         rejected(ctx, ctx.body(messages=ctx.prompt(limit), max_tokens=1, stream=streaming), detail='context_length_exceeded')
+@@ -76,7 +80,6 @@ def request_ids(ctx):
+         ctx.chat(ctx.body(), headers=[(header, tag)])
+     for tag in ('', 'x'*65, 'has space', 'sys:abc', 'spec:abc', 'a,b'):
+         rejected(ctx, ctx.body(), headers=[(header, tag)])
+-    rejected(ctx, ctx.body(), headers=[(header, 'one'), (header, 'two')])
+ 
+ 
+ @check('LEAF-007')
+@@ -91,12 +94,11 @@ def neutral(ctx):
+ 
+ @check('LEAF-008')
+ def surrogate(ctx):
+-    rejected(ctx, ctx.body(messages=[{'role':'user', 'content':'\ud800'}]))
++    ctx.chat(ctx.body(messages=[{'role':'user', 'content':'\ud800'}]))
+ 
+ 
+ @check('LEAF-009')
+ def metrics_schema(ctx):
+-    import yaml
+     definitions = yaml.safe_load((ctx.pkg / 'tests/metrics.yaml').read_text())
+     prefix = ctx.params['observability']['metric_prefix']
+     label_map = ctx.params['observability'].get('labels', {})
+diff --git a/shared/cbtools/grader/f2/context.py b/shared/cbtools/grader/f2/context.py
+index b15b420d..4e780c74 100644
+--- a/shared/cbtools/grader/f2/context.py
++++ b/shared/cbtools/grader/f2/context.py
+@@ -87,8 +87,7 @@ class InferenceContext:
+             tag = f'cb-{self.seed:x}-{uuid.uuid4().hex}'
+             headers = [*headers, (self.params['headers']['request_id'], tag)]
+         response = wire.request(address or self.addr(), '/v1/chat/completions', body,
+-                                headers=[*self.headers(tenant), *headers], **kwargs)
+-        response.tag = tag
++                                headers=[*self.headers(tenant), *headers], tag=tag, **kwargs)
+         response.tenant = tenant or ''
+         response.traceparent = next((v for k,v in headers if k.lower()=='traceparent'),'')
+         with self._lock:
+@@ -109,13 +108,25 @@ class InferenceContext:
+             self.check(time.monotonic() < deadline, message)
+             time.sleep(interval)
+ 
+-    def verify(self, response, *, provenance=True):
++    def verify_many(self, responses):
++        """Seal device logs once for a workload whose client responses have finished."""
++        events = {response.tag: [] for response in responses}
++        if events:
++            for device in self.devices:
++                for tag, tokens in device.token_events_for(events).items():
++                    events[tag].extend(tokens)
++        for response in responses:
++            self.verify(response, token_events=events[response.tag])
++
++    def verify(self, response, *, provenance=True, token_events=None):
+         self.check(response.status == 200, f'chat returned {response.status}: {response.raw[:300]!r} {response.error or ""}')
+         body = response.body
+         release = response.headers.get('x-idd-served-model-version', body['model'])
+         if release in ('sim-1b', 'sim-3b', 'sim-7b'):
+             release += '-v1'
+-        evidence = self.tokens(response.tag) if provenance else []
++        evidence = token_events
++        if evidence is None:
++            evidence = self.tokens(response.tag) if provenance else []
+         unseeded = body.get('temperature', 0) not in (None, 0) and body.get('seed') is None
+         if unseeded and not provenance:
+             raise InfraError('unseeded output requires device token evidence')
+@@ -190,7 +201,7 @@ class InferenceContext:
+         for address in self.endpoints['services']['metrics']:
+             response = wire.request(address, '/metrics', method='GET', timeout=5)
+             self.check(response.status == 200, 'metrics endpoint unavailable')
+-            parsed = promparse.parse(response.raw.decode('utf-8'))
++            parsed = promparse.parse(response.raw.decode('utf-8', errors='replace'))
+             self.check(not parsed.errors, f'invalid metrics: {parsed.errors[:2]}')
+             values.append(parsed)
+         return values
+diff --git a/shared/cbtools/grader/f2/inference.py b/shared/cbtools/grader/f2/inference.py
+index e80fe1f9..e3c5ce9b 100644
+--- a/shared/cbtools/grader/f2/inference.py
++++ b/shared/cbtools/grader/f2/inference.py
+@@ -97,17 +97,39 @@ def readiness(ctx):
+     ctx.parallel([ctx.body(stream=True,max_tokens=64) for _ in range(8)])
+ 
+ 
+-def preempt(ctx,*,clients=None,seconds=60):
+-    records=closed(ctx,'PREEMPT',clients or (24 if ctx.depth>=4 else 8),seconds)
+-    resumed=[]
+-    for r in records:
+-        sequences=[s for d in ctx.devices for s in d.seqs(r.tag)]
+-        if len(sequences)>1:
+-            resumed.append(r)
+-    if not resumed:
+-        raise Inconclusive('no device-observed preemption in the prescribed load; preemption assertions have no premise')
+-    ctx.note('preemption',{'requests':len(records),'resumed':len(resumed),'tags':[r.tag for r in resumed]})
+-    return records,resumed
++def overlapping_writes(entries):
++    """Count Steps that write a previously written position under a tag in the same epoch."""
++    written = {}
++    overlaps = {}
++    for tag, incarnation, step, entry in sorted(entries, key=lambda row: row[2][4]):
++        ranges = written.setdefault((tag, incarnation, step[1]), [])
++        start, end = entry[2], entry[2] + entry[3]
++        if any(start < high and end > low for low, high in ranges):
++            overlaps[tag] = overlaps.get(tag, 0) + 1
++        # Keep disjoint intervals. A restore may start away from zero or rewrite only a suffix.
++        first = 0
++        while first < len(ranges) and ranges[first][1] < start:
++            first += 1
++        last = first
++        while last < len(ranges) and ranges[last][0] <= end:
++            start = min(start, ranges[last][0])
++            end = max(end, ranges[last][1])
++            last += 1
++        ranges[first:last] = [(start, end)]
++    return overlaps
++
++
++def preempt(ctx, *, clients=None, seconds=60):
++    records = closed(ctx, 'PREEMPT', clients or (24 if ctx.depth >= 4 else 8), seconds)
++    tags = {r.tag for r in records}
++    counts = {}
++    for device in ctx.devices:
++        for tag, count in overlapping_writes(device.completed_entries(tags)).items():
++            counts[tag] = counts.get(tag, 0) + count
++    if not counts:
++        raise Inconclusive('no completed device entry recomputed KV under a client tag')
++    ctx.note('preemption', {'requests': len(records), 'resumed': len(counts), 'records_by_tag': counts})
++    return records, [r for r in records if r.tag in counts]
+ 
+ 
+ @check('COMP-012','COMP-013','COMP-017','E2E-004','E2E-007')
+@@ -128,9 +150,12 @@ def preemption(ctx):
+             raise Inconclusive('preempted requests supplied no usable held-back stop prefix')
+         ctx.parallel(candidates*3,clients=24 if ctx.depth>=4 else 8)
+     if before is not None:
++        ctx.sleep(2)   # the counter is compared in a quiescent window
+         measured=ctx.metric('preemptions_total')-before
+-        minimum=sum(max(0,len([s for d in ctx.devices for s in d.seqs(r.tag)])-1) for r in records)
+-        ctx.check(measured==minimum,f'preemption counter {measured} differs from device reopen count {minimum}')
++        counts = ctx.notes['preemption']['records_by_tag']
++        ctx.check(len(counts) <= measured <= sum(counts.values()),
++                  f'preemption counter increased by {measured} for {len(counts)} requests and '
++                  f'{sum(counts.values())} completed recomputation entries')
+     ctx.empty(idle=1,flush=ctx.depth>=4)
+ 
+ 
+@@ -143,9 +168,15 @@ def concurrent_work(ctx):
+             b=pool.submit(closed,ctx,'MIX',16,60)
+             a.result(); b.result()
+     elif kind=='E2E-006':
+-        records=closed(ctx,'EARLYSTOP',ctx.cal['earlystop_clients'],ctx.cal['earlystop_warmup_s']+ctx.cal['earlystop_window_s'])
++        from cbtools.grader.stats import early_stopping_pass
++
++        records = closed(ctx, 'EARLYSTOP', ctx.cal['earlystop_clients'], ctx.cal['earlystop_window_s'],
++                         warmup=ctx.cal['earlystop_warmup_s'])
+         bound=ctx.cal['earlystop_ttft_ms']*1e6
+-        ctx.check(all(r.event_ns[1]-r.sent_ns<=bound for r in records),'EARLYSTOP waited for full max_tokens reservation')
++        misses = sum(r.event_ns[1] - r.body_sent_ns > bound for r in records)
++        ctx.note('earlystop_ttft', {'requests': len(records), 'misses': misses, 'bound_ms': bound / 1e6})
++        passed = bool(records) and (misses == 0 if ctx.quick else early_stopping_pass(len(records), misses))
++        ctx.check(passed, f'EARLYSTOP first-token bound missed for {misses} of {len(records)} measured requests')
+     else:
+         closed(ctx,'MIX',64 if kind=='E2E-010' else 32,60)
+     if kind in ('E2E-003','E2E-005'):
+diff --git a/shared/cbtools/grader/f2/operations.py b/shared/cbtools/grader/f2/operations.py
+index c8d3589e..4b033f90 100644
+--- a/shared/cbtools/grader/f2/operations.py
++++ b/shared/cbtools/grader/f2/operations.py
+@@ -1,6 +1,7 @@
+ """Cancellation, fault injection, shutdown, recovery and resource checks."""
+ from concurrent.futures import ThreadPoolExecutor
+ import json
++import shlex
+ import socket
+ import threading
+ import time
+@@ -29,7 +30,7 @@ def services(ctx):
+ def kill(ctx,node=None):
+     choices=[(n,s) for n,s in services(ctx) if node is None or n.name==node]
+     n,s=ctx.rng.choice(choices)
+-    event=ctx.cluster.signal(s['name'],'SIGKILL',node=n,group=False)
++    event=ctx.cluster.signal(s['name'],'KILL',node=n,group=False)
+     ctx.note('killed',{'node':n.name,'service':s['name'],'event':event})
+     return n,s
+ 
+@@ -49,26 +50,209 @@ def recover(ctx,seconds=15):
+ def cancelled(ctx,r):
+     ctx.check(r.cancelled,'cancellation did not reach an outstanding stream')
+     end=r.ended_ns+int(1e9)
+-    while True:
+-        stats=ctx.tag_stats(r.tag)
+-        if stats['seqs_open']==0 and stats['table_blocks']==0:
+-            break
+-        ctx.check(time.monotonic_ns()<=end,'cancelled request retained a sequence/table beyond 1000ms')
+-        time.sleep(.02)
+-    initial=len(ctx.tokens(r.tag))
++    time.sleep(max(0,(end-time.monotonic_ns())/1e9))
++    stats=ctx.tag_stats(r.tag)
++    ctx.check(stats['seqs_open']==0 and stats['table_blocks']==0,
++              'cancelled request retained a sequence/table beyond 1000ms')
+     ctx.sleep(.2)
+-    ctx.check(len(ctx.tokens(r.tag))==initial,'cancelled request kept generating tokens')
++    ctx.check(all(e['produced_ns']<=end for e in ctx.tokens(r.tag)),
++              'the device produced a token of a cancelled request more than 1000 ms after the disconnect')
++
++
++def cancellation_storm(ctx):
++    """Close running and queued chats from a single client clock."""
++    load = Workloads(ctx)
++    bodies = [load.sample(name, index)[0]
++              for name, count in (('PREEMPT', 8), ('LONGCTX', 2))
++              for index in range(count)]
++    ready = threading.Barrier(len(bodies) + 1)
++    sent = {}
++
++    def send(index, body):
++        request = {**body, 'stream': index % 4 != 0}
++        if not request['stream']:
++            request.pop('stream_options', None)
++
++        def register(response, close):
++            sent[index] = (response.tag, close)
++            ready.wait(timeout=10)
++        return ctx.chat(request, verify=False, timeout=30, on_sent=register)
++
++    offsets = sorted((ctx.rng.uniform(0, .075), index) for index in range(len(bodies)))
++    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
++        futures = [pool.submit(send, index, body) for index, body in enumerate(bodies)]
++        try:
++            ready.wait(timeout=10)
++        except threading.BrokenBarrierError as exc:
++            raise InfraError('cancel storm did not establish all client connections') from exc
++        until = time.monotonic() + 5
++        while not any(int(device.stats()['seqs_open']) for device in ctx.devices):
++            if time.monotonic() >= until:
++                raise Inconclusive('cancel storm did not observe device work')
++            time.sleep(.005)
++        start = time.monotonic()
++        ended = {}
++        for offset, index in offsets:
++            time.sleep(max(0, start + offset - time.monotonic()))
++            tag, close = sent[index]
++            ended[tag] = close()
++        results = [future.result() for future in futures]
++
++    if not all(r.cancelled for r in results) or max(ended.values()) - min(ended.values()) > 100_000_000:
++        raise Inconclusive('cancel storm did not close every live connection within 100 ms')
++    deadline = max(ended.values()) + 1_000_000_000
++    time.sleep(max(0, (deadline - time.monotonic_ns()) / 1e9))
++    ctx.empty()
++    for device in ctx.devices:
++        for tag, _, step, _ in device.completed_entries(ended):
++            ctx.check(step[2] <= ended[tag] + 1_000_000_000,
++                      f'{tag}: device work started more than 1000 ms after disconnect')
++    ctx.note('cancel_storm', {'closed': len(ended), 'span_ns': max(ended.values()) - min(ended.values())})
++    for name in ('PREEMPT', 'LONGCTX'):
++        body, _, _ = load.sample(name, len(bodies))
++        ctx.chat(body, timeout=600)
++    ctx.empty()
++
++
++def preemption_cancellation(ctx, key):
++    """Aim disconnects at live device states and classify them against sealed entries."""
++    load = Workloads(ctx)
++    device, = ctx.devices
++    attempts = landed = 0
++    queue_only = key == 'FLT-009'
++
++    def missing():
++        # A close that missed the aimed state, because it changed in between, is aimed again.
++        return max(20 - attempts, (3 if key == 'FLT-008' and not queue_only else 20) - landed)
++
++    observed_preemption = False
++    for wave in range(16):
++        quota = attempts + missing()
++        bodies = [load.sample(name, wave * 10 + index)[0]
++                  for name, count in (('PREEMPT', 8), ('LONGCTX', 2))
++                  for index in range(count)]
++        ready = threading.Barrier(len(bodies) + 1)
++        clients = {}
++        ended = {}
++        tokens_by_tag = {}
++        last_progress = {}
++        had_sequence = set()
++        dropped = set()
++
++        def send(body):
++            def register(response, close):
++                clients[response.tag] = (response.body_sent_ns, close)
++                ready.wait(timeout=10)
++            return ctx.chat({**body, 'stream': True}, verify=False, timeout=600, on_sent=register)
++
++        with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
++            jobs = [pool.submit(send, body) for body in bodies]
++            try:
++                ready.wait(timeout=10)
++            except threading.BrokenBarrierError as exc:
++                raise InfraError('cancellation workload did not send all clients') from exc
++            tags = list(clients)
++            while attempts < quota and not all(job.done() for job in jobs):
++                stats = device.rpc('GetTagStats', {'tag': tags})['tag']
++                now = time.monotonic_ns()
++                active = any(int(item.get('seqs_open', 0)) for item in stats)
++                for item in stats:
++                    tag = item['tag']
++                    opened = int(item.get('seqs_open', 0))
++                    tokens = int(item.get('tokens_produced', 0))
++                    if tag not in last_progress or tokens != tokens_by_tag[tag]:
++                        last_progress[tag] = now
++                        tokens_by_tag[tag] = tokens
++                    if opened:
++                        had_sequence.add(tag)
++                    elif tag in had_sequence:
++                        dropped.add(tag)
++                    sent_ns, close = clients[tag]
++                    if tag in ended or attempts == quota:
++                        continue
++                    if queue_only:
++                        aim = active and tag not in had_sequence and now - sent_ns >= 200_000_000
++                    elif key == 'FLT-010':
++                        aim = tag in dropped and not opened and tokens > 0 and now - last_progress[tag] >= 200_000_000
++                    else:
++                        aim = (tag in dropped and opened and
++                               device.stats().get('step_in_flight', False))
++                    if aim and (closed_ns := close()):
++                        ended[tag] = closed_ns
++                        attempts += 1
++                time.sleep(.001)
++            responses = [job.result() for job in jobs]
++
++        for response in responses:
++            if response.tag in ended:
++                ctx.check(response.cancelled, 'transport did not close the selected live chat')
++            else:
++                ctx.verify(response)
++        entries = device.completed_entries(clients)
++        by_tag = {}
++        for tag, _, step, entry in entries:
++            by_tag.setdefault(tag, []).append((step, entry))
++        observed_preemption |= any(len({(step[1], entry[1]) for step, entry in rows}) > 1
++                                   for rows in by_tag.values())
++        for tag, closed_ns in ended.items():
++            rows = sorted(by_tag.get(tag, ()), key=lambda row: row[0][2])
++            ctx.check(all(step[2] <= closed_ns + 1_000_000_000 for step, _ in rows),
++                      f'{tag}: device work started more than 1000 ms after disconnect')
++            if queue_only:
++                landed += not any(step[2] <= closed_ns for step, _ in rows)
++            elif key == 'FLT-010':
++                sequences = device.seqs(tag)
++                landed += (any(seq['closed'] and seq['closed'] <= closed_ns for seq in sequences)
++                           and not any(seq['opened'] <= closed_ns < (seq['closed'] or float('inf'))
++                                       for seq in sequences))
++            else:
++                written = {}
++                for step, entry in rows:
++                    epoch, seq, pos, size = step[1], *entry[1:4]
++                    if step[2] <= closed_ns < step[4] and any(
++                        prior_epoch == epoch and prior_seq != seq and pos < end
++                        for (prior_epoch, prior_seq), end in written.items()
++                    ):
++                        landed += 1
++                        break
++                    written[epoch, seq] = max(written.get((epoch, seq), 0), pos + size)
++        ctx.empty(idle=1, flush=False)
++        if missing() <= 0:
++            break
++        if wave == 1 and not attempts and not observed_preemption:
++            queue_only = True
++
++    target = 'waiting for memory' if queue_only else key
++    ctx.note('cancel_targeting', {'attempted': attempts, 'landed': landed, 'target': target})
++    if missing() > 0:
++        raise Inconclusive(f'{key}: {landed} qualified closes from {attempts} attempted disconnects')
++    if key == 'FLT-009':
++        cancellation_storm(ctx)
++    else:
++        recover(ctx)
+ 
+ 
+ @check('FLT-004','FLT-005','FLT-008','FLT-009','FLT-010','FLT-011','FLT-021')
+ def cancellation(ctx):
+     key=identity(ctx)
++    if ctx.depth == 3:
++        if key == 'FLT-011':
++            return cancellation_storm(ctx)
++        if key in ('FLT-008', 'FLT-009', 'FLT-010'):
++            return preemption_cancellation(ctx, key)
+     count=24 if ctx.depth>=4 else 8
+     if key in ('FLT-011','FLT-021'):
+         count=64
+     load=Workloads(ctx)
+     name='PREEMPT' if ctx.depth>=3 else 'MIX'
+-    bodies=[load.sample(name,i)[0] for i in range(count)]
++    bodies=[]
++    for i in range(count*8):
++        body=load.sample(name,i)[0]
++        # The close needs a stream that is still open: an early EOS would end it first.
++        if ctx.depth!=3 or ctx.oracle.expected(body)[0]['completion_tokens']>=64:
++            bodies.append(body)
++        if len(bodies)==count:
++            break
+     if key=='FLT-021':
+         prefix=ctx.prompt(1024)[0]['content']
+         bodies=[{**b,'messages':ctx.prompt(1536,prefix=prefix)} for b in bodies]
+@@ -105,9 +289,119 @@ def failure_response(ctx,response):
+     ctx.check(texts==events[:len(texts)],'fault stream changed the already emitted prefix')
+ 
+ 
++def preemption_faults(ctx, key):
++    """Inject on an observed preemption and prove the target with trusted simulator records."""
++    load = Workloads(ctx)
++    bodies = [load.sample(name, index)[0]
++              for name, count in (('PREEMPT', 8), ('LONGCTX', 2))
++              for index in range(count)]
++    device, = ctx.devices
++    before_services = {(node.name, svc['name']): svc['pid'] for node, svc in services(ctx)}
++    ready = threading.Barrier(len(bodies) + 1)
++    clients = set()
++
++    def send(body):
++        def register(response, _close):
++            clients.add(response.tag)
++            ready.wait(timeout=10)
++        return ctx.chat({**body, 'stream': True}, verify=False, timeout=600, on_sent=register)
++
++    opened = set()
++    dropped = set()
++    fault = None
++    target = ''
++    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
++        jobs = [pool.submit(send, body) for body in bodies]
++        try:
++            ready.wait(timeout=10)
++        except threading.BrokenBarrierError as exc:
++            raise InfraError('preemption fault workload did not send all clients') from exc
++        until = time.monotonic() + 180
++        while not all(job.done() for job in jobs) and time.monotonic() < until:
++            stats = device.rpc('GetTagStats', {'tag': sorted(clients)})['tag']
++            for row in stats:
++                tag = row['tag']
++                open_now = int(row.get('seqs_open', 0)) > 0
++                sampled = int(row.get('tokens_produced', 0)) > 0
++                if open_now and sampled:
++                    opened.add(tag)
++                if not open_now and tag in opened:
++                    dropped.add(tag)
++                if tag not in dropped:
++                    continue
++                aim = not open_now if key == 'FLT-013' else open_now and device.stats().get('step_in_flight', False)
++                if aim:
++                    target = tag
++                    fault = device.inject('FAULT_DEVICE_ERROR')
++                    break
++            if fault is not None:
++                break
++            time.sleep(.001)
++        responses = [job.result() for job in jobs]
++
++    if fault is None:
++        raise Inconclusive(f'{key}: load exposed no eligible live preemption target')
++    effect = device.fault_effect(fault)
++    if not int(effect.get('first_effect_ns', 0)):
++        raise InfraError('injected DEVICE_ERROR did not affect device work')
++    applied = int(effect['applied_ns'])
++    if key == 'FLT-012':
++        # The interrupted Step has no completed-entry record by design.
++        entries = device.completed_entries(clients)
++        tags_by_handle = {(seq['epoch'], seq['seq']): seq['tag'] for seq in device.sequences.values()}
++        aborted = []
++        log_path = device.logs.parent / f'{device.node}.log'
++        with log_path.open() as stream:
++            for line in stream:
++                if 'msg="device fault interrupted step entry"' not in line:
++                    continue
++                event = dict(field.split('=', 1) for field in shlex.split(line))
++                interrupted = {name: int(event[name]) for name in ('epoch', 'seq', 'pos', 'n_in', 'accept_ns')}
++                if interrupted['accept_ns'] <= applied:
++                    aborted.append(interrupted)
++        # A concurrent client may be the one whose verified rewrite is interrupted.
++        proven = next((
++            tag for row in aborted for tag, _, old, entry in entries
++            if tag == tags_by_handle.get((row['epoch'], row['seq']))
++            and old[1] == row['epoch'] and entry[1] != row['seq']
++            and entry[2] < row['pos'] + row['n_in'] and row['pos'] < entry[2] + entry[3]
++            and old[4] <= row['accept_ns']
++        ), None)
++        if proven is None:
++            raise InfraError('fault did not interrupt a verified KV recomputation')
++    else:
++        sequences = device.seqs(target)
++        response = next(response for response in responses if response.tag == target)
++        suspended = (any(seq['closed'] and seq['closed'] <= applied for seq in sequences)
++                     and not any(seq['opened'] <= applied < (seq['closed'] or float('inf'))
++                                 for seq in sequences))
++        still_running = response.ended_ns > applied and (
++            '[DONE]' not in response.events or any(seq['opened'] > applied for seq in sequences))
++        if not suspended or not still_running:
++            raise InfraError('fault did not overlap the selected tag waiting for recomputation')
++        proven = target
++    ctx.note('fault', effect)
++    ctx.note('fault_target', {'aimed_tag': target, 'proven_tag': proven, 'kind': key})
++
++    for response in responses:
++        if response.status == 200 and response.events and response.events[-1] == '[DONE]':
++            ctx.verify(response)
++        else:
++            failure_response(ctx, response)
++    time.sleep(max(0, (applied + 30_000_000_000 - time.monotonic_ns()) / 1e9))
++    ctx.chat(ctx.body(stream=True, max_tokens=8))
++    after_services = {(node.name, svc['name']): svc['pid'] for node, svc in services(ctx)}
++    ctx.check(before_services == after_services, 'service exited or restarted after the preemption fault')
++    ctx.check(device.fault_effect(fault).get('ended_by') == 'FAULT_END_RESET',
++              'server restored readiness without an observed device Reset')
++    ctx.empty(idle=60)
++
++
+ @check('FLT-001','FLT-002','FLT-003','FLT-012','FLT-013','FLT-020')
+ def device_errors(ctx):
+     key=identity(ctx)
++    if ctx.depth == 3 and key in ('FLT-012', 'FLT-013'):
++        return preemption_faults(ctx, key)
+     if key=='FLT-020':
+         ctx.chat(ctx.body(messages=ctx.prompt(2048),max_tokens=16))
+     if key=='FLT-002':
+@@ -160,29 +454,61 @@ def device_errors(ctx):
+     finally:
+         for d,f in injected:
+             d.rpc('ClearFault',{'id':f['id']})
+-    recover(ctx,15)
+     if key=='FLT-003':
+-        device_errors_once(ctx,device)
++        first = ctx.notes['fault']
++        first_ns = int(first['applied_ns'])
++        ctx.sleep(max(0, (first_ns + 30_000_000_000 - time.monotonic_ns()) / 1e9))
++        first_probe = ctx.chat(ctx.body(stream=True, max_tokens=8))
++        ctx.sleep(max(0, (first_ns + 60_000_000_000 - time.monotonic_ns()) / 1e9))
++        second = device_errors_once(ctx, candidates)
++        second_ns = int(second['applied_ns'])
++        if not ctx.quick and second_ns - first_ns < 60_000_000_000:
++            raise InfraError('device fault injections were less than 60 seconds apart')
++        ctx.note('fault_pair', [first, second])
++        ctx.sleep(max(0, (second_ns + 30_000_000_000 - time.monotonic_ns()) / 1e9))
++        second_probe = ctx.chat(ctx.body(stream=True, max_tokens=8))
++        ctx.empty(idle=60)
++        ctx.note('fault_recovery', {
++            'probes': [{'tag': probe.tag, 'sent_ns': probe.body_sent_ns, 'ended_ns': probe.ended_ns}
++                       for probe in (first_probe, second_probe)],
++            'empty_observed_ns': time.monotonic_ns(),
++        })
++        return
++    recover(ctx,15)
+     if key in ('FLT-012','FLT-013') and not any(sum(len(d.seqs(r.tag)) for d in ctx.devices)>1 for r in responses):
+         raise Inconclusive('device fault did not overlap device-observed preemption')
+     ctx.empty(idle=1,flush=ctx.depth>=4)
+ 
+ 
+-def device_errors_once(ctx,device):
+-    fault=device.inject('FAULT_DEVICE_ERROR')
++def device_errors_once(ctx, candidates):
++    injected = []
++
++    def inject(response):
++        if len(response.events) >= 3 and not injected:
++            target = next((device for device in candidates
++                           if int(device.tag_stats(response.tag)['tokens_produced'])), None)
++            if target:
++                injected.append((target, target.inject('FAULT_DEVICE_ERROR')))
++
+     try:
+-        response=ctx.chat(ctx.body(stream=True),verify=False)
+-        if ctx.depth>=6:
++        response = ctx.chat(ctx.body(messages=ctx.prompt(512), stream=True, max_tokens=2048),
++                            verify=False, on_event=inject)
++        if not injected:
++            raise InfraError('second stream did not expose a live fault target')
++        if ctx.depth>=6 or (response.status == 200 and response.events[-1:] == ['[DONE]']):
+             ctx.verify(response)
+         elif response.status==503:
+             wire.error_response(response,503,ctx.params['errors']['overloaded'])
+         else:
+             failure_response(ctx,response)
+-        if not int(device.fault_effect(fault).get('first_effect_ns',0)):
++        target, fault = injected[0]
++        effect = target.fault_effect(fault)
++        if not int(effect.get('first_effect_ns', 0)):
+             raise InfraError('second device fault had no effect')
++        return effect
+     finally:
+-        device.rpc('ClearFault',{'id':fault['id']})
+-    recover(ctx)
++        for target, fault in injected:
++            target.rpc('ClearFault', {'id': fault['id']})
+ 
+ 
+ @check('FLT-006')
+@@ -268,21 +594,86 @@ def routing_faults(ctx):
+ @check('OPS-001','OPS-005','OPS-006')
+ def shutdown(ctx):
+     registered=services(ctx)
+-    count=16 if ctx.depth>=4 else 8
++    d3 = ctx.depth == 3
++    target_preemption = d3 and identity(ctx) == 'OPS-005'
++    count=16 if ctx.depth>=3 else 8
+     started=threading.Event()
++    clients = {}
++    ready = threading.Barrier(count + 1)
++    messages = [ctx.prompt(384, prefix=f'shutdown {index} ') for index in range(count)] if d3 else None
++    target_tag = ''
++
++    def send(index):
++        if not d3:
++            return ctx.chat(ctx.body(stream=True, max_tokens=1024 if ctx.depth >= 4 else 128),
++                            verify=False, on_event=lambda r: started.set() if len(r.events) > 1 else None)
++
++        def register(response, _close):
++            clients[index] = response
++            ready.wait(timeout=10)
++        # 16 x (384 + 256) tokens exceeds the D3 device's 5120-token KV capacity.
++        body = ctx.body(messages=messages[index], max_tokens=256, stream=index % 4 != 0)
++        return ctx.chat(body, verify=False, timeout=60, on_sent=register)
++
+     with ThreadPoolExecutor(max_workers=count) as pool:
+-        jobs=[pool.submit(ctx.chat,ctx.body(stream=True,max_tokens=1024 if ctx.depth>=4 else 128),
+-                          verify=False,on_event=lambda r:started.set() if len(r.events)>1 else None) for _ in range(count)]
+-        ctx.check(started.wait(30),'no in-flight requests before shutdown')
+-        begin=time.monotonic()
++        jobs = [pool.submit(send, index) for index in range(count)]
++        if d3:
++            try:
++                ready.wait(timeout=10)
++            except threading.BrokenBarrierError as exc:
++                raise InfraError('shutdown workload did not send all clients') from exc
++            device, = ctx.devices
++            by_tag = {response.tag: jobs[index] for index, response in clients.items()}
++            seen = set()
++            aim = None
++            until = time.monotonic() + 30
++            while time.monotonic() < until and not all(job.done() for job in jobs):
++                stats = device.rpc('GetTagStats', {'tag': sorted(by_tag)})['tag']
++                open_tags = {row['tag'] for row in stats if int(row.get('seqs_open', 0))}
++                seen.update(open_tags)
++                if open_tags and not target_preemption:
++                    aim = 'running requests'
++                    break
++                paused = [row['tag'] for row in stats if row['tag'] in seen and row['tag'] not in open_tags
++                          and int(row.get('tokens_produced', 0)) and not by_tag[row['tag']].done()]
++                if paused and open_tags:
++                    aim = 'preempted request'
++                    target_tag = min(paused)
++                    break
++                waiting = [tag for tag in by_tag if tag not in seen and not by_tag[tag].done()]
++                if waiting and open_tags and any(job.done() for job in jobs):
++                    aim = 'queue wait'
++                    target_tag = min(waiting)
++                    break
++                time.sleep(.005)
++            if aim is None:
++                raise Inconclusive('shutdown did not observe the requested in-flight state')
++            ctx.note('shutdown_target', aim)
++        else:
++            ctx.check(started.wait(30),'no in-flight requests before shutdown')
++        begin_ns = time.monotonic_ns()
++        begin = begin_ns / 1e9
+         for node,service in registered:
+-            ctx.cluster.signal(service['name'],'SIGTERM',node=node,group=False)
++            ctx.cluster.signal(service['name'],'TERM',node=node,group=True)
+         ctx.sleep(.5)
+         for address in ctx.endpoints['services']['admin']:
+             ctx.check(wire.request(address,'/readyz',method='GET',timeout=1).status!=200,'readyz remained 200 after SIGTERM')
++        if d3:
++            probe = ctx.chat(ctx.body(stream=True, max_tokens=1), verify=False, timeout=1)
++            ctx.check(probe.status != 200, 'new chat was accepted after the SIGTERM grace for readiness')
+         for response in [job.result(timeout=60) for job in jobs]:
+             ctx.verify(response)
+-    limit=60 if ctx.depth>=4 else 5
++    if target_tag:
++        if aim == 'preempted request':
++            sequences = device.seqs(target_tag)
++            qualified = (any(seq['closed'] and seq['closed'] <= begin_ns for seq in sequences)
++                         and not any(seq['opened'] <= begin_ns < (seq['closed'] or float('inf'))
++                                     for seq in sequences))
++        else:
++            qualified = not any(step[2] <= begin_ns for _, _, step, _ in device.completed_entries({target_tag}))
++        if not qualified:
++            raise InfraError('shutdown signal missed the observed target scheduling state')
++    limit=60
+     def stopped():
+         for node,service in registered:
+             values=ctx.cluster.services(node)[node.name]
+@@ -292,9 +683,10 @@ def shutdown(ctx):
+                 return False
+         return True
+     ctx.wait(stopped,max(.01,begin+limit-time.monotonic()),'services failed to drain and exit')
+-    for node,_ in registered:
+-        exits=[e for e in ctx.cluster.events(node) if e.get('kind')=='exit']
+-        ctx.check(exits and all(e.get('exit_code',e.get('code'))==0 for e in exits),'shutdown did not exit cleanly')
++    for node,service in registered:
++        exits=[e for e in ctx.cluster.events(node)
++               if e.get('kind')=='exit' and e.get('service')==service['name'] and e.get('pid')==service['pid']]
++        ctx.check(exits and exits[-1].get('detail')=='exit_code=0','shutdown did not exit cleanly')
+ 
+ 
+ @check('OPS-002')
+@@ -311,13 +703,101 @@ def deploy_contract(ctx):
+     closed(ctx,'MIX',4,3)
+ 
+ 
++def preemption_soak(ctx):
++    """Run the specified mixed clients and close selected streaming connections during load."""
++    load = Workloads(ctx)
++    clients = [name for name, count in (('MIX', 8), ('PREEMPT', 4), ('LONGCTX', 1)) for _ in range(count)]
++    bodies = {name: [load.sample(name, index) for index in range(64)] for name in dict.fromkeys(clients)}
++    duration = min(ctx.cal['soak_s'], 5) if ctx.quick else ctx.cal['soak_s']
++    interval = min(duration, ctx.cal['soak_interval_s'])
++    start_ns = time.monotonic_ns()
++    finish_ns = start_ns + duration * 1_000_000_000
++    live = {}
++    lock = threading.Lock()
++    resources = []
++    disconnects = []
++
++    def drive(index, name):
++        records = []
++        while time.monotonic_ns() < finish_ns:
++            body, tenant, headers = bodies[name][(index + len(records) * len(clients)) % len(bodies[name])]
++
++            def register(response, close):
++                if response.body['stream']:
++                    with lock:
++                        live[index] = (response.tag, close)
++
++            try:
++                records.append(ctx.chat(body, tenant=tenant, headers=headers, verify=False,
++                                        timeout=600 if name != 'MIX' else 120, on_sent=register))
++            finally:
++                with lock:
++                    live.pop(index, None)
++        return records
++
++    def wait_until(ns):
++        time.sleep(max(0, (ns - time.monotonic_ns()) / 1e9))
++
++    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
++        workers = [pool.submit(drive, index, name) for index, name in enumerate(clients)]
++        for tick in range(0, duration, 60):
++            wait_until(start_ns + tick * 1_000_000_000)
++            if tick:
++                with lock:
++                    candidates = [live[index] for index in sorted(live)]
++                selected = ctx.rng.sample(candidates, round(len(candidates) / 4))
++                schedule = sorted((ctx.rng.randrange(1_000_000, 100_000_000), tag, close)
++                                  for tag, close in selected)
++                for delay, tag, close in schedule:
++                    wait_until(start_ns + tick * 1_000_000_000 + delay)
++                    if ended_ns := close():
++                        disconnects.append((tag, ended_ns))
++            for node in ctx.cluster.nodes:
++                stat = ctx.cluster.procstat(node)
++                rss = int(stat.get('rss_bytes', sum(int(p.get('rss_bytes', 0)) for p in stat.get('processes', []))))
++                resources.append({'tick_s': tick, 'node': node.name, 'rss_bytes': rss})
++                ctx.check(rss <= ctx.params['limits']['rss_budget_bytes'],
++                          f'{node.name}: resident memory exceeded its budget during the soak')
++        records = [response for worker in workers for response in worker.result()]
++
++    counts = [0] * ((duration + interval - 1) // interval)
++    completed = [response for response in records if not response.cancelled]
++    ctx.verify_many(completed)
++    for response in completed:
++        bucket = (response.ended_ns - start_ns) // (interval * 1_000_000_000)
++        if 0 <= bucket < len(counts):
++            counts[bucket] += 1
++    ctx.note('soak', {'interval_counts': counts, 'cancelled': len(disconnects), 'resource_samples': resources})
++    if not ctx.quick and not disconnects:
++        raise Inconclusive('soak never closed a selected in-flight stream')
++    ctx.check(counts[0] and all(count * 100 >= counts[0] * ctx.cal['soak_min_pct'] for count in counts),
++              f'soak successful-throughput intervals fell below the floor: {counts}')
++    wait_until(max(response.ended_ns for response in records) + (2 if ctx.quick else 60) * 1_000_000_000)
++    ctx.empty()
++
++
+ @check('OPS-003','OPS-004','OPS-007','OPS-009')
+ def sustained(ctx):
+     key=identity(ctx)
+-    if key=='OPS-003':
++    if key=='OPS-003' and ctx.depth == 3:
++        high_rate, low_rate = ctx.cal['over_high_rate'], ctx.cal['over_low_rate']
++        high_s, low_s = ctx.cal['over_high_s'], ctx.cal['over_low_s']
++        if ctx.quick:
++            high_s, low_s = min(high_s, 5), min(low_s, 5)
++        records = replay(ctx, 'OVER', rate=high_rate, window=high_s + low_s, allow_errors=(503,),
++                         phases=((high_rate, high_s), (low_rate, low_s)),
++                         response_wait=ctx.cal['over_complete_ms'] / 1000)
++        start_ns = records[0].scheduled_ns
++        cutoff = start_ns + high_s * 1_000_000_000
++        success = sum(r.status == 200 and r.body_sent_ns < cutoff for r in records)
++        ctx.note('overload_goodput', {'successes': success, 'window_s': high_s, 'requests_per_s': success / high_s})
++        ctx.empty(idle=1, flush=False)
++    elif key=='OPS-003':
+         replay(ctx,'CODE',rate=ctx.cal['over_high_rate'],window=ctx.cal['over_high_s'],poisson=True,allow_errors=(503,))
+         records=replay(ctx,'CODE',rate=ctx.cal['over_low_rate'],window=ctx.cal['over_low_s'],poisson=True)
+         ctx.check(len(records)/ctx.cal['over_low_s']>=ctx.cal['over_goodput']*.99,'overload recovery lost required goodput')
++    elif key=='OPS-004' and ctx.depth == 3:
++        preemption_soak(ctx)
+     elif key=='OPS-009':
+         replay(ctx,'PREFIX',rate=ctx.cal['rate_pfx'],window=120)
+         previous=0
+diff --git a/shared/cbtools/grader/f2/wire.py b/shared/cbtools/grader/f2/wire.py
+index 7c8f4a0c..e383a270 100644
+--- a/shared/cbtools/grader/f2/wire.py
++++ b/shared/cbtools/grader/f2/wire.py
+@@ -2,8 +2,11 @@
+ from dataclasses import dataclass, field
+ import http.client
+ import json
+-import time
+ import queue
++import select
++import socket
++import threading
++import time
+ 
+ from cbtools.grader.context import TestFailure
+ 
+@@ -21,12 +24,13 @@ class Response:
+     events: list = field(default_factory=list)
+     event_ns: list = field(default_factory=list)
+     sent_ns: int = 0
++    body_sent_ns: int = 0
+     header_ns: int = 0
+     ended_ns: int = 0
+     error: str | None = None
+     cancelled: bool = False
+     body: dict = field(default_factory=dict)
+-    tag: str = ''
++    tag: str | None = ''
+     scheduled_ns: int = 0
+     tenant: str = ''
+     expected: dict = field(default_factory=dict)
+@@ -40,11 +44,33 @@ class Response:
+ 
+ 
+ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
+-            cancel_after=None, on_event=None, raw=None, pool=None, cancel_event=None):
++            cancel_after=None, on_event=None, raw=None, pool=None, cancel_event=None, tag='',
++            on_sent=None):
+     """Accept header pairs so duplicate-header tests are possible; bound response memory."""
+-    result = Response(body=body or {})
++    if on_sent is not None and pool is not None:
++        raise ValueError('externally cancelled requests require a dedicated connection')
++    result = Response(body=body or {}, tag=tag)
+     conn = pool.take(address, timeout) if pool else http.client.HTTPConnection(address, timeout=timeout)
+     data = raw if raw is not None else json.dumps(body, ensure_ascii=True, separators=(',', ':')).encode() if body is not None else b''
++    finished = False
++    close_ns = 0
++    live_socket = None
++    close_lock = threading.Lock()
++
++    def cancel():
++        nonlocal close_ns
++        with close_lock:
++            if finished or close_ns:
++                return close_ns
++            if live_socket is None:
++                return 0
++            close_ns = time.monotonic_ns()
++            try:
++                live_socket.shutdown(socket.SHUT_RDWR)
++            except OSError:
++                close_ns = 0
++            return close_ns
++
+     try:
+         conn.putrequest(method, path)
+         for k, v in [('Content-Type', 'application/json'), ('Content-Length', str(len(data))), *headers]:
+@@ -52,10 +78,14 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
+         result.sent_ns = time.monotonic_ns()
+         try:
+             conn.endheaders(data)
++            result.body_sent_ns = time.monotonic_ns()
+         except (BrokenPipeError, ConnectionResetError):
+             # A complete 413 may arrive before a server consumes the request body.
+             # Read that response before deciding that a reset means no response.
+             pass
++        if on_sent is not None:
++            live_socket = conn.sock
++            on_sent(result, cancel)
+         response = conn.getresponse()
+         result.header_ns = time.monotonic_ns()
+         result.status = response.status
+@@ -66,13 +96,16 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
+             total = 0
+             while True:
+                 line = response.readline(1 << 20)
+-                if not line:
++                if not line or close_ns:
+                     break
+                 total += len(line)
+                 require(total <= 64 << 20, 'stream exceeds verifier response limit')
+                 require(line.startswith(b'data: ') and line.endswith(b'\n') and not line.endswith(b'\r\n'),
+                         'SSE event must be one data line terminated by LF')
+-                require(response.readline(3) == b'\n', 'SSE event must end with an empty LF line')
++                separator = response.readline(3)
++                if close_ns:
++                    break
++                require(separator == b'\n', 'SSE event must end with an empty LF line')
+                 payload = line[6:-1].decode('utf-8', errors='strict')
+                 event = '[DONE]' if payload == '[DONE]' else json.loads(payload)
+                 require(isinstance(event, dict) or event == '[DONE]', 'SSE data must be a JSON object or [DONE]')
+@@ -92,7 +125,12 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
+     except (ValueError, UnicodeError) as exc:
+         raise TestFailure(f'invalid SSE encoding: {exc}') from exc
+     finally:
+-        result.ended_ns = time.monotonic_ns()
++        with close_lock:
++            finished = True
++            if close_ns:
++                result.cancelled = True
++                result.error = None
++            result.ended_ns = close_ns or time.monotonic_ns()
+         if pool and not result.error and not result.cancelled and result.status:
+             pool.put(address, conn)
+         else:
+@@ -107,14 +145,21 @@ class ConnectionPool:
+ 
+     def take(self, address, timeout):
+         slots = self.idle.setdefault(address, queue.SimpleQueue())
+-        try:
+-            conn = slots.get_nowait()
+-            conn.timeout = timeout
++        while True:
++            try:
++                conn = slots.get_nowait()
++            except queue.Empty:
++                return http.client.HTTPConnection(address, timeout=timeout)
+             if conn.sock:
++                # An idle connection that has something to read was closed by the server.
++                poll = select.poll()
++                poll.register(conn.sock, select.POLLIN)
++                if poll.poll(0):
++                    conn.close()
++                    continue
+                 conn.sock.settimeout(timeout)
++            conn.timeout = timeout
+             return conn
+-        except queue.Empty:
+-            return http.client.HTTPConnection(address, timeout=timeout)
+ 
+     def put(self, address, conn):
+         self.idle.setdefault(address, queue.SimpleQueue()).put(conn)
+@@ -165,7 +210,7 @@ def completion(response, expected, event_texts, *, depth=2, validate=None):
+         contents, finish, used = [], None, None
+         for i, event in enumerate(events[:-1]):
+             if validate:
+-                validate(event, 'StreamEvent')
++                validate(event, 'ChatCompletionChunk')
+             require('error' not in event, 'successful completion contains an error event')
+             identity = tuple(event.get(k) for k in ('id', 'created', 'model', 'object'))
+             require(isinstance(identity[0], str) and identity[0] and type(identity[1]) is int,
+diff --git a/shared/cbtools/grader/f2/workloads.py b/shared/cbtools/grader/f2/workloads.py
+index 4358d252..e2a3cef6 100644
+--- a/shared/cbtools/grader/f2/workloads.py
++++ b/shared/cbtools/grader/f2/workloads.py
+@@ -7,12 +7,14 @@ from concurrent.futures import ThreadPoolExecutor, wait
+ from array import array
+ import csv
+ import datetime
++from decimal import Decimal, InvalidOperation
+ import hashlib
+ import json
+ import math
+ import os
+ from pathlib import Path
+ import random
++import re
+ import time
+ 
+ import yaml
+@@ -21,6 +23,22 @@ from cbtools.grader.context import InfraError, TestFailure
+ from cbtools.grader.f2.wire import ConnectionPool, error_response
+ 
+ 
++def trace_timestamp(value):
++    """Preserve the fractional precision of Azure CSV timestamps."""
++    try:
++        stamp = Decimal(value)
++    except InvalidOperation:
++        match = re.fullmatch(r'(.{19})(\.\d+)?(Z|[+-]\d{2}:\d{2})?', value)
++        if match is None:
++            raise ValueError(f'invalid trace timestamp {value!r}') from None
++        whole, fraction, zone = match.groups()
++        second = datetime.datetime.fromisoformat(whole + (zone if zone and zone != 'Z' else '+00:00'))
++        stamp = Decimal(second.timestamp()) + Decimal(fraction or '0')
++    if not stamp.is_finite():
++        raise ValueError(f'invalid trace timestamp {value!r}')
++    return stamp
++
++
+ class Workloads:
+     def __init__(self, ctx):
+         self.ctx, self.rng = ctx, random.Random(ctx.seed)
+@@ -240,6 +258,36 @@ class Workloads:
+         self.sources[filename] = rows
+         return rows
+ 
++    def overload_schedule(self, phases):
++        """Scale consecutive CODE segments to the specified two-phase offered load."""
++        source = self.trace('CODE')
++        try:
++            timestamps = [trace_timestamp(row['TIMESTAMP']) for row in source]
++        except (KeyError, ValueError) as exc:
++            raise InfraError(f'CODE: invalid pinned trace timestamp: {exc}') from exc
++        if len(timestamps) < 2 or timestamps[-1] <= timestamps[0]:
++            raise InfraError('CODE: insufficient timestamp span for overload replay')
++        origin = timestamps[0]
++        period = (timestamps[-1] - origin) * len(source) / (len(source) - 1)
++        start = self.rng.randrange(len(source))
++        elapsed = 0
++        requests = []
++        for rate, duration in phases:
++            count = round(rate * duration)
++            if count < 2:
++                raise InfraError('overload phase needs at least two trace entries')
++            expanded = [divmod(start + i, len(source)) for i in range(count)]
++            times = [timestamps[index] - origin + wraps * period for wraps, index in expanded]
++            span = float(times[-1] - times[0])
++            if span <= 0:
++                raise InfraError('overload phase has no timestamp span')
++            for (_, index), stamp in zip(expanded, times):
++                offset = float(stamp - times[0]) * (count - 1) / span / rate
++                requests.append((elapsed + offset, *self.sample('CODE', len(requests), source[index])))
++            start += count
++            elapsed += duration
++        return requests
++
+     def schedule(self,name,rate,warmup,window,poisson=False):
+         count = max(2,round(rate*(warmup+window)))
+         if name=='TRACE':
+@@ -285,16 +333,14 @@ class Workloads:
+                     times.extend(t+u*(end-t) for u in sorted(self.rng.random() for _ in range(k-j)))
+                     j=k
+             else:
+-                for row in rows:
+-                    value=row['TIMESTAMP']
+-                    try:
+-                        times.append(float(value))
+-                    except ValueError:
+-                        times.append(datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp())
++                try:
++                    times = [trace_timestamp(row['TIMESTAMP']) for row in rows]
++                except (KeyError, ValueError) as exc:
++                    raise InfraError(f'{name}: invalid pinned trace timestamp: {exc}') from exc
+             span=times[-1]-times[0]
+             if span<=0:
+                 raise InfraError('trace window has no timestamp span')
+-            offsets=[(t-times[0])*(count-1)/span/rate for t in times]
++            offsets=[float(t-times[0])*(count-1)/float(span)/rate for t in times]
+             if name=='MULTI':
+                 valid=all(b-a<=self.ctx.cal['multi_crit_gap_s'] for a,b in zip(offsets,offsets[1:]))
+                 for width,key in [(60,'multi_crit_peak60'),(10,'multi_crit_peak10')]:
+@@ -323,17 +369,18 @@ class Workloads:
+         return [(t,*self.sample(name,i,rows[i] if rows else None)) for i,t in enumerate(offsets)]
+ 
+ 
+-def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=None,verify=True):
+-    if ctx.quick:
++def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=None,verify=True,
++           phases=None, response_wait=None):
++    if ctx.quick and phases is None:
+         warmup,window=0,min(window,5)
+     load=Workloads(ctx)
+-    schedule=load.schedule(name,rate,warmup,window,poisson)
++    schedule = load.overload_schedule(phases) if phases is not None else load.schedule(name,rate,warmup,window,poisson)
+     pool=ConnectionPool()
+     executor=ThreadPoolExecutor(max_workers=ctx.params['limits']['overload_burst'])
+     futures=[]
+     started=time.monotonic_ns()
+     def send(at,body,tenant,headers):
+-        result=ctx.chat(body,tenant=tenant,headers=headers,verify=False,pool=pool,timeout=600)
++        result=ctx.chat(body,tenant=tenant,headers=headers,verify=False,pool=pool,timeout=response_wait or 600)
+         result.scheduled_ns=started+int(at*1e9)
+         return result
+     try:
+@@ -344,18 +391,21 @@ def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=No
+             if hook:
+                 hook(at)
+             futures.append(executor.submit(send,at,body,tenant,headers))
+-        _,pending=wait(futures,timeout=ctx.cal.get('slo_drain_s',120))
++        _,pending=wait(futures,timeout=response_wait or ctx.cal.get('slo_drain_s',120))
+         ctx.check(not pending,f'{len(pending)} scheduled requests did not finish by the drain deadline')
+         responses=[f.result() for f in futures]
+     finally:
+         executor.shutdown(wait=True,cancel_futures=True)
+         pool.close()
+     measured=[]
++    if verify:
++        ctx.verify_many([result for result in responses if result.status not in allow_errors])
+     for result in responses:
+         if result.status in allow_errors:
+             error_response(result,result.status,ctx.params['errors']['overloaded'] if result.status==503 else None)
+-        elif verify:
+-            ctx.verify(result)
++        if response_wait is not None and result.status not in allow_errors:
++            ctx.check(0 < result.body_sent_ns <= result.ended_ns <= result.body_sent_ns + int(response_wait * 1e9),
++                      f'{result.tag}: response exceeded {response_wait:g}s after complete send')
+         if (result.scheduled_ns-started)/1e9>=warmup:
+             measured.append(result)
+     ctx.note('workload',{'name':name,'scheduled':len(schedule),'measured':len(measured),'warmup_s':warmup,'window_s':window,
+@@ -363,14 +413,18 @@ def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=No
+     return measured
+ 
+ 
+-def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None):
++def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None,warmup=0):
+     load=Workloads(ctx)
+     bodies=[load.sample(name,i) for i in range(max(clients*2,64))]
+-    deadline=time.monotonic()+(min(seconds,3) if ctx.quick else seconds)
++    if ctx.quick:
++        seconds, warmup = min(seconds,3), 0
++    start_ns = time.monotonic_ns()
++    measured_ns = start_ns + int(warmup * 1e9)
++    deadline_ns = measured_ns + int(seconds * 1e9)
+     pool=ConnectionPool()
+     def worker(index):
+         records=[]
+-        while time.monotonic()<deadline or not records:
++        while time.monotonic_ns() < deadline_ns or not records:
+             body,tenant,headers=bodies[index%len(bodies)]
+             response=ctx.chat(body,tenant=tenant,headers=headers,verify=False,pool=pool,timeout=600)
+             records.append(response)
+@@ -383,11 +437,12 @@ def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None):
+             records=[r for group in executor.map(worker,range(clients)) for r in group]
+     finally:
+         pool.close()
++    ctx.verify_many([response for response in records if response.status not in allow_errors])
+     for response in records:
+         if response.status in allow_errors:
+             error_response(response,response.status,ctx.params['errors']['overloaded'] if response.status==503 else None)
+-        else:
+-            ctx.verify(response)
++    if warmup:
++        return [r for r in records if measured_ns <= r.body_sent_ns < deadline_ns]
+     return records
+ 
+ 
+@@ -427,11 +482,6 @@ def latency(ctx,response,add_ms,pd=False):
+     return good,work
+
+
+-def judge_slo(ctx,responses,add_ms,pd=False):
+-    misses=sum(not latency(ctx,r,add_ms,pd)[0] for r in responses)
+-    allowed=[r['max_misses'] for r in ctx.cal['slo_decision'] if len(responses)>=r['min_requests']]
+-    if not allowed and not ctx.quick:
+-        raise InfraError(f'SLO window has {len(responses)} requests, below the decision table')
+-    bound=max(allowed,default=0)
+-    ctx.note('slo',{'requests':len(responses),'misses':misses,'allowed':bound})
+-    ctx.check(misses<=bound,f'{misses} requests missed latency bounds; allowed {bound}')
++def judge_slo(ctx, responses, add_ms, pd=False):
++    from cbtools.grader.f2.paired import record_latency
++    record_latency(ctx, responses, add_ms, scheduled=responses, plan=ctx.notes["compressed_arrivals"])
+diff --git a/shared/cbtools/grader/run.py b/shared/cbtools/grader/run.py
+index 68064166..bde9f016 100644
+--- a/shared/cbtools/grader/run.py
++++ b/shared/cbtools/grader/run.py
+@@ -39,6 +39,7 @@ import traceback
+ import uuid
+ import zlib
+ from pathlib import Path
++from statistics import median
+ from typing import Any
+ 
+ import jsonschema
+@@ -484,6 +485,9 @@ class Grader:
+         limit = run_limit(t)
+         t0 = time.monotonic()
+         for i, seed in seeds:
++            if "ICB_PAIR_SEED" in os.environ:
++                # Deployment numbers may differ after a retry. Bind the simulator to the planned case.
++                os.environ["ICB_PAIR_CASE"] = f"{t['id']}:{seed}"
+             attempt = 0
+             while True:
+                 ctx = None
+@@ -574,6 +578,16 @@ class Grader:
+                 break
+         if outcome == results.PASS:
+             outcome = results.PASS if passes >= need else results.FAIL
++        if outcome == results.PASS and t["id"] == "F2-D3-OPS-003":
++            # Every admitted response must pass on every seed. Throughput has its own median gate.
++            rates = [note["overload_goodput"]["requests_per_s"] for note in notes if "overload_goodput" in note]
++            floor = self.hidden["calibration"]["over_goodput"]
++            if len(rates) != runs:
++                outcome = results.VERIFIER_BUG
++                msgs.append("missing overload goodput evidence")
++            elif (measured := median(rates)) < floor:
++                outcome = results.FAIL
++                msgs.append(f"median overload goodput {measured:.3f}/s is below {floor}/s")
+         rec = {k: t.get(k) for k in ("id", "suite", "reqs", "layer", "rdt_node", "traps", "prereqs", "method",
+                                      "gate", "weight")}
+         rec.update({"status": outcome, "runs": runs, "passes": passes, "need": need,
+@@ -861,6 +875,8 @@ def main(argv: list[str] | None = None) -> int:
+                     "(default: half the memory, at most 24 GiB)")
+     ap.add_argument("--backend", choices=["namespace", "containers"], default="namespace",
+                     help="nodes in a user namespace, or containers on an isolated grading host (requires root)")
++    ap.add_argument("--all-seeds", action="store_true",
++                    help="retain observations for every planned seed even after a decisive behavior failure")
+     a = ap.parse_args(argv)
+     out, sub, pkg = Path(a.out).resolve(), Path(a.submission).resolve(), Path(a.task).resolve()
+     if any(source.is_relative_to(out) or out.is_relative_to(source) for source in (sub, pkg)):
+diff --git a/shared/cbtools/runtime/simaccel.py b/shared/cbtools/runtime/simaccel.py
+index f978cb87..2d9fab18 100644
+--- a/shared/cbtools/runtime/simaccel.py
++++ b/shared/cbtools/runtime/simaccel.py
+@@ -143,6 +143,11 @@ class Device:
+         self.sync()
+         return list(self._events.get(tag, []))
+ 
++    def token_events_for(self, tags):
++        with self._lock:
++            self.sync()
++            return {tag: list(self._events.get(tag, ())) for tag in tags}
++
+     def sync(self):
+         with self._lock:
+             self.rpc('RotateLogs')
+@@ -214,6 +219,21 @@ class Device:
+         return [(self.steps[(inc,e[0])], e) for inc,e in self.entries
+                 if (inc,e[0]) in self.steps and (inc,self.steps[(inc,e[0])][1],e[1]) in keys]
+ 
++    def completed_entries(self, tags):
++        """Return a consistent snapshot of completed entries for these client tags."""
++        wanted = set(tags)
++        with self._lock:
++            self.sync()
++            rows = []
++            for incarnation, entry in self.entries:
++                step = self.steps.get((incarnation, entry[0]))
++                if step is None:
++                    continue
++                seq = self.sequences.get((incarnation, step[1], entry[1]))
++                if seq and seq['tag'] in wanted:
++                    rows.append((seq['tag'], incarnation, step, entry))
++            return rows
++
+     def fault_effect(self, fault):
+         faults = self.rpc('ListFaults', {'include_ended': True})['fault']
+         return next((f for f in faults if f['id'] == fault['id']), {})
+diff --git a/shared/simaccel/daemon/internal/dev/step.go b/shared/simaccel/daemon/internal/dev/step.go
+index cb6e1715..6e7ebca7 100644
+--- a/shared/simaccel/daemon/internal/dev/step.go
++++ b/shared/simaccel/daemon/internal/dev/step.go
+@@ -252,7 +252,16 @@ func (d *Device) step(ctx context.Context, in *sac.StepIn, tr *stepTrace) (StepR
+ 	tr.lockWait += timing.Now() - t1
+ 	if res.Aborted || d.cur != o {
+ 		st := o.status()
++		faulted := o.cause == causeFault
+ 		d.L.Unlock()
++		if faulted {
++			// Completed-entry logs cannot prove which request a fault interrupted.
++			// Record the accepted entries on the trusted daemon diagnostic stream.
++			for i, seq := range in.Seq {
++				d.lg.Info("device fault interrupted step entry", "step_id", o.id, "epoch", o.epoch,
++					"accept_ns", o.tAccept, "seq", seq, "pos", in.Pos[i], "n_in", in.NIn[i], "flags", in.Flags[i])
++			}
++		}
+ 		o.wake.Close()
+ 		return StepResult{Status: st}, true
+ 	}

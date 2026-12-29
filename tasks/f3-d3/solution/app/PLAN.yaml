@@ -1,0 +1,10 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: F3-D3
+design:
+  controller: A supervised process persists the job queue, rank metrics, logs, events and checkpoint registry in SQLite on controller-local /data.
+  workers: Each supervised node agent owns a single subprocess slot and an output spool independent of controller restarts.
+  rendezvous: All ranks join a fresh TCP Gloo group for each attempt, with a nine-second collective timeout.
+  scheduling: The controller fences all old ranks and delayed launch requests before admitting a new cohort.
+  checkpoints: Rank zero gathers every rank's state and model/optimizer hashes, stages and flushes all files, checks live membership and renames the transaction into place.
+  recovery: Every rank verifies the complete source before loading its own state. Rank zero records corrupt sources, retention and ENOSPC transactions.
+  metrics: Publish rank-zero numerical metrics only after all ranks report a completed step. Keep each rank's duration and the latest cohort timing for throughput.

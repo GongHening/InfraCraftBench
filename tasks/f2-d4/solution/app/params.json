@@ -1,0 +1,273 @@
+{
+  "task": "F2-D4",
+  "variant": "p000",
+  "model": {
+    "id": "sim-7b-v1",
+    "path": "/models/sim-7b-v1",
+    "family": "sim-7b",
+    "version": "v1",
+    "weights_gib": 13.5,
+    "kv_bytes_per_token": 524288,
+    "max_context": 8192,
+    "load_time_s": 6.75
+  },
+  "device": {
+    "index": 0,
+    "socket": "/run/idd/simaccel-0.sock",
+    "hbm_gib": 24,
+    "block_tokens": 16,
+    "kv_capacity_tokens": 21504,
+    "profile": "a100",
+    "latency_ns": {
+      "c0": 8680000,
+      "c1": 57700,
+      "c2": 4.25,
+      "c3": 57700,
+      "c4": 284
+    },
+    "salt_dev": "a8f07fe2dac700783eb2323a1701f6b8"
+  },
+  "limits": {
+    "max_in_flight": 64,
+    "max_tokens_default": 256,
+    "max_tokens_max": 4096,
+    "max_stop_strings": 4,
+    "max_stop_bytes": 32,
+    "max_body_bytes": 4194304,
+    "rss_budget_bytes": 6442450944,
+    "overload_burst": 72
+  },
+  "headers": {
+    "request_id": "X-IDD-Request-Id"
+  },
+  "errors": {
+    "overloaded": "overloaded",
+    "internal": "internal_error",
+    "conflict": "conflict_error"
+  },
+  "observability": {
+    "metric_prefix": "llm_",
+    "labels": {
+      "model": "model",
+      "code": "code",
+      "tenant": "tenant",
+      "state": "state"
+    },
+    "unknown_model_label": "unknown"
+  },
+  "admin": {
+    "prefix": "/admin/v1"
+  },
+  "reserved": {
+    "node_agent_port": 7070,
+    "ports": [
+      7070,
+      7071,
+      9464
+    ],
+    "env": [
+      "IDD_NODE",
+      "IDD_NODES_API",
+      "IDD_NODE_TOKEN",
+      "IDD_DATA_DIR",
+      "IDD_APP_DIR",
+      "IDD_TMP_DIR",
+      "OTEL_EXPORTER_OTLP_ENDPOINT"
+    ],
+    "paths": [
+      "/run/idd",
+      "/models",
+      "/opt/infracraftbench"
+    ],
+    "tag_prefixes": [
+      "sys:",
+      "spec:"
+    ]
+  },
+  "platform": {
+    "base_models": [
+      {
+        "id": "sim-1b-v1",
+        "family": "sim-1b",
+        "version": "v1",
+        "weights_gib": 2.5,
+        "kv_bytes_per_token": 131072,
+        "kv_capacity_tokens": 176128,
+        "load_time_s": 1.25,
+        "file_mib": 320,
+        "files": [
+          256,
+          64
+        ],
+        "latency_ns": {
+          "c0": 2330000,
+          "c1": 12200,
+          "c2": 3.6,
+          "c3": 12200,
+          "c4": 86.2,
+          "c5": 200000
+        }
+      },
+      {
+        "id": "sim-3b-v1",
+        "family": "sim-3b",
+        "version": "v1",
+        "weights_gib": 6,
+        "kv_bytes_per_token": 327680,
+        "kv_capacity_tokens": 58976,
+        "load_time_s": 3.0,
+        "file_mib": 768,
+        "files": [
+          256,
+          256,
+          256
+        ],
+        "latency_ns": {
+          "c0": 4440000,
+          "c1": 25500,
+          "c2": 3.66,
+          "c3": 25500,
+          "c4": 262,
+          "c5": 300000
+        }
+      },
+      {
+        "id": "sim-7b-v1",
+        "family": "sim-7b",
+        "version": "v1",
+        "weights_gib": 13.5,
+        "kv_bytes_per_token": 524288,
+        "kv_capacity_tokens": 21504,
+        "load_time_s": 6.75,
+        "file_mib": 1728,
+        "files": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          192
+        ],
+        "latency_ns": {
+          "c0": 8680000,
+          "c1": 57700,
+          "c2": 4.25,
+          "c3": 57700,
+          "c4": 284,
+          "c5": 500000
+        }
+      }
+    ],
+    "context_limit_tokens": 8192,
+    "adapters": {
+      "base": "sim-7b-v1",
+      "version": "v1",
+      "real_mib": 128,
+      "file_mib": 16,
+      "load_ms": 64,
+      "names": [
+        "lora-alpha",
+        "lora-bravo",
+        "lora-charlie",
+        "lora-delta",
+        "lora-echo",
+        "lora-foxtrot",
+        "lora-golf",
+        "lora-hotel",
+        "lora-india",
+        "lora-juliet",
+        "lora-kilo",
+        "lora-lima",
+        "lora-mike",
+        "lora-november",
+        "lora-oscar",
+        "lora-papa"
+      ],
+      "owners": {
+        "lora-mike": "acme",
+        "lora-november": "acme",
+        "lora-oscar": "umbrella",
+        "lora-papa": "umbrella"
+      }
+    },
+    "lora_slots": 8,
+    "max_models": 4,
+    "blob": {
+      "file_max_mib": 256,
+      "model_prefix": "models/",
+      "adapter_prefix": "adapters/"
+    },
+    "replica_states": [
+      "starting",
+      "ready",
+      "stopping"
+    ],
+    "aliases": [
+      {
+        "alias": "sim-7b",
+        "stable": "sim-7b-v1",
+        "releases": [
+          "sim-7b-v1",
+          "sim-7b-v2"
+        ]
+      },
+      {
+        "alias": "sim-3b",
+        "stable": "sim-3b-v1",
+        "releases": [
+          "sim-3b-v1"
+        ]
+      },
+      {
+        "alias": "sim-1b",
+        "stable": "sim-1b-v1",
+        "releases": [
+          "sim-1b-v1"
+        ]
+      }
+    ],
+    "releases": [
+      {
+        "id": "sim-7b-v2",
+        "family": "sim-7b",
+        "version": "v2",
+        "same_constants_as": "sim-7b-v1",
+        "file_mib": 1728,
+        "files": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          192
+        ]
+      }
+    ],
+    "adapter_versions": {
+      "lora-alpha": [
+        "v1",
+        "v2"
+      ],
+      "lora-bravo": [
+        "v1",
+        "v2"
+      ],
+      "lora-mike": [
+        "v1",
+        "v2"
+      ]
+    },
+    "serving_roles": [
+      "colocated",
+      "prefill",
+      "decode"
+    ],
+    "rollout_states": [
+      "starting",
+      "active",
+      "rolled_back"
+    ]
+  }
+}

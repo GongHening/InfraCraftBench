@@ -1,0 +1,21 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "frozen_image": null,
+  "languages": {
+    "go": {"version": ">=1.22,<1.26", "component": "lanternfish/gateway", "dependencies": "standard library only"},
+    "rust": {"version": ">=1.75,<2", "component": "lanternfish/engine", "dependencies": "standard library only; Cargo.lock has no external packages"},
+    "c": {"version": "C11 compiler as cc, plus ar", "component": "lanternfish/engine/native/bridge.c", "dependencies": "task/interfaces/simaccel.h, simtok.h"},
+    "python": {"version": ">=3.10,<3.15", "component": "lanternfish/control, lanternfish/billing, lanternfish/sdk/python, lanternfish/deploy, tests", "dependencies": "standard library only (sqlite3 >= 3.24)"},
+    "typescript": {"version": "tsc >=5.4,<6", "component": "lanternfish/sdk/typescript", "dependencies": "none; compiled with lib es2022+dom and no @types packages"},
+    "node": {"version": ">=20,<25", "component": "sdk testee and node --test", "dependencies": "built-in fetch, node:test, node:assert"}
+  },
+  "external": {
+    "/opt/infracraftbench/lib/libsimaccel.so": "SimAccel C ABI 0.3",
+    "/opt/infracraftbench/lib/libsimtok.so": "simtok 0.1",
+    "/opt/infracraftbench/share/simtok-v0.merges": "canonical simtok v0 vocabulary",
+    "/models/sim-7b-v1": "read-only model store on device nodes"
+  },
+  "network_during_build": false,
+  "dependency_policy": "No package may be downloaded during build or test. Go, Cargo and npm registries are unreachable in the evaluator build sandbox; vendored third-party code needs the task's offline-dependency rules (instruction.md)."
+}

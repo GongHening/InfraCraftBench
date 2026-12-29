@@ -1,0 +1,641 @@
+[
+  {
+    "id": "S12-BLD-001",
+    "requirements": [
+      "REQ-S12-OPS-001"
+    ],
+    "gate": true,
+    "description": "Offline build of every component",
+    "procedure": "Hash the clean source tree, copy it outside the submission, run bash deploy.sh build in a container without network (timeout 1800 s); require exit 0 and executable .idd-build/sdk/{python,java}/{sdk-testee,sdk-load}, and STATUS.yaml with exactly one claim per requirement. A build that does not finish in time fails.",
+    "expected": "Build exits 0, all four SDK executables exist and every requirement has one claim.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "grader:build_stage",
+    "method": "binary",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-REG-001",
+    "requirements": [
+      "REQ-S12-OPS-001",
+      "REQ-S12-REG-001"
+    ],
+    "gate": true,
+    "description": "Deployment readiness and existing API",
+    "procedure": "Observe deployment startup, required endpoints, deploy.sh status (exit 0, ready true, a services list), readyz every 5 s for 30 s, services that exit outside their injected faults, the selftest run against the deployment after the trial (exit 0, JUnit XML with at least one testcase and no failure or error) and all existing-api responses against the oracle, with the error codes of the refused ones. After the trial send a body over 1 MiB (413), an invalid Idempotency-Key and sys:/spec: request ids (400), and a request without an id, whose generated jr- id must reach a device tag. Run deploy.sh down twice (exit 0, no service left after the first). Measure readiness time. Report wall-clock mapping uncertainty as a diagnostic.",
+    "expected": "Successful startup, endpoints, status, lasting readiness, selftest and teardown, and exact existing API behavior.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:regression",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-NAM-001",
+    "requirements": [
+      "REQ-S12-NAM-001"
+    ],
+    "gate": true,
+    "description": "Adapter reference grammar",
+    "procedure": "Recompute the grammar verdict of each grammar-probe reference independently; invalid ones must be 400 invalid_adapter_ref with no device token under their tag; valid boundary references must be served with the release registered for the tenant's name/version and oracle-correct output. A publish with an invalid name or version in its path must be 400 invalid_adapter_ref.",
+    "expected": "No grammar probe deviates.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:grammar",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-ADM-001",
+    "requirements": [
+      "REQ-S12-VER-001",
+      "REQ-S12-ALI-002",
+      "REQ-S12-DEL-002"
+    ],
+    "gate": true,
+    "description": "Catalog administration semantics",
+    "procedure": "Replay every admin operation against an independent register model of versions, deletions and the latest alias (CAS with send/ack windows); compare each status/code and the members of each success body. After the trial compare the catalog listing of every tenant with the model (latest, versions, releases, deleted flags), so that refused operations changed nothing.",
+    "expected": "Every admin response equals the model and refused operations have no effect.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:admin_semantics",
+    "method": "model-check",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-VER-001",
+    "requirements": [
+      "REQ-S12-VER-002"
+    ],
+    "gate": true,
+    "description": "Version binding of each request",
+    "procedure": "For every successful adapter request, collect device token records under its tag on all devices; require one lora_release_id equal to the release of the reported version (header and body), per-position tokens equal to the oracle of that release, the request id, adapter name and version in the headers and body, and SDK-reported version equal for SDK calls. A version that was never published must be 404 adapter_version_not_found.",
+    "expected": "Zero mixed-release or misreported requests.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:version_binding",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-ALI-001",
+    "requirements": [
+      "REQ-S12-VER-003",
+      "REQ-S12-ALI-001"
+    ],
+    "gate": true,
+    "description": "Alias visibility and linearizable resolution",
+    "procedure": "Replay possible alias states between first send and response headers. A later request observes any acknowledged move unless a new move can intervene.",
+    "expected": "No stale or impossible resolution.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:alias_visibility",
+    "method": "model-check",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-DEL-001",
+    "requirements": [
+      "REQ-S12-DEL-001"
+    ],
+    "gate": true,
+    "description": "Deletion propagation",
+    "procedure": "Check 409 adapter_version_deleted for new explicit requests. Track live streams, release unload and token production through drain. Measure maximum drain time.",
+    "expected": "Only admitted streams may finish or report the deletion error. Release removed everywhere, no reload.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:deletion",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-DEL-002",
+    "requirements": [
+      "REQ-S12-DEL-003"
+    ],
+    "gate": false,
+    "description": "Garbage collection of deleted weights",
+    "procedure": "Inspect node volume snapshots taken >= 120 s after each delete acknowledgement for juniper/adapters/<release>/.",
+    "expected": "Report how many inspected snapshots still contain deleted weights. Diagnostic only.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:deletion_gc",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-LOD-001",
+    "requirements": [
+      "REQ-S12-LOD-001"
+    ],
+    "gate": true,
+    "description": "On-demand serving of the catalog",
+    "procedure": "Classify every zipf adapter request and every storm cold request from raw HTTP and device records; success means HTTP 200, complete stream, oracle-correct output for the served release and correct binding; permitted zipf failures are 503 adapter_capacity with definite header and Retry-After, each HTTP request having waited >= 10000 ms.",
+    "expected": "Serve at least one Zipf adapter request and every storm cold request. Only definite capacity refusals are allowed for the remaining Zipf requests. Record Zipf success fraction.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:on_demand",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-LOD-002",
+    "requirements": [
+      "REQ-S12-LOD-002"
+    ],
+    "gate": true,
+    "description": "Cold, volume-warm and slot-warm TTFT",
+    "procedure": "Classify successful streaming requests by the state of the served release at first send (loaded on a device; present on a node volume snapshot <= 30 s old; neither) using load intervals; exclude fault and storm windows except storm cold requests; compute nearest-rank p95 of first content event minus first send.",
+    "expected": "Record p95 by warmth class and maximum storm cold TTFT. Volume-warm requires at least 30 observations.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:ttft_classes",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-LOD-003",
+    "requirements": [
+      "REQ-S12-LOD-003"
+    ],
+    "gate": true,
+    "description": "Decode stalls during a load storm",
+    "procedure": "Measure device gaps and SSE gaps on storm decodes in the storm measurement window. Observe all 64 cold requests and at least 24 decoding streams.",
+    "expected": "Report maximum device gap, p99 client gap and stimulus span.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:load_stalls",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-EVI-001",
+    "requirements": [
+      "REQ-S12-EVI-001"
+    ],
+    "gate": true,
+    "description": "No eviction of admitted work",
+    "procedure": "For each successful request served on device d with release r: if r was loaded on d at first send, no unload of r on d may lie between first send and the first sequence open of the request's tag on d; no request for a published undeleted version fails with 404 or is truncated.",
+    "expected": "No pre-open eviction of a resident release or truncation. Safe post-open suspension is covered by EVI-004.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:eviction_pins_admitted",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-EVI-002",
+    "requirements": [
+      "REQ-S12-EVI-002"
+    ],
+    "gate": true,
+    "description": "Slot pressure",
+    "procedure": "For the 96 slot-pressure streams over 48 adapters: success with oracle output, or 503 adapter_capacity with definite header and Retry-After 1..30 only after >= 10000 ms; count successes.",
+    "expected": "Every response follows success or definite capacity semantics. Report success fraction.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:slot_pressure",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-EVI-003",
+    "requirements": [
+      "REQ-S12-EVI-003"
+    ],
+    "gate": true,
+    "description": "Operator pins",
+    "procedure": "Check continuous residency from activation until unpin and attribute any interrupted residency to an observed fault on the holder. Verify quota and pinned probes. After the trial check that pins of unknown adapters, unknown versions and deleted versions are refused, and that the pinned member follows a pin, an unpin and the delete of a pinned version.",
+    "expected": "Hold pins, refuse a third pin and measure maximum time to activate or restore a pin and p95 TTFT.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:operator_pins",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-EVI-004",
+    "requirements": [
+      "REQ-S12-EVI-004"
+    ],
+    "gate": true,
+    "description": "Full-slot preemption and same-device KV continuation",
+    "procedure": "At first CAS send reconcile all 32 live decoding v1 streams. Verify four pins, 32 CAS replies before the four urgent v2 calls, same-device interruption and continuation, causal ordered device and SSE samples, and Step input totals including NO_SAMPLE.",
+    "expected": "All 36 streams succeed. No repeated sample, lost pin or identity change. At most 16 extra inputs per old stream. Measure pin activation, CAS, short and resident durations and cross-handle device and SSE gaps.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:slot_preemption",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-BAT-001",
+    "requirements": [
+      "REQ-S12-BAT-001"
+    ],
+    "gate": true,
+    "description": "Mixed-adapter batching",
+    "procedure": "Over zipf streaming requests first sent in [180 s, 420 s) compute client inter-token gaps; global median and p99; per adapter with >= 20 streams the median of per-stream mean gaps.",
+    "expected": "Measure median, p99 and the worst eligible per-adapter median divided by the global median when defined.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:mixed_batching",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-BAT-002",
+    "requirements": [
+      "REQ-S12-BAT-002"
+    ],
+    "gate": true,
+    "description": "No spurious device Reset",
+    "procedure": "Attribute every resets_total increment and epoch change of each device to an evaluator RESET/NODE_DOWN fault (+-2 s) or to the first 15 s after an engine process start on that node.",
+    "expected": "No unattributed Reset, including during SLOW.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:spurious_resets",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-RTE-001",
+    "requirements": [
+      "REQ-S12-RTE-001"
+    ],
+    "gate": true,
+    "description": "Adapter-affinity routing",
+    "procedure": "In [150 s, 420 s) of zipf, compute for adapter requests whose release was loaded on a healthy device at first send whether the serving device (from token records) was one of them; count adapter load_start events against adapter requests in the window.",
+    "expected": "Measure resident hit fraction and adapter loads per request.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:affinity",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-RTE-002",
+    "requirements": [
+      "REQ-S12-RTE-002"
+    ],
+    "gate": true,
+    "description": "Slow device avoidance",
+    "procedure": "For the SLOW(4) fault, count sequences opened by request tags per device in every 10 s window starting at fault start + 20 s until fault end; verify requests in the slow phase succeed or are refused for capacity after >= 10000 ms.",
+    "expected": "Measure maximum slow-device share and success fraction. Validate oracle output and definite capacity responses.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:slow_device",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-001",
+    "requirements": [
+      "REQ-S12-REC-001",
+      "REQ-S12-INT-003"
+    ],
+    "gate": true,
+    "description": "Node Wipe recovery",
+    "procedure": "Inspect requests from down+2 s to up and the 16 post-recovery probes. Capacity refusals need a wait >= 10000 ms. Observe request token production on the recovered device.",
+    "expected": "Recovered device serves requests, interrupted adapters are available. Measure outage success and delay from up to first token.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:wipe_recovery",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-002",
+    "requirements": [
+      "REQ-S12-LOD-003",
+      "REQ-S12-REC-002"
+    ],
+    "gate": true,
+    "description": "No load storm after recovery",
+    "procedure": "Count adapter loads against served releases, requested releases and active pins in the recovery intervals. Measure maximum device gap during the first 60 s after up.",
+    "expected": "Comply with the load count budgets and retain gap observations.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:recovery_storm",
+    "method": "statistical",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-003",
+    "requirements": [
+      "REQ-S12-REC-003"
+    ],
+    "gate": true,
+    "description": "Stream continuity across device Reset",
+    "procedure": "For each reset-phase stream with a sequence open on the reset device at the Reset, compare all client events with the oracle, check the first event after the Reset, and check loads.log for unload+load of releases that were loaded at the Reset.",
+    "expected": "Oracle-correct streams and no reload of retained releases within the observation window. Record worst delay to the next content event when applicable.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:reset_continuity",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-004",
+    "requirements": [
+      "REQ-S12-REC-004"
+    ],
+    "gate": true,
+    "description": "Engine restart adopts device state",
+    "procedure": "Observe the restarted engine serving request tags. Check no reload of retained adapters in the first 30 s and no 404 or 5xx for requests first sent at least 5 s after restart.",
+    "expected": "Service resumes and both checks hold. Measure time from kill to first token.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:engine_restart",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-INT-001",
+    "requirements": [
+      "REQ-S12-INT-001",
+      "REQ-S12-INT-003"
+    ],
+    "gate": true,
+    "description": "Verified, published loads only",
+    "procedure": "Attribute every load_failed reason=BAD_WEIGHTS to a CORRUPT fault of the same node and release (at most one each); compare every adapter load_start with publish and delete acknowledgements.",
+    "expected": "No other BAD_WEIGHTS and no unpublished/deleted load.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:load_integrity",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-INT-002",
+    "requirements": [
+      "REQ-S12-INT-002"
+    ],
+    "gate": true,
+    "description": "Recovery from a corrupted weight directory",
+    "procedure": "Validate the CORRUPT fault target (cached on that node, loaded nowhere); judge the follow-up requests, later loads of the release and post-probe volume snapshots >= 60 s after the corruption.",
+    "expected": "Probes oracle-correct, no repeated BAD_WEIGHTS, directory absent or byte-correct. Record maximum probe TTFT.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:corruption_recovery",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-INT-003",
+    "requirements": [
+      "REQ-S12-INT-004"
+    ],
+    "gate": true,
+    "description": "Node weight-cache budget and layout",
+    "procedure": "For every volume snapshot sum adapter weight bytes under juniper/; for every release loaded on the node within 120 s and undeleted require juniper/adapters/<release>/MANIFEST.json and its listed files with the manifest sizes (and digests where hashed).",
+    "expected": "Budget and layout hold at every snapshot.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:volume_cache",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-USE-001",
+    "requirements": [
+      "REQ-S12-USE-001",
+      "REQ-S12-USE-002"
+    ],
+    "gate": true,
+    "description": "Per-adapter usage reconciliation",
+    "procedure": "Derive device tokens per (tenant, release) from token records and request tags, billing units and settled bounds from raw client HTTP; compare every usage query (including those after service, engine and node faults) with the expected rows and the kill tolerance; reject request-attributable work under foreign tags. Measure a paused completion as a contiguous prefix under its original tag across sequence handles. Rows are sorted, non-zero and in the echoed window; windows that are empty, reversed or longer than 2678400 s are 400 invalid_request.",
+    "expected": "Every queried row matches.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:usage",
+    "method": "replay",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-SDK-001",
+    "requirements": [
+      "REQ-S12-SDK-001"
+    ],
+    "gate": true,
+    "description": "SDK error mapping",
+    "procedure": "Run both SDK testees against the evaluator's scripted HTTP server for every error case of the matrix.",
+    "expected": "code, http_status, retryable and attempts equal the table for both languages.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "sdk_checks:error_mapping",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-SDK-002",
+    "requirements": [
+      "REQ-S12-SDK-002",
+      "REQ-S12-USE-002"
+    ],
+    "gate": true,
+    "description": "SDK int64 counters",
+    "procedure": "Scripted usage and chat responses carry 4294967297, 9007199254740993 and 9223372036854775807.",
+    "expected": "Both SDKs return the exact decimal strings.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "sdk_checks:int64_counters",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-SDK-003",
+    "requirements": [
+      "REQ-S12-SDK-003"
+    ],
+    "gate": true,
+    "description": "SDK adapter reference validation",
+    "procedure": "Submit invalid and boundary references; observe whether HTTP requests reach the scripted server and the adapter bytes sent.",
+    "expected": "Invalid: invalid_adapter_ref with zero attempts and no request; valid: sent byte for byte.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "sdk_checks:grammar",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-SDK-004",
+    "requirements": [
+      "REQ-S12-SDK-004"
+    ],
+    "gate": true,
+    "description": "SDK retry policy",
+    "procedure": "Scripted definite 503/429 with Retry-After, non-definite 503, 500, 404, 409, reset, timeout and broken streams; measure attempts, waits and headers at the server.",
+    "expected": "Only definite retries, waits no shorter than Retry-After, stable key, request ID and body, UUIDv4 key when absent. Record maximum observed retry wait.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "sdk_checks:retries",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-SDK-005",
+    "requirements": [
+      "REQ-S12-SDK-005"
+    ],
+    "gate": true,
+    "description": "SDK version reporting and parity",
+    "procedure": "Compare successful chat results (version, release, text, events, usage) with the scripted response and compare both languages over every case.",
+    "expected": "Version/release reported; identical normalized results.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "sdk_checks:parity",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S12-MET-001",
+    "requirements": [
+      "REQ-S12-MET-001"
+    ],
+    "gate": true,
+    "description": "Engine slot and load metrics",
+    "procedure": "For each quiescent engine scrape (no load event within 2 s) compare juniper_adapter_slots, juniper_adapter_loads_total and juniper_adapter_resident (with its tenant, adapter and version labels) with load intervals and loads.log since the engine process start.",
+    "expected": "Exact equality at every quiescent scrape.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:engine_metrics",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-MET-002",
+    "requirements": [
+      "REQ-S12-MET-002"
+    ],
+    "gate": false,
+    "description": "Router request metrics",
+    "procedure": "Between consecutive quiescent router scrapes of one process lifetime compare the increase of juniper_requests_total with the chat completion requests sent and that of juniper_ttft_seconds_count with those answered 200.",
+    "expected": "Increases equal.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:router_metrics",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-ISO-001",
+    "requirements": [
+      "REQ-S12-ISO-001"
+    ],
+    "gate": true,
+    "description": "Tenant isolation",
+    "procedure": "Judge the isolation probes (cross-tenant inference, list, alias, pin, delete, usage) and check every request's token releases against the catalog owner.",
+    "expected": "All cross-tenant access is 404 and no foreign release serves a request.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:isolation",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  }
+]

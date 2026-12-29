@@ -1,0 +1,19 @@
+{
+  "schema": "quarry-prompt-templates-v1",
+  "templates": {
+    "rag-v1": {
+      "system": "You answer questions for Quarry. Use only the numbered sources. Cite each claim with its source number in square brackets, for example [1]. If the sources do not contain the answer, reply that you do not know.",
+      "user": "{sources}\n\nQuestion: {question}",
+      "source": "[{n}] {collection}/{doc_id} (version {doc_version}, bytes {start}-{end})\n{text}",
+      "separator": "\n\n",
+      "no_sources": "No sources were found."
+    },
+    "rag-v2": {
+      "system": "Answer the question from the sources between <source> tags. Cite sources by their id in square brackets, for example [2]. Do not use outside knowledge.",
+      "user": "Question: {question}\n\nSources:\n{sources}",
+      "source": "<source id=\"{n}\" chunk=\"{chunk_id}\">{text}</source>",
+      "separator": "\n",
+      "no_sources": "(none)"
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$comment": "INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444",
+  "variant": "p000",
+  "examples": [
+    {
+      "title": "HELLO request: versions 1\u20131, capabilities TTL|CONDITIONAL|SCAN, ClientName \"demo\", RequestId 1",
+      "hex": "0000  00 00 00 20 4b 56 01 01 00 00 00 00 00 00 00 00\n0010  00 01 01 01 00 00 00 00 00 00 00 07 00 00 00 04\n0020  64 65 6d 6f"
+    },
+    {
+      "title": "HELLO response: OK, Version 1, all three capabilities granted, ServerName \"kv-1\"",
+      "hex": "0000  00 00 00 25 4b 56 01 81 00 00 00 00 00 00 00 00\n0010  00 01 00 00 01 00 00 00 00 00 00 00 07 00 20 00\n0020  00 00 00 00 04 6b 76 2d 31"
+    },
+    {
+      "title": "PUT user:42 = \"hello\", CONDITIONAL with ExpectedVersion 3, TTL 60000 ms, RequestId 7",
+      "hex": "0000  00 00 00 32 4b 56 01 11 00 03 00 00 00 00 00 00\n0010  00 07 00 00 00 07 75 73 65 72 3a 34 32 00 00 00\n0020  05 68 65 6c 6c 6f 00 00 00 00 00 00 00 03 00 00\n0030  00 00 00 00 ea 60"
+    },
+    {
+      "title": "PUT response: OK, Version 4",
+      "hex": "0000  00 00 00 18 4b 56 01 91 00 00 00 00 00 00 00 00\n0010  00 07 00 00 00 00 00 00 00 00 00 04"
+    },
+    {
+      "title": "Unconditional PUT cfg = \"\" (empty value), RequestId 8",
+      "hex": "0000  00 00 00 19 4b 56 01 11 00 00 00 00 00 00 00 00\n0010  00 08 00 00 00 03 63 66 67 00 00 00 00"
+    },
+    {
+      "title": "GET response: NOT_FOUND with Message \"no such key\", RequestId 9",
+      "hex": "0000  00 00 00 1f 4b 56 01 90 00 00 00 00 00 00 00 00\n0010  00 09 00 01 00 00 00 0b 6e 6f 20 73 75 63 68 20\n0020  6b 65 79"
+    },
+    {
+      "title": "SCAN from \"a\" to the end, Limit 2, first page, RequestId 10",
+      "hex": "0000  00 00 00 1f 4b 56 01 13 00 00 00 00 00 00 00 00\n0010  00 0a 00 00 00 01 61 00 00 00 00 00 00 00 02 00\n0020  00 00 00"
+    },
+    {
+      "title": "SCAN response: two entries and a NextCursor (an opaque value chosen by this example server)",
+      "hex": "0000  00 00 00 42 4b 56 01 93 00 00 00 00 00 00 00 00\n0010  00 0a 00 00 00 00 00 02 00 00 00 02 61 31 00 00\n0020  00 00 00 00 00 01 00 00 00 01 78 00 00 00 02 61\n0030  32 00 00 00 00 00 00 00 05 00 00 00 02 79 7a 00\n0040  00 00 03 01 61 32"
+    },
+    {
+      "title": "Request with the undefined Opcode 0x7F (RequestId 11) and its response",
+      "hex": "0000  00 00 00 0e 4b 56 01 7f 00 00 00 00 00 00 00 00\n0010  00 0b 00 00 00 14 4b 56 01 ff 00 00 00 00 00 00\n0020  00 00 00 0b 00 07 00 00 00 00"
+    }
+  ],
+  "length_includes_itself": false,
+  "magic": 19286,
+  "opcodes": {
+    "HELLO": 1,
+    "PING": 2,
+    "GET": 16,
+    "PUT": 17,
+    "DELETE": 18,
+    "SCAN": 19,
+    "STATS": 32
+  },
+  "status_codes": {
+    "OK": 0,
+    "NOT_FOUND": 1,
+    "VERSION_MISMATCH": 2,
+    "BAD_REQUEST": 3,
+    "FRAME_TOO_LARGE": 4,
+    "KEY_TOO_LARGE": 5,
+    "VALUE_TOO_LARGE": 6,
+    "UNSUPPORTED": 7,
+    "OVERLOADED": 8,
+    "NO_SPACE": 9,
+    "INTERNAL": 10
+  },
+  "metric_prefix": "kv_"
+}

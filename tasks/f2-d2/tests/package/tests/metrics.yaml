@@ -1,0 +1,37 @@
+- labels:
+  - model
+  - code
+  meaning: Chat completion responses sent, by model and HTTP status code
+  name: '{p}requests_total'
+  since: 2
+  type: counter
+- labels: []
+  meaning: 'Per request that succeeds: seconds from the request fully received to
+    its first token event written (non-streaming: to the first token returned by the
+    device)'
+  name: '{p}ttft_seconds'
+  since: 2
+  type: histogram
+- labels: []
+  meaning: 'Per request that succeeds with at least 2 completion tokens: seconds from
+    its first to its last token, divided by completion_tokens minus 1'
+  name: '{p}tpot_seconds'
+  since: 2
+  type: histogram
+- labels:
+  - model
+  meaning: 'Tokens that the device returned to the server for client requests (request
+    tags that start with neither sys: nor spec:)'
+  name: '{p}tokens_generated_total'
+  since: 2
+  type: counter
+- labels: []
+  meaning: Chat completion requests in flight that no Step has included yet
+  name: '{p}queue_depth'
+  since: 2
+  type: gauge
+- labels: []
+  meaning: KV blocks that the server holds allocated on the device, reserve included
+  name: '{p}kv_blocks_used'
+  since: 2
+  type: gauge

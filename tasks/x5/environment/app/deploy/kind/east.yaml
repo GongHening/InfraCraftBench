@@ -1,0 +1,38 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# kind cluster of region east (interfaces/deploy.md section 1). It is created on the east host;
+# host paths below are provisioned before deploy.sh runs (SimAccel sockets, audit sockets, runtime, node data).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: twl-east
+networking:
+  podSubnet: "10.210.0.0/16"
+  serviceSubnet: "10.211.0.0/16"
+nodes:
+  - role: control-plane
+    labels:
+      twl.dev/region: east
+    extraPortMappings:
+      - {containerPort: 30080, hostPort: 30080, protocol: TCP}
+      - {containerPort: 30081, hostPort: 30081, protocol: TCP}
+      - {containerPort: 30082, hostPort: 30082, protocol: TCP}
+      - {containerPort: 30083, hostPort: 30083, protocol: TCP}
+  - role: worker
+    labels: {twl.dev/region: east, twl.dev/role: device, twl.dev/worker: w1}
+    extraMounts:
+      - {hostPath: /var/lib/twl/east/w1/run-idd, containerPath: /run/idd}
+      - {hostPath: /var/lib/twl/east/w1/data, containerPath: /data}
+  - role: worker
+    labels: {twl.dev/region: east, twl.dev/role: device, twl.dev/worker: w2}
+    extraMounts:
+      - {hostPath: /var/lib/twl/east/w2/run-idd, containerPath: /run/idd}
+      - {hostPath: /var/lib/twl/east/w2/data, containerPath: /data}
+  - role: worker
+    labels: {twl.dev/region: east, twl.dev/role: training, twl.dev/worker: w3}
+    extraMounts:
+      - {hostPath: /var/lib/twl/east/w3/run-idd, containerPath: /run/idd}
+      - {hostPath: /var/lib/twl/opt-idd, containerPath: /opt/idd, readOnly: true}
+  - role: worker
+    labels: {twl.dev/region: east, twl.dev/role: training, twl.dev/worker: w4}
+    extraMounts:
+      - {hostPath: /var/lib/twl/east/w4/run-idd, containerPath: /run/idd}
+      - {hostPath: /var/lib/twl/opt-idd, containerPath: /opt/idd, readOnly: true}

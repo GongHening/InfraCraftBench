@@ -1,0 +1,10 @@
+t_min,event,capacity_used_pct,fg_get_p99_ms,rack_uplink_peak_pct,objects_unreadable,dashboard_logical_tib
+0,ec-migrate flag enabled on staging copy (synthetic),81,40,22,0,212.0
+6,first stripes encoded; replicas reclaimed one step after encode reply,81,46,31,0,229.5
+19,chunk node crash with power loss during encoding,80,310,35,0,240.8
+21,node restarted; acknowledged fragments missing,80,120,30,37,241.1
+24,degraded reads return bytes failing checksums,80,180,33,37,241.3
+33,second node lost; repair of all affected chunks starts at once,80,2800,100,37,243.0
+58,repair of the second node still queued behind first,79,1900,100,41,243.2
+71,metadata failover; standby stops migrating,79,90,64,41,243.2
+95,flag disabled; manual cleanup begins,79,42,25,41,212.4

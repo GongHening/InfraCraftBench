@@ -1,0 +1,20 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Tenants of the dev deployment (interfaces/tenancy.md Section 1). A graded deployment has the same ids and statuses as this file,
+# with other api_key values; the server receives its tenants in config.tenants of the inventory
+# (interfaces/deploy.md Section 3), not from this file.
+tenants:
+  - id: bench    # the tenant of the performance and functional workloads
+    status: active
+    api_key: sk-devbench000000000000000000000000
+  - id: acme    # a tenant of WL-F2-PREFIX
+    status: active
+    api_key: sk-devacme0000000000000000000000000
+  - id: globex    # a tenant of WL-F2-PREFIX
+    status: active
+    api_key: sk-devglobex00000000000000000000000
+  - id: initech    # a tenant of WL-F2-PREFIX
+    status: active
+    api_key: sk-devinitech0000000000000000000000
+  - id: paused    # suspended: its key is answered with 403
+    status: suspended
+    api_key: sk-devpaused00000000000000000000000

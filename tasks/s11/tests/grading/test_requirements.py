@@ -1,0 +1,222 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""Synthetic checks of placement exemptions, billing, serving-config and deployment rules."""
+import base64
+import copy
+import json
+from types import SimpleNamespace
+import unittest
+
+import evidence
+import predicates
+import timeline
+
+ROLES = {"n1": "prefill", "n2": "decode", "n3": "decode", "n4": "decode"}
+
+
+def b64(document):
+    return base64.b64encode(json.dumps(document).encode()).decode()
+
+
+def capture(document, **extra):
+    return dict(extra, status=200, body_b64=b64(document), headers={})
+
+
+class Placement(unittest.TestCase):
+    def view(self, faults=(), puts=(), sent=40000.0):
+        call = {"id": "x", "phase": "p", "sent_ms": sent, "client_close_ms": None}
+        return SimpleNamespace(
+            faults=list(faults), puts=list(puts), valid_calls=lambda: [call], is_long=lambda c: True, affected=lambda c: False,
+            succeeded=lambda c: True, end_of=lambda c: c["sent_ms"] + 5000, roles_at=lambda t: (2, "disaggregated", ROLES),
+            applied_time=lambda version: 1000.0)
+
+    def selected(self, **options):
+        return len(predicates._disagg_candidates(self.view(**options)))
+
+    def test_link_outage_exempts_until_30_s_after_restoration(self):
+        fault = {"kind": "LINK_DOWN", "target": "n2", "start_ms": 10000.0, "end_ms": 20000.0, "ready_ms": None}
+        for sent, expected in ((11000.0, 0), (40000.0, 0), (49999.0, 0), (50000.0, 1)):
+            self.assertEqual(self.selected(faults=[fault], sent=sent), expected, sent)
+        self.assertEqual(self.selected(faults=[dict(fault, start_ms=12000.0)], sent=11000.0), 1)
+
+    def test_prefill_failure_exempts_until_60_s_after_readiness(self):
+        for kind in ("DEVICE_ERROR", "ENGINE_KILL"):
+            fault = {"kind": kind, "target": "n1", "start_ms": 10000.0, "end_ms": None, "ready_ms": 15000.0}
+            self.assertEqual(self.selected(faults=[fault], sent=74999.0), 0)
+            self.assertEqual(self.selected(faults=[fault], sent=75000.0), 1)
+            self.assertEqual(self.selected(faults=[dict(fault, ready_ms=None)], sent=900000.0), 0)
+
+    def test_decode_failure_and_slowdown_exempt_nothing(self):
+        for kind, target in (("DEVICE_ERROR", "n2"), ("ENGINE_KILL", "n3"), ("SLOW", "n1")):
+            fault = {"kind": kind, "target": target, "start_ms": 10000.0, "end_ms": None, "ready_ms": 15000.0}
+            self.assertEqual(self.selected(faults=[fault]), 1)
+
+    def test_only_a_put_that_changes_the_version_ends_an_epoch(self):
+        self.assertEqual(self.selected(puts=[(22000.0, 22010.0, {"version": 2})]), 1)
+        self.assertEqual(self.selected(puts=[(42000.0, 42010.0, {"version": 3})]), 0)
+        self.assertEqual(self.selected(puts=[(45001.0, 45010.0, {"version": 3})]), 1)
+
+
+class Billing(unittest.TestCase):
+    K = 5
+
+    def setUp(self):
+        self.calls, self.parsed, rows = [], {}, []
+        for i in range(60):
+            name = f"r{i}"
+            self.calls.append({"id": name, "tenant": "acme", "status": 200, "client_close_ms": None,
+                               "oracle": {"prompt_tokens": 7, "token_ids": [1] * self.K}})
+            self.parsed[name] = SimpleNamespace(complete=True, contents=[("x", 1.0)] * self.K, error=None)
+            rows.append({"request_id": name, "tenant": "acme", "model": timeline.RELEASE, "admitted_ms": 1000 + i,
+                         "prompt_tokens": 7, "completion_tokens": self.K, "outcome": "completed"})
+        self.rows = rows
+        self.produced = dict.fromkeys(self.parsed, self.K)
+
+    def report(self, **change):
+        prompt = sum(row["prompt_tokens"] for row in self.rows)
+        completion = sum(row["completion_tokens"] for row in self.rows)
+        return dict({"model": timeline.RELEASE, "requests": len(self.rows), "prompt_tokens": prompt,
+                     "completion_tokens": completion, "total_tokens": prompt + completion}, **change)
+
+    def bill(self, **change):
+        document = {"object": "billing.usage", "tenant": "acme", "data": [self.report(**change)]}
+        usage = {"records": [capture({"object": "list", "data": self.rows}, at_ms=99999.0)],
+                 "reports": [capture(document, tenant="acme", **{"from": 0, "to": 100})]}
+        view = SimpleNamespace(run={"usage": usage}, calls=self.calls, parsed=self.parsed, end_of=lambda call: 0.0,
+                               produced=lambda name: self.produced[name])
+        return predicates.billing(None, view)
+
+    def cut(self, i, *, received, billed, outcome, closed=None, error=None):
+        self.calls[i]["client_close_ms"] = closed
+        self.parsed[f"r{i}"] = SimpleNamespace(complete=False, contents=[("x", 1.0)] * received, error=error)
+        self.rows[i].update(completion_tokens=billed, outcome=outcome)
+
+    def fails(self, pattern, **change):
+        with self.assertRaisesRegex(evidence.Violation, pattern):
+            self.bill(**change)
+
+    def test_completed_cancelled_and_failed_streams(self):
+        self.cut(0, received=2, billed=3, outcome="cancelled", closed=5.0)
+        self.cut(1, received=4, billed=self.K, outcome="completed", closed=5.0)
+        self.cut(2, received=2, billed=2, outcome="failed", error={"code": "stream_interrupted"})
+        self.assertEqual(self.bill(), {"records": 60, "reports": 1})
+
+    def test_wrong_outcome(self):
+        self.cut(0, received=2, billed=3, outcome="completed", closed=5.0)
+        self.fails("expected cancelled")
+        self.cut(0, received=2, billed=2, outcome="cancelled", error={"code": "stream_interrupted"})
+        self.fails("expected failed")
+
+    def test_total_tokens_is_the_sum(self):
+        self.fails("usage report", total_tokens=1)
+        self.fails("usage report", total_tokens=None)
+
+    def test_listing_order(self):
+        self.rows[3]["admitted_ms"], self.rows[4]["admitted_ms"] = self.rows[4]["admitted_ms"], self.rows[3]["admitted_ms"]
+        self.fails("admitted_ms order")
+
+    def test_status_line_that_crossed_a_client_close(self):
+        self.calls[0].update(status=0, client_close_ms=5.0)
+        self.parsed["r0"] = SimpleNamespace(complete=False, contents=[], error=None)
+        self.rows[0].update(completion_tokens=0, outcome="cancelled")
+        self.assertEqual(self.bill()["records"], 60)
+        del self.rows[0]
+        self.assertEqual(self.bill()["records"], 59)
+
+    def test_rejected_request_is_not_billed(self):
+        self.calls[0]["status"] = 503
+        self.fails("rejected request billed")
+
+
+class ServingConfig(unittest.TestCase):
+    INITIAL = {"version": 1, "mode": "colocated", "prefill": None, "decode": None, "state": "applied", "devices": []}
+
+    def ops(self, initial=None):
+        denied = {"error": {"type": "authentication_error", "code": "invalid_api_key"}}
+        invalid = {"error": {"type": "invalid_request_error", "code": "invalid_serving_config"}}
+        at, ops = 0.0, []
+
+        def add(label, method, status, document):
+            nonlocal at
+            at += 10
+            ops.append({"id": str(at), "label": label, "method": method, "sent_ms": at, "ended_ms": at + 5, "request_b64": None,
+                        "status": status, "headers": {}, "body_b64": b64(document)})
+
+        config = dict(initial or self.INITIAL)
+        for _ in range(100):
+            add("poll", "GET", 200, config)
+        add("unauthorized:0", "GET", 401, denied)
+        add("unauthorized:1", "PUT", 401, denied)
+        for i in range(10):
+            add(f"invalid:{i}", "PUT", 400, invalid)
+        add("poll", "GET", 200, config)
+        for version in (2, 3, 4):
+            config = dict(config, version=version, mode="disaggregated", prefill=1, decode=3)
+            add(f"put:{version}", "PUT", 200, dict(config, state="applying"))
+            add("poll", "GET", 200, config)
+        return ops
+
+    def check(self, ops):
+        run = {"plan": "ratio", "seed": evidence.SEEDS[0], "calls": [], "devices": [], "faults": [], "config_ops": ops}
+        return predicates.config_api(None, timeline.RunView(run))
+
+    def test_conforming_exchange(self):
+        self.assertEqual(self.check(self.ops())["accepted"], 3)
+
+    def test_config_after_the_readiness_gate(self):
+        for change in ({"version": 0}, {"mode": "disaggregated"}, {"prefill": 0}, {"state": "applying"}):
+            with self.assertRaisesRegex(evidence.Violation, "after the readiness gate"):
+                self.check(self.ops(dict(self.INITIAL, **change)))
+
+    def test_admin_token_is_required(self):
+        for label in ("unauthorized:0", "unauthorized:1"):
+            ops = copy.deepcopy(self.ops())
+            next(op for op in ops if op["label"] == label).update(status=200, body_b64=b64(self.INITIAL))
+            with self.assertRaisesRegex(evidence.Violation, "wrong admin token"):
+                self.check(ops)
+
+    def test_pool_sizes_are_null_when_colocated(self):
+        devices = [{"node": n, "role": "colocated"} for n in evidence.ENGINE_NODES]
+        for document, passes in ((dict(self.INITIAL, devices=devices), True), (dict(self.INITIAL, devices=devices, prefill=0), False)):
+            point = {"label": "quiesce:x:end", "at_ms": 5.0, "config": capture(document, at_ms=5.0), "devices": []}
+            view = SimpleNamespace(run={"quiesce": [point]}, devices={
+                n: SimpleNamespace(model_loaded_at=lambda t: True) for n in evidence.ENGINE_NODES})
+            if passes:
+                predicates.config_view(None, view)
+            else:
+                with self.assertRaisesRegex(evidence.Violation, "pool sizes"):
+                    predicates.config_view(None, view)
+
+
+class Operations(unittest.TestCase):
+    def deployment(self, names=predicates.PACKAGED_CASES, extra="", **change):
+        cases = "".join(f'<testcase classname="fennel" name="{name}"/>' for name in names)
+        return dict({"up_exit": 0, "started_ms": 0.0, "ready_ms": 40000.0, "problem": None,
+                     "endpoints": {"services": {name: ["a:1"] for name in ("llm", "admin", "metrics", "billing")}},
+                     "selftest": {"exit": 0, "junit": f"<testsuite>{cases}{extra}</testsuite>"},
+                     "down": {"exits": [0, 0], "status_exit": 1, "running": []}}, **change)
+
+    def check(self, deployment, plan="ratio"):
+        return predicates.operations(None, SimpleNamespace(plan=plan, run={"deployment": deployment}))
+
+    def test_conforming_deployment(self):
+        self.assertEqual(self.check(self.deployment(extra='<testcase name="mine"/>'))["selftest_cases"], 11)
+        self.assertEqual(self.check(self.deployment(selftest=None, down=None), "mixed"), {"ready_ms": 40000.0})
+
+    def test_each_violation(self):
+        ran = {"exits": [0, 0], "status_exit": 1, "running": []}
+        for pattern, change in (
+                ("lacks packaged cases: .'flush'.", {"names": predicates.PACKAGED_CASES - {"flush"}}),
+                ("skipped", {"extra": '<testcase name="mine"><skipped/></testcase>'}),
+                ("failure", {"extra": '<testcase name="mine"><failure/></testcase>'}),
+                ("run twice exited", {"down": dict(ran, exits=[0, 1])}),
+                ("still running", {"down": dict(ran, running=["n1/fennel-engine"])}),
+                ("reports ready", {"down": dict(ran, status_exit=0)}),
+                ("readiness gate: engine restarted", {"ready_ms": None, "problem": "engine restarted"})):
+            with self.assertRaisesRegex(evidence.Violation, pattern):
+                self.check(self.deployment(**change))
+        with self.assertRaises(evidence.Missing):
+            self.check(self.deployment(down=None))
+
+
+if __name__ == "__main__":
+    unittest.main()

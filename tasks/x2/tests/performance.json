@@ -1,0 +1,74 @@
+{
+  "build_s": {
+    "check": "X2-DEP-001",
+    "direction": "lower"
+  },
+  "deploy_s": {
+    "check": "X2-DEP-002",
+    "direction": "lower"
+  },
+  "selftest_s": {
+    "check": "X2-DEP-002",
+    "direction": "lower"
+  },
+  "down_s": {
+    "check": "X2-DEP-002",
+    "direction": "lower"
+  },
+  "redeploy_s": {
+    "check": "X2-DEP-002",
+    "direction": "lower"
+  },
+  "invalid_config_s": {
+    "check": "X2-CFG-001",
+    "direction": "lower"
+  },
+  "rebuild_s": {
+    "check": "X2-REB-001",
+    "direction": "lower"
+  },
+  "compact_s": {
+    "check": "X2-REB-001",
+    "direction": "lower"
+  },
+  "slow_worker_p99_ms": {
+    "check": "X2-FT-003",
+    "direction": "lower"
+  },
+  "retrieve_p99_ms": {
+    "check": "X2-SLO-001",
+    "direction": "lower"
+  },
+  "ttft_p99_ms": {
+    "check": "X2-SLO-002",
+    "direction": "lower"
+  },
+  "done_p99_ms": {
+    "check": "X2-SLO-002",
+    "direction": "lower"
+  },
+  "neighbor_p99_ms": {
+    "check": "X2-QTA-002",
+    "direction": "lower"
+  },
+  "trace_export_ms": {
+    "check": "X2-OBS-001",
+    "direction": "lower"
+  },
+  "alert_fire_s": {
+    "check": "X2-OBS-003",
+    "direction": "lower"
+  },
+  "alert_clear_s": {
+    "check": "X2-OBS-003",
+    "direction": "lower"
+  },
+  "upgrade_s": {
+    "check": "X2-UPG-001",
+    "direction": "lower"
+  },
+  "rollback_s": {
+    "check": "X2-UPG-001",
+    "direction": "lower"
+  }
+}

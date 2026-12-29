@@ -1,0 +1,15 @@
+{
+  "cpu_isa": "x86-64-v3",
+  "dataset_manifest_sha256": "d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7",
+  "format": "f3-runtime-v1",
+  "image_digest": "sha256:39b85bf8ed2cedc0b2e807eac28be91ef0e0b84eb5abcfca24bb2ba3079e04d8",
+  "numpy_version": "2.5.5",
+  "python_version": "3.13.16",
+  "safetensors_version": "0.8.0",
+  "torch_version": "2.14.1+cpu",
+  "wheel_sha256": {
+    "numpy": "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+    "safetensors": "fd6f3f93c9a0a7cc2788ee63fb763353d4bd2e89b0751bc78fcf7dda00bea774",
+    "torch": "331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662"
+  }
+}

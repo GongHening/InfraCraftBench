@@ -1,0 +1,31 @@
+version = "1.0"
+
+[metadata]
+id = "F1-D2"
+title = "KV-1"
+family = "storage"
+kind = "ladder"
+depth = 2
+
+[agent]
+timeout_sec = 7200.0
+token_budget = 20000000
+
+[verifier]
+profile = "single-host-v2-paired"
+reference_run = "single-host-f1-d2-b27ac1d5711648df8d14599c7bf0cfeb"
+reference_duration_sec = 2628
+reference_inputs_sha256 = "d4c060ff020bea02422ab8a54e5179bbc2caf2c3e6c5e7f4c3eed5cb5507263e"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:d91eaeedcaa412f94e15d0b2019c0c80625a841c2d91a3981a51b329564ca374"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 16                 # instruction.md: vCPUs available to the agent's workloads
+memory = "58G"            # instruction.md: 58 GiB
+
+[verifier.host]
+cpus = 12                 # four for the node n1, eight for load generators and checkers (tests/evaluate.py)

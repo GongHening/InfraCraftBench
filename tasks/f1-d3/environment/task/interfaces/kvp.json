@@ -1,0 +1,431 @@
+{
+  "$comment": "KVP machine-readable schema. INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444",
+  "protocol": "KVP",
+  "version": 1,
+  "validVersions": "1",
+  "byteOrder": "big-endian",
+  "framing": {
+    "lengthField": {
+      "type": "uint32",
+      "includesItself": false
+    },
+    "maxFrameBytes": 2097152,
+    "maxFrameBytesCovers": "Header+Body",
+    "header": [
+      {
+        "name": "Magic",
+        "type": "uint16",
+        "value": 19286
+      },
+      {
+        "name": "Version",
+        "type": "uint8"
+      },
+      {
+        "name": "Opcode",
+        "type": "uint8"
+      },
+      {
+        "name": "Flags",
+        "type": "uint16"
+      },
+      {
+        "name": "RequestId",
+        "type": "uint64"
+      }
+    ],
+    "headerBytes": 14,
+    "responseOpcodeBit": 128
+  },
+  "limits": {
+    "keyMinBytes": 1,
+    "keyMaxBytes": 1024,
+    "valueMaxBytes": 1048576,
+    "scanLimitMin": 1,
+    "scanLimitMax": 1000,
+    "nameMaxBytes": 64,
+    "messageMaxBytes": 1024,
+    "cursorMaxBytes": 4096,
+    "maxInFlightPerConnection": 128
+  },
+  "capabilities": [
+    {
+      "name": "TTL",
+      "bit": 0,
+      "about": "PUT may carry TtlMs"
+    },
+    {
+      "name": "CONDITIONAL",
+      "bit": 1,
+      "about": "PUT and DELETE may carry ExpectedVersion"
+    },
+    {
+      "name": "SCAN",
+      "bit": 2,
+      "about": "the SCAN operation"
+    }
+  ],
+  "statusCodes": [
+    {
+      "name": "OK",
+      "code": 0,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "NOT_FOUND",
+      "code": 1,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "VERSION_MISMATCH",
+      "code": 2,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "BAD_REQUEST",
+      "code": 3,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "FRAME_TOO_LARGE",
+      "code": 4,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": true
+    },
+    {
+      "name": "KEY_TOO_LARGE",
+      "code": 5,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "VALUE_TOO_LARGE",
+      "code": 6,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "UNSUPPORTED",
+      "code": 7,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "OVERLOADED",
+      "code": 8,
+      "definite": true,
+      "retriable": true,
+      "closesConnection": false
+    },
+    {
+      "name": "NO_SPACE",
+      "code": 9,
+      "definite": true,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "INTERNAL",
+      "code": 10,
+      "definite": false,
+      "retriable": false,
+      "closesConnection": false
+    },
+    {
+      "name": "UNAVAILABLE",
+      "code": 11,
+      "definite": false,
+      "retriable": "conditional",
+      "closesConnection": false
+    }
+  ],
+  "errorBody": [
+    {
+      "name": "Message",
+      "type": "bytes",
+      "maxBytes": 1024,
+      "about": "Human-readable; not part of the contract."
+    }
+  ],
+  "messages": [
+    {
+      "name": "HELLO",
+      "opcode": 1,
+      "about": "Must be the first frame on a connection. Negotiates the protocol version and capabilities.",
+      "request": {
+        "flags": [],
+        "fields": [
+          {
+            "name": "MinVersion",
+            "type": "uint8"
+          },
+          {
+            "name": "MaxVersion",
+            "type": "uint8"
+          },
+          {
+            "name": "Capabilities",
+            "type": "uint64",
+            "about": "Bit set of requested capabilities."
+          },
+          {
+            "name": "ClientName",
+            "type": "bytes",
+            "maxBytes": 64
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "Version",
+            "type": "uint8",
+            "about": "Negotiated version (always 1 in this version of the card)."
+          },
+          {
+            "name": "Capabilities",
+            "type": "uint64",
+            "about": "Requested \u2229 implemented."
+          },
+          {
+            "name": "MaxFrameBytes",
+            "type": "uint32",
+            "about": "2097152."
+          },
+          {
+            "name": "ServerName",
+            "type": "bytes",
+            "maxBytes": 64
+          }
+        ]
+      }
+    },
+    {
+      "name": "PING",
+      "opcode": 2,
+      "about": "Liveness check on an established connection.",
+      "request": {
+        "flags": [],
+        "fields": []
+      },
+      "response": {
+        "fields": []
+      }
+    },
+    {
+      "name": "GET",
+      "opcode": 16,
+      "about": "Read one key.",
+      "request": {
+        "flags": [],
+        "fields": [
+          {
+            "name": "Key",
+            "type": "bytes",
+            "maxBytes": 1024
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "Version",
+            "type": "uint64"
+          },
+          {
+            "name": "Value",
+            "type": "bytes"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PUT",
+      "opcode": 17,
+      "about": "Create or replace one key, optionally with a condition, a TTL or both.",
+      "request": {
+        "flags": [
+          {
+            "name": "CONDITIONAL",
+            "mask": 1,
+            "capability": "CONDITIONAL"
+          },
+          {
+            "name": "TTL",
+            "mask": 2,
+            "capability": "TTL"
+          }
+        ],
+        "fields": [
+          {
+            "name": "Key",
+            "type": "bytes",
+            "maxBytes": 1024
+          },
+          {
+            "name": "Value",
+            "type": "bytes",
+            "maxBytes": 1048576
+          },
+          {
+            "name": "ExpectedVersion",
+            "type": "uint64",
+            "presentIf": "CONDITIONAL"
+          },
+          {
+            "name": "TtlMs",
+            "type": "uint64",
+            "presentIf": "TTL",
+            "about": "Milliseconds, \u2265 1."
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "Version",
+            "type": "uint64",
+            "about": "The key's version after this write."
+          }
+        ]
+      }
+    },
+    {
+      "name": "DELETE",
+      "opcode": 18,
+      "about": "Delete one key, optionally conditional.",
+      "request": {
+        "flags": [
+          {
+            "name": "CONDITIONAL",
+            "mask": 1,
+            "capability": "CONDITIONAL"
+          }
+        ],
+        "fields": [
+          {
+            "name": "Key",
+            "type": "bytes",
+            "maxBytes": 1024
+          },
+          {
+            "name": "ExpectedVersion",
+            "type": "uint64",
+            "presentIf": "CONDITIONAL"
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "Version",
+            "type": "uint64",
+            "about": "The tombstone's version (previous version + 1)."
+          }
+        ]
+      }
+    },
+    {
+      "name": "SCAN",
+      "opcode": 19,
+      "about": "Range read in byte order, paginated with a stateless cursor.",
+      "request": {
+        "flags": [],
+        "fields": [
+          {
+            "name": "Start",
+            "type": "bytes",
+            "maxBytes": 1024,
+            "about": "Inclusive lower bound; empty means the smallest key."
+          },
+          {
+            "name": "End",
+            "type": "bytes",
+            "maxBytes": 1024,
+            "about": "Exclusive upper bound; empty means unbounded."
+          },
+          {
+            "name": "Limit",
+            "type": "uint32",
+            "about": "1\u20131000 entries per page."
+          },
+          {
+            "name": "Cursor",
+            "type": "bytes",
+            "maxBytes": 4096,
+            "about": "Empty for the first page; otherwise the NextCursor of the previous page."
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "Entries",
+            "type": "array",
+            "items": [
+              {
+                "name": "Key",
+                "type": "bytes"
+              },
+              {
+                "name": "Version",
+                "type": "uint64"
+              },
+              {
+                "name": "Value",
+                "type": "bytes"
+              }
+            ]
+          },
+          {
+            "name": "NextCursor",
+            "type": "bytes",
+            "about": "Empty when the scan is complete."
+          }
+        ]
+      },
+      "requiresCapability": "SCAN"
+    },
+    {
+      "name": "STATS",
+      "opcode": 32,
+      "about": "Server-wide counters.",
+      "request": {
+        "flags": [],
+        "fields": []
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "LiveKeys",
+            "type": "uint64"
+          },
+          {
+            "name": "UsedBytes",
+            "type": "uint64"
+          },
+          {
+            "name": "CapacityBytes",
+            "type": "uint64"
+          },
+          {
+            "name": "Connections",
+            "type": "uint64"
+          }
+        ]
+      }
+    }
+  ]
+}

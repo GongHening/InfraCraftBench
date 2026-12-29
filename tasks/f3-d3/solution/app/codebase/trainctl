@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""Job-management client of the F3-D3 runner (task/interfaces/trainctl.md).
+
+Queries go to the read-only API named by TRAIN_API_URL; submit, cancel and resume go to the
+runner's private control port. Every result is one JSON object on stdout, every error one JSON
+object on stderr with the documented exit code. No job field ever reaches a shell.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
+
+EXIT = {"INVALID_SPEC": 2, "INVALID_ARGUMENT": 2, "NOT_FOUND": 3, "INVALID_STATE": 4, "UNAVAILABLE": 5}
+QUERIES = {"status": ("", {}), "checkpoints": ("/checkpoints", {}),
+           "logs": ("/logs", {"--after-offset": "after_offset", "--limit": "limit"}),
+           "metrics": ("/metrics", {"--from-step": "from_step", "--limit": "limit"}),
+           "events": ("/events", {"--after-seq": "after_seq", "--limit": "limit"})}
+
+
+class Failure(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def endpoints() -> dict:
+    path = Path(os.environ.get("IDD_DATA_DIR", "/data")) / "run" / "endpoints.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise Failure("UNAVAILABLE", "the runner is not running") from error
+
+
+def call(url: str, body=None, token=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers,
+                      method="GET" if body is None else "POST")
+    try:
+        with urlopen(request, timeout=60) as response:
+            return json.load(response)
+    except HTTPError as error:
+        try:
+            detail = json.load(error)["error"]
+            raise Failure(detail["code"], detail["message"]) from error
+        except (ValueError, KeyError, TypeError):
+            raise Failure("INTERNAL", f"HTTP {error.code}") from error
+    except (URLError, OSError, ValueError) as error:
+        raise Failure("UNAVAILABLE", "the runner did not answer: " + str(error)) from error
+
+
+def options(arguments, allowed):
+    """Flags with one integer value each; anything else is an argument error."""
+    values, index = {}, 0
+    while index < len(arguments):
+        flag = arguments[index]
+        if flag == "--json":
+            index += 1
+            continue
+        if flag not in allowed or flag in values or index + 1 >= len(arguments):
+            raise Failure("INVALID_ARGUMENT", "unknown, repeated or incomplete flag: " + flag)
+        value = arguments[index + 1]
+        if not value.lstrip("-").isdigit():
+            raise Failure("INVALID_ARGUMENT", flag + " needs an integer")
+        values[allowed[flag]] = int(value)
+        index += 2
+    return values
+
+
+def run(argv):
+    if not argv:
+        raise Failure("INVALID_ARGUMENT", "a command is required")
+    command, rest = argv[0], argv[1:]
+    positional = [a for a in rest[:1] if not a.startswith("--")]
+    if command not in (*QUERIES, "submit", "cancel", "resume") or not positional:
+        raise Failure("INVALID_ARGUMENT", "usage: trainctl submit FILE | status|logs|metrics|checkpoints|events|cancel|resume JOB [--json]")
+    target, rest = positional[0], rest[1:]
+    if command in QUERIES:
+        suffix, allowed = QUERIES[command]
+        query = options(rest, allowed)
+        base = os.environ.get("TRAIN_API_URL") or endpoints()["api_url"]
+        url = base.rstrip("/") + "/api/v1/jobs/" + quote(target, safe="") + suffix
+        return call(url + ("?" + urlencode(query) if query else ""))
+    options(rest, {})
+    control = endpoints()
+    if command == "submit":
+        try:
+            text = Path(target).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise Failure("INVALID_SPEC", "cannot read the job file: " + str(error)) from error
+        return call(control["control_url"] + "/control/submit", {"text": text}, control["token"])
+    return call(control["control_url"] + "/control/" + command, {"job_id": target}, control["token"])
+
+
+def main() -> int:
+    try:
+        result = run(sys.argv[1:])
+    except Failure as error:
+        json.dump({"error": {"code": error.code, "message": error.message,
+                             "retryable": error.code == "UNAVAILABLE"}}, sys.stderr)
+        sys.stderr.write("\n")
+        return EXIT.get(error.code, 1)
+    json.dump(result, sys.stdout, allow_nan=False)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

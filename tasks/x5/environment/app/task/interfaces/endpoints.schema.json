@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Endpoints written by deploy.sh up",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "regions"
+  ],
+  "properties": {
+    "format": {
+      "const": "twl-endpoints-v1"
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "east",
+        "west"
+      ],
+      "properties": {
+        "east": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "api",
+            "admin",
+            "metrics",
+            "replication"
+          ],
+          "properties": {
+            "api": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "admin": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "metrics": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "replication": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            }
+          }
+        },
+        "west": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "api",
+            "admin",
+            "metrics",
+            "replication"
+          ],
+          "properties": {
+            "api": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "admin": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "metrics": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            },
+            "replication": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^https?://[^\\s]+$"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

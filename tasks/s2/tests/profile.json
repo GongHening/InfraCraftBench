@@ -1,0 +1,136 @@
+{
+  "task": "S2",
+  "profile": "single-host-v5",
+  "seeds": [
+    82021
+  ],
+  "roles": [
+    "gw",
+    "n1",
+    "n2",
+    "n3",
+    "n4",
+    "n5",
+    "deploy",
+    "client-0",
+    "client-1",
+    "evaluator"
+  ],
+  "checks": [
+    {
+      "id": "S2-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S2-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S2-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S2-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S2-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S2-SDK-004",
+      "gate": true
+    },
+    {
+      "id": "S2-SDK-005",
+      "gate": true
+    },
+    {
+      "id": "S2-GW-001",
+      "gate": true
+    },
+    {
+      "id": "S2-GW-002",
+      "gate": true
+    },
+    {
+      "id": "S2-DL-001",
+      "gate": true
+    },
+    {
+      "id": "S2-REC-001",
+      "gate": true
+    },
+    {
+      "id": "S2-GP-001",
+      "gate": true
+    },
+    {
+      "id": "S2-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "S2-LIM-001",
+      "gate": true
+    },
+    {
+      "id": "S2-RES-001",
+      "gate": true
+    },
+    {
+      "id": "S2-FENCE-001",
+      "gate": true
+    },
+    {
+      "id": "S2-DIAG-001",
+      "gate": false
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "acquired-cases.json",
+        "rows": "/cases/*",
+        "value": "/seed",
+        "require": [
+          "/wire_records",
+          "/fault_samples",
+          "/topology_raw_sha256",
+          "/native_evidence"
+        ]
+      }
+    ],
+    "case_ids": [
+      "burst-slow-billing-restart-82021"
+    ],
+    "cases": [
+      {
+        "path": "acquired-cases.json",
+        "rows": "/cases/*",
+        "value": "/id",
+        "require": [
+          "/wire_records",
+          "/fault_samples",
+          "/topology_raw_sha256",
+          "/native_evidence"
+        ]
+      }
+    ]
+  },
+  "inputs": [
+    "shared/simaccel/interfaces/simaccel_admin.proto"
+  ],
+  "verified_failure_roles": {
+    "S2-RES-001": [
+      "gw",
+      "n1",
+      "n2",
+      "n3",
+      "n4",
+      "n5",
+      "deploy",
+      "client-0",
+      "client-1"
+    ]
+  }
+}

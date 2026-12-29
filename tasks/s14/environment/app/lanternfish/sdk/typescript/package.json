@@ -1,0 +1,16 @@
+{
+  "name": "@lanternfish/sdk",
+  "version": "0.9.1",
+  "private": true,
+  "description": "Lanternfish TypeScript SDK",
+  "license": "UNLICENSED",
+  "main": "dist/src/client.js",
+  "types": "dist/src/client.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test dist/test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "repository": "docker.io/congraaa/infracraftbench",
+  "platform": "linux/amd64",
+  "profile_sha256": "bd38e467e1bd6cec7458ba718d5b752b120746d5686a572e08c6cb4d6eeb2d23",
+  "images": {
+    "s1-toolchain-ff59d88f": {
+      "manifest": "sha256:ff59d88fb23ba33f2769165ac183cb66f5998a2251ca97e7809e821d57ecdc46"
+    }
+  },
+  "tags": {
+    "s1-toolchain-ff59d88f": [
+      "cb-s1-rocks:dev"
+    ]
+  },
+  "environment": {
+    "CB_S1_WORK_ROOT": "/var/tmp/infracraftbench-s1"
+  }
+}

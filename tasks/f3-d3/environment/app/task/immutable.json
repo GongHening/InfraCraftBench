@@ -1,0 +1,13 @@
+{
+  "format": "f3-immutable-v1",
+  "files": {
+    "codebase/workload/audit.py": "62eafa0b66446d87cdb324acf9811faf10585cf1e084b894bfb7edb9722d16da",
+    "codebase/workload/corpus.py": "01e34fc22eba933eb4ff88a84ea25ea21c50a68e288a3a211ba517dcaf7c4b2c",
+    "codebase/workload/distributed.py": "b4a64354385819b32143cc697a902aba7a442907b0f45e6b3a81ee42dc98655c",
+    "codebase/workload/loader_probe.py": "0197f5e1002bdaa931033dcb135052915e4037f03289cfc7f96e816c1e0840aa",
+    "codebase/workload/sampling.py": "6ccdbf39e997d07150aae828c27b60e573b2966b570e523699e90393869219e6",
+    "codebase/workload/state.py": "12b6d055cb6509ed4a672769bbd436ee8c50ef491c917d43a458aa268af346c7",
+    "codebase/workload/tinygpt.py": "56a59863cf772d0a7c5767b4a836a3f90ccbb2541e866c9163286d93b34242fd",
+    "codebase/workload/train.py": "cb18946eece73fe4ceda35864e753d812198be9a3a17b83f3a34f12d8a29ffb4"
+  }
+}

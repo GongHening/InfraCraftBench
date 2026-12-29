@@ -1,0 +1,530 @@
+{
+ "format": "x2-plan-v1",
+ "variant": "p001",
+ "seeds": [
+  5
+ ],
+ "config": {
+  "schema": "quarry-config-v1",
+  "chunk": {
+   "max_bytes": 768,
+   "overlap_bytes": 96
+  },
+  "embedding": {
+   "model": "hng-128-v1"
+  },
+  "index": {
+   "shards": 4,
+   "replicas": 2
+  },
+  "retrieval": {
+   "default_k": 8,
+   "max_k": 50
+  },
+  "generation": {
+   "model": "sim-3b-v1",
+   "max_prompt_tokens": 1024,
+   "default_k": 5,
+   "default_max_tokens": 64,
+   "max_tokens_limit": 256
+  },
+  "ingest": {
+   "max_document_bytes": 262144
+  },
+  "idempotency": {
+   "retention_s": 3600
+  },
+  "tenants": {
+   "alpha": {
+    "default_template": "rag-v1",
+    "quota": {
+     "max_documents": 1000000,
+     "max_bytes": 17179869184,
+     "queries_per_second": 500,
+     "burst": 1000,
+     "max_inflight_tokens": 65536
+    }
+   },
+   "beta": {
+    "default_template": "rag-v2",
+    "quota": {
+     "max_documents": 1000000,
+     "max_bytes": 17179869184,
+     "queries_per_second": 500,
+     "burst": 1000,
+     "max_inflight_tokens": 65536
+    }
+   },
+   "gamma": {
+    "default_template": "rag-v1",
+    "quota": {
+     "max_documents": 1000000,
+     "max_bytes": 17179869184,
+     "queries_per_second": 500,
+     "burst": 1000,
+     "max_inflight_tokens": 65536
+    }
+   },
+   "scale": {
+    "default_template": "rag-v2",
+    "quota": {
+     "max_documents": 1000000,
+     "max_bytes": 17179869184,
+     "queries_per_second": 500,
+     "burst": 1000,
+     "max_inflight_tokens": 65536
+    }
+   },
+   "delta": {
+    "default_template": "rag-v1",
+    "quota": {
+     "max_documents": 300,
+     "max_bytes": 786432,
+     "queries_per_second": 20,
+     "burst": 40,
+     "max_inflight_tokens": 1024
+    }
+   }
+  }
+ },
+ "invalid_config_mutation": {
+  "path": [
+   "chunk"
+  ],
+  "rename": {
+   "max_bytes": "max_byte"
+  }
+ },
+ "thresholds": {
+  "fresh_ms": 3000,
+  "delete_visible_ms": 2000,
+  "purge_s": 600,
+  "recall_at_10": 0.95,
+  "availability_fault": 0.99,
+  "availability_online": 0.995,
+  "retrieve_p50_ms": 80,
+  "deadline_slack_ms": 250,
+  "hlc_skew_ms": 5000
+ },
+ "retry_policy": {
+  "max_attempts": 4,
+  "budget_ms": 5000,
+  "retry_on": "definite retryable errors and responses never received"
+ },
+ "families": {
+  "deployment": {
+   "tenants": {
+    "alpha": 300
+   },
+   "sequence": [
+    "build",
+    "up-invalid",
+    "up",
+    "readiness-30s",
+    "status",
+    "selftest",
+    "seed-ingest",
+    "chunk-list",
+    "default-k",
+    "admin-config",
+    "down",
+    "down-again",
+    "up-again",
+    "readback"
+   ],
+   "purposes": {
+    "chunk-list": 40,
+    "default-k": 8,
+    "readback": 300
+   }
+  },
+  "api": {
+   "tenants": {
+    "alpha": 300,
+    "beta": 100
+   },
+   "special": "all",
+   "probes": "every name of predicates.ERROR_PROBES as probe:<name>",
+   "after": [
+    "bad-json",
+    "missing-text",
+    "unknown-key",
+    "empty-text",
+    "too-large"
+   ],
+   "idempotency": {
+    "replay": 6,
+    "conflict-body": 3,
+    "conflict-path": 2,
+    "concurrent": 3,
+    "cross-tenant": 2,
+    "after-restart": 3,
+    "retrieve": 4,
+    "answer": 4
+   },
+   "faults": [
+    "gateway-kill"
+   ],
+   "deadlines": {
+    "past": 5,
+    "tight": 10,
+    "generous": 10,
+    "tight_budget_ms": 150,
+    "generous_budget_ms": 30000
+   },
+   "unicode": [
+    "unicode-get for every special document",
+    "unicode:lone-surrogate",
+    "unicode:invalid-utf8",
+    "unicode-query NFC and NFD"
+   ]
+  },
+  "durability": {
+   "tenants": {
+    "alpha": 1200,
+    "beta": 1200
+   },
+   "overwrites": 300,
+   "deletes": 300,
+   "faults": [
+    "pod-kill-all",
+    "worker-stop"
+   ],
+   "readback_purposes": [
+    "readback:after-kill",
+    "readback:after-worker-stop"
+   ],
+   "worker_stop_s": 120
+  },
+  "quality": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400,
+    "scale": 160000
+   },
+   "quiescence_s": 30,
+   "recall": {
+    "semantic_per_regular_tenant": 300,
+    "scale_semantic": 100
+   },
+   "recall_filtered_per_tenant": 300,
+   "chunk_list": 300,
+   "vector": 200,
+   "answers": 150,
+   "streaming_answers": 60,
+   "templates": [
+    "template:rag-v1",
+    "template:rag-v2",
+    "template:default-v1",
+    "template:default-v2"
+   ],
+   "template_answers_each": 8,
+   "prompt_too_long": 5,
+   "tombstone_queries": 100,
+   "tombstone_delete_fraction": 0.6,
+   "answer_replays": 20
+  },
+  "churn": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400
+   },
+   "duration_s": 900,
+   "ingest_per_s": 4,
+   "overwrite_per_s": 1,
+   "delete_per_s": 1,
+   "fresh_probe_delay_ms": [
+    3000,
+    5000
+   ],
+   "delete_probe_delay_ms": [
+    2000,
+    4000
+   ],
+   "session_chains": 20,
+   "race_deletes": 100,
+   "race_delay_ms": [
+    0,
+    50
+   ],
+   "cache_after": 100,
+   "replay_expired": 40,
+   "replay_live": 20,
+   "bad_session": [
+    "malformed",
+    "altered",
+    "foreign"
+   ],
+   "load_retrieve_per_s": 10
+  },
+  "isolation": {
+   "tenants": {
+    "alpha": 600,
+    "beta": 600,
+    "gamma": 600
+   },
+   "canaries_per_tenant": 5,
+   "cross": [
+    "get",
+    "get-chunk",
+    "delete",
+    "session"
+   ],
+   "cross_extra": [
+    "cross-key",
+    "cross-absent",
+    "cross-owner-check",
+    "cross-usage-before",
+    "cross-usage-after"
+   ],
+   "port_scan": [
+    "none",
+    "tenant",
+    "garbage"
+   ],
+   "traceparent": "all requests"
+  },
+  "purge": {
+   "tenants": {
+    "alpha": 600,
+    "beta": 600
+   },
+   "purge_set": 300,
+   "overwrite": 100,
+   "delete": 200,
+   "touch_before_removal": [
+    "retrieve with key",
+    "answer with key",
+    "get"
+   ],
+   "wait_s": 660,
+   "positive_controls": 300
+  },
+  "rebuild": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400
+   },
+   "retrieve_per_s": 15,
+   "answers_per_s": 0.5,
+   "ingest_per_s": 2,
+   "overwrite_per_s": 0.5,
+   "delete_per_s": 0.5,
+   "rebuild_at_s": 120,
+   "kill_after_s": 60,
+   "poll_s": 5,
+   "recall_post_per_tenant": 200,
+   "compact_after_switch_s": 120,
+   "faults": [
+    "rebuild-kill"
+   ]
+  },
+  "faults": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400
+   },
+   "load": {
+    "retrieve_per_s": 20,
+    "answers_per_s": 1,
+    "ingest_per_s": 2,
+    "delete_per_s": 0.5
+   },
+   "episodes": [
+    {
+     "kind": "worker-kill",
+     "s": 60,
+     "recover_s": 120
+    },
+    {
+     "kind": "worker-partition",
+     "s": 60,
+     "recover_s": 120
+    },
+    {
+     "kind": "shard-partition",
+     "s": 60,
+     "recover_s": 180
+    },
+    {
+     "kind": "worker-delay",
+     "s": 180,
+     "delay_ms": 300,
+     "recover_s": 120
+    },
+    {
+     "kind": "partition-churn",
+     "s": 90,
+     "recover_s": 120
+    },
+    {
+     "kind": "pipeline-kill",
+     "ingest_per_s": 20,
+     "recover_s": 180
+    },
+    {
+     "kind": "blobstore-outage",
+     "s": 60,
+     "recover_s": 180
+    },
+    {
+     "kind": "device-faults",
+     "s": 120,
+     "slow_factor": 8,
+     "recover_s": 120
+    }
+   ],
+   "topology_poll_s": 10,
+   "pod_snapshot_s": 5,
+   "final": [
+    "usage-final"
+   ]
+  },
+  "slo": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400,
+    "scale": 160000
+   },
+   "warmup_s": 120,
+   "windows": 3,
+   "window_s": 300,
+   "retrieve_per_s": {
+    "scale": 40,
+    "regular": 20
+   },
+   "streaming_answers_per_s": 2,
+   "max_tokens": 64,
+   "ingest_per_s": 4,
+   "overwrite_per_s": 1,
+   "delete_per_s": 1,
+   "late_send_diagnostic_ms": 50
+  },
+  "billing": {
+   "tenants": {
+    "alpha": 300,
+    "beta": 300
+   },
+   "ingests": 600,
+   "retrieves": 1200,
+   "answers": 200,
+   "streaming_answers": 100,
+   "proxy_faults": {
+    "proxy_reset_after_response": 0.1,
+    "proxy_reset_after_forward": 0.05,
+    "proxy_reset_before_forward": 0.05
+   },
+   "faults": [
+    "gateway-kill",
+    "meter-kill"
+   ],
+   "usage_polls": 40,
+   "quiet_s": 15
+  },
+  "quota": {
+   "tenant": "delta",
+   "neighbor": "alpha",
+   "gateways": 2,
+   "storage": {
+    "regular_ingests": 260,
+    "deletes": 120,
+    "tiny_ingests": 360,
+    "after_release": 10
+   },
+   "rate": {
+    "offered_factor": 2,
+    "duration_s": 60,
+    "neighbor_per_s": 10
+   },
+   "tokens": {
+    "over_concurrency": 8,
+    "within_concurrency": 3,
+    "max_tokens": 256,
+    "duration_s": 60
+   }
+  },
+  "observability": {
+   "tenants": {
+    "alpha": 600,
+    "beta": 600
+   },
+   "traceparent": "all requests",
+   "quiet_phase_s": 240,
+   "quiet_wait_s": 15,
+   "faults": [
+    {
+     "kind": "replica-partition",
+     "at_s": 300,
+     "s": 180
+    },
+    {
+     "kind": "indexer-freeze",
+     "at_s": 600,
+     "s": 120
+    }
+   ],
+   "alert_poll_s": 5
+  },
+  "views": {
+   "tenant": "gamma",
+   "active_views": 2,
+   "view_ttl_s": 2700,
+   "initial_single_chunk_versions": 16,
+   "multi_chunk_controls": 1,
+   "delete": 1,
+   "overwrite": 1,
+   "recreate": 1,
+   "between_cuts": 1,
+   "post_cut": 2,
+   "filtered_candidates_max": 64,
+   "ordered_recall": 1,
+   "primary_model": "hng-128-v1",
+   "switched_model": "hng-128-v2",
+   "purge_min_s": 600,
+   "faults": [
+    "view-partition",
+    "rebuild-kill",
+    "gateway-kill"
+   ],
+   "sequence": [
+    "open-retrieve",
+    "partition-and-revoke",
+    "heal",
+    "rebuild",
+    "compact",
+    "open-sse",
+    "interleave",
+    "restart",
+    "upgrade",
+    "rollback",
+    "scan",
+    "new-follow-ups"
+   ]
+  },
+  "upgrade": {
+   "tenants": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400
+   },
+   "retrieve_per_s": 20,
+   "answers_per_s": 1,
+   "ingest_per_s": 2,
+   "overwrite_per_s": 0.5,
+   "delete_per_s": 0.5,
+   "session_chains": 10,
+   "phases_s": {
+    "before": 120,
+    "after_upgrade": 120,
+    "after_rollback": 120
+   }
+  }
+ },
+ "threshold_status": "protocol-and-diagnostics-only",
+ "performance": "../performance.json"
+}

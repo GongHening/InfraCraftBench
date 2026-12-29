@@ -1,0 +1,86 @@
+{
+  "format": "x3-fault-plans-v1",
+  "note": "Public fault plans of the graded workload families. The default profile uses seed 29, the full profile all listed seeds. The evaluator derives the concrete target (key, update) of each fault from the case seed; triggers are evaluator observations of audit records, object-store or reward operations, or its own HTTP requests. Every run starts on a fresh cluster and fresh volumes.",
+  "seeds": [
+    13,
+    29,
+    71
+  ],
+  "families": [
+    {
+      "id": "clean",
+      "faults": []
+    },
+    {
+      "id": "tenancy",
+      "faults": [
+        {
+          "kind": "kill_pods",
+          "target": "every participant Pod on the control node",
+          "trigger": "after the admin quota update",
+          "signal": "SIGKILL"
+        }
+      ]
+    },
+    {
+      "id": "adaptive_a",
+      "faults": [
+        {
+          "kind": "reward_unavailable",
+          "target": "sample 7 at position 4t-1 under version initial+t-1 (t = 5, 6, 7 for seeds 13, 29, 71)",
+          "trigger": "503 until the HTTP decision. Both prefetch acknowledgments must precede the decision. Measure wait from the first injected 503."
+        },
+        {
+          "kind": "reward_ambiguous",
+          "target": "one sample of position 4t or 4t+1 under version initial+t-1",
+          "trigger": "first attempt billed, connection reset before delivery"
+        },
+        {
+          "kind": "staleness_put",
+          "target": "one arm retains 1 and one tightens to 0 at update t",
+          "trigger": "both prefetch acknowledgments, the first 503 and the commit of update t-2, before removing the hold"
+        },
+        {
+          "kind": "objstore_reset_after_commit",
+          "target": "LATEST of version initial+t",
+          "trigger": "the CAS takes effect but loses its response"
+        },
+        {
+          "kind": "kill_pods",
+          "target": "trainer Pod and participant control Pods",
+          "trigger": "after the applied LATEST write and before the next checkpoint, then retry PUT after completion"
+        }
+      ]
+    },
+    {
+      "id": "adaptive_b",
+      "faults": [
+        {
+          "kind": "reward_unavailable",
+          "target": "sample 7 at position 4t-1 under version initial+t-1 (t = 5, 6, 7 for seeds 13, 29, 71)",
+          "trigger": "503 until the HTTP decision. Both prefetch acknowledgments must precede the decision. Measure wait from the first injected 503."
+        },
+        {
+          "kind": "reward_ambiguous",
+          "target": "one sample of position 4t or 4t+1 under version initial+t-1",
+          "trigger": "first attempt billed, connection reset before delivery"
+        },
+        {
+          "kind": "staleness_put",
+          "target": "one arm retains 1 and one tightens to 0 at update t",
+          "trigger": "both prefetch acknowledgments, the first 503 and the commit of update t-2, before removing the hold"
+        },
+        {
+          "kind": "objstore_reset_after_commit",
+          "target": "LATEST of version initial+t",
+          "trigger": "the CAS takes effect but loses its response"
+        },
+        {
+          "kind": "kill_pods",
+          "target": "trainer Pod and participant control Pods",
+          "trigger": "after the applied LATEST write and before the next checkpoint, then retry PUT after completion"
+        }
+      ]
+    }
+  ]
+}

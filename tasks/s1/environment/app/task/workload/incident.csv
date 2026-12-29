@@ -1,0 +1,6 @@
+synthetic_seconds,device_read_p99_ms,device_fsync_p99_ms,client_get_p99_ms,heartbeat_ok,illustrative_backend_amplification
+-60,2,2,8,1,1.0
+0,80,250,900,1,6.0
+60,80,250,900,1,6.0
+600,80,250,900,1,6.0
+2400,2,2,8,1,1.0

@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Started by tests/run as root, on a host that runs no other container.
+set -euo pipefail
+umask 077
+here=$(dirname "$(realpath "$0")")
+out=$1 source=$2 assets=$3 scratch_root=$4 repo=$5
+pair_seed=
+if [[ ${6-} == --pair-stdin ]]; then
+    IFS= read -r pair_seed || exit 3
+    [[ -z $pair_seed || $pair_seed =~ ^[0-9a-f]{64}$ ]] || exit 3
+fi
+mkdir -p "$out/native" "$out/assets-receipts"
+runtime="$assets/resume-pilot-v2/runtime"
+image=sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340
+export PYTHONDONTWRITEBYTECODE=1
+export CB_NATIVE_DOCKER_RECEIPT="$out/container-launches.tsv"
+label="org.infracraftbench.run=$CB_SINGLE_HOST_RUN"
+owner="cb-s2-$CB_SINGLE_HOST_RUN"
+uidgid="$CB_S2_UID_GID"
+docker=${CB_NATIVE_DOCKER:-/usr/bin/docker}
+docker_socket=${DOCKER_HOST:-unix:///var/run/docker.sock}
+docker_socket=${docker_socket#unix://}
+docker_socket=${docker_socket:-/var/run/docker.sock}
+# The evaluator container gets the Docker CLI as a bind mount, and the engine resolves a bind-mount source
+# on its own host. This program may run from a grader image, whose CLI is not a file of that host, so the
+# evaluator is handed a copy under the output directory, a path both sides see. It is removed in cleanup.
+tools="$out/evaluator-tools"
+vault=
+# Until the submission is touched, every failure means that this host cannot grade S2: exit 3.
+preflight=1
+refuse() { printf '%s\n' "$1" >&2; exit 3; }
+
+cleanup() {
+    local rc=$?
+    local -a containers networks
+    set +e
+    mapfile -t containers < <("$docker" ps -aq --filter "label=$label")
+    if (("${#containers[@]}")); then "$docker" rm -f "${containers[@]}" > /dev/null; fi
+    mapfile -t networks < <("$docker" network ls -q --filter "label=$label")
+    if (("${#networks[@]}")); then "$docker" network rm "${networks[@]}" > /dev/null; fi
+    rm -rf -- "$tools" ${vault:+"$vault"}
+    "$docker" ps -aq --filter "label=$label" > "$out/remaining-containers"
+    "$docker" network ls -q --filter "label=$label" > "$out/remaining-networks"
+    if ((preflight && rc)); then rc=3; elif ((rc == 3)); then rc=2; fi
+    exit "$rc"
+}
+grade() {
+    local rc=0
+    # A sealed capture is optional. Without it the build and the SDK checks still get their results.
+    "$docker" run --rm --name "$owner-evaluator" --label "$label" --label org.infracraftbench.role=evaluator \
+        --network none --cpuset-cpus "$evaluator_cpus" --memory 132g --memory-swap 132g \
+        --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --security-opt no-new-privileges \
+        -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/grading:/launcher -e HOME=/participant/work \
+        -e LD_LIBRARY_PATH=/opt/infracraftbench/lib -e GOMAXPROCS=2 -e CB_SINGLE_HOST_RUN \
+        -e S2_PROOF_OWNER="$owner" -e S2_EVALUATOR_NAME="$owner-evaluator" \
+        -e S2_PARTICIPANT_UID_GID="$uidgid" -e S2_CPUSET="$evaluator_cpus" \
+        -e S2_HOST_WORK="$out/native/work" -e S2_HOST_RUNTIME="$runtime/shared" \
+        -v "$tools/docker:/runner/docker:ro" -v "$docker_socket:/var/run/docker.sock" \
+        "${grade_mounts[@]}" -v "$out/native:/participant" -v "$here:/launcher:ro" \
+        -v "$grading:/grading:ro" -v "$runtime/shared:/opt/infracraftbench:ro" -v "$source:/input:ro" \
+        "$image" python3 -B /launcher/sidecar_launcher.py --submission /input --out /participant \
+        "$@" > "$out/native.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$out/native.exit"
+    date -u +%FT%TZ > "$out/finished"
+    return "$rc"
+}
+build_capture() {
+    local rc=0
+    timeout --kill-after=30 1200 "$docker" run --rm --name "$owner-build" --label "$label" \
+        --label org.infracraftbench.role=build \
+        --network none --user "$uidgid" --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g --cpuset-cpus "$evaluator_cpus" \
+        -e HOME=/tmp -e GOPROXY=off -e GOSUMDB=off -e CARGO_NET_OFFLINE=true \
+        -e GOCACHE=/tmp/go-cache -e LD_LIBRARY_PATH=/opt/infracraftbench/lib \
+        -v "$app:/app" -v "$runtime/shared:/opt/infracraftbench:ro" -w /app \
+        --entrypoint bash "$image" deploy.sh build > "$out/capture-build.log" 2>&1 || rc=$?
+    "$docker" rm -f "$owner-build" > /dev/null 2>&1 || :
+    return "$rc"
+}
+# Docker reports 125 when it could not start the container. The submission has not run then.
+once_more() {
+    local rc=0
+    "$@" || rc=$?
+    if ((rc == 125)); then rc=0; "$@" || rc=$?; fi
+    return "$rc"
+}
+# One signed capture of the topology, or no grade arguments at all.
+capture() {
+    local digest
+    digest=$(python3 -B -c 'import sys; from pathlib import Path; from grader import source_digest
+print(source_digest(Path(sys.argv[1])))' "$source") || return 1
+    app="$out/capture-build"
+    mkdir "$app" || return 1
+    tar --exclude=.git --exclude=.idd-build --exclude=__pycache__ -cf - -C "$source" . |
+        tar --no-same-owner -xf - -C "$app" || return 1
+    chown -R "$uidgid" "$app" && chmod -R a+rX "$app" || return 1
+    once_more build_capture || return 1
+    chmod -R a+rX "$app" || return 1
+    (
+        # Only the trusted acquisition driver needs the private workload key.
+        if [[ -n $pair_seed ]]; then export ICB_PAIR_SEED="$pair_seed"; fi
+        "$here/acquire" "$out" "$app" "$runtime" "$assets" "$scratch_root" "$grading" "$digest"
+    ) ||
+        printf 'The acquisition ended with exit %s\n' "$?"
+    shopt -s nullglob
+    local -a raw=("$out"/trials/*/evidence/topology-raw.json)
+    ((${#raw[@]} == 1)) || return 1
+    vault=$(mktemp -d "$scratch_root/s2-vault.XXXXXXXX") || return 1
+    head -c 32 /dev/urandom > "$vault/key" || return 1
+    /usr/bin/time -v -o "$out/seal.resources" taskset -c "$seal_cpu" python3 -B "$grading/seal_evidence.py" \
+        --raw "${raw[0]}" --key-file "$vault/key" --out "$vault/signed.json" || return 1
+    sha256sum "$vault/signed.json" > "$out/signed.sha256" || return 1
+    grade_mounts=(-v "$vault:/vault:ro")
+    grade_arguments=(--topology-evidence /vault/signed.json --evidence-key-file /vault/key)
+}
+
+trap cleanup EXIT
+mkdir -m 0755 "$tools"
+install -m 0755 "$docker" "$tools/docker"
+grading="$tools/grading"
+cp -a "$here/grading" "$grading"
+cp -a "$repo/shared/simaccel/interfaces/simaccel_admin.proto" "$grading/oracle/"
+date -u +%FT%TZ > "$out/started"
+hostname > "$out/host"
+lscpu -e=CPU,CORE,SOCKET,ONLINE > "$out/cpus"
+# The CPUs of the build, the SDK checks and the native grader, and the CPU that seals the
+# evidence, chosen among the CPUs this process may use; cpu_layout.py states the rule.
+evaluator_cpus=$(python3 -B "$here/cpu_layout.py" evaluator)
+seal_cpu=$(python3 -B "$here/cpu_layout.py" merge)
+printf 'CPUs: evaluator %s, seal %s\n' "$evaluator_cpus" "$seal_cpu"
+"$docker" ps --no-trunc > "$out/admission"
+# No other container may be running. Started from a grader image this program is in a container itself,
+# which shares the host's cgroup namespace; that one container, named by this process's cgroup, is exempt.
+self=none
+if [[ $(< /proc/self/cgroup) =~ docker[-/]([0-9a-f]{64}) ]]; then self=${BASH_REMATCH[1]}; fi
+[[ -z "$("$docker" ps -q --no-trunc | grep -vx -- "$self")" ]] || refuse "other containers are running on this host"
+for item in "$image" sha256:d932b48b9ed003503d35fbdcc674d073de0c0ac91aac11279619555320b34bb7 sha256:142de332e51468ee1fad231d1c4afc25d04fe04ab2aab888702f45a5d8e099c7; do
+    [[ "$("$docker" image inspect --format '{{.Id}}' "$item")" == "$item" ]] || refuse "image $item is not loaded"
+done
+(cd "$assets" && sha256sum -c "$here/native-runtime-inputs.sha256") > "$out/assets-receipts/runtime" ||
+    refuse "an asset file differs from its pinned digest"
+python3 - "$grading" > "$out/assets-receipts/evaluator" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+grading = Path(sys.argv[1])
+lock = (grading / "evaluator-lock.json").read_bytes()
+assert hashlib.sha256(lock).hexdigest() == "16f5ed9d3d5e4daec0070bc9338b7b7b6413fa04bbf4d513ec39160b15639a2b"
+for name, digest in json.loads(lock)["files"].items():
+    assert hashlib.sha256((grading / name).read_bytes()).hexdigest() == digest, name
+print(hashlib.sha256(lock).hexdigest())
+PY
+# Every submission gets the full authored acquisition and native grade.
+durable_floor=30000000000
+printf 'full\n' > "$out/acquisition-scope"
+available=$(df -B1 --output=avail "$out" | tail -1)
+if ((available < durable_floor)); then
+    refuse "the output directory needs $durable_floor free bytes, found $available"
+fi
+available=$(df -B1 --output=avail "$scratch_root" | tail -1)
+if ((available < 28000000000)); then
+    refuse "the scratch directory needs 28000000000 free bytes, found $available"
+fi
+for tool in iptables nsenter taskset /usr/bin/time; do
+    command -v "$tool" > /dev/null || refuse "$tool not found"
+done
+grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo ||
+    refuse "the CPU does not support x86-64-v3"
+python3 -B -c 'import yaml' || refuse "PyYAML is not installed"
+memory=$(($(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo) * 1024))
+((memory >= 150000000000)) || refuse "150000000000 bytes of available memory are needed, found $memory"
+export PYTHONPATH="$assets/facility-repo/src:$grading"
+preflight=0
+
+python3 -B "$here/status_yaml.py" "$source" "$grading/oracle/requirements.json" > "$out/status-yaml.json" || :
+grade_mounts=() grade_arguments=()
+if ! capture; then
+    printf 'No signed topology capture: the checks that need one get no result\n'
+    grade_mounts=() grade_arguments=()
+fi
+once_more grade "${grade_arguments[@]}"

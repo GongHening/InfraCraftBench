@@ -1,0 +1,38 @@
+version = "1.0"
+
+[metadata]
+id = "X5"
+title = "Two-region disaster recovery for an AI platform"
+family = "cross-domain"
+kind = "composite"
+
+[agent]
+timeout_sec = 172800.0
+token_budget = 480000000
+
+[verifier]
+profile = "single-host-v1.8"
+reference_run = "single-host-x5-a92ca25daec44a638a65a6ba4ab8d07d"
+reference_duration_sec = 1174
+reference_inputs_sha256 = "d792a9c5178a31c1973d9e7837052a68cea7cfb09a65b0c221d8bc7d7f8a2cb7"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:01a438d909d267c01807f412a31aa6628a3fa96d4cfe58362e889ba51b35a1f9"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[verifier.host]
+# The adapter runs one draw at a time for every 12 logical CPUs it may use, at most three (tests/regional.py).
+# Three concurrent draws require 36 logical CPUs.
+cpus = 36
+# Free space, before grading starts, of the file system that holds the output directory. Three draws at a
+# time need 60 GiB still free there when the draws start, after the grader has put its copy of the checkout
+# and the unpacked asset image there; 80 GiB is enough. With 30 GiB free two run at a time, otherwise one.
+disk = "80G"
+requires = [
+    "x86-64-v3 processors (AVX2), which the frozen training runtime of the asset image needs",
+    "about one million free inodes in the file system that holds the output directory",
+]
+
+[environment]
+dockerfile = "environment/Dockerfile"

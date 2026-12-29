@@ -1,0 +1,100 @@
+{
+  "mode": "kind",
+  "namespace": "rlpost-sut",
+  "evaluator_namespace": "rlpost-eval",
+  "control_plane": {
+    "nodes": 1,
+    "vcpus": 2,
+    "memory_bytes": 4294967296,
+    "participant_pods": false
+  },
+  "workers": [
+    {
+      "name": "x3-control",
+      "role": "control",
+      "vcpus": 4,
+      "memory_bytes": 8589934592,
+      "allocatable_millicpu": 3750,
+      "allocatable_memory_bytes": 8053063680,
+      "max_pvcs": 4
+    },
+    {
+      "name": "x3-trainer",
+      "role": "trainer",
+      "vcpus": 2,
+      "memory_bytes": 8589934592,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 8053063680,
+      "max_pvcs": 2,
+      "trainer_slots": 2
+    },
+    {
+      "name": "x3-rollout-0",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384,
+      "max_pvcs": 1,
+      "rollout_slots": 1
+    },
+    {
+      "name": "x3-rollout-1",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384,
+      "max_pvcs": 1,
+      "rollout_slots": 1
+    },
+    {
+      "name": "x3-rollout-2",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384,
+      "max_pvcs": 1,
+      "rollout_slots": 1
+    },
+    {
+      "name": "x3-rollout-3",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384,
+      "max_pvcs": 1,
+      "rollout_slots": 1
+    }
+  ],
+  "node_label": "rlpost.infracraftbench.dev/role",
+  "node_ports": {
+    "api": 30080,
+    "metrics": 30090
+  },
+  "storage_class": {
+    "name": "rlpost-local",
+    "kind": "node-local",
+    "max_claim_bytes": 10737418240
+  },
+  "evaluator_services": [
+    "object store (ostore)",
+    "reward service (rewardsvc)",
+    "OTLP/HTTP collector",
+    "audit collector on every worker",
+    "fault controller",
+    "recording HTTP proxy"
+  ],
+  "limits": {
+    "rollout_pod_memory_peak_bytes": 1073741824,
+    "trainer_pod_memory_peak_bytes": 2147483648,
+    "object_max_bytes": 4194304
+  },
+  "tenants": [
+    "orchid",
+    "basalt",
+    "cobalt"
+  ]
+}

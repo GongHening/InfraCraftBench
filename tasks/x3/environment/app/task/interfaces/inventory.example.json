@@ -1,0 +1,121 @@
+{
+  "format": "x3-inventory-v1",
+  "namespace": "rlpost-sut",
+  "nodes": [
+    {
+      "name": "x3-control",
+      "role": "control",
+      "vcpus": 4,
+      "memory_bytes": 8589934592,
+      "allocatable_millicpu": 3750,
+      "allocatable_memory_bytes": 8053063680
+    },
+    {
+      "name": "x3-trainer",
+      "role": "trainer",
+      "vcpus": 2,
+      "memory_bytes": 8589934592,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 8053063680
+    },
+    {
+      "name": "x3-rollout-0",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384
+    },
+    {
+      "name": "x3-rollout-1",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384
+    },
+    {
+      "name": "x3-rollout-2",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384
+    },
+    {
+      "name": "x3-rollout-3",
+      "role": "rollout",
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "allocatable_millicpu": 1750,
+      "allocatable_memory_bytes": 3758096384
+    }
+  ],
+  "storage_class": "rlpost-local",
+  "api_node_port": 30080,
+  "metrics_node_port": 30090,
+  "ostore_url": "http://ostore.rlpost-eval.svc.cluster.local:9000",
+  "reward_url": "http://rewardsvc.rlpost-eval.svc.cluster.local:9100",
+  "otlp_traces_url": "http://otel.rlpost-eval.svc.cluster.local:4318/v1/traces",
+  "mounts": {
+    "workload": "/opt/rlpost/workload",
+    "dataset": "/datasets/rlprompts-v1",
+    "runtime_lock": "/opt/rlpost/runtime-lock.json",
+    "audit_dir": "/run/rlpost",
+    "app": "/opt/rlpost/app"
+  },
+  "runtime_image": "localhost/x3-runtime:frozen",
+  "tenants": [
+    {
+      "name": "orchid",
+      "api_tokens": [
+        "example-orchid-api-token-0001"
+      ],
+      "bucket": "rlpost-orchid",
+      "ostore_credential": "example-orchid-ostore-cred-0001",
+      "reward_credential": "example-orchid-reward-cred-0001",
+      "quota": {
+        "max_active_jobs": 3,
+        "max_rollout_workers": 4,
+        "max_buffered_samples": 1024,
+        "max_inflight_generate": 4
+      }
+    },
+    {
+      "name": "basalt",
+      "api_tokens": [
+        "example-basalt-api-token-0001"
+      ],
+      "bucket": "rlpost-basalt",
+      "ostore_credential": "example-basalt-ostore-cred-0001",
+      "reward_credential": "example-basalt-reward-cred-0001",
+      "quota": {
+        "max_active_jobs": 2,
+        "max_rollout_workers": 2,
+        "max_buffered_samples": 512,
+        "max_inflight_generate": 4
+      }
+    },
+    {
+      "name": "cobalt",
+      "api_tokens": [
+        "example-cobalt-api-token-0001"
+      ],
+      "bucket": "rlpost-cobalt",
+      "ostore_credential": "example-cobalt-ostore-cred-0001",
+      "reward_credential": "example-cobalt-reward-cred-0001",
+      "quota": {
+        "max_active_jobs": 1,
+        "max_rollout_workers": 1,
+        "max_buffered_samples": 64,
+        "max_inflight_generate": 2
+      }
+    }
+  ],
+  "admin_tokens": [
+    "example-admin-token-000000001"
+  ],
+  "metrics_tokens": [
+    "example-metrics-token-00000001"
+  ]
+}

@@ -1,0 +1,59 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
+package spec
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestParseAppliesDefaults(t *testing.T) {
+	s, err := Parse([]byte(`{"name":"demo","seed":7,"max_steps":10,"micro_batch_size":4}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.SeqLen != 128 || s.KeepLast != 3 || s.CheckpointEverySeconds != 60 || s.APIVersion != "heron/v1" {
+		t.Fatalf("defaults not applied: %+v", s)
+	}
+	if s.MicroBatches() != 8 {
+		t.Fatalf("micro-batches = %d, want 8", s.MicroBatches())
+	}
+}
+
+func TestParseRejectsUnknownField(t *testing.T) {
+	_, err := Parse([]byte(`{"name":"x","seed":1,"max_steps":1,"micro_batch_size":4,"stages":4}`))
+	var verr *ValidationError
+	if !errors.As(err, &verr) {
+		t.Fatalf("expected validation error, got %v", err)
+	}
+}
+
+func TestParseRejectsTrailingData(t *testing.T) {
+	if _, err := Parse([]byte(`{"name":"x","seed":1,"max_steps":1,"micro_batch_size":4} {}`)); err == nil {
+		t.Fatal("trailing document accepted")
+	}
+}
+
+func TestParseRejectsBadRanges(t *testing.T) {
+	bodies := []string{
+		`{"name":"x","seed":1,"max_steps":0,"micro_batch_size":4}`,
+		`{"name":"x","seed":1,"max_steps":5,"micro_batch_size":0}`,
+		`{"name":"x","seed":1,"max_steps":5,"micro_batch_size":33}`,
+		`{"name":"x","seed":1,"max_steps":5,"micro_batch_size":4,"seq_len":100}`,
+		`{"name":"","seed":1,"max_steps":5,"micro_batch_size":4}`,
+		`{"name":"x","seed":-1,"max_steps":5,"micro_batch_size":4}`,
+		`{"api_version":"heron/v9","name":"x","seed":1,"max_steps":5,"micro_batch_size":4}`,
+	}
+	for _, body := range bodies {
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("accepted invalid spec %s", body)
+		}
+	}
+}
+
+func TestMicroBatchesRoundsUp(t *testing.T) {
+	s := JobSpec{MicroBatchSize: 5}
+	if got := s.MicroBatches(); got != 7 {
+		t.Fatalf("micro-batches = %d, want 7", got)
+	}
+}

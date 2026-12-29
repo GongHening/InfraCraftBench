@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sim=/runtime/simaccel
+tooling=/runtime/tools
+export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOCACHE=/tmp/go-build
+go version
+# Private copies use the Go 1.25 toolchain and the repository's exact dependency
+# versions. The common modules’ vendored code already declares Go 1.25.
+sed -i 's/^go 1.27$/go 1.25.0/' "$sim/daemon/go.mod"
+# The F2 application vendor tree excludes the daemon's listener helper and
+# the CLI's dynamic message package. These two source directories are from
+# the exact versions pinned in the simulator's go.sum.
+cp -a /runtime-extra/golang.org/x/net/netutil "$sim/daemon/vendor/golang.org/x/net/"
+cp -a /runtime-extra/google.golang.org/protobuf/types/dynamicpb "$sim/daemon/vendor/google.golang.org/protobuf/types/"
+sed -i '/^golang.org\/x\/net\/trace$/a golang.org/x/net/netutil' "$sim/daemon/vendor/modules.txt"
+sed -i '/^google.golang.org\/protobuf\/reflect\/protoregistry$/a google.golang.org/protobuf/types/dynamicpb' "$sim/daemon/vendor/modules.txt"
+export GOFLAGS=-mod=vendor
+make -C "$sim/daemon" -j 4
+make -C "$sim/client" -j 4
+make -C "$sim/oracle" -j 4
+cd "$tooling"
+cat > go.mod <<'MOD'
+module infracraftbench/tools
+
+go 1.25.0
+
+require golang.org/x/sys v0.47.0
+MOD
+mkdir -p vendor/golang.org/x
+cp -a "$sim/daemon/vendor/golang.org/x/sys" vendor/golang.org/x/
+cat > vendor/modules.txt <<'VENDOR'
+# golang.org/x/sys v0.47.0
+## explicit; go 1.25.0
+golang.org/x/sys/unix
+VENDOR
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /runtime/idnode ./cmd/idnode

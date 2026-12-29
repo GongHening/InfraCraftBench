@@ -1,0 +1,15 @@
+name: WL-F1-B
+since: 4
+description: 95% GET / 5% PUT over the WL-F1-A key space, open-loop Poisson
+loop: open
+arrival: poisson
+connections: 64
+max_in_flight_per_connection: 128
+keyspace: {count: 1000000, key_bytes: 16, key_format: "k%015d"}
+distribution: {kind: zipfian, zipf_theta: 0.99, scramble: true}
+values: {bytes: 1024, content: random}
+mix: {GET: 0.95, PUT: 0.05}
+load_phase: {enabled: true}
+warmup_s: 60
+window_s: 600
+seed: per-run

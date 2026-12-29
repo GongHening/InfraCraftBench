@@ -1,0 +1,17 @@
+{
+  "name": "single-gpt",
+  "tenant": "default",
+  "team": "default",
+  "script": "/opt/idd/train/train.py",
+  "args": [],
+  "world_size": 1,
+  "max_steps": 61,
+  "seed": 17,
+  "checkpoint": {
+    "interval_steps": 10,
+    "keep_last": 3
+  },
+  "on_checkpoint_error": "retry",
+  "priority": 0,
+  "data": "corpus-v1"
+}

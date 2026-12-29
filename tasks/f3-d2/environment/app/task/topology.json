@@ -1,0 +1,13 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "vcpus": 2,
+      "memory_bytes": 8589934592,
+      "data_volume_bytes": 34359738368,
+      "tmpfs_bytes": 1073741824
+    }
+  ],
+  "world_size": 1,
+  "deployment": "nodes"
+}

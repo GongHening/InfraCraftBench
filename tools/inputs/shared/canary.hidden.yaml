@@ -1,0 +1,12 @@
+# Hidden canary of InfraCraftBench: a marker string of grading material that an agent is never given. It stands
+# in the evaluator-side files of the committed packages (tests/package) of tasks/f1-d2, f1-d3, f2-d2, f2-d3
+# and f2-d4: in the package's tests/params.json under the key hidden_canary, and in the first line of one
+# file of its hidden/ directory. The package of tasks/f1-d4 holds the placeholder @F1_D4_PRIVATE_MARKER@
+# instead, and its adapter (tasks/f1-d4/tests/materialize.py) puts the value of this file in its place when
+# it grades. The graders of these six tasks reject a submission that contains the canary:
+# cbtools.validation.submission.scan(), the first stage of cbtools.grader.run and of
+# tasks/f2-d4/tests/native/grade.py, searches the regular files of the submission (those smaller than 50 MB)
+# for the last word of the string. A hit is a violation, after which the submission is neither built nor
+# tested: it means that grading material reached the participant. The canary is published with the
+# repository: it marks material, it is not a secret.
+hidden: "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "nodes",
+    "config"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "f1-d5-inventory-v1"
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "address",
+          "zone",
+          "cpus",
+          "mem_mb",
+          "data_dir",
+          "tmp_dir",
+          "agent_url",
+          "agent_token"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "control",
+              "data"
+            ]
+          },
+          "address": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "cpus": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "mem_mb": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "data_dir": {
+            "type": "string"
+          },
+          "tmp_dir": {
+            "type": "string"
+          },
+          "agent_url": {
+            "type": "string"
+          },
+          "agent_token": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "capacity_bytes",
+        "active_nodes"
+      ],
+      "properties": {
+        "capacity_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sync": {
+          "enum": [
+            "always",
+            "batch"
+          ]
+        },
+        "active_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "initial_shards": {
+          "type": "integer",
+          "minimum": 4
+        },
+        "automatic_split": {
+          "type": "boolean"
+        },
+        "automatic_balance": {
+          "type": "boolean"
+        },
+        "split_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "split_ops_per_second": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "split_hot_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

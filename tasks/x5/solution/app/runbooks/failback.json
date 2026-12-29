@@ -1,0 +1,41 @@
+{
+  "format": "twl-runbook-v1",
+  "scenario": "failback",
+  "description": "Inspect both regions and return primary ownership after conflict resolution and resynchronisation.",
+  "steps": [
+    {
+      "id": "inspect",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "status",
+        "--json"
+      ],
+      "expect_exit": [
+        0
+      ],
+      "timeout_s": 25,
+      "on_failure": "abort"
+    },
+    {
+      "id": "promote",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "failback",
+        "--to",
+        "{target}",
+        "--wait",
+        "--timeout",
+        "120"
+      ],
+      "expect_exit": [
+        0
+      ],
+      "timeout_s": 140,
+      "on_failure": "abort"
+    }
+  ]
+}

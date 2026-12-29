@@ -1,0 +1,15 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "frozen_image": null,
+  "status": "declared-unpinned",
+  "requirements": {
+    "rustc": ">=1.75,<2",
+    "cargo": ">=1.75,<2",
+    "go": ">=1.22,<1.26",
+    "python3": ">=3.10,<3.14",
+    "bash": ">=5.0"
+  },
+  "evaluator_runtime": "Trainer processes use the evaluator interpreter /opt/s20/bin/python3 with CPU torch (Gloo), numpy and safetensors pinned by /opt/idd/runtime-lock.json (task/interfaces/environment.md).",
+  "network_during_build": false,
+  "dependency_policy": "Rust: no crates beyond std (Cargo.lock lists only wren-worker). Go: standard library only (no go.sum). Python: standard library plus the evaluator-provided torch, numpy and safetensors. Nothing is downloaded by build.sh, deploy.sh or selftest.sh."
+}

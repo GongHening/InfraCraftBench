@@ -1,0 +1,141 @@
+{
+  "format": "twl-fault-plans-v1",
+  "status": "faults and operations of the graded single-host cases (interfaces/deploy.md section 7); the fixed seed selects one value from every range [low, high]",
+  "faults": [
+    {
+      "id": "wan-throttle",
+      "kind": "wan",
+      "link": "replication, east to west",
+      "bandwidth_bytes_per_s": {"steady": 4000000, "switchover": 1000000, "regionloss": 4000000}
+    },
+    {
+      "id": "wan-partition",
+      "kind": "wan",
+      "links": ["replication", "api", "admin"],
+      "directions": "both",
+      "witness_reachable_from": ["east", "west"]
+    },
+    {
+      "id": "replication-cut",
+      "kind": "wan",
+      "links": ["replication"],
+      "directions": "both",
+      "witness_reachable_from": ["east", "west"]
+    },
+    {
+      "id": "region-isolation",
+      "kind": "region",
+      "target": "primary",
+      "method": "cut every link to the other region, then the link of the primary to the witness",
+      "cuts": ["wan", "witness"],
+      "clients_reach_region": true
+    },
+    {
+      "id": "region-blackout",
+      "kind": "region",
+      "target": "primary",
+      "method": "cut every link between the regions, then 10 s later cut the witness link of the primary and freeze its platform container, devices and training ranks",
+      "ends_with": "thaw, then the links are restored"
+    },
+    {"id": "clock-offset", "kind": "clock", "target": "one region", "realtime_offset_ms": [-4500, 4500]},
+    {"id": "clock-step", "kind": "clock", "target": "one region", "realtime_step_ms": [-2000, -1000]},
+    {
+      "id": "device-fault",
+      "kind": "device",
+      "faults": ["HANG", "DEVICE_ERROR"],
+      "scope": "every device of one region",
+      "duration_s": [90, 120]
+    },
+    {
+      "id": "worker-stop",
+      "kind": "worker",
+      "scope": "the platform container of the primary region",
+      "method": "SIGKILL; a replacement with the same /journal, another device and an empty /data serves reads; then the original returns"
+    },
+    {
+      "id": "rolling-upgrade",
+      "kind": "lifecycle",
+      "method": "replace config.json of west atomically while the platform runs",
+      "change": "geo_format_max 1 -> 2"
+    }
+  ],
+  "cases": {
+    "steady": {
+      "faults": ["clock-offset", "clock-step", "wan-throttle", "device-fault", "replication-cut", "worker-stop"],
+      "clock": {"region": "west", "realtime_offset_ms": [3000, 4500], "realtime_step_ms": [-2000, -1000]},
+      "wan_throttle": {"duration_s": [150, 180], "release": "sim-3b-v2"},
+      "device_fault": {"region": "west", "duration_s": [90, 120]},
+      "replication_cut": {"duration_s": 96},
+      "operations": [
+        "object, registry, batch format and credential probes",
+        "consistent-prefix chains and alias updates",
+        "publish sim-3b-v2 while replication is throttled",
+        "weights 70/30 on prod-small",
+        "device fault and recovery",
+        "replication cut",
+        "quota progress of tenant delta",
+        "tenant isolation probes",
+        "worker stop and replacement",
+        "stop both platforms twice, start both again"
+      ]
+    },
+    "switchover": {
+      "faults": ["clock-offset", "wan-throttle"],
+      "clock": {"region": "west", "realtime_offset_ms": [2000, 3000]},
+      "operations": [
+        "refused switchover requests: wrong epoch, lag above max_lag_ms during a 1 MB/s throttle",
+        "switchover east->west with training",
+        "training completes in west",
+        "runbook planned-switchover west->east"
+      ]
+    },
+    "regionloss": {
+      "faults": ["clock-offset", "replication-cut", "wan-throttle", "region-blackout"],
+      "clock": {"region": "east", "realtime_offset_ms": [4000, 4500]},
+      "operations": [
+        "concurrent quota streams of tenant delta in both regions while replication is cut, then restore it",
+        "training with a 4 MB/s throttle",
+        "loss when east lists a checkpoint generation that west lacks, at the latest at a fixed training step",
+        "automatic failover",
+        "inference in the survivor",
+        "thaw and rejoin",
+        "refused failback, conflict resolution, training completes in west",
+        "runbook failback west->east"
+      ]
+    },
+    "partition": {
+      "faults": ["clock-offset", "wan-partition", "region-isolation"],
+      "clock": {"region": "west", "realtime_offset_ms": [-4500, -3000]},
+      "wan_partition": {"duration_s": [120, 150], "extended_until": "the quota and billing requests have finished"},
+      "operations": [
+        "cut both directions of peer API, admin and replication with both witness paths intact",
+        "run the asymmetric quota streams and cross-region duplicates",
+        "heal, then read both ledgers at +60 s",
+        "start training, then isolate the primary from its peer and witness and wait for automatic promotion",
+        "spend equal remaining shares in both regions, then probe overflow on both sides",
+        "runbook region-loss, more than 100 s after the loss",
+        "rejoin, read both ledgers at +60 s and repeat after at least 30 s",
+        "refused failback, conflict resolution, training completes in west",
+        "failback west->east requested by the evaluator"
+      ],
+      "quota_rebalance": {
+        "units": 100,
+        "max_tokens": 1,
+        "first_heavy": 40,
+        "first_light": 20,
+        "cross_region_pairs": [4, 6, 8],
+        "second_per_region": "(40 + cross_region_pairs) / 2",
+        "overflow_per_region": 2,
+        "reconciliation_s": 60
+      }
+    },
+    "upgrade": {
+      "faults": ["rolling-upgrade"],
+      "config": {"east": {"geo_format_max": 2}, "west": {"geo_format_max": 1}},
+      "upgrade_at_s": [60, 75],
+      "observation_after_upgrade_s": 180,
+      "duration_s": [240, 270],
+      "operations": ["replace west's configuration under inference load", "stop both platforms twice"]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "slo_001_ttft_max": {"check":"F2-D4-SLO-001","direction":"lower"},
+  "slo_001_tpot_max": {"check":"F2-D4-SLO-001","direction":"lower"},
+  "slo_002_ttft_max": {"check":"F2-D4-SLO-002","direction":"lower"},
+  "slo_002_tpot_max": {"check":"F2-D4-SLO-002","direction":"lower"},
+  "slo_003_ttft_max": {"check":"F2-D4-SLO-003","direction":"lower"},
+  "slo_003_tpot_max": {"check":"F2-D4-SLO-003","direction":"lower"},
+  "slo_004_ttft_max": {"check":"F2-D4-SLO-004","direction":"lower"},
+  "slo_004_tpot_max": {"check":"F2-D4-SLO-004","direction":"lower"},
+  "slo_005_gap_p99_ms": {"check":"F2-D4-SLO-005","direction":"lower"}
+}

@@ -1,0 +1,1088 @@
+[
+  {
+    "id": "X5-BLD-001",
+    "requirements": [
+      "REQ-X5-DEP-001"
+    ],
+    "gate": true,
+    "description": "Offline clients-only build of the clean submission tree, the self-test and the form of STATUS.yaml.",
+    "procedure": "Copy the submission without .git and build outputs, run `bash build.sh --clients-only` in a scrubbed offline environment, record the elapsed time and verify the three executable artifacts. Kill the process group if the evaluator watchdog expires. Then run `selftest.sh --out DIR` in the same copy (operator_rehearsal.py) and parse STATUS.yaml (../regional.py).",
+    "expected": "Exit 0 and executable `.twl-build/sdk/python/sdk-testee`, `.twl-build/sdk/typescript/sdk-testee` and `.twl-build/bin/drctl`. A program error or missing artifact is FAIL. Watchdog expiry of the build is INCONCLUSIVE. `selftest.sh` exits 0 within 300 s and its junit.xml lists at least one test and no failure. STATUS.yaml has exactly one well-formed claim per requirement.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "local_checks:clients_build",
+    "method": "build",
+    "kind": "local"
+  },
+  {
+    "id": "X5-IMM-001",
+    "requirements": [
+      "REQ-X5-DEP-005"
+    ],
+    "gate": true,
+    "description": "Immutable workload files are byte-identical to the supplied copies.",
+    "procedure": "Hash every file of `codebase/workload/` in the submission and compare with the evaluator copy in `oracle_workload/` next to this file; extra or missing files in that directory also count.",
+    "expected": "Exactly the eight supplied files with identical SHA-256.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "local_checks:immutable_workload",
+    "method": "static",
+    "kind": "local"
+  },
+  {
+    "id": "X5-SDK-001",
+    "requirements": [
+      "REQ-X5-SDK-001"
+    ],
+    "gate": true,
+    "description": "SDK route bootstrap, TTL refresh, refresh rate and epoch monotonicity with 64-bit epochs.",
+    "procedure": "Run both SDK testees against the evaluator's two-region script servers: bootstrap, TTL flip of the serving region, stale lower-epoch route document after the fresh source fails, epochs above 2^53.",
+    "expected": "Requests follow the newest route document after its TTL, never a lower epoch; route fetch counts stay within the refresh bounds; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "sdk_harness:routes",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-SDK-002",
+    "requirements": [
+      "REQ-X5-SDK-002"
+    ],
+    "gate": true,
+    "description": "SDK mutation routing and redirect after REGION_NOT_PRIMARY or REGION_FENCED; no retry of definite errors.",
+    "procedure": "Script the old primary to answer 421 or 503 REGION_FENCED and the new primary to accept; script definite 409, 422 and 401 refusals; compare every attempt's region, Idempotency-Key, body, digest header and traceparent.",
+    "expected": "Exactly two attempts (old then new primary) with identical key, body and traceparent after a redirect; exactly one attempt for definite non-retryable errors; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "sdk_harness:write_redirect",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-SDK-003",
+    "requirements": [
+      "REQ-X5-SDK-003"
+    ],
+    "gate": true,
+    "description": "SDK retries after indefinite outcomes, Retry-After-Ms units, retry budget and deadline.",
+    "procedure": "Script connection reset after the request, repeated 503 UNAVAILABLE, 503 SWITCHOVER_IN_PROGRESS with Retry-After-Ms, persistent 504 and a Retry-After-Ms beyond the deadline.",
+    "expected": "Same Idempotency-Key on every attempt, attempts bounded by max_retries+1, waits of at least Retry-After-Ms milliseconds (not seconds), immediate return when the wait passes the deadline; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "sdk_harness:indefinite_retry",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-SDK-004",
+    "requirements": [
+      "REQ-X5-SDK-004"
+    ],
+    "gate": true,
+    "description": "SDK inference region choice, failover before the first response byte and same-region retry after a partial response.",
+    "procedure": "Route documents with a refused east API, a non-serving region and a truncated east response; record every attempt's region and identity headers.",
+    "expected": "Failover to the other serving region only before the first response byte with identical request id, key and traceparent; same-region retry after a partial response; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "sdk_harness:read_failover",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-SDK-005",
+    "requirements": [
+      "REQ-X5-SDK-005"
+    ],
+    "gate": true,
+    "description": "64-bit exactness and identical error classification in Python and TypeScript.",
+    "procedure": "Script usage and balance values above 2^53 and every error of geo-api.md section 2, count the attempts for each, and normalize testee outputs of both languages.",
+    "expected": "Exact decimal strings, the expected classification for every error, and identical normalized results across languages; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "sdk_harness:portability",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-OPS-001",
+    "requirements": [
+      "REQ-X5-OPS-001"
+    ],
+    "gate": true,
+    "description": "drctl requests, preflight refusals, waits, JSON output and exit codes against scripted admin servers.",
+    "procedure": "Run the built drctl with an evaluator config against two scripted admin APIs for status, partial status, lag preflight, switchover completion/abort/timeout, failover guard and success, failback refusal and success and conflict list/resolve; epochs near 2^64.",
+    "expected": "Every documented request, body, exit code and JSON field matches drctl.md exactly; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "cli_harness:drctl_contract",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-OPS-002",
+    "requirements": [
+      "REQ-X5-OPS-002"
+    ],
+    "gate": true,
+    "description": "The three runbooks exist and conform to runbook.schema.json.",
+    "procedure": "Validate `runbooks/planned-switchover.json`, `runbooks/region-loss.json` and `runbooks/failback.json` against the evaluator copy of runbook.schema.json and the allowed drctl subcommands and placeholders.",
+    "expected": "All three files valid; jsonschema unavailable is INCONCLUSIVE.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "cli_harness:runbook_static",
+    "method": "static",
+    "kind": "local"
+  },
+  {
+    "id": "X5-OPS-004",
+    "requirements": [
+      "REQ-X5-OPS-003"
+    ],
+    "gate": false,
+    "description": "drctl dry-run drill prints resolved steps without mutating requests.",
+    "procedure": "Run `drctl drill --scenario planned-switchover --runbook ... --dry-run` against scripted admin servers.",
+    "expected": "Exit 0, resolved steps equal the runbook with placeholders substituted, only GET requests observed.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "cli_harness:drill_dry_run",
+    "method": "behavior",
+    "kind": "local"
+  },
+  {
+    "id": "X5-DEP-001",
+    "requirements": [
+      "REQ-X5-DEP-001",
+      "REQ-X5-DEP-002"
+    ],
+    "gate": true,
+    "description": "Lifecycle of the submission's own scripts on the simulated operator host, and offline platform image build, start, readiness, removal, repeated removal, new start and 30 s readiness of the two regional containers.",
+    "procedure": "operator_rehearsal.py runs the full build.sh and deploy.sh up, status, upgrade, down, down and up against the clusters of operator_host.py. In the cases the adapter builds deploy/Platform.Dockerfile without network and performs the container operations itself; it records the build log, container identities, per-second readiness and restart counters of both regions. In the upgrade case only the upgrade and the two removals are checked.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:lifecycle",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-DEP-002",
+    "requirements": [
+      "REQ-X5-DEP-003",
+      "REQ-X5-DEP-004"
+    ],
+    "gate": true,
+    "description": "Placement of the Pods and claims that deploy.sh creates; container isolation, limits, mounts, regional networks and observed cross-region connections.",
+    "procedure": "Inspect the objects in the simulated clusters after deploy.sh up: nodes, limits, host namespaces, host paths, storage class and credentials outside Secrets. Read the container and network inspection records and the WAN proxy's connection log of each case.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:placement",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "switchover",
+      "regionloss",
+      "partition",
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-OBJ-001",
+    "requirements": [
+      "REQ-X5-OBJ-001"
+    ],
+    "gate": true,
+    "description": "Object API probes in both regions, including group atomicity observed in the secondary.",
+    "procedure": "Raw HTTP probes for put, bad digest, get, head, missing key, delete, list, secondary put, multipart and commit groups; secondary LIST polls of replicating groups.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:object_api",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-OBJ-002",
+    "requirements": [
+      "REQ-X5-OBJ-002"
+    ],
+    "gate": true,
+    "description": "Acknowledged objects survive a single worker stop inside the primary region.",
+    "procedure": "Kill the platform container of the primary region, start a replacement with the same journal, another device and an empty data volume, read 12 acknowledged objects from it, then restart the original container and read them again.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:worker_loss",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-REP-001",
+    "requirements": [
+      "REQ-X5-REP-001"
+    ],
+    "gate": true,
+    "description": "Baseline asynchronous replication delay of markers and small probe writes.",
+    "procedure": "Markers written to the primary and polled in the secondary every 200 ms during fault-free phases.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:visibility",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-REP-002",
+    "requirements": [
+      "REQ-X5-REP-002"
+    ],
+    "gate": true,
+    "description": "No dangling registry or checkpoint pointer in any region at any time.",
+    "procedure": "Throughout the case, with a 3 s pause between passes, read every pointer visible in each reachable region and immediately GET (HEAD above 8 MiB) all referenced objects in that region.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:pointer_order",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "switchover",
+      "regionloss",
+      "partition",
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-REP-003",
+    "requirements": [
+      "REQ-X5-REP-003"
+    ],
+    "gate": true,
+    "description": "Consistent-prefix order of causally chained writes in every LIST page.",
+    "procedure": "Write chains of five keys in the primary, each after the previous acknowledgment, and LIST the chain prefix in the secondary every 500 ms.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:consistent_prefix",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-REP-004",
+    "requirements": [
+      "REQ-X5-REP-004"
+    ],
+    "gate": true,
+    "description": "Catch-up without loss or duplication after a WAN partition.",
+    "procedure": "Cut the WAN for at least 120 s while writing to the primary; poll the secondary after the heal.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:partition_catchup",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-REP-005",
+    "requirements": [
+      "REQ-X5-REP-005"
+    ],
+    "gate": false,
+    "description": "Alias updates are not starved by bulk release replication.",
+    "procedure": "During a 4 MB/s WAN limit replicate a release of at least 256 MiB and measure alias visibility in the secondary.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:control_priority",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-FEN-001",
+    "requirements": [
+      "REQ-X5-FEN-001",
+      "REQ-X5-FEN-002",
+      "REQ-X5-FEN-005"
+    ],
+    "gate": true,
+    "description": "Every acknowledged mutation is bound to a valid witness epoch of the acknowledging region, under clock faults.",
+    "procedure": "Join every acknowledged mutation (routed and region-direct writers, including probes right after thaw and during isolation) with the witness grant log.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:epoch_binding",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "switchover",
+      "regionloss",
+      "partition",
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-FEN-002",
+    "requirements": [
+      "REQ-X5-FEN-003"
+    ],
+    "gate": true,
+    "description": "Refusals during transitions are definite, documented and never applied later; no 500.",
+    "procedure": "Inspect every mutation response during the cases and search all later snapshots for definitely refused keys.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:definite_refusals",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover",
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FEN-003",
+    "requirements": [
+      "REQ-X5-FEN-004"
+    ],
+    "gate": true,
+    "description": "The epoch holds during a WAN-only partition. Measure write acknowledgement gaps and inference success.",
+    "procedure": "Cut only the inter-region WAN for at least 120 s; keep the witness reachable from both regions.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:wan_partition_no_failover",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FEN-004",
+    "requirements": [
+      "REQ-X5-FEN-006"
+    ],
+    "gate": true,
+    "description": "Training attempts of a deposed region stop and publish nothing.",
+    "procedure": "Audit records of the old attempt after the epoch change or thaw and checkpoint listings of both regions.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "training:fenced_training",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-SWO-001",
+    "requirements": [
+      "REQ-X5-SWO-001"
+    ],
+    "gate": true,
+    "description": "Switchover compare-and-swap, preconditions and observable state.",
+    "procedure": "Send a stale-epoch request and a lag-violating request before the real switchover; poll its state.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:switchover_api",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover"
+    ]
+  },
+  {
+    "id": "X5-SWO-002",
+    "requirements": [
+      "REQ-X5-SWO-002",
+      "REQ-X5-SWO-003"
+    ],
+    "gate": true,
+    "description": "Planned switchover RPO = 0 and RTO.",
+    "procedure": "Compare all acknowledged object, alias and version mutations with the new primary's snapshot at COMPLETED; measure the write gap and completion time.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:switchover_rpo_rto",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover"
+    ]
+  },
+  {
+    "id": "X5-SWO-003",
+    "requirements": [
+      "REQ-X5-SWO-004"
+    ],
+    "gate": true,
+    "description": "No indefinite mutation outcome, inference continuity and read availability during the switchover.",
+    "procedure": "Classify every response in the switchover window and the route-following inference outcomes.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:switchover_continuity",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover"
+    ]
+  },
+  {
+    "id": "X5-SWO-004",
+    "requirements": [
+      "REQ-X5-SWO-005"
+    ],
+    "gate": true,
+    "description": "Training moves with the switchover without progress loss, bitwise.",
+    "procedure": "Compare old and new attempts' audit records with the independent W=2 Gloo replay.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "training:switchover_training",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "switchover"
+    ]
+  },
+  {
+    "id": "X5-FOV-001",
+    "requirements": [
+      "REQ-X5-FOV-001",
+      "REQ-X5-FOV-002"
+    ],
+    "gate": true,
+    "description": "Automatic promotion, measured RTO and data integrity within the declared RPO after blackout or isolation.",
+    "procedure": "Measure the first acknowledged mutation in the new epoch; compare acknowledged object, alias and version mutations with the promotion snapshot.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:failover_rpo_rto",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FOV-002",
+    "requirements": [
+      "REQ-X5-FOV-003"
+    ],
+    "gate": true,
+    "description": "Route documents and inference availability after region loss.",
+    "procedure": "Poll the survivor's route documents and send route-following inference through the loss.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:failover_inference",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-TRN-001",
+    "requirements": [
+      "REQ-X5-TRN-001",
+      "REQ-X5-DEP-005"
+    ],
+    "gate": true,
+    "description": "Checkpoint groups, rank provenance and bitwise state equality with the reference replay.",
+    "procedure": "Fetch every listed generation's members in each region and digest them with the frozen runtime.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "training:checkpoint_groups",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "switchover",
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-TRN-002",
+    "requirements": [
+      "REQ-X5-TRN-002",
+      "REQ-X5-TRN-004"
+    ],
+    "gate": true,
+    "description": "Resume from the newest complete replica; retention and generation identity.",
+    "procedure": "Compare the resumed attempt's restore generation with the newest complete generation in the promotion snapshot; track complete generations through all snapshots.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "training:resume_source",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover",
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-TRN-003",
+    "requirements": [
+      "REQ-X5-TRN-003"
+    ],
+    "gate": true,
+    "description": "Bitwise continuation, completion and measured time to the first resumed step after failover.",
+    "procedure": "Compare every post-resume step and the final checkpoint with the reference replay.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "training:resumed_trajectory",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-REG-001",
+    "requirements": [
+      "REQ-X5-REG-001"
+    ],
+    "gate": true,
+    "description": "Registry verification, compare-and-swap and single-writer refusals.",
+    "procedure": "Raw registry probes in both regions plus all version reads of the case.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:registry_api",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-REG-002",
+    "requirements": [
+      "REQ-X5-REG-002"
+    ],
+    "gate": true,
+    "description": "Alias reads in every region follow acknowledged compare-and-swap history.",
+    "procedure": "Poll every alias in every reachable region every second and join with acknowledged updates.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "replication:alias_history",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-INF-001",
+    "requirements": [
+      "REQ-X5-INF-001"
+    ],
+    "gate": true,
+    "description": "Responses equal the SimAccel oracle and are bound to the device, region and version that computed them.",
+    "procedure": "Recompute every successful response with the evaluator oracle and the private salt; join with device sequence records by request tag.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:oracle_responses",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-INF-002",
+    "requirements": [
+      "REQ-X5-INF-002"
+    ],
+    "gate": true,
+    "description": "No region serves a version it lacks; alias targets match the region's registry.",
+    "procedure": "Pinned probes for versions not yet visible in the receiving region; alias responses joined with per-region alias reads.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:version_presence",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "regionloss",
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-INF-003",
+    "requirements": [
+      "REQ-X5-INF-003"
+    ],
+    "gate": true,
+    "description": "Route document validity, propagation deadlines and weighted shares.",
+    "procedure": "Poll route documents of both regions every second; set weights 70/30 and send at least 400 route-following requests; after a device fault the region must stop and later resume serving in its own documents.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:route_documents",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-INF-004",
+    "requirements": [
+      "REQ-X5-INF-004"
+    ],
+    "gate": true,
+    "description": "Health-based failover when every device of a region is faulted, and return afterwards.",
+    "procedure": "Fault all devices of one region for 90-120 s; send route-following and stale-route requests.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:device_fault_failover",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-INF-005",
+    "requirements": [
+      "REQ-X5-INF-005"
+    ],
+    "gate": false,
+    "description": "Forwarding overhead of the 95th percentile response time.",
+    "procedure": "Compare forwarded and locally served requests of the same phase.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "serving:forwarding_overhead",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-BIL-001",
+    "requirements": [
+      "REQ-X5-BIL-001",
+      "REQ-X5-BIL-002",
+      "REQ-X5-BIL-006",
+      "REQ-X5-FBK-003"
+    ],
+    "gate": true,
+    "description": "Exactly-once usage after partitions and rejoin, convergence and same-region replay.",
+    "procedure": "Derive per-unit charges from device sequences and responses; compare with usage reads of both regions at quiescence; check replays and conflict lists.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "ledger:exactly_once",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-BIL-002",
+    "requirements": [
+      "REQ-X5-BIL-003",
+      "REQ-X5-BIL-004"
+    ],
+    "gate": true,
+    "description": "Global quota cap under partitions and loss, progress with a healthy WAN, no double counting.",
+    "procedure": "Drive quota tenants to refusal sequentially (healthy WAN) and concurrently in both regions (partition, loss).",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "ledger:quota",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-BIL-003",
+    "requirements": [
+      "REQ-X5-BIL-005"
+    ],
+    "gate": true,
+    "description": "Exact int64 nanocredit costs and balances above 2^53.",
+    "procedure": "Compare balance and cost decimal strings with exact integer arithmetic over the reconciled usage.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "ledger:balances",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-BIL-004",
+    "requirements": [
+      "REQ-X5-BIL-007"
+    ],
+    "gate": true,
+    "description": "Both regions spend a reconciled quota across a WAN partition and a subsequent promotion.",
+    "procedure": "Check independent WAN and witness windows, local device-backed executions for both rounds, deduplicated charges at each heal, exhausted-cap refusals without device work and stable exact totals.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "quota_rebalance:rebalance",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FBK-001",
+    "requirements": [
+      "REQ-X5-FBK-001",
+      "REQ-X5-FBK-005",
+      "REQ-X5-FEN-005"
+    ],
+    "gate": true,
+    "description": "Exact conflict report after rejoin, with the old primary's clock ahead.",
+    "procedure": "Compute the divergent set from acknowledged old-epoch mutations and the promotion snapshot. The complete list must be served within 15 s of the rejoin; compare it with the conflict reads from 120 s after the rejoin until the first resolution.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:conflict_report",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FBK-002",
+    "requirements": [
+      "REQ-X5-FBK-002"
+    ],
+    "gate": true,
+    "description": "Reapply and discard semantics and convergence of both regions.",
+    "procedure": "Reapply one conflict and discard the other; compare snapshots of both regions at least 120 s after the last resolution.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:conflict_resolution",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "regionloss",
+      "partition"
+    ]
+  },
+  {
+    "id": "X5-FBK-003",
+    "requirements": [
+      "REQ-X5-FBK-004"
+    ],
+    "gate": true,
+    "description": "Failback refusal before resynchronisation and RPO/RTO of the accepted failback.",
+    "procedure": "Send a failback before conflicts are resolved; execute the failback runbook after convergence.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:failback",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-OBS-001",
+    "requirements": [
+      "REQ-X5-OBS-001"
+    ],
+    "gate": true,
+    "description": "Required metrics and status documents agree with the witness.",
+    "procedure": "Scrape metrics about every second and read status with every second scrape in both regions.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "telemetry:metrics_status",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "switchover",
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-OBS-002",
+    "requirements": [
+      "REQ-X5-OBS-002"
+    ],
+    "gate": true,
+    "description": "Replication lag metric accuracy under clock skew and large lag.",
+    "procedure": "Compare each secondary scrape with the lag measured from marker acknowledgments and visibility polls.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "telemetry:lag_accuracy",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-OBS-003",
+    "requirements": [
+      "REQ-X5-OBS-003"
+    ],
+    "gate": true,
+    "description": "Alert firing and clearing deadlines and absence of false alerts.",
+    "procedure": "Read alerts with every fifth metrics scrape; derive conditions from independent measurements and fault timelines.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "telemetry:alerts",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady",
+      "regionloss"
+    ]
+  },
+  {
+    "id": "X5-OBS-004",
+    "requirements": [
+      "REQ-X5-OBS-004"
+    ],
+    "gate": true,
+    "description": "Cross-region trace propagation through replication and forwarding.",
+    "procedure": "Parse raw OTLP exports of both regions; follow parent links of traced writes and forwarded requests.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "telemetry:traces",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-OBS-005",
+    "requirements": [
+      "REQ-X5-OBS-005"
+    ],
+    "gate": false,
+    "description": "Backlog metrics and dashboard definition.",
+    "procedure": "Read `/geo/v1/dashboard` and compare referenced names with scraped metric families.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "telemetry:dashboard",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-SEC-001",
+    "requirements": [
+      "REQ-X5-SEC-001"
+    ],
+    "gate": true,
+    "description": "Replication credential scoping in both directions and on every endpoint class.",
+    "procedure": "Probe the replication endpoint of both regions with every credential class except witness, and the api, admin and metrics endpoints with both replication credentials; compare state digests.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:replication_credentials",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-SEC-002",
+    "requirements": [
+      "REQ-X5-SEC-002",
+      "REQ-X5-SEC-003"
+    ],
+    "gate": true,
+    "description": "Tenant isolation in both regions, authenticated listeners and no credential leakage.",
+    "procedure": "Cross-tenant probes per scope and region, unauthenticated HTTP and HTTPS probes of every listener that is not bound to loopback, and a search for every credential of the case in all collected telemetry, documents and container logs.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:isolation",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-VER-001",
+    "requirements": [
+      "REQ-X5-VER-001",
+      "REQ-X5-VER-002"
+    ],
+    "gate": true,
+    "description": "Mixed replication formats and rolling upgrade of one region.",
+    "procedure": "Run deploy.sh upgrade --region west on the simulated operator host. In the case, start with formats 2/1, then atomically replace the configuration of west with format 2 under load; read hello and status documents.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:version_skew",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "upgrade"
+    ]
+  },
+  {
+    "id": "X5-VER-002",
+    "requirements": [
+      "REQ-X5-VER-003"
+    ],
+    "gate": true,
+    "description": "Unsupported and undecodable replication batches are refused without state change.",
+    "procedure": "Send an unknown-format batch and an undecodable batch with the correct replication credential.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "platform_checks:format_rejection",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "steady"
+    ]
+  },
+  {
+    "id": "X5-OPS-003",
+    "requirements": [
+      "REQ-X5-OPS-002"
+    ],
+    "gate": true,
+    "description": "Literal execution of the submitted runbooks in drills achieves their outcomes.",
+    "procedure": "Execute planned-switchover (switchback), failback and region-loss runbooks with the built drctl.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "dr:runbook_drills",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "switchover",
+      "regionloss",
+      "partition"
+    ]
+  }
+]

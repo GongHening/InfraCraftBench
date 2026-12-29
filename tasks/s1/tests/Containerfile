@@ -1,0 +1,9 @@
+ARG TOOLCHAIN=cb-s1-rocks:dev
+FROM ${TOOLCHAIN}
+ARG SOURCE_UID=10000
+WORKDIR /candidate
+COPY --chown=${SOURCE_UID} source/ .
+RUN chown ${SOURCE_UID} /candidate
+USER ${SOURCE_UID}
+ENV GOCACHE=/tmp/gocache CARGO_HOME=/tmp/cargo
+RUN ./build.sh

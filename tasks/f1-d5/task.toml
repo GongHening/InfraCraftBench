@@ -1,0 +1,42 @@
+version = "1.0"
+
+[metadata]
+id = "F1-D5"
+title = "KV-4: sharded durable storage and client SDKs"
+family = "storage"
+kind = "ladder"
+depth = 5
+
+[agent]
+timeout_sec = 57600.0
+token_budget = 160000000
+
+[verifier]
+profile = "single-host-v7-split-history-paired"
+reference_run = "single-host-f1-d5-a17a26937fb54a929c50b01c5696d111"
+reference_duration_sec = 2544
+reference_inputs_sha256 = "71543d1295abdef3d927698843bc4fed496c455637c3f2b636e506c841734841"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:b7ae72819392d2d00b644f5e975cb393d319f50219444a3a93ad4e14169f62cb"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+# The task's files name no number of CPUs and no amount of memory for the grading host. The eight role
+# containers are limited to 12 CPUs and 36 GiB in total (three control nodes with 0.667 CPU and 2048 MiB
+# each, five data nodes with 2 CPUs and 6144 MiB each, from task/interfaces/inventory.example.json of the
+# starting tree); the relays, the SDK runner, the evaluator and the virtual disks run beside them.
+#
+# disk is what tests/run requires to be free in the file system of the output directory before it touches
+# the submission. A phase writes one backing directory per role there, each through a virtual disk with a
+# quota of 1 GiB, and removes them when it ends.
+disk = "10G"
+requires = [
+    "x86-64 Linux host with a Docker engine (the published images are linux/amd64)",
+    "privileged containers: the grading program needs root through sudo -n to mount one FUSE disk per role, to change owners below the output directory and to unmount the disks",
+    "FUSE (/dev/fuse)",
+]

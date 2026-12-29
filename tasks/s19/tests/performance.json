@@ -1,0 +1,87 @@
+{
+  "startup_s": {
+    "check": "S19-DEP-001",
+    "direction": "lower"
+  },
+  "cancel_s": {
+    "check": "S19-REG-001",
+    "direction": "lower"
+  },
+  "healthy_job_s": {
+    "check": "S19-SCH-002",
+    "direction": "lower"
+  },
+  "checkpoint_publish_s": {
+    "check": "S19-CKP-001",
+    "direction": "lower"
+  },
+  "checkpoint_cleanup_s": {
+    "check": "S19-CKP-004",
+    "direction": "lower"
+  },
+  "crash_detection_s": {
+    "check": "S19-HNG-002",
+    "direction": "lower"
+  },
+  "frozen_detection_s": {
+    "check": "S19-HNG-003",
+    "direction": "lower"
+  },
+  "link_detection_s": {
+    "check": "S19-HNG-003",
+    "direction": "lower"
+  },
+  "relaunch_s": {
+    "check": "S19-REC-003",
+    "direction": "lower"
+  },
+  "restored_step_s": {
+    "check": "S19-REC-003",
+    "direction": "lower"
+  },
+  "partition_recovery_s": {
+    "check": "S19-REC-003",
+    "direction": "lower"
+  },
+  "budget_exhausted_s": {
+    "check": "S19-REC-004",
+    "direction": "lower"
+  },
+  "catalog_publish_s": {
+    "check": "S19-REC-006",
+    "direction": "lower"
+  },
+  "catalog_cleanup_s": {
+    "check": "S19-REC-006",
+    "direction": "lower"
+  },
+  "outage_event_s": {
+    "check": "S19-REC-006",
+    "direction": "lower",
+    "optional": true
+  },
+  "replacement_s": {
+    "check": "S19-REC-008",
+    "direction": "lower"
+  },
+  "replacement_event_s": {
+    "check": "S19-REC-008",
+    "direction": "lower"
+  },
+  "local_redo_s": {
+    "check": "S19-REC-008",
+    "direction": "lower"
+  },
+  "commit_event_s": {
+    "check": "S19-OBS-002",
+    "direction": "lower"
+  },
+  "commit_gauge_s": {
+    "check": "S19-OBS-003",
+    "direction": "lower"
+  },
+  "step_median_s": {
+    "check": "S19-PRF-001",
+    "direction": "lower"
+  }
+}

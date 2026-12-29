@@ -1,0 +1,35 @@
+name: WL-F2-LONGCTX
+since: 3
+description: Each long input and its continuation end near the device's total KV capacity.
+loop: closed
+arrival: closed-loop
+clients: from-test
+think_time_ms: 0
+connections: one HTTP/1.1 keep-alive connection per client; a client reconnects after
+  a response that closed the connection
+request:
+  model: sim-7b-v1
+  messages: one message with role user
+  content: 'Text drawn from the run''s seed: words of English, French, German, Russian,
+    Chinese and Japanese text, with emoji; valid UTF-8.'
+  prompt_tokens:
+    min: 3920
+    max: 4096
+    distribution: uniform
+    note: counted with the chat template, tokenizer.md
+  max_tokens: A number T drawn uniformly from 4608 to 5120, minus prompt_tokens; so
+    max_tokens is at least 512 and prompt_tokens + max_tokens never exceeds 5120.
+  stream: true
+  include_usage: 0.5
+sampling:
+- share: 0.5
+  temperature: 0
+- share: 0.5
+  temperature: 0.7
+  seed: uniform-int64
+stop:
+  share: 0
+warmup_s: 0
+window_s: from-test
+response_wait_ms: 600000
+seed: per-run

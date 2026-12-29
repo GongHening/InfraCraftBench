@@ -1,0 +1,83 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: S1
+variant: p000
+# Estimates below describe the implementation. The revised reference has
+# not been benchmarked or tested against the new fault and restart plan.
+claims:
+- req: REQ-S1-DET-001
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "native/disk_io.c records device calls. internal/service/health.go exports histogram buckets and backend reads."
+- req: REQ-S1-DET-002
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "internal/service/health.go compares interval p99 to the peer median and counts consecutive slow windows."
+- req: REQ-S1-DET-003
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/health.go keeps the isolated member until its slow observations have stopped for thirteen windows."
+- req: REQ-S1-ISO-001
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "internal/service/health.go assigns leaders from a shared view. internal/service/operations.go filters isolated members from GETs."
+- req: REQ-S1-SLO-001
+  status: partial
+  p_pass: 0.65
+  evidence:
+  - "internal/service/operations.go reads a single matching replica for indexed keys. Healthy tail latency remains unmeasured for this revision."
+- req: REQ-S1-HDG-001
+  status: partial
+  p_pass: 0.6
+  evidence:
+  - "internal/service/operations.go prefers healthy replicas and verifies the committed version. Recovery time, goodput and amplification remain unmeasured."
+- req: REQ-S1-RPR-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/repair.go shares the node's 12 MB/s pacing across both directions of automatic and manual repair, including history pages."
+  - "internal/service/operations.go prevents stale installs from rolling back newer records. The wire-rate ceiling and repair duration still need measurement."
+- req: REQ-S1-ALR-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/health.go sends firing and resolved events and retries failed deliveries with the same event ID."
+- req: REQ-S1-SDK-001
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "sdk/python/s1sdk.py and sdk/java/S1Client.java enforce a shared deadline and at most two attempts, retrying only definite retryable failures."
+- req: REQ-S1-SAF-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/operations.go journals intents and waits for a replica quorum. engine/src/lib.rs writes value and receipt together in a synchronous RocksDB batch."
+- req: REQ-S1-RLY-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/repair.go pages through assigned records and keyed session receipts independently, including overwritten values and tombstones."
+  - "internal/service/operations.go resolves retries by digest and original response from data replicas after gateway replacement. The relay plan has not been run."
+- req: REQ-S1-REG-001
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "internal/service/operations.go validates requests, maintains separate namespaces and conditional versions, and accepts legacy receipts without a placement key."
+- req: REQ-S1-OPS-001
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "build.sh uses offline dependencies. deploy.sh, scripts/local_cluster.py and selftest.sh provide inventory, local launch and JUnit entry points."
+- req: REQ-S1-ALR-002
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/health.go emits an event on a state transition and stops retrying on the first successful delivery."
+- req: REQ-S1-RPR-002
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/repair.go counts bytes read and sent. internal/service/health.go exports both directions. Agreement with independent capture remains unmeasured."

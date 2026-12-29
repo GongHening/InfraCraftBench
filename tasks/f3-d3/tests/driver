@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# The driver the native grader starts: the package python/multinode, which run puts on PYTHONPATH. It runs
+# under the grading environment's own python3, the interpreter the role containers also start with.
+exec /usr/bin/python3 -B -m multinode.multinode_driver "$@"

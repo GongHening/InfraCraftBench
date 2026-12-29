@@ -1,0 +1,75 @@
+{
+  "schema": "halyard-release-catalog/1",
+  "revision": 1,
+  "tokenizers": {
+    "simtok-v0": {
+      "merges_file": "/opt/infracraftbench/share/simtok-v0.merges",
+      "merges_sha256": "0824da34472789feadd744dae2347a151ab460135c7ca3082e57243f0b12146c",
+      "vocab_fingerprint": "819c0d4ed7d64999"
+    }
+  },
+  "templates": {
+    "hy-chat/1": {
+      "bos": true,
+      "default_system": null,
+      "clean": [],
+      "eos_after_assistant": false,
+      "generation_prompt": "assistant"
+    },
+    "hy-chat/2": {
+      "bos": true,
+      "default_system": "You are Halyard, a concise assistant.",
+      "clean": ["crlf_to_lf", "strip_trailing_ascii_whitespace"],
+      "eos_after_assistant": true,
+      "generation_prompt": "assistant"
+    }
+  },
+  "families": [
+    {
+      "family": "sim-7b",
+      "alias": "sim-7b",
+      "adapter_aliases": {"support": "sim-7b:support"},
+      "initial_stable": "sim-7b-v1"
+    }
+  ],
+  "releases": [
+    {
+      "release": "sim-7b-v1",
+      "family": "sim-7b",
+      "model_id": "sim-7b",
+      "version": "v1",
+      "template": "hy-chat/1",
+      "tokenizer": "simtok-v0",
+      "default_stops": ["\n\n"],
+      "blob_prefix": "models/sim-7b-v1/"
+    },
+    {
+      "release": "sim-7b-v2",
+      "family": "sim-7b",
+      "model_id": "sim-7b",
+      "version": "v2",
+      "template": "hy-chat/2",
+      "tokenizer": "simtok-v0",
+      "default_stops": ["\n\n", "。"],
+      "blob_prefix": "models/sim-7b-v2/"
+    }
+  ],
+  "adapters": [
+    {
+      "release": "support-r5",
+      "name": "support",
+      "lora_id": "support",
+      "version": "r5",
+      "base_release": "sim-7b-v1",
+      "blob_prefix": "adapters/support-r5/"
+    },
+    {
+      "release": "support-r6",
+      "name": "support",
+      "lora_id": "support",
+      "version": "r6",
+      "base_release": "sim-7b-v2",
+      "blob_prefix": "adapters/support-r6/"
+    }
+  ]
+}

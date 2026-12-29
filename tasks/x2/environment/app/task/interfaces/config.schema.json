@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "quarry-config-v1",
+  "title": "Quarry configuration document (inventory.config)",
+  "description": "Every service reads exactly this document. Additional rule enforced by deploy.sh up: chunk.overlap_bytes <= floor(chunk.max_bytes / 4) and retrieval.default_k <= retrieval.max_k and generation.default_max_tokens <= generation.max_tokens_limit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "chunk",
+    "embedding",
+    "generation",
+    "idempotency",
+    "index",
+    "ingest",
+    "retrieval",
+    "schema",
+    "tenants"
+  ],
+  "properties": {
+    "schema": {
+      "const": "quarry-config-v1"
+    },
+    "chunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_bytes",
+        "overlap_bytes"
+      ],
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 4096
+        },
+        "overlap_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1024
+        }
+      }
+    },
+    "embedding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "enum": [
+            "hng-128-v1",
+            "hng-128-v2"
+          ]
+        }
+      }
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "replicas",
+        "shards"
+      ],
+      "properties": {
+        "shards": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_k",
+        "max_k"
+      ],
+      "properties": {
+        "default_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "max_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_k",
+        "default_max_tokens",
+        "max_prompt_tokens",
+        "max_tokens_limit",
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "pattern": "^sim-(1b|3b|7b)-v[0-9]+$"
+        },
+        "max_prompt_tokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 4096
+        },
+        "default_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "default_max_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "max_tokens_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        }
+      }
+    },
+    "ingest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_document_bytes"
+      ],
+      "properties": {
+        "max_document_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1048576
+        }
+      }
+    },
+    "idempotency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "retention_s"
+      ],
+      "properties": {
+        "retention_s": {
+          "type": "integer",
+          "minimum": 600,
+          "maximum": 86400
+        }
+      }
+    },
+    "tenants": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "default_template",
+          "quota"
+        ],
+        "properties": {
+          "default_template": {
+            "enum": [
+              "rag-v1",
+              "rag-v2"
+            ]
+          },
+          "quota": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "burst",
+              "max_bytes",
+              "max_documents",
+              "max_inflight_tokens",
+              "queries_per_second"
+            ],
+            "properties": {
+              "max_documents": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "queries_per_second": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "burst": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_inflight_tokens": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

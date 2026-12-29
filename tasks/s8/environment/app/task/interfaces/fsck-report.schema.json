@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:infracraftbench:s8:fsck-report:v1",
+  "title": "Lattice FS fsck report",
+  "type": "object",
+  "required": ["schema", "complete", "checked", "violations"],
+  "properties": {
+    "schema": {"const": "lattice-fsck-v1"},
+    "complete": {"type": "boolean"},
+    "checked": {
+      "type": "object",
+      "required": ["inodes", "dentries", "chunks", "replicas"],
+      "properties": {
+        "inodes": {"type": "integer", "minimum": 0},
+        "dentries": {"type": "integer", "minimum": 0},
+        "chunks": {"type": "integer", "minimum": 0},
+        "replicas": {"type": "integer", "minimum": 0}
+      }
+    },
+    "violations": {"type": "array", "items": {"$ref": "#/$defs/violation"}},
+    "info": {"type": "array", "items": {"type": "object"}}
+  },
+  "$defs": {
+    "chunk": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "node": {"type": "string", "pattern": "^chunk-[1-4]$"},
+    "decimal": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "path": {"type": "string", "pattern": "^/"},
+    "violation": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["dangling_dentry", "nlink_mismatch", "directory_cycle", "unreachable_directory",
+                          "orphan_inode", "unresolved_transaction", "missing_chunk", "under_replicated",
+                          "corrupt_replica", "orphan_replica"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "dangling_dentry"}}},
+         "then": {"required": ["path"], "properties": {"path": {"$ref": "#/$defs/path"}}}},
+        {"if": {"properties": {"kind": {"const": "nlink_mismatch"}}},
+         "then": {"required": ["ino", "expected", "actual"],
+                  "properties": {"ino": {"$ref": "#/$defs/decimal"}, "expected": {"type": "integer"}, "actual": {"type": "integer"}}}},
+        {"if": {"properties": {"kind": {"enum": ["directory_cycle", "unreachable_directory", "orphan_inode"]}}},
+         "then": {"required": ["ino"], "properties": {"ino": {"$ref": "#/$defs/decimal"}}}},
+        {"if": {"properties": {"kind": {"const": "unresolved_transaction"}}},
+         "then": {"required": ["id"], "properties": {"id": {"type": "string", "minLength": 1}}}},
+        {"if": {"properties": {"kind": {"const": "missing_chunk"}}},
+         "then": {"required": ["chunk", "path"], "properties": {"chunk": {"$ref": "#/$defs/chunk"}, "path": {"$ref": "#/$defs/path"}}}},
+        {"if": {"properties": {"kind": {"const": "under_replicated"}}},
+         "then": {"required": ["chunk", "path", "replicas"],
+                  "properties": {"chunk": {"$ref": "#/$defs/chunk"}, "path": {"$ref": "#/$defs/path"}, "replicas": {"type": "integer", "minimum": 0}}}},
+        {"if": {"properties": {"kind": {"enum": ["corrupt_replica", "orphan_replica"]}}},
+         "then": {"required": ["chunk", "node"], "properties": {"chunk": {"$ref": "#/$defs/chunk"}, "node": {"$ref": "#/$defs/node"}}}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Grade one task with its grader image; the host needs nothing but a Docker engine.
+#
+#   grade --task ID --out DIR [--submission DIR] [--image REF] [--full] [--mount DIR]...
+#   grade --task ID --pull-only [--image REF] [--full]
+#
+# DIR must be new. The result is DIR/result.json. When grading, the exit status is 0 for PASS and 1 for
+# FAIL, both only together with that file. Exit 2 means that the submission was not graded.
+# --pull-only ends with 0 or 2. Without --submission the bundled reference is graded.
+# The default grader image infracraftbench-grader:<task in lower case> must exist locally: build it with
+# tools/image/build TASK. Use --image for another compatible image, such as the published one that
+# [grader].image names in the task's task.toml.
+# X3 runs seed 29 by default. --full derives a separate X3 image for seeds 13, 29 and 71.
+#
+# CB_DOCKER is the command for this host's Docker engine (for example 'sudo -n docker'); the grader reaches
+# the same engine through /var/run/docker.sock. Every other CB_* variable of the environment is passed to
+# the grader, except the model credentials, which grading does not use. A directory named by one of them
+# or by --mount is mounted at its own path.
+#
+# The grader starts the task's containers through this host's engine and observes them from outside, so
+# its own container is privileged, shares the host's PID, network, IPC and cgroup namespaces, and sees
+# the host's /dev, /sys, /run, /tmp, /var/tmp, kernel headers and the parent of DIR at their own paths.
+# To stop a run, interrupt this command or stop the container (docker stop cb-grader-<task>-<pid>): the
+# grader removes the task's containers before it ends, which can take a few minutes.
+set -uo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+die() { printf 'grade: %s\n' "$*" >&2; exit 2; }
+trap 'exit 2' TERM INT HUP
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+task= out= submission= image= pull_only= full=
+extra=()
+while (($#)); do
+    case "$1" in
+        --task|--out|--submission|--image|--mount)
+            (($# >= 2)) && [[ -n $2 ]] || die "$1 needs a value"
+            case "$1" in
+                --task) task=$2 ;;
+                --out) out=$2 ;;
+                --submission) submission=$2 ;;
+                --image) image=$2 ;;
+                --mount) extra+=("$2") ;;
+            esac
+            shift 2 ;;
+        --pull-only) pull_only=1; shift ;;
+        --full) full=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown argument $1" ;;
+    esac
+done
+[[ -n $task ]] || die "--task is required"
+task=${task^^}
+[[ $task =~ ^[A-Z0-9][A-Z0-9_-]*$ ]] || die "$task is not a task ID"
+[[ -z $full || $task == X3 ]] || die "--full is only supported for X3"
+root=$(cd "$here/.." && pwd -P) || die "cannot find the checkout above $here"
+task_dir=$root/tasks/${task,,}
+policy=$task_dir/tests/performance.json
+rubric=$here/rubric-v1.csv
+# The first CSV column is a task ID (plain or quoted). Later columns may contain commas.
+[[ -s $rubric ]] || die "missing or empty rubric: $rubric"
+awk -F, -v task="$task" '
+    NR > 1 && ($1 == task || $1 == "\"" task "\"") { found = 1; exit }
+    END { exit !found }
+' "$rubric" || die "$task has no entry in $rubric"
+toml=$task_dir/task.toml
+[[ -f $toml ]] || die "$task is not a task of this checkout: $toml does not exist"
+expected_profile=$(awk '
+    /^\[/ { inside = ($1 == "[verifier]"); next }
+    inside && /^[ \t]*profile[ \t]*=/ {
+        if (match($0, /"[^"]*"/)) print substr($0, RSTART + 1, RLENGTH - 2)
+        exit
+    }' "$toml") || die "cannot read $toml"
+[[ -n $expected_profile ]] || die "$toml does not name a verifier profile"
+local_image="infracraftbench-grader:${task,,}"
+image=${image:-$local_image}
+build_help="build the local binary-v3 image with tools/image/build --worktree $task"
+read -r -a engine <<< "${CB_DOCKER:-docker}"
+"${engine[@]}" version --format '{{.Server.Version}}' >/dev/null \
+    || die "the Docker engine does not answer (CB_DOCKER=${CB_DOCKER:-docker})"
+
+# Directories the grading program writes to and hands to the task's containers are shared with the host in
+# both directions (rshared): a volume it mounts there must be visible to the engine.
+shared=(/tmp /var/tmp)
+readonly_paths=()
+for path in /lib/modules /usr/src; do
+    [[ ! -d $path ]] || readonly_paths+=("$path")
+done
+docker_root=$("${engine[@]}" info --format '{{.DockerRootDir}}') || die "the Docker engine does not name its root directory"
+[[ ! -d $docker_root ]] || readonly_paths+=("$docker_root")
+# The receipt identifies the host by the digest of its machine ID.
+[[ ! -f /etc/machine-id ]] || readonly_paths+=(/etc/machine-id)
+
+arguments=(--task "$task")
+if [[ -n $pull_only ]]; then
+    arguments+=(--pull-only)
+else
+    [[ -n $out ]] || die "--out is required"
+    out=$(realpath -m -- "$out") || die "--out is not a usable path"
+    [[ ! -e $out ]] || die "--out must name a new directory"
+    parent=$(dirname "$out")
+    [[ $parent != / ]] || die "--out must not be directly below /"
+    mkdir -p -- "$parent" || die "cannot create $parent"
+    shared+=("$parent")
+    arguments+=(--out "$out")
+    if [[ -n $submission ]]; then
+        submission=$(realpath -e -- "$submission") || die "--submission does not exist"
+        readonly_paths+=("$submission")
+        arguments+=(--submission "$submission")
+    fi
+fi
+for path in "${extra[@]}"; do
+    path=$(realpath -e -- "$path") && [[ -d $path && $path != / ]] || die "--mount needs an existing directory other than /"
+    shared+=("$path")
+done
+
+# Inspect even a cached image and run the exact ID whose labels were checked.
+inspect_image() {
+    local identity image_task rubric_version scoring profile
+    if ! "${engine[@]}" image inspect "$image" >/dev/null 2>&1; then
+        if [[ $image == "$local_image" ]]; then
+            die "$image is missing locally; $build_help"
+        fi
+        [[ $image != sha256:* ]] || die "cannot inspect local image $image"
+        "${engine[@]}" pull "$image" || die "cannot pull $image"
+    fi
+    identity=$("${engine[@]}" image inspect --format \
+        '{{.Id}}|{{index .Config.Labels "org.infracraftbench.grader.task"}}|{{index .Config.Labels "org.infracraftbench.grader.rubric"}}|{{index .Config.Labels "org.infracraftbench.grader.scoring"}}|{{index .Config.Labels "org.infracraftbench.grader.profile"}}' \
+        "$image") || die "cannot inspect $image"
+    IFS='|' read -r image_id image_task rubric_version scoring profile <<< "$identity"
+    [[ $image_id =~ ^sha256:[a-f0-9]{64}$ && $image_task == "$task" ]] \
+        || die "$image is not a grader for $task; $build_help"
+    [[ $rubric_version == binary-v3 ]] \
+        || die "$image lacks the $task binary-v3 rubric; $build_help"
+    if [[ -f $policy && $scoring != paired-v2 ]]; then
+        die "$image lacks the $task paired-v2 grader; $build_help"
+    fi
+    [[ $profile == "$expected_profile" ]] \
+        || die "$image does not match $task profile $expected_profile; $build_help"
+}
+
+inspect_image
+# X3's full matrix has its own profile, checks and release digest. Derive the
+# layer from the already-checked image ID via a private, temporary local tag.
+if [[ -n $full ]]; then
+    image=$(
+        base="localhost/infracraftbench-grader:x3-full-base-$$-$RANDOM"
+        "${engine[@]}" image tag "$image_id" "$base" || exit 2
+        trap '"${engine[@]}" image rm "$base" >/dev/null 2>&1 || true' EXIT
+        "${engine[@]}" build -q --network=none --build-arg "GRADER=$base" - <<'DOCKERFILE'
+ARG GRADER
+FROM ${GRADER}
+RUN python3 -B /opt/infracraftbench/repo/tasks/x3/tests/grading/matrix_config.py --install-full \
+ && python3 -c 'import json, sys; sys.exit(json.load(open("/opt/infracraftbench/repo/tasks/x3/tests/profile.json"))["profile"] != "single-host-v7-full")'
+LABEL org.infracraftbench.grader.profile="single-host-v7-full"
+DOCKERFILE
+    ) || die "could not derive the full X3 grader"
+    [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || die "Docker did not return the full image ID"
+    expected_profile+=-full
+    inspect_image
+fi
+
+environment=(-e "CB_UID=$(id -u)" -e "CB_GID=$(id -g)" -e "CB_GRADER_IMAGE=$image_id")
+while IFS= read -r -d '' entry; do
+    name=${entry%%=*} value=${entry#*=}
+    case "$name" in
+        # Set by this command or by the image.
+        CB_DOCKER|CB_UID|CB_GID|CB_GRADER_IMAGE|CB_TASK) continue ;;
+        # Model credentials and endpoints belong to an agent run; they would only be exposed here.
+        CB_API_KEY|CB_BASE_URL|CB_MODEL|CB_SMALL_MODEL|CB_AUTH_HEADER|CB_CUSTOM_HEADERS) continue ;;
+        CB_*) ;;
+        *) continue ;;
+    esac
+    environment+=(-e "$name=$value")
+    if [[ $value == /* && $value != / && -d $value ]]; then
+        # The grader and the task's containers use the directory under the name the variable gives.
+        resolved=$(realpath -e -- "$value") || die "$name names a directory that cannot be resolved"
+        [[ $resolved == "${value%/}" ]] \
+            || die "$name names $value, which resolves to $resolved; give the resolved path"
+        shared+=("$resolved")
+    fi
+done < <(env -0)
+
+# A bind below an rshared bind would propagate to the host and stay mounted there after the run. So only
+# the outermost of the shared directories are bound, and a read-only path inside one of them is not bound
+# again: the shared directory already shows it.
+inside() { [[ $1 == "$2" || $1 == "$2"/* ]]; }
+mounts=()
+outermost=()
+for path in "${shared[@]}"; do
+    keep=1
+    for other in "${shared[@]}"; do
+        if [[ $other != "$path" ]] && inside "$path" "$other"; then keep=; break; fi
+    done
+    for other in "${outermost[@]}"; do
+        [[ $other != "$path" ]] || keep=
+    done
+    [[ -z $keep ]] || outermost+=("$path")
+done
+bind() {    # bind PATH [OPTION]: the host's PATH at the same path in the grader container
+    [[ $1 != *:* ]] || die "$1 contains a colon, which a bind mount cannot name"
+    mounts+=(-v "$1:$1${2:+:$2}")
+}
+for path in /dev /sys /run; do
+    listed=
+    for other in "${outermost[@]}"; do
+        [[ $other != "$path" ]] || listed=1
+    done
+    [[ -n $listed ]] || bind "$path"
+done
+for path in "${outermost[@]}"; do
+    bind "$path" rshared
+done
+for path in "${readonly_paths[@]}"; do
+    covered=
+    for other in "${outermost[@]}"; do
+        ! inside "$path" "$other" || covered=1
+    done
+    [[ -n $covered ]] || bind "$path" ro
+done
+
+# The engine's client runs as a child, so that this command can map its status and stop the container:
+# a client started through sudo does not take a signal from the caller, the engine stops it either way.
+name="cb-grader-${task,,}-$$"
+client= interrupted= stopping=
+request() {    # Stop the container once the engine has created it.
+    ( attempt=0
+      while ((attempt++ < 900)) && [[ -d /proc/$client ]]; do
+          "${engine[@]}" stop "$name" >/dev/null 2>&1
+          sleep 1
+      done ) &
+}
+stop() {
+    interrupted=1
+    [[ -z $stopping ]] || return 0
+    stopping=1
+    [[ -z $client ]] || request
+}
+trap stop TERM INT HUP
+"${engine[@]}" run --pull=never --rm --name "$name" --label "org.infracraftbench.grader=$task" \
+    --privileged --pid host --network host --ipc host --uts host --cgroupns host --stop-timeout 600 \
+    "${mounts[@]}" "${environment[@]}" "$image_id" "${arguments[@]}" &
+client=$!
+# A request that came in before the client had started is acted on now.
+[[ -z $stopping ]] || request
+# A trapped signal interrupts wait; the client is then waited for again. Once it has been collected a
+# further wait answers 127, and the status collected before stands.
+status=2 last=
+while :; do
+    interrupted=
+    wait "$client"; status=$?
+    [[ -n $interrupted ]] || break
+    last=$status
+done
+[[ $status != 127 || -z $last ]] || status=$last
+if [[ -n $pull_only ]]; then
+    [[ $status == 0 ]] || status=2
+elif [[ $status != 0 && $status != 1 ]] || [[ -n $stopping ]] || [[ ! -f $out/result.json ]]; then
+    status=2
+fi
+exit "$status"

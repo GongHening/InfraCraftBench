@@ -1,0 +1,15 @@
+{
+  "schema": "s8-workload-v1",
+  "synthetic": true,
+  "provenance": "Generated for this task; no production trace was used.",
+  "files": {
+    "incident.csv": "synthetic incident timeline and counters (spec section 1)",
+    "generate.py": "deterministic generator of development namespace and checkpoint workloads"
+  },
+  "development_workloads": {
+    "cells": {"cells": 8, "clients_per_cell": 3, "ops_per_client": 40, "name_pool": ["a", "b", "c", "x", "y", "z"], "max_depth": 3},
+    "checkpoints": {"jobs": 2, "steps": 4, "ranks": 4, "files_per_rank": 2, "file_bytes": [1048576, 16777216]},
+    "perf_mix": {"stat": 0.35, "readdir": 0.15, "create": 0.15, "mkdir": 0.10, "rename": 0.15, "unlink": 0.10}
+  },
+  "evaluator_workloads": "larger and differently seeded; same operation vocabulary and contracts"
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444",
+  "$id": "endpoints.schema.json",
+  "title": "Endpoints file written by deploy.sh up",
+  "type": "object",
+  "required": ["services"],
+  "properties": {
+    "services": {
+      "type": "object",
+      "required": ["llm", "admin", "metrics"],
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {"type": "string", "pattern": "^[0-9.]+:[0-9]{1,5}$"}
+      }
+    }
+  },
+  "additionalProperties": true
+}

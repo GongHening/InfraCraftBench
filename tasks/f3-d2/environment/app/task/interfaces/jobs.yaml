@@ -1,0 +1,82 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.1.0
+info: {title: F3-D2 read-only job API, version: 1.0.0-dev}
+paths:
+  /api/v1/jobs/{id}:
+    get:
+      description: Return the durable Job; unknown ID is 404 NOT_FOUND.
+      responses: {'200': {description: Job object}, '404': {description: Error}}
+  /api/v1/jobs/{id}/checkpoints:
+    get:
+      description: All valid committed checkpoints in ascending step order.
+      responses: {'200': {description: '{items:[Checkpoint]}'}}
+  /api/v1/jobs/{id}/events:
+    get:
+      description: Ordered events after exclusive after_seq; limit 1..1000.
+      responses: {'200': {description: '{items:[Event],next_seq:integer|null}'}}
+  /api/v1/jobs/{id}/logs:
+    get:
+      description: Worker output after exclusive after_offset; limit 1..1000.
+      responses: {'200': {description: '{items:[{offset,stream,text}],next_offset:integer|null}'}}
+  /healthz:
+    get:
+      responses: {'200': {description: '{ok:true}'}}
+  /readyz:
+    get:
+      responses: {'200': {description: '{ok:true}'}}
+components:
+  schemas:
+    Job:
+      type: object
+      additionalProperties: false
+      required: [job_id, name, state, attempt_id, current_step, created_at_ms, updated_at_ms, error]
+      properties:
+        job_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,96}$'}
+        name: {type: string}
+        state: {enum: [PENDING, RUNNING, SUCCEEDED, FAILED, CANCELLED]}
+        attempt_id: {type: [string, 'null']}
+        current_step: {type: integer, minimum: -1, description: 'Last completed step; -1 before the first, max_steps-1 when SUCCEEDED'}
+        created_at_ms: {type: integer, minimum: 0, description: Never changes for a job}
+        updated_at_ms: {type: integer, minimum: 0}
+        error: {type: [object, 'null']}
+    Checkpoint:
+      type: object
+      additionalProperties: false
+      required: [step, attempt_id, path, manifest_sha256, committed_at_ms]
+      properties:
+        step: {type: integer, minimum: 0}
+        attempt_id: {type: string, description: Attempt that wrote the checkpoint}
+        path: {type: string, description: 'Absolute $IDD_CKPT_ROOT/job/step path'}
+        manifest_sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the committed manifest.json}
+        committed_at_ms: {type: integer, minimum: 0}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code: {enum: [INVALID_SPEC, INVALID_ARGUMENT, NOT_FOUND, INVALID_STATE, UNAVAILABLE, INTERNAL]}
+            message: {type: string}
+            retryable: {type: boolean}
+    Event:
+      type: object
+      additionalProperties: false
+      required: [seq, timestamp_ms, job_id, attempt_id, type, details]
+      properties:
+        seq: {type: integer, minimum: 0}
+        timestamp_ms: {type: integer, minimum: 0}
+        job_id: {type: string}
+        attempt_id: {type: [string, 'null']}
+        type: {enum: [submitted, running, succeeded, failed, cancelled, resumed, restart, checkpoint_committed, checkpoint_corrupt, checkpoint_failed, recovery]}
+        details: {type: object}
+events:
+  ordering: Sequences are unique, strictly increasing per job and durable across daemon restarts.
+  state_events: submitted/running/succeeded/failed/cancelled/resumed match observed transitions.
+  restart: 'details={reason:worker_killed|runner_killed,previous_attempt_id:string}'
+  recovery: 'details={from_step:integer|null,next_step:integer}; emit before the first restored step'
+  checkpoint_committed: 'details={step:integer,manifest_sha256:string}; emit after durable publication'
+  checkpoint_corrupt: 'details={step:integer,path:string,reason:CHECKSUM_MISMATCH}; before fallback begins'
+  checkpoint_failed: 'details={step:integer,code:NO_SPACE,policy:retry|fail} with exactly these three keys; on every observed ENOSPC'
+  timestamps: Unix milliseconds; ordering does not depend on wall-clock timestamp uniqueness.

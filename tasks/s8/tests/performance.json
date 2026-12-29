@@ -1,0 +1,20 @@
+{
+  "deployment_ready_s": {"check": "S8-REG-001", "direction": "lower"},
+  "restart_ready_s": {"check": "S8-OPS-001", "direction": "lower"},
+  "coordinator_probe_max_s": {"check": "S8-TXN-003", "direction": "lower"},
+  "open_unlink_reclaim_s": {"check": "S8-OUL-001", "direction": "lower"},
+  "client_lease_release_s": {"check": "S8-GC-003", "direction": "lower"},
+  "client_cleanup_s": {"check": "S8-GC-003", "direction": "lower"},
+  "clone_restart_s": {"check": "S8-CLONE-001", "direction": "lower"},
+  "clone_publish_s": {"check": "S8-CLONE-002", "direction": "lower"},
+  "clone_outage_stat_s": {"check": "S8-CLONE-002", "direction": "lower"},
+  "clone_abandoned_reclaim_s": {"check": "S8-CLONE-002", "direction": "lower"},
+  "clone_closed_reclaim_s": {"check": "S8-CLONE-002", "direction": "lower"},
+  "clone_removed_reclaim_s": {"check": "S8-CLONE-002", "direction": "lower"},
+  "baseline_success_fraction": {"check": "S8-PERF-001", "direction": "higher"},
+  "baseline_p99_s": {"check": "S8-PERF-001", "direction": "lower"},
+  "failover_success_fraction": {"check": "S8-PERF-002", "direction": "higher"},
+  "failover_leader_s": {"check": "S8-PERF-002", "direction": "lower"},
+  "failover_empty_run_s": {"check": "S8-PERF-002", "direction": "lower"},
+  "failover_worst_window_p99_s": {"check": "S8-PERF-002", "direction": "lower"}
+}

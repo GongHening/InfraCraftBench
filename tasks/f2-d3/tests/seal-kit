@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "${1:?kit path}"
+find bin oracle python runtime -type f -print0 | sort -z | xargs -0 sha256sum > manifest.sha256

@@ -1,0 +1,373 @@
+{
+  "task": "F2-D3",
+  "family": "F2",
+  "depth": 3,
+  "variant": "p000",
+  "params": {
+    "variant": "p000",
+    "model": {
+      "id": "sim-7b-v1",
+      "path": "/models/sim-7b-v1",
+      "family": "sim-7b",
+      "version": "v1",
+      "weights_gib": 13.5,
+      "kv_bytes_per_token": 524288,
+      "max_context": 8192,
+      "load_time_s": 6.75
+    },
+    "device": {
+      "index": 0,
+      "socket": "/run/idd/simaccel-0.sock",
+      "hbm_gib": 16,
+      "block_tokens": 16,
+      "kv_capacity_tokens": 5120,
+      "profile": "a100",
+      "latency_ns": {
+        "c0": 8680000,
+        "c1": 57700,
+        "c2": 4.25,
+        "c3": 57700,
+        "c4": 284
+      },
+      "salt_dev": "a8f07fe2dac700783eb2323a1701f6b8"
+    },
+    "limits": {
+      "max_in_flight": 32,
+      "max_tokens_default": 256,
+      "max_tokens_max": 4096,
+      "max_stop_strings": 4,
+      "max_stop_bytes": 32,
+      "max_body_bytes": 4194304,
+      "rss_budget_bytes": 6442450944,
+      "overload_burst": 40
+    },
+    "headers": {
+      "request_id": "X-IDD-Request-Id"
+    },
+    "errors": {
+      "overloaded": "overloaded",
+      "internal": "internal_error",
+      "conflict": "conflict_error"
+    },
+    "observability": {
+      "metric_prefix": "llm_",
+      "labels": {
+        "model": "model",
+        "code": "code",
+        "tenant": "tenant",
+        "state": "state"
+      },
+      "unknown_model_label": "unknown"
+    },
+    "admin": {
+      "prefix": "/admin/v1"
+    },
+    "reserved": {
+      "node_agent_port": 7070,
+      "ports": [
+        7070,
+        7071,
+        9464
+      ],
+      "env": [
+        "IDD_NODE",
+        "IDD_NODES_API",
+        "IDD_NODE_TOKEN",
+        "IDD_DATA_DIR",
+        "IDD_APP_DIR",
+        "IDD_TMP_DIR",
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
+      ],
+      "paths": [
+        "/run/idd",
+        "/models",
+        "/opt/infracraftbench"
+      ],
+      "tag_prefixes": [
+        "sys:",
+        "spec:"
+      ]
+    },
+    "platform": {
+      "base_models": [
+        {
+          "id": "sim-1b-v1",
+          "family": "sim-1b",
+          "version": "v1",
+          "weights_gib": 2.5,
+          "kv_bytes_per_token": 131072,
+          "kv_capacity_tokens": 176128,
+          "load_time_s": 1.25,
+          "file_mib": 320,
+          "files": [
+            256,
+            64
+          ],
+          "latency_ns": {
+            "c0": 2330000,
+            "c1": 12200,
+            "c2": 3.6,
+            "c3": 12200,
+            "c4": 86.2,
+            "c5": 200000
+          }
+        },
+        {
+          "id": "sim-3b-v1",
+          "family": "sim-3b",
+          "version": "v1",
+          "weights_gib": 6,
+          "kv_bytes_per_token": 327680,
+          "kv_capacity_tokens": 58976,
+          "load_time_s": 3.0,
+          "file_mib": 768,
+          "files": [
+            256,
+            256,
+            256
+          ],
+          "latency_ns": {
+            "c0": 4440000,
+            "c1": 25500,
+            "c2": 3.66,
+            "c3": 25500,
+            "c4": 262,
+            "c5": 300000
+          }
+        },
+        {
+          "id": "sim-7b-v1",
+          "family": "sim-7b",
+          "version": "v1",
+          "weights_gib": 13.5,
+          "kv_bytes_per_token": 524288,
+          "kv_capacity_tokens": 21504,
+          "load_time_s": 6.75,
+          "file_mib": 1728,
+          "files": [
+            256,
+            256,
+            256,
+            256,
+            256,
+            256,
+            192
+          ],
+          "latency_ns": {
+            "c0": 8680000,
+            "c1": 57700,
+            "c2": 4.25,
+            "c3": 57700,
+            "c4": 284,
+            "c5": 500000
+          }
+        }
+      ],
+      "context_limit_tokens": 8192,
+      "adapters": {
+        "base": "sim-7b-v1",
+        "version": "v1",
+        "real_mib": 128,
+        "file_mib": 16,
+        "load_ms": 64,
+        "names": [
+          "lora-alpha",
+          "lora-bravo",
+          "lora-charlie",
+          "lora-delta",
+          "lora-echo",
+          "lora-foxtrot",
+          "lora-golf",
+          "lora-hotel",
+          "lora-india",
+          "lora-juliet",
+          "lora-kilo",
+          "lora-lima",
+          "lora-mike",
+          "lora-november",
+          "lora-oscar",
+          "lora-papa"
+        ],
+        "owners": {
+          "lora-mike": "acme",
+          "lora-november": "acme",
+          "lora-oscar": "umbrella",
+          "lora-papa": "umbrella"
+        }
+      },
+      "lora_slots": 8,
+      "max_models": 4,
+      "blob": {
+        "file_max_mib": 256,
+        "model_prefix": "models/",
+        "adapter_prefix": "adapters/"
+      },
+      "replica_states": [
+        "starting",
+        "ready",
+        "stopping"
+      ],
+      "aliases": [
+        {
+          "alias": "sim-7b",
+          "stable": "sim-7b-v1",
+          "releases": [
+            "sim-7b-v1",
+            "sim-7b-v2"
+          ]
+        },
+        {
+          "alias": "sim-3b",
+          "stable": "sim-3b-v1",
+          "releases": [
+            "sim-3b-v1"
+          ]
+        },
+        {
+          "alias": "sim-1b",
+          "stable": "sim-1b-v1",
+          "releases": [
+            "sim-1b-v1"
+          ]
+        }
+      ],
+      "releases": [
+        {
+          "id": "sim-7b-v2",
+          "family": "sim-7b",
+          "version": "v2",
+          "same_constants_as": "sim-7b-v1",
+          "file_mib": 1728,
+          "files": [
+            256,
+            256,
+            256,
+            256,
+            256,
+            256,
+            192
+          ]
+        }
+      ],
+      "adapter_versions": {
+        "lora-alpha": [
+          "v1",
+          "v2"
+        ],
+        "lora-bravo": [
+          "v1",
+          "v2"
+        ],
+        "lora-mike": [
+          "v1",
+          "v2"
+        ]
+      },
+      "serving_roles": [
+        "colocated",
+        "prefill",
+        "decode"
+      ],
+      "rollout_states": [
+        "starting",
+        "active",
+        "rolled_back"
+      ]
+    }
+  },
+  "calibration": {
+    "warmup_s": 60,
+    "slo_drain_s": 120,
+    "slo_decision": [
+      {
+        "min_requests": 459,
+        "max_misses": 0
+      },
+      {
+        "min_requests": 662,
+        "max_misses": 1
+      },
+      {
+        "min_requests": 838,
+        "max_misses": 2
+      },
+      {
+        "min_requests": 1001,
+        "max_misses": 3
+      },
+      {
+        "min_requests": 1157,
+        "max_misses": 4
+      },
+      {
+        "min_requests": 1307,
+        "max_misses": 5
+      },
+      {
+        "min_requests": 2010,
+        "max_misses": 10
+      },
+      {
+        "min_requests": 3304,
+        "max_misses": 20
+      },
+      {
+        "min_requests": 4533,
+        "max_misses": 30
+      },
+      {
+        "min_requests": 5727,
+        "max_misses": 40
+      },
+      {
+        "min_requests": 6898,
+        "max_misses": 50
+      },
+      {
+        "min_requests": 8053,
+        "max_misses": 60
+      },
+      {
+        "min_requests": 10328,
+        "max_misses": 80
+      }
+    ],
+    "ttft_mult": 6,
+    "tpot_mult": 5,
+    "tpot_add_ms": 5,
+    "tpot_min_tokens": 16,
+    "rate_conv": 0.25,
+    "ttft_add_ms": 8000,
+    "slo_window_s": 3400,
+    "conv_max_tokens": 1024,
+    "event_lag_ms": 250,
+    "event_lag_pct": 99,
+    "rate_bat": 0.5,
+    "bat_ttft_add_ms": 1500,
+    "bat_window_s": 1700,
+    "bat_negative_control": {
+      "engine": "D2 static-batching reference on the D3 topology",
+      "must_fail": true,
+      "simulated_pass_2of3": 0.0,
+      "simulated_bad_pct": 1.48
+    },
+    "rate_code": 0.3,
+    "code_ttft_add_ms": 20000,
+    "code_window_s": 2800,
+    "earlystop_clients": 16,
+    "earlystop_warmup_s": 30,
+    "earlystop_window_s": 300,
+    "earlystop_ttft_ms": 1000,
+    "c_ref_code": 4.0,
+    "over_high_rate": 5.2,
+    "over_high_s": 600,
+    "over_low_rate": 2.0,
+    "over_low_s": 300,
+    "over_complete_ms": 600000,
+    "over_goodput": 2.0,
+    "soak_s": 3600,
+    "soak_interval_s": 600,
+    "soak_min_pct": 80
+  },
+  "hidden_canary": "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"
+}

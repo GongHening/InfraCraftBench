@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s20-runtime-v1",
+  "title": "Evaluator runtime lock (values are supplied by the evaluator; examples are not usable)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "python_version",
+    "torch_version",
+    "numpy_version",
+    "safetensors_version",
+    "image_digest",
+    "wheel_sha256",
+    "dataset_manifest_sha256",
+    "cpu_isa"
+  ],
+  "properties": {
+    "format": {
+      "const": "s20-runtime-v1"
+    },
+    "python_version": {
+      "type": "string"
+    },
+    "torch_version": {
+      "type": "string",
+      "pattern": "\\+cpu$"
+    },
+    "numpy_version": {
+      "type": "string"
+    },
+    "safetensors_version": {
+      "type": "string"
+    },
+    "image_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "wheel_sha256": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "torch",
+        "numpy",
+        "safetensors"
+      ],
+      "properties": {
+        "torch": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "numpy": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "safetensors": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "dataset_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "cpu_isa": {
+      "const": "x86-64-v3"
+    }
+  }
+}

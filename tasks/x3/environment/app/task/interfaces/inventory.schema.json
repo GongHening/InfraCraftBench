@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/inventory.schema.json",
+  "title": "x3-inventory-v1, written by the evaluator and passed to deploy.sh up --inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "namespace",
+    "nodes",
+    "storage_class",
+    "api_node_port",
+    "metrics_node_port",
+    "ostore_url",
+    "reward_url",
+    "otlp_traces_url",
+    "mounts",
+    "runtime_image",
+    "tenants",
+    "admin_tokens",
+    "metrics_tokens"
+  ],
+  "properties": {
+    "format": {
+      "const": "x3-inventory-v1"
+    },
+    "namespace": {
+      "const": "rlpost-sut"
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "role",
+          "vcpus",
+          "memory_bytes",
+          "allocatable_millicpu",
+          "allocatable_memory_bytes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "control",
+              "trainer",
+              "rollout"
+            ]
+          },
+          "vcpus": {
+            "type": "integer"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "allocatable_millicpu": {
+            "type": "integer"
+          },
+          "allocatable_memory_bytes": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "storage_class": {
+      "type": "string"
+    },
+    "api_node_port": {
+      "const": 30080
+    },
+    "metrics_node_port": {
+      "const": 30090
+    },
+    "ostore_url": {
+      "type": "string"
+    },
+    "reward_url": {
+      "type": "string"
+    },
+    "otlp_traces_url": {
+      "type": "string"
+    },
+    "mounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workload",
+        "dataset",
+        "runtime_lock",
+        "audit_dir",
+        "app"
+      ],
+      "properties": {
+        "workload": {
+          "const": "/opt/rlpost/workload"
+        },
+        "dataset": {
+          "const": "/datasets/rlprompts-v1"
+        },
+        "runtime_lock": {
+          "const": "/opt/rlpost/runtime-lock.json"
+        },
+        "audit_dir": {
+          "const": "/run/rlpost"
+        },
+        "app": {
+          "const": "/opt/rlpost/app"
+        }
+      }
+    },
+    "runtime_image": {
+      "type": "string"
+    },
+    "tenants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "api_tokens",
+          "bucket",
+          "ostore_credential",
+          "reward_credential",
+          "quota"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{2,30}$"
+          },
+          "api_tokens": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 16
+            }
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "ostore_credential": {
+            "type": "string",
+            "minLength": 16
+          },
+          "reward_credential": {
+            "type": "string",
+            "minLength": 16
+          },
+          "quota": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "max_active_jobs",
+              "max_rollout_workers",
+              "max_buffered_samples",
+              "max_inflight_generate"
+            ],
+            "properties": {
+              "max_active_jobs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rollout_workers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_buffered_samples": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_inflight_generate": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "admin_tokens": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 16
+      }
+    },
+    "metrics_tokens": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 16
+      }
+    }
+  }
+}

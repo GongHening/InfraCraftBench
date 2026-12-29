@@ -1,0 +1,55 @@
+{
+  "nodes": [
+    {
+      "id": "controller",
+      "role": "controller",
+      "address": "controller",
+      "api_port": 8080,
+      "vcpus": 2,
+      "memory_bytes": 4294967296
+    },
+    {
+      "id": "worker-0",
+      "role": "worker",
+      "address": "worker-0",
+      "api_port": 8081,
+      "vcpus": 1,
+      "memory_bytes": 6442450944
+    },
+    {
+      "id": "worker-1",
+      "role": "worker",
+      "address": "worker-1",
+      "api_port": 8081,
+      "vcpus": 1,
+      "memory_bytes": 6442450944
+    },
+    {
+      "id": "worker-2",
+      "role": "worker",
+      "address": "worker-2",
+      "api_port": 8081,
+      "vcpus": 1,
+      "memory_bytes": 6442450944
+    },
+    {
+      "id": "worker-3",
+      "role": "worker",
+      "address": "worker-3",
+      "api_port": 8081,
+      "vcpus": 1,
+      "memory_bytes": 6442450944
+    },
+    {
+      "id": "io",
+      "role": "io",
+      "address": "io",
+      "api_port": null,
+      "vcpus": 2,
+      "memory_bytes": 8589934592
+    }
+  ],
+  "io_address": "io:9100",
+  "shared_mount": "/shared",
+  "shared_bytes": 68719476736
+}

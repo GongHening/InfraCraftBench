@@ -1,0 +1,73 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.2.0
+info:
+  title: Inference service admin and health API
+  version: "3.0"
+  description: >-
+    Admin plane of task F2-D3, variant p000. Served by the `admin` service of
+    the endpoints file (see deploy.md). Paths under /admin/v1 differ between variants
+    of this task. Responses are JSON unless stated otherwise. No authentication. The chat completion
+    API is served by the `llm` service and is specified in openai-subset.md; metrics are served by the
+    `metrics` service (observability.md).
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      description: Returns 200 while the process can answer HTTP. The body is not part of the contract.
+      responses:
+        "200": {description: alive}
+  /readyz:
+    get:
+      summary: Readiness
+      description: |-
+        Returns 200 or 503. The body is not part of the contract.
+
+        - It MUST NOT return 200 while the model sim-7b-v1 is not loaded on the device,
+          which includes the time from the start of the process until the LoadModel call has
+          returned (REQ-F2-DEP-001).
+        - It MUST return 200 while the model is loaded, the device is not faulted and the server is
+          not shutting down (REQ-F2-DEP-001).
+        - While the device is faulted, from a DEVICE_ERROR until the server has recovered the device
+          (interfaces/simaccel.md Section 7.1), either status is allowed.
+        - From 500 ms after SIGTERM until the process exits it MUST NOT return 200
+          (REQ-F2-OPS-001).
+        - If the process that serves HTTP has exited, there is no answer at all.
+      responses:
+        "200": {description: ready}
+        "503": {description: not ready}
+  /admin/v1/kv/flush:
+    post:
+      summary: Release every KV block that no request needs
+      description: |-
+        Frees every KV block and closes every device sequence that no in-flight request needs
+        (prefix caches, block reserves, blocks of finished sequences and of requests that ended while
+        preempted) and answers 200 when that is done, within 5000 ms while the server is ready
+        (REQ-F2-KV-003). While requests are in flight, it keeps the blocks and sequences that those
+        requests use and does not disturb their output. A flush while no request is in flight leaves
+        no allocated block and no open sequence, also directly after the last response has ended and
+        after the grader has closed every request in flight at once (REQ-F2-CAN-002). A flush is not a
+        condition for releasing them: while no request is in flight the server holds none
+        (REQ-F2-KV-003). The request carries an empty JSON object `{}` or no body; the server ignores
+        the body. While the server is not ready it MAY answer 503.
+      responses:
+        "200":
+          description: >-
+            Done. `kv_blocks_used` is the number of KV blocks that the server still holds allocated
+            on the device after the flush.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FlushResult"}
+        "503": {description: the server is not ready}
+components:
+  schemas:
+    FlushResult:
+      type: object
+      additionalProperties: true
+      required: [kv_blocks_used]
+      properties:
+        kv_blocks_used:
+          type: integer
+          minimum: 0
+          description: >-
+            KV blocks that the server holds allocated on the device after the flush, those of
+            in-flight requests included.

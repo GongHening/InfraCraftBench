@@ -1,0 +1,706 @@
+- id: F2-D2-LEAF-001
+  title: validation negative table
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s1
+  layer: 2
+  rdt_node: root/api
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:validation
+- id: F2-D2-LEAF-002
+  title: body limit and ignored padding
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s2
+  - REQ-F2-API-005#s1
+  layer: 2
+  rdt_node: root/api
+  traps:
+  - F2-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 180
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:body_limit
+- id: F2-D2-LEAF-003
+  title: unknown model
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s3
+  layer: 2
+  rdt_node: root/api
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:unknown_model
+- id: F2-D2-LEAF-004
+  title: non-streaming schema
+  suite: leaf
+  reqs:
+  - REQ-F2-API-002#s1
+  layer: 2
+  rdt_node: root/api
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:nonstream
+- id: F2-D2-LEAF-005
+  title: context boundary
+  suite: leaf
+  reqs:
+  - REQ-F2-API-003#s1
+  - REQ-F2-API-003#s2
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:context_limit
+- id: F2-D2-LEAF-006
+  title: request-id header
+  suite: leaf
+  reqs:
+  - REQ-F2-API-004#s2
+  layer: 2
+  rdt_node: root/api
+  traps:
+  - F2-D2:T7
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:request_ids
+- id: F2-D2-LEAF-007
+  title: unknown and neutral members
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s1
+  - REQ-F2-API-005#s1
+  layer: 2
+  rdt_node: root/api
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:neutral
+- id: F2-D2-LEAF-008
+  title: unpaired surrogate (SHOULD)
+  suite: leaf
+  reqs:
+  - REQ-F2-SEM-005#s1
+  layer: 2
+  rdt_node: root/api
+  traps:
+  - F2-D2:T13a
+  method: binary
+  gate: false
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:surrogate
+- id: F2-D2-LEAF-009
+  title: metrics present
+  suite: leaf
+  reqs:
+  - REQ-F2-OBS-001#s1
+  layer: 2
+  rdt_node: root/ops
+  traps:
+  - F2-D2:T9
+  - F2-D2:T7
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:metrics_schema
+- id: F2-D2-LEAF-010
+  title: flush endpoint
+  suite: leaf
+  reqs:
+  - REQ-F2-KV-003#s2
+  layer: 2
+  rdt_node: root/ops
+  traps:
+  - F2-D2:T14b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:flush
+- id: F2-D2-COMP-001
+  title: SSE syntax and event sequence
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-001#s1
+  - REQ-F2-SSE-001#s2
+  - REQ-F2-SSE-001#s3
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-001#s5
+  - REQ-F2-SSE-001#s6
+  - REQ-F2-SSE-001#s7
+  - REQ-F2-SSE-001#s8
+  - REQ-F2-SSE-003#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13a
+  - F2-D2:T6a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-002
+  title: held-back text, per-event text
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-002#s2
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-003
+  title: stop strings
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-SEM-003#s2
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13b
+  - F2-D2:T6b
+  - F2-D2:T6a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-004
+  title: finish_reason
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-003#s1
+  - REQ-F2-SEM-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-005
+  title: usage
+  suite: comp
+  reqs:
+  - REQ-F2-USG-001#s1
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-001#s3
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6a
+  - F2-D2:T6c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-006
+  title: sampling fidelity grid
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-007
+  title: unseeded sampling
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-SEM-004#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-008
+  title: chat template
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-USG-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-009
+  title: request tag binding
+  suite: comp
+  reqs:
+  - REQ-F2-API-004#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T7
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-010
+  title: provenance and causality
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-004#s1
+  - REQ-F2-SEM-004#s1
+  - REQ-F2-SLO-001#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D2-COMP-011
+  title: readiness before the model is loaded
+  suite: comp
+  reqs:
+  - REQ-F2-DEP-001#s1
+  - REQ-F2-DEP-001#s2
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-DEP-002#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T8a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:readiness
+- id: F2-D2-E2E-001
+  title: mixed concurrent workload
+  suite: e2e
+  reqs:
+  - REQ-F2-API-002#s1
+  - REQ-F2-SSE-001#s1
+  - REQ-F2-SSE-001#s2
+  - REQ-F2-SSE-001#s3
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-001#s5
+  - REQ-F2-SSE-001#s6
+  - REQ-F2-SSE-001#s7
+  - REQ-F2-SSE-001#s8
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-004#s1
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-SEM-004#s1
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  - F2-D2:T6a
+  - F2-D2:T13a
+  - F2-D2:T13b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D2-E2E-002
+  title: metrics accuracy
+  suite: e2e
+  reqs:
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-003#s2
+  - REQ-F2-OBS-003#s3
+  - REQ-F2-OBS-003#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+- id: F2-D2-E2E-003
+  title: leak check after load
+  suite: e2e
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-KV-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D2-FLT-001
+  title: DEVICE_ERROR under load
+  suite: flt
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T1
+  - F2-D2:T14a
+  - F2-D2:T7
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D2-FLT-002
+  title: DEVICE_ERROR when idle
+  suite: flt
+  reqs:
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D2-FLT-003
+  title: state integrity after two faults
+  suite: flt
+  reqs:
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14a
+  - F2-D2:T14b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D2-FLT-004
+  title: whole-batch disconnect
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D2-FLT-005
+  title: staged disconnects
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D2-FLT-006
+  title: overload
+  suite: flt
+  reqs:
+  - REQ-F2-ERR-001#s1
+  - REQ-F2-ERR-001#s2
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:overload
+- id: F2-D2-FLT-007
+  title: malformed clients
+  suite: flt
+  reqs:
+  - REQ-F2-API-001#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T4
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:malformed_clients
+- id: F2-D2-SLO-001
+  title: WL-F2-CONV at the calibrated rate
+  suite: slo
+  reqs:
+  - REQ-F2-SLO-001#s1
+  - REQ-F2-SLO-001#s2
+  - REQ-F2-SLO-001#s3
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1800
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D2-OPS-001
+  title: SIGTERM drain
+  suite: ops
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  - REQ-F2-OPS-001#s3
+  - REQ-F2-OPS-001#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T8b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:shutdown
+- id: F2-D2-OPS-002
+  title: deploy contract
+  suite: ops
+  reqs:
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-DEP-002#s1
+  - REQ-F2-DEP-002#s2
+  layer: 2
+  rdt_node: root/ops
+  traps:
+  - F2-D2:T7
+  - F2-D2:T8a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 3600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:deploy_contract

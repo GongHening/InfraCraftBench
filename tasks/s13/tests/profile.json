@@ -1,0 +1,320 @@
+{
+  "task": "S13",
+  "profile": "single-host-v4",
+  "seeds": [
+    130021,
+    130027,
+    130043
+  ],
+  "checks": [
+    {
+      "id": "S13-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S13-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S13-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S13-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S13-SDK-004",
+      "gate": true
+    },
+    {
+      "id": "S13-SDK-005",
+      "gate": true
+    },
+    {
+      "id": "S13-BIL-002",
+      "gate": true
+    },
+    {
+      "id": "S13-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S13-MIX-001",
+      "gate": true
+    },
+    {
+      "id": "S13-ORC-001",
+      "gate": true
+    },
+    {
+      "id": "S13-PRV-001",
+      "gate": true
+    },
+    {
+      "id": "S13-TPL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-STP-001",
+      "gate": true
+    },
+    {
+      "id": "S13-PIN-001",
+      "gate": true
+    },
+    {
+      "id": "S13-SPL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-STK-001",
+      "gate": true
+    },
+    {
+      "id": "S13-AFF-001",
+      "gate": true
+    },
+    {
+      "id": "S13-RBK-001",
+      "gate": true
+    },
+    {
+      "id": "S13-DRN-001",
+      "gate": true
+    },
+    {
+      "id": "S13-RST-001",
+      "gate": true
+    },
+    {
+      "id": "S13-SLW-001",
+      "gate": true
+    },
+    {
+      "id": "S13-MEM-001",
+      "gate": true
+    },
+    {
+      "id": "S13-UNL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-MET-001",
+      "gate": true
+    },
+    {
+      "id": "S13-NAM-001",
+      "gate": true
+    },
+    {
+      "id": "S13-CTL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-RPL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-MET-002",
+      "gate": false
+    },
+    {
+      "id": "S13-DIAG-001",
+      "gate": false
+    },
+    {
+      "id": "S13-DIAG-002",
+      "gate": false
+    }
+  ],
+  "roles": [
+    "edge",
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+    "device-r1",
+    "device-r2",
+    "device-r3",
+    "device-r4",
+    "blobstore",
+    "deployer",
+    "collector",
+    "build",
+    "score",
+    "router",
+    "controller",
+    "billing",
+    "engine-r1",
+    "engine-r2",
+    "engine-r3",
+    "engine-r4",
+    "python-sdk",
+    "typescript-sdk",
+    "local-participant",
+    "sdk-participant",
+    "ledger-participant",
+    "edge-agent",
+    "r1-agent",
+    "r2-agent",
+    "r3-agent",
+    "r4-agent"
+  ],
+  "inputs": [
+    "shared/simaccel",
+    "shared/cbtools",
+    "shared/grader/cb_sandbox.py"
+  ],
+  "reference": {
+    "lineage_commit": "ceca54a543612e59da0cd4f4a982381ca4afaae2",
+    "lineage_source_sha256": "ac7a1a72e51e981f21ba9c96475e756887cd959cea44ec06541f469e8269bfc6",
+    "revision": "durable-replay-v2",
+    "source_sha256": "fbd5537ea2a65b6e8675e99e81c3b2aed25dda316187caf8d0bc082e2ddb2887",
+    "previous_revision": "durable-replay-v1",
+    "previous_source_sha256": "8b713affa29a5598650bbb25b2365bb2a788684421bee6d0fa53dc76143f2e73"
+  },
+  "coverage": {
+    "case_ids": [
+      "canary-rollback/130021",
+      "canary-rollback/130027",
+      "canary-rollback/130043",
+      "full-rollout-slow/130021",
+      "full-rollout-slow/130027",
+      "full-rollout-slow/130043"
+    ],
+    "seeds": [
+      {
+        "path": "*/coverage-observation.json",
+        "require": [
+          "/sdk_frames",
+          "/ingress_legs",
+          "/device_sequences",
+          "/faults",
+          "/ledger_rows",
+          "/run_sha256"
+        ],
+        "minimum": {
+          "/sdk_frames": 1,
+          "/ingress_legs": 1,
+          "/device_sequences": 1,
+          "/faults": 2,
+          "/ledger_rows": 1
+        },
+        "value": "/seed"
+      }
+    ],
+    "cases": [
+      {
+        "path": "*/coverage-observation.json",
+        "require": [
+          "/sdk_frames",
+          "/ingress_legs",
+          "/device_sequences",
+          "/faults",
+          "/ledger_rows",
+          "/run_sha256"
+        ],
+        "minimum": {
+          "/sdk_frames": 1,
+          "/ingress_legs": 1,
+          "/device_sequences": 1,
+          "/faults": 2,
+          "/ledger_rows": 1
+        },
+        "value": "/case_id"
+      }
+    ],
+    "inner_roles": [
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/started_ms"
+        ],
+        "outer": "edge",
+        "minimum": {
+          "/pid": 1
+        }
+      },
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/started_ms"
+        ],
+        "outer": "r1",
+        "minimum": {
+          "/pid": 1
+        }
+      },
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/started_ms"
+        ],
+        "outer": "r2",
+        "minimum": {
+          "/pid": 1
+        }
+      },
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/started_ms"
+        ],
+        "outer": "r3",
+        "minimum": {
+          "/pid": 1
+        }
+      },
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/started_ms"
+        ],
+        "outer": "r4",
+        "minimum": {
+          "/pid": 1
+        }
+      },
+      {
+        "path": "*/role-observations.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/pid",
+          "/frames"
+        ],
+        "outer": "sdk-participant",
+        "minimum": {
+          "/pid": 1,
+          "/frames": 1
+        }
+      }
+    ]
+  }
+}

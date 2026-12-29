@@ -1,0 +1,100 @@
+<!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
+# Measurement definitions
+
+All clocks come from the evaluator's monotonic timestamps for audit, process,
+filesystem, fault and API observations. The single-host profile uses the
+schedule in `faults/plans.json`. Functional checks apply to every
+seed, including the reference run. A submission must reach at least 95% of
+the correct reference's performance on the same machine and configuration for
+each applicable metric. For throughput, `candidate >= 0.95 * reference`. For
+durations, `candidate * 0.95 <= reference`. The supervisor compares the two
+runs. The reference run itself has no speed requirement. Each case has a
+600 s watchdog. A job that has not reached a terminal state by then is cancelled
+and fails the checks of its case.
+
+## Single-host metrics
+
+An attempt's `E_s` is the last rank's observed `step_end` at step s. Durations
+below use nanoseconds. For each seed take the largest duration of each kind
+over all indicated events. Report the median across the three seeds for each
+duration and for throughput. Missing measurements have no numeric substitute.
+
+* `start_ns` and `stop_ns` cover both invocations on every node. After the
+  successful stops the evaluator also inspects the nodes for leaked processes.
+* `terminal_drain_ns` runs from the last `step_end` to the first observed
+  terminal state across all training cases. Rank exit, manifest publication
+  and directory durability must precede successful completion.
+* `checkpoint_pause_ns` covers the five held checkpoints in the clean W=4
+  case at steps 3, 7, 11, 15 and 19. Let `d_s = E_s - E_(s-1)` for s from 1
+  to 23. Let m be the median of d for steps whose preceding step was not held.
+  Each pause is `max(0, d_(c+1) - m)`. The separate overlap check requires
+  return before release, a full next step before durability, and serialized
+  checkpoint writes.
+* `clean_tokens_per_second` measures clean W=4 steps 2 through 23 as
+  `22 * 6144 * 1e9 / (E_23 - E_1)`. The independent Gloo comparator remains
+  a trajectory check. Its timing ratio and the W=6 to W=4 resharding rate
+  ratio after warm-up are diagnostics.
+* `writer_restart_ns` measures the time from a verified writer kill to a
+  successful ready status observation with a different live PID. This metric
+  is optional only for platforms without a separate checkpoint writer.
+* `rank_rejoin_ns` measures rank kill to first authenticated successor process
+  in `kill_save`, `retention` and `stripe_fallback`. No old attempt process
+  may remain at rejoin.
+* `resize_ns` measures request to first full step at the new world size in
+  `reshard` and `resize_inflight`. `stripe_resize_ns` measures the same
+  interval in `stripe_import`.
+* `stripe_recovery_ns` measures rank kill to the first full step after
+  restoring the repaired fallback in `stripe_fallback`.
+
+## Memory (MEM-001..003)
+
+Each node, the controller included, is a cgroup v2 with `memory.max = 4 GiB`
+covering every platform daemon, rank process, descendant, anonymous/shared
+memory, tmpfs file (`/data`, `/tmp`) and page cache on the node. During each case
+the evaluator reads `memory.current`, `memory.peak`, `memory.max` and the
+`oom_kill` count of `memory.events` of every node about every 100 ms.
+
+Footprint probe `F(node, k)`: once per evaluation, before any deployment, the
+evaluator runs its own probe process in a separate 4 GiB container on each
+worker's CPUs: it imports the frozen runtime, builds OspreyLM(k), runs one
+canonical slot forward and backward with the memory path enabled, keeps
+parameters and gradients alive for 5 s and exits. `F` is the `memory.peak` of
+that container.
+
+`S_W` = largest canonical shard of world size W in elements (flat-layout.md).
+The windows are:
+
+* save: `[checkpoint_call(c), D_c + 2 s]` of every committed checkpoint, where
+  `checkpoint_call(c)` is the first rank's call and `D_c` is the last fsync of
+  the step directory;
+* restore: from the first `process_start` record of an attempt, or the first
+  checkpoint read by one of its rank processes if that is earlier, to `E` of its
+  first step;
+* steady (clean and resharding runs): each single-step interval
+  `[E_(s-1), E_s]` of an attempt with at least five completed steps, except the
+  attempt's first two and last two completed steps, that overlaps no restore
+  window and no interval `[checkpoint_call(c), D_c]`.
+
+The limits apply to every `memory.current` sample of all six workers taken inside
+a window, with W the world size of the window's attempt: steady
+`current - F <= 16*S_W + 384 MiB`; save and restore
+`current - F <= 28*S_W + 384 MiB` (bytes). Every window needs at least one
+sample. Hard bound on every node in every case: `memory.peak <= 4294967296` and
+no `oom_kill`.
+
+## Restore read volume and parity
+
+* Restore read volume: bytes returned by reads of the shard files of the
+  restored checkpoint to the new attempt's rank processes in the resharding run
+  (RSH-005); `P = 4*n_pad`.
+
+For v3, count parity I/O and all validation or reconstruction buffers in the
+same windows and memory limits. The single-host profile checks actual parity
+reads on restore and fsync before manifest publication at the grader's FUSE
+mount. The grader checks delivery of each scheduled per-worker fault, including
+the end of each hold. Restore holds require at least one participating reader.
+A check without its required storage observations does not pass.
+Use ordinary file I/O and explicit file and directory fsync. The
+single-host mount uses direct I/O and does not support memory mapping,
+special files or links. The import subtree is read-only. Read-only reconstruction forbids any write to the
+damaged checkpoint, including a temporary repair followed by undo.

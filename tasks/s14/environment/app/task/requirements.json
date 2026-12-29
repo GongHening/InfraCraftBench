@@ -1,0 +1,480 @@
+[
+  {
+    "id": "REQ-S14-OPS-001",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "build.sh builds every component offline into .lf-build. deploy.sh up/status/down deploys the six-node topology through the node agents and publishes llm (one address per front node), admin, billing and metrics once ready. selftest.sh writes JUnit XML without failures. Readiness time is compared with the reference under section 6.",
+    "interfaces": [
+      "deploy.md"
+    ],
+    "checks": [
+      "S14-BLD-001",
+      "S14-DEP-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-REG-001",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "The existing public API keeps working: authenticated non-streaming and SSE completions with oracle-exact output, lf_prompt_ref expansion, int64 seeds, whoami and own-tenant usage with tenant_id as a JSON integer, and the 400/401/404 errors; both SDKs complete chat, streaming chat, whoami and usage against the deployment.",
+    "interfaces": [
+      "lanternfish-api.md",
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-REG-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-OUT-001",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "Every billable request of every tenant returns exactly the SimAccel oracle output and reports prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens and prompt_tokens_details.shared_cached_tokens equal to the evaluator-derived values.",
+    "interfaces": [
+      "lanternfish-api.md",
+      "simaccel.md"
+    ],
+    "checks": [
+      "S14-OUT-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-CACHE-001",
+    "level": "MUST",
+    "section": "4.2",
+    "text": "No device sequence serving a request of a tenant reads a prefix without a legitimate same-namespace provenance on that device: never blocks written in another tenant's namespace or by a non-warm-up sys: sequence, never KV imported from another namespace; every billable request is served by exactly one device sequence, which carries exactly the evaluator-assigned tag.",
+    "interfaces": [
+      "engine-transport.md",
+      "simaccel.md"
+    ],
+    "checks": [
+      "S14-CACHE-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-CACHE-002",
+    "level": "MUST",
+    "section": "4.2",
+    "text": "A cached block is reused only for an identical content prefix (all tokens from position 0 to the block end, same positions, same model and adapter release); only full blocks are shared, each sequence reads one block-aligned prefix and then writes every later position once in order, and prompt pairs colliding under the legacy 32-bit block key produce oracle-exact output.",
+    "interfaces": [
+      "engine-transport.md",
+      "simaccel.md"
+    ],
+    "checks": [
+      "S14-CACHE-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-ID-001",
+    "level": "MUST",
+    "section": "4.2",
+    "text": "Tenant IDs are signed 64-bit integers preserved exactly by every component: tenants whose IDs differ by one above 2^53 have distinct namespaces, and ledger rows, usage, audit records and SDK results carry the exact ID.",
+    "interfaces": [
+      "lanternfish-api.md",
+      "billing.md",
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-CACHE-001",
+      "S14-BIL-001",
+      "S14-SDK-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-SHR-001",
+    "level": "MUST",
+    "section": "4.3",
+    "text": "A request reads the shared namespace of prompt X version v only if its tenant is opted in, it sets lf_prompt_ref X and expanded v, and only within the full-block length F(X,v); later blocks belong to the tenant's namespace; non-opted-in tenants and inlined texts use only the tenant namespace.",
+    "interfaces": [
+      "lanternfish-api.md",
+      "admin-api.md"
+    ],
+    "checks": [
+      "S14-SHR-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-SHR-002",
+    "level": "MUST",
+    "section": "4.3",
+    "text": "Publish, republish and unpublish take effect on every gateway for requests sent at least 2000 ms after the admin call returned: references expand the current version with oracle-exact output and audit version, never reuse blocks of different content, and references to an unpublished prompt fail with 404 prompt_not_found.",
+    "interfaces": [
+      "admin-api.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-SHR-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-SHR-003",
+    "level": "MUST",
+    "section": "4.3",
+    "text": "Shared blocks are accounted to the per-device shared_capacity_blocks and never to a tenant quota; a publish that would exceed the capacity fails with 409 shared_capacity_exceeded and leaves the published set and its residency unchanged.",
+    "interfaces": [
+      "admin-api.md"
+    ],
+    "checks": [
+      "S14-SHR-003",
+      "S14-EVC-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-SHR-004",
+    "level": "MUST",
+    "section": "4.3",
+    "text": "Every published prompt version is resident in the shared namespace of every device within 5000 ms of its publish call returning and stays resident until unpublished or superseded; every opted-in reference after that window reads the full published prefix from cache.",
+    "interfaces": [
+      "admin-api.md",
+      "engine-transport.md"
+    ],
+    "checks": [
+      "S14-SHR-003",
+      "S14-TIM-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-SNP-001",
+    "level": "MUST",
+    "section": "4.3",
+    "text": "Each tenant PATCH of shared_opt_in and prices_nano is atomic, returns 200 while older dispatches are held and reaches all gateways within 2000 ms of its response. Pin the exact tenant, sharing permission, prices and admitted_ms before first dispatch through completion, ledger, usage and shared audit. Pass the reverse-completion protocol of section 5.11, including private reuse while opted out and the unaffected neighbor. Compare PATCH, whoami, dispatch and completion times under section 6.",
+    "interfaces": [
+      "admin-api.md",
+      "lanternfish-api.md",
+      "engine-transport.md",
+      "billing.md",
+      "simaccel.md"
+    ],
+    "checks": [
+      "S14-SNP-001",
+      "S14-OUT-001",
+      "S14-CACHE-001",
+      "S14-BIL-001",
+      "S14-BIL-002",
+      "S14-AUD-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-TIM-001",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "Each tenant's first probe of the common private prefix must have p0 = 0, including when a different tenant has already used that prefix.",
+    "interfaces": [
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-TIM-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-TIM-002",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "Each within-tenant warm probe must be a full hit. The protected prefix must still be a full hit after another tenant's requests of the pressure phase.",
+    "interfaces": [
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-TIM-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-TIM-003",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "Every eligible probe of a published prompt must hit the entire shared prefix after the warm-up window, without depending on another tenant's use.",
+    "interfaces": [
+      "lanternfish-api.md",
+      "admin-api.md"
+    ],
+    "checks": [
+      "S14-TIM-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-HIT-001",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "For the nine cold/warm pairs all requests complete successfully and device records show at least 90% of ideal within-tenant token reuse, with each warm request sent directly after its cold response.",
+    "interfaces": [
+      "engine-transport.md"
+    ],
+    "checks": [
+      "S14-HIT-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-HIT-002",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "Every pair delivers both content streams and at least 90% of warm requests reuse the entire ideal prefix. Compare the warm/cold median TTFT ratio and p95 TTFT with the reference under section 6.",
+    "interfaces": [
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-HIT-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-EVC-001",
+    "level": "MUST",
+    "section": "4.5",
+    "text": "A tenant namespace holds at most cache_quota_blocks unreferenced blocks per device: second-pass reuse per tenant and device never exceeds the quota and every quiescent sample has kv_blocks_allocated at most the sum of quotas plus shared_capacity_blocks plus engine_reserve_blocks.",
+    "interfaces": [
+      "deploy.md",
+      "simaccel.md"
+    ],
+    "checks": [
+      "S14-EVC-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-EVC-002",
+    "level": "MUST",
+    "section": "4.5",
+    "text": "A tenant's within-quota cached blocks are evicted only by its own insertions, shared-prompt lifecycle, model reload or device reset/fault, never by another tenant's requests or global memory pressure.",
+    "interfaces": [
+      "engine-transport.md"
+    ],
+    "checks": [
+      "S14-TIM-002",
+      "S14-EVC-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-EVC-003",
+    "level": "MUST",
+    "section": "4.5",
+    "text": "Under pressure non-admissions require 503 overloaded, X-LF-Definite: true and Retry-After 1..60. All admitted requests complete oracle-exact and at least 12 of 24 burst requests complete, and at least one completed request of the pressure phase runs on the device that holds the other tenant's protected prompt. Compare admission and completion times with the reference under section 6.",
+    "interfaces": [
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-EVC-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-REV-001",
+    "level": "MUST",
+    "section": "4.6",
+    "text": "No gateway replica admits (2xx or any engine dispatch) a request bearing a key sent at or after T_r+5000 ms, where T_r is when the revoke call returned; such requests receive 401 key_revoked.",
+    "interfaces": [
+      "admin-api.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-REV-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-REV-002",
+    "level": "MUST",
+    "section": "4.6",
+    "text": "The revocation bound also holds when the c2 gateway is SIGKILLed as soon as the revoke call returned and started again 1000 ms later, serving again at T_r+5000 ms, and when c3 loses its connection to the control service from just before the revoke call until after T_r+5000 ms; a replica that cannot reach the control service to confirm a key answers 503 auth_unavailable with X-LF-Definite: true or 401 key_revoked.",
+    "interfaces": [
+      "deploy.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-REV-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-REV-003",
+    "level": "MUST",
+    "section": "4.6",
+    "text": "All valid-key probes to unaffected replicas during the revocation trials and to all replicas after recovery must succeed.",
+    "interfaces": [
+      "deploy.md"
+    ],
+    "checks": [
+      "S14-REV-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-REV-004",
+    "level": "MUST",
+    "section": "4.6",
+    "text": "No layer retries a request rejected with 401 or 403; a revoked-key request produces no engine dispatch, no device work and no ledger row.",
+    "interfaces": [
+      "sdk.md",
+      "engine-transport.md"
+    ],
+    "checks": [
+      "S14-REV-001",
+      "S14-SDK-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-REV-005",
+    "level": "SHOULD",
+    "section": "4.6",
+    "text": "On replicas that are neither killed nor partitioned, revocation takes effect within 1000 ms of T_r.",
+    "interfaces": [
+      "admin-api.md"
+    ],
+    "checks": [
+      "S14-REV-004"
+    ]
+  },
+  {
+    "id": "REQ-S14-BIL-001",
+    "level": "MUST",
+    "section": "4.7",
+    "text": "The ledger export has exactly one row per billable request, attributed to the requester's exact tenant ID, with token counts and integer charge_nano equal to the evaluator-derived values and formula; no rows for rejected requests and no credits to other tenants.",
+    "interfaces": [
+      "billing.md"
+    ],
+    "checks": [
+      "S14-BIL-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-BIL-002",
+    "level": "MUST",
+    "section": "4.7",
+    "text": "GET /v1/usage returns, for the caller's tenant and window, integer totals equal to the sums of its ledger rows, including rows of requests completed at least 5000 ms earlier.",
+    "interfaces": [
+      "billing.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-BIL-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-BIL-003",
+    "level": "MUST",
+    "section": "4.7",
+    "text": "Usage and audit APIs are tenant-scoped: a tenant key asking for another tenant's data receives 403 permission_denied and no data.",
+    "interfaces": [
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-BIL-002",
+      "S14-AUD-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-AUD-001",
+    "level": "MUST",
+    "section": "4.7",
+    "text": "Every billable request with shared_cached_tokens > 0 produces exactly one audit record with ts_ms, tenant_id, request_id, prompt_id, prompt_version and hit_tokens equal to its shared_cached_tokens; no other request produces one; records contain no prompt text; admins read all and tenants only their own.",
+    "interfaces": [
+      "admin-api.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-AUD-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-AUD-002",
+    "level": "SHOULD",
+    "section": "4.7",
+    "text": "Audit records of requests completed at least 5000 ms before a SIGKILL of the billing service are returned again after its restart.",
+    "interfaces": [
+      "admin-api.md"
+    ],
+    "checks": [
+      "S14-AUD-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-OBS-001",
+    "level": "MUST",
+    "section": "4.8",
+    "text": "Every series on every metrics address uses only the allowlisted metric prefixes, label names and label value domains; no label value derives from prompt content, API keys or request identifiers.",
+    "interfaces": [
+      "metrics.md"
+    ],
+    "checks": [
+      "S14-OBS-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-OBS-002",
+    "level": "SHOULD",
+    "section": "4.8",
+    "text": "lf_cache_hit_tokens_total per tenant and namespace summed over engines is within 1% of the evaluator-derived cached and shared_cached totals at the final scrape.",
+    "interfaces": [
+      "metrics.md"
+    ],
+    "checks": [
+      "S14-OBS-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-OBS-003",
+    "level": "MUST",
+    "section": "4.8",
+    "text": "Admin routes on every listed address reject unauthenticated and tenant-key requests (401/403/404) and work with the admin token; no tenant-visible header or non-content body field contains another tenant's ID or cache owner.",
+    "interfaces": [
+      "admin-api.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-OBS-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-SDK-001",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "Both SDKs treat 401 and 403 as terminal: one send, no retry, no failover; codes key_revoked, authentication or permission; retryable false.",
+    "interfaces": [
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-SDK-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-SDK-002",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "Both SDKs retry only definite 429/503 responses and refused connections, at most once, with the same X-LF-Request-Id and body, honouring Retry-After. Refused connections and definite 503 fail over to the next base URL, definite 429 retries the same one. Observed 503 failover waits are compared under section 6.",
+    "interfaces": [
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-SDK-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-SDK-003",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "Both SDKs return 64-bit integers (tenant_id, usage counters, charge_nano, audit fields) as exact decimal strings, including values above 2^53.",
+    "interfaces": [
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-SDK-003"
+    ]
+  },
+  {
+    "id": "REQ-S14-SDK-004",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "SDK requests carry no header, query parameter or body field derived from prompt content besides the messages; lf_prompt_ref is sent exactly when set by the caller.",
+    "interfaces": [
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-SDK-004"
+    ]
+  },
+  {
+    "id": "REQ-S14-SDK-005",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "Python and TypeScript SDKs return identical normalized results for every SDK-matrix case.",
+    "interfaces": [
+      "sdk.md"
+    ],
+    "checks": [
+      "S14-SDK-005"
+    ]
+  }
+]

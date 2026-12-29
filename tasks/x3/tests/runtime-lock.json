@@ -1,0 +1,18 @@
+{
+  "python_version": "3.12.12",
+  "torch_version": "2.6.0+cpu",
+  "numpy_version": "2.2.6",
+  "safetensors_version": "0.5.3",
+  "wheel_sha256": {
+    "torch": "59e78aa0c690f70734e42670036d6b541930b8eabbaa18d94e090abf14cc4d91",
+    "numpy": "fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249",
+    "safetensors": "cead1fa41fc54b1e61089fa57452e8834f798cb1dc7a09ba3524f1eb08e0317a"
+  },
+  "format": "x3-runtime-v1",
+  "cpu_isa": "x86-64-v3",
+  "image_digest": "sha256:e40471b133f1968305f6ee236368f14ec7c65a58e44065cbe8521b3670c04890",
+  "builder_image_digest": "sha256:cdfcba6fe3affb7aa157d9ba81c7d93ee1a9de74c4debfa695777d12571392b1",
+  "kind_node_image_digest": "sha256:976ea815844d5fa93be213437e3ff5754cd599b040946b5cca43ca45c2047114",
+  "dataset_manifest_sha256": "d1a29dd5eeb16c41d280339408a050c8baac08a17ab6fc8ed747d30d237830cf",
+  "init_param_sha256": "4dc67c0a641c6b08f89e2c33cf1e4cf8fda89fcdddefae67d2bc4454f503a3df"
+}

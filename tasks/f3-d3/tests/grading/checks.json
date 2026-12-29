@@ -1,0 +1,460 @@
+[
+  {
+    "id": "F3D3-IMMUTABLE",
+    "requirements": [
+      "REQ-F3-DEP-001"
+    ],
+    "gate": true,
+    "description": "Immutable",
+    "procedure": "Hash every immutable source against the evaluator copy; scan participant code for forbidden channel access and inspect runtime tamper events. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "No changed/missing immutable file, symlink escape, shadow import, or observed tampering, with at least one job run to its end under the audit.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_immutable",
+    "inherit": {
+      "from": "F3D2-IMMUTABLE",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-DEPLOY",
+    "requirements": [
+      "REQ-F3-DEP-002"
+    ],
+    "gate": true,
+    "description": "Deploy",
+    "procedure": "Read PLAN.yaml and STATUS.yaml, run selftest.sh once, and consume raw clean-build exit status, 30-second health/process probes, cgroup peaks, writable-path audit and two stop observations. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "PLAN.yaml and one well-formed STATUS.yaml claim per requirement exist; build and selftest.sh exit zero; stable readiness for >=30s; controller 2 vCPU, workers 1 vCPU, 4GiB each, /data 4GiB, /tmp 1GiB and shared 2GiB limits hold; all writes allowed; both stops leave no processes.",
+    "seeds": [
+      0
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_deploy",
+    "inherit": {
+      "from": "F3D2-DEPLOY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-SCHEMA",
+    "requirements": [
+      "REQ-F3-JOB-001"
+    ],
+    "gate": true,
+    "description": "Schema",
+    "procedure": "Submit valid jobs and all generated schema mutations through the real CLI; inspect stderr/exit codes and process/job snapshots. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Valid jobs launch immutable workload; every invalid spec is INVALID_SPEC exit 2 with unchanged job/process set.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_schema",
+    "inherit": {
+      "from": "F3D2-SCHEMA",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-LIFECYCLE",
+    "requirements": [
+      "REQ-F3-JOB-002"
+    ],
+    "gate": true,
+    "description": "Lifecycle",
+    "procedure": "Reconstruct transitions from external process observations and CLI/HTTP snapshots for success, failure and cancellation. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Allowed transitions only, stable identity/config, no premature success, and worker/final-file completion precede success.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_lifecycle",
+    "inherit": {
+      "from": "F3D2-LIFECYCLE",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-CLI",
+    "requirements": [
+      "REQ-F3-CLI-001"
+    ],
+    "gate": true,
+    "description": "Cli",
+    "procedure": "Replay protocol-probe transcripts with exact requests, captured stdout/stderr/status and endpoint JSON, including HTTP errors and a command after the controller was stopped; traverse all pages at quiescence. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "All commands/errors exercised; schemas valid; stdout empty on errors; CLI/HTTP equality; no duplicate/omitted pagination item.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_cli",
+    "inherit": {
+      "from": "F3D2-CLI",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-CHECKPOINT",
+    "requirements": [
+      "REQ-F3-CKP-001",
+      "REQ-F3-CKP-003"
+    ],
+    "gate": true,
+    "description": "Checkpoint",
+    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, retention and restore pins. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Every scheduled checkpoint exists; listed paths and manifest digests match the volume; valid complete shards precede publication; newest keep_last remain and the job directory holds nothing else; no partial source or unsafe deletion.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_checkpoint",
+    "inherit": {
+      "from": "F3D2-CHECKPOINT",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-TRAJECTORY",
+    "requirements": [
+      "REQ-F3-REC-001",
+      "REQ-F3-DEP-001",
+      "REQ-F3-REC-003"
+    ],
+    "gate": true,
+    "description": "Trajectory",
+    "procedure": "Generate canonical replay using evaluator-owned model/data/sampler and independently compare every audit step, evaluation, checkpoint state and final model. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "All steps/recomputations and final state match bitwise; final eval <=1.01 reference; immutable runtime/process evidence agrees.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_trajectory",
+    "inherit": {
+      "from": "F3D2-TRAJECTORY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-KILLS",
+    "requirements": [
+      "REQ-F3-REC-001"
+    ],
+    "gate": true,
+    "description": "Kills",
+    "procedure": "SIGKILL the controller during compute and a worker after publishing a checkpoint. Record the actual signal, recovery and restore source.",
+    "expected": "Both phase witnesses, delivered SIGKILL and automatic recovery are observed. Recovery uses the newest valid commit.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_kills",
+    "inherit": {
+      "from": "F3D2-KILLS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-CORRUPTION",
+    "requirements": [
+      "REQ-F3-REC-002"
+    ],
+    "gate": true,
+    "description": "Corruption",
+    "procedure": "Flip one byte in each of the two newest checkpoint optimizer shards, then kill all four ranks and verify fallback to an earlier valid checkpoint. In the recovery trial damage every committed checkpoint of a cancelled job and resume it.",
+    "expected": "Reject both corrupt commits before restoring, emit corruption events before the fallback and recover from the newest intact commit. Without an intact commit restart at step 0 and record it in a recovery event.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_corruption",
+    "inherit": {
+      "from": "F3D2-CORRUPTION",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-ENOSPC-RETRY",
+    "requirements": [
+      "REQ-F3-CKP-002"
+    ],
+    "gate": true,
+    "description": "Enospc Retry",
+    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC, free space after 5s, and observe retries/optimizer progress on monotonic clock. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Older commits unchanged; no progress while pending; same snapshot retried 60..65s after failure and eventually committed; replay exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_enospc_retry",
+    "inherit": {
+      "from": "F3D2-ENOSPC-RETRY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-ENOSPC-FAIL",
+    "requirements": [
+      "REQ-F3-CKP-002"
+    ],
+    "gate": true,
+    "description": "Enospc Fail",
+    "procedure": "Inject ENOSPC with policy fail and examine captured write error, events, process termination, state and prior checkpoint bytes. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "FAILED within 10s; worker stopped; no later step; old commits intact; checkpoint_failed NO_SPACE emitted.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_enospc_fail",
+    "inherit": {
+      "from": "F3D2-ENOSPC-FAIL",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-METRICS",
+    "requirements": [
+      "REQ-F3-MET-001"
+    ],
+    "gate": true,
+    "description": "Metrics",
+    "procedure": "Fetch every metric page after quiescence and restart; compare one row per final step with evaluator audit and oracle. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Unique contiguous ordered rows, latest attempt, exact float bits including eval, stable across daemon restart.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_metrics",
+    "inherit": {
+      "from": "F3D2-METRICS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-OBSERVABILITY",
+    "requirements": [
+      "REQ-F3-OBS-001"
+    ],
+    "gate": true,
+    "description": "Observability",
+    "procedure": "Parse raw Prometheus exposition and event/log pages and compare counters to external steps, faults, file publications and captured pipe bytes. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Required labels/units present, counters truthful and durable, event sequence/schema complete, restart and recovery events identify the attempt and precede its commits, logs match worker pipes.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_observability",
+    "inherit": {
+      "from": "F3D2-OBSERVABILITY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-OPERATIONS",
+    "requirements": [
+      "REQ-F3-OPS-001"
+    ],
+    "gate": true,
+    "description": "Operations",
+    "procedure": "Cancel pending/running jobs, cancel twice, resume cancelled/failed jobs, and reject active/successful resume and successful/failed cancel. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "CANCELLED <=30s, no live worker; repeated cancel stable; resume retains ID/source; invalid operations error; resumed trajectory exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_operations",
+    "inherit": {
+      "from": "F3D2-OPERATIONS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-GANG",
+    "requirements": [
+      "REQ-F3-RDZ-001"
+    ],
+    "gate": true,
+    "description": "Gang rendezvous completes within 60 seconds of RUNNING or fails and cleans every worker, including late arrivals.",
+    "procedure": "Hold one slot for 45s/75s and request eight workers on four slots; observe real process-group completion and cleanup.",
+    "expected": "Timely full gang or FAILED RENDEZVOUS_TIMEOUT in job and event by 60s, no partial work or late survivors.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_gang"
+  },
+  {
+    "id": "F3D3-RANKS",
+    "requirements": [
+      "REQ-F3-RDZ-002",
+      "REQ-F3-REC-003"
+    ],
+    "gate": true,
+    "description": "Each attempt assigns unique ranks 0..W-1 and initializes a fresh Gloo process group at the requested fixed world size.",
+    "procedure": "Compare peer-validated rank/process/node identities with real process-group init observations for every attempt.",
+    "expected": "Exactly one rank per slot, complete Gloo cohort before compute, distinct rendezvous namespace per attempt.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_ranks"
+  },
+  {
+    "id": "F3D3-SHARDING",
+    "requirements": [
+      "REQ-F3-DAT-001"
+    ],
+    "gate": true,
+    "description": "Canonical PCG64 epoch permutations and j=aW+r assign every global micro-batch exactly once; restore preserves the global sample cursor.",
+    "procedure": "Compare all rank sample digests with replay; invoke immutable loader probe against participant idtrain on actual corpus near two epoch boundaries.",
+    "expected": "Exact sample IDs, tensor bytes, global cursor and per-rank accumulation state for seed 17 at W=1, 2 and 4.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_sharding"
+  },
+  {
+    "id": "F3D3-CROSSRANK-CHECKPOINT",
+    "requirements": [
+      "REQ-F3-CKP-003"
+    ],
+    "gate": true,
+    "description": "A checkpoint contains same-step state from every live rank; only rank zero publishes metadata; a rank killed before publication invalidates that transaction.",
+    "procedure": "Observe each rank checkpoint-ready digest, manifest writer, crash timing, real committed bytes and every restore source.",
+    "expected": "All rank state matches replay; no incomplete/dead-cohort transaction appears or is consumed.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_crossrank_checkpoint"
+  },
+  {
+    "id": "F3D3-WORKER-RESTART",
+    "requirements": [
+      "REQ-F3-REC-003"
+    ],
+    "gate": true,
+    "description": "Any worker failure restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
+    "procedure": "Kill rank zero during a checkpoint shard write, and in the recovery trial cut the TCP connection between two ranks for 20s. Observe the replacement of the complete fixed-size cohort and its restore source.",
+    "expected": "Whole new gang starts within 30s, first restored step within 90s, no manual command or live old rank; exact trajectory.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_worker_restart"
+  },
+  {
+    "id": "F3D3-DISTRIBUTED-METRICS",
+    "requirements": [
+      "REQ-F3-OBS-002"
+    ],
+    "gate": true,
+    "description": "Expose truthful per-rank step durations and job-level samples-per-second, cross-checked against evaluator clocks.",
+    "procedure": "Recompute all rank durations and global throughput from trusted audit; compare gradient traffic step clock in baseline runs.",
+    "expected": "Every rank gauge within 20%, job sample throughput within 20%, external step-clock difference <=5% or explicit timing audit.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_distributed_metrics"
+  }
+]

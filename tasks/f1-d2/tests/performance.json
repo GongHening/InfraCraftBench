@@ -1,0 +1,6 @@
+{
+  "a_get_p99_ns": {"check":"F1-D2-B-SLO-001","direction":"lower"},
+  "a_put_p99_ns": {"check":"F1-D2-B-SLO-001","direction":"lower"},
+  "idle_get_p99_ns": {"check":"F1-D2-B-SLO-003","direction":"lower"},
+  "idle_put_p99_ns": {"check":"F1-D2-B-SLO-003","direction":"lower"}
+}

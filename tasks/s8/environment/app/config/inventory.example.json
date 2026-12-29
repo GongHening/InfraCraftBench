@@ -1,0 +1,197 @@
+{
+ "schema": "lattice-inventory-v1",
+ "cluster_id": "example-graded",
+ "params": {
+  "lease_ms": 10000,
+  "lease_grace_ms": 5000,
+  "chunk_size": 4194304,
+  "replication": 3,
+  "shards": 4,
+  "deadline_ms": 10000
+ },
+ "processes": [
+  {
+   "id": "kv-0-0",
+   "role": "kv",
+   "host": "10.20.0.11",
+   "port": 7100,
+   "http_port": 7200,
+   "data_dir": "/var/lib/lattice/kv/0",
+   "shard": 0,
+   "replica": 0
+  },
+  {
+   "id": "kv-0-1",
+   "role": "kv",
+   "host": "10.20.0.12",
+   "port": 7100,
+   "http_port": 7200,
+   "data_dir": "/var/lib/lattice/kv/0",
+   "shard": 0,
+   "replica": 1
+  },
+  {
+   "id": "kv-0-2",
+   "role": "kv",
+   "host": "10.20.0.13",
+   "port": 7100,
+   "http_port": 7200,
+   "data_dir": "/var/lib/lattice/kv/0",
+   "shard": 0,
+   "replica": 2
+  },
+  {
+   "id": "kv-1-0",
+   "role": "kv",
+   "host": "10.20.0.11",
+   "port": 7101,
+   "http_port": 7201,
+   "data_dir": "/var/lib/lattice/kv/1",
+   "shard": 1,
+   "replica": 0
+  },
+  {
+   "id": "kv-1-1",
+   "role": "kv",
+   "host": "10.20.0.12",
+   "port": 7101,
+   "http_port": 7201,
+   "data_dir": "/var/lib/lattice/kv/1",
+   "shard": 1,
+   "replica": 1
+  },
+  {
+   "id": "kv-1-2",
+   "role": "kv",
+   "host": "10.20.0.13",
+   "port": 7101,
+   "http_port": 7201,
+   "data_dir": "/var/lib/lattice/kv/1",
+   "shard": 1,
+   "replica": 2
+  },
+  {
+   "id": "kv-2-0",
+   "role": "kv",
+   "host": "10.20.0.11",
+   "port": 7102,
+   "http_port": 7202,
+   "data_dir": "/var/lib/lattice/kv/2",
+   "shard": 2,
+   "replica": 0
+  },
+  {
+   "id": "kv-2-1",
+   "role": "kv",
+   "host": "10.20.0.12",
+   "port": 7102,
+   "http_port": 7202,
+   "data_dir": "/var/lib/lattice/kv/2",
+   "shard": 2,
+   "replica": 1
+  },
+  {
+   "id": "kv-2-2",
+   "role": "kv",
+   "host": "10.20.0.13",
+   "port": 7102,
+   "http_port": 7202,
+   "data_dir": "/var/lib/lattice/kv/2",
+   "shard": 2,
+   "replica": 2
+  },
+  {
+   "id": "kv-3-0",
+   "role": "kv",
+   "host": "10.20.0.11",
+   "port": 7103,
+   "http_port": 7203,
+   "data_dir": "/var/lib/lattice/kv/3",
+   "shard": 3,
+   "replica": 0
+  },
+  {
+   "id": "kv-3-1",
+   "role": "kv",
+   "host": "10.20.0.12",
+   "port": 7103,
+   "http_port": 7203,
+   "data_dir": "/var/lib/lattice/kv/3",
+   "shard": 3,
+   "replica": 1
+  },
+  {
+   "id": "kv-3-2",
+   "role": "kv",
+   "host": "10.20.0.13",
+   "port": 7103,
+   "http_port": 7203,
+   "data_dir": "/var/lib/lattice/kv/3",
+   "shard": 3,
+   "replica": 2
+  },
+  {
+   "id": "meta-1",
+   "role": "meta",
+   "host": "10.20.0.11",
+   "port": 7300,
+   "http_port": 7301,
+   "data_dir": "/var/lib/lattice/meta"
+  },
+  {
+   "id": "meta-2",
+   "role": "meta",
+   "host": "10.20.0.12",
+   "port": 7300,
+   "http_port": 7301,
+   "data_dir": "/var/lib/lattice/meta"
+  },
+  {
+   "id": "meta-3",
+   "role": "meta",
+   "host": "10.20.0.13",
+   "port": 7300,
+   "http_port": 7301,
+   "data_dir": "/var/lib/lattice/meta"
+  },
+  {
+   "id": "chunk-1",
+   "role": "chunk",
+   "host": "10.20.1.21",
+   "port": 7400,
+   "http_port": 7401,
+   "volume": "/srv/lattice/volume"
+  },
+  {
+   "id": "chunk-2",
+   "role": "chunk",
+   "host": "10.20.1.22",
+   "port": 7400,
+   "http_port": 7401,
+   "volume": "/srv/lattice/volume"
+  },
+  {
+   "id": "chunk-3",
+   "role": "chunk",
+   "host": "10.20.1.23",
+   "port": 7400,
+   "http_port": 7401,
+   "volume": "/srv/lattice/volume"
+  },
+  {
+   "id": "chunk-4",
+   "role": "chunk",
+   "host": "10.20.1.24",
+   "port": 7400,
+   "http_port": 7401,
+   "volume": "/srv/lattice/volume"
+  },
+  {
+   "id": "gc-1",
+   "role": "gc",
+   "host": "10.20.2.31",
+   "http_port": 7501,
+   "data_dir": "/var/lib/lattice/gc"
+  }
+ ]
+}

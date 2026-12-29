@@ -1,0 +1,16 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+[package]
+name = "halyard-engine"
+version = "2.3.1"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "halyard-engine"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+panic = "abort"
+debug = 1

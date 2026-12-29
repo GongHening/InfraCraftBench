@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "services"
+  ],
+  "properties": {
+    "services": {
+      "type": "object",
+      "required": [
+        "kv",
+        "data",
+        "admin",
+        "metrics",
+        "control"
+      ],
+      "properties": {
+        "kv": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string",
+            "pattern": "^[^:/]+:[0-9]{1,5}$"
+          }
+        },
+        "data": {
+          "type": "array",
+          "minItems": 5,
+          "items": {
+            "type": "string",
+            "pattern": "^[^:/]+:[0-9]{1,5}$"
+          }
+        },
+        "admin": {
+          "type": "array",
+          "minItems": 5,
+          "items": {
+            "type": "string",
+            "pattern": "^[^:/]+:[0-9]{1,5}$"
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "minItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^[^:/]+:[0-9]{1,5}$"
+          }
+        },
+        "control": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "string",
+            "pattern": "^[^:/]+:[0-9]{1,5}$"
+          }
+        }
+      }
+    }
+  }
+}

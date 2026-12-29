@@ -1,0 +1,5 @@
+stage,synthetic,observation,measured_duration_ms
+normal,true,optimizer steps complete,
+checkpoint_boundary,true,worker progress stalls while whole state is transferred,
+interruption,true,an incomplete numeric checkpoint directory remains,
+restart,true,the directory catalog can select incomplete state,

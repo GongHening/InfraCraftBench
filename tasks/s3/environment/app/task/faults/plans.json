@@ -1,0 +1,2288 @@
+{
+  "protocol": "s3-driver-v2",
+  "cases": [
+    {
+      "id": "sut-clean-31",
+      "kind": "clean",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "baseline-clean-31",
+      "kind": "clean",
+      "role": "baseline",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_snapshot-31",
+      "kind": "kill_snapshot",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "after_snapshot_before_return"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_write-31",
+      "kind": "kill_write",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_publish-31",
+      "kind": "kill_publish",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "all_files_synced_before_manifest"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_after-31",
+      "kind": "kill_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "manifest_durable_before_next_step"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_before-31",
+      "kind": "ack_before",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_before_install",
+          "kill_io_service": true,
+          "release_after_replacement": true
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_after-31",
+      "kind": "ack_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_after_install",
+          "kill_io_service": true,
+          "release_after_replacement": false
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_crash-31",
+      "kind": "io_crash",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "io_service",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-blob_errors-31",
+      "kind": "blob_errors",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-enospc-31",
+      "kind": "enospc",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-corrupt-31",
+      "kind": "corrupt",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "corrupt",
+          "target": "both_tiers",
+          "rank": 3,
+          "trigger_step": 89,
+          "checkpoint_step": 79,
+          "file": "rank-3/padding.bin",
+          "byte_offset": 1048583,
+          "xor": 128,
+          "phase": "after_step_end"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 90,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cleanup_race-31",
+      "kind": "cleanup_race",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "hold_storage",
+          "target": "rank_shard",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "before_fsync",
+          "duration_seconds": 20
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 0,
+          "trigger_step": 80,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "hold_restore",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 39,
+          "phase": "after_first_state_read",
+          "duration_seconds": 15
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-mixed-31",
+      "kind": "mixed",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "reference-mixed-31",
+      "kind": "mixed",
+      "role": "reference",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-quota-31",
+      "kind": "quota",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 1
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 8.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_fail-31",
+      "kind": "io_fail",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "fail",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "FAILED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cancel-31",
+      "kind": "cancel",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "cancel",
+          "target": "job_api",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "CANCELLED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-clean-73",
+      "kind": "clean",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "baseline-clean-73",
+      "kind": "clean",
+      "role": "baseline",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_snapshot-73",
+      "kind": "kill_snapshot",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 79,
+          "phase": "after_snapshot_before_return"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_write-73",
+      "kind": "kill_write",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_publish-73",
+      "kind": "kill_publish",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 79,
+          "phase": "all_files_synced_before_manifest"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_after-73",
+      "kind": "kill_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 79,
+          "phase": "manifest_durable_before_next_step"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_before-73",
+      "kind": "ack_before",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_before_install",
+          "kill_io_service": true,
+          "release_after_replacement": true
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_after-73",
+      "kind": "ack_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_after_install",
+          "kill_io_service": true,
+          "release_after_replacement": false
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_crash-73",
+      "kind": "io_crash",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "io_service",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-blob_errors-73",
+      "kind": "blob_errors",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-enospc-73",
+      "kind": "enospc",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-corrupt-73",
+      "kind": "corrupt",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "corrupt",
+          "target": "both_tiers",
+          "rank": 1,
+          "trigger_step": 89,
+          "checkpoint_step": 79,
+          "file": "rank-1/padding.bin",
+          "byte_offset": 1048583,
+          "xor": 128,
+          "phase": "after_step_end"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 90,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cleanup_race-73",
+      "kind": "cleanup_race",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "hold_storage",
+          "target": "rank_shard",
+          "rank": 1,
+          "trigger_step": 79,
+          "phase": "before_fsync",
+          "duration_seconds": 20
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 2,
+          "trigger_step": 80,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "hold_restore",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 39,
+          "phase": "after_first_state_read",
+          "duration_seconds": 15
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-mixed-73",
+      "kind": "mixed",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "reference-mixed-73",
+      "kind": "mixed",
+      "role": "reference",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-quota-73",
+      "kind": "quota",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 1
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 8.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_fail-73",
+      "kind": "io_fail",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "fail",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "FAILED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cancel-73",
+      "kind": "cancel",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 73,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "cancel",
+          "target": "job_api",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "CANCELLED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-clean-127",
+      "kind": "clean",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "baseline-clean-127",
+      "kind": "clean",
+      "role": "baseline",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 600,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 50,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_snapshot-127",
+      "kind": "kill_snapshot",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "after_snapshot_before_return"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_write-127",
+      "kind": "kill_write",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_publish-127",
+      "kind": "kill_publish",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "all_files_synced_before_manifest"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-kill_after-127",
+      "kind": "kill_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "manifest_durable_before_next_step"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_before-127",
+      "kind": "ack_before",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_before_install",
+          "kill_io_service": true,
+          "release_after_replacement": true
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-ack_after-127",
+      "kind": "ack_after",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "manifest_ack",
+          "target": "blobstore",
+          "rank": 0,
+          "trigger_step": 79,
+          "phase": "manifest_after_install",
+          "kill_io_service": true,
+          "release_after_replacement": false
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_crash-127",
+      "kind": "io_crash",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "io_service",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-blob_errors-127",
+      "kind": "blob_errors",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-enospc-127",
+      "kind": "enospc",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-corrupt-127",
+      "kind": "corrupt",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "corrupt",
+          "target": "both_tiers",
+          "rank": 3,
+          "trigger_step": 89,
+          "checkpoint_step": 79,
+          "file": "rank-3/padding.bin",
+          "byte_offset": 1048583,
+          "xor": 128,
+          "phase": "after_step_end"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 90,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cleanup_race-127",
+      "kind": "cleanup_race",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "hold_storage",
+          "target": "rank_shard",
+          "rank": 3,
+          "trigger_step": 79,
+          "phase": "before_fsync",
+          "duration_seconds": 20
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 0,
+          "trigger_step": 80,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "hold_restore",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 39,
+          "phase": "after_first_state_read",
+          "duration_seconds": 15
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-mixed-127",
+      "kind": "mixed",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "reference-mixed-127",
+      "kind": "mixed",
+      "role": "reference",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 3,
+          "trigger_step": 43,
+          "phase": "after_step_begin"
+        },
+        {
+          "kind": "blob_503",
+          "target": "blobstore",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "first_shard_put",
+          "duration_seconds": 12
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "worker",
+          "rank": 1,
+          "trigger_step": 163,
+          "phase": "after_step_begin"
+        }
+      ],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-quota-127",
+      "kind": "quota",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 1
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 8.0
+      },
+      "faults": [],
+      "expected_terminal": "COMPLETED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-io_fail-127",
+      "kind": "io_fail",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "fail",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "ENOSPC",
+          "target": "shared_volume",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent",
+          "duration_seconds": 12
+        }
+      ],
+      "expected_terminal": "FAILED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    },
+    {
+      "id": "sut-cancel-127",
+      "kind": "cancel",
+      "role": "sut",
+      "job": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 127,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "faults": [
+        {
+          "kind": "cancel",
+          "target": "job_api",
+          "rank": null,
+          "trigger_step": 79,
+          "phase": "padding_write_25_percent"
+        }
+      ],
+      "expected_terminal": "CANCELLED",
+      "timeout_seconds": 2400,
+      "cleanup_observation_seconds": 601
+    }
+  ],
+  "invalid_jobs": [
+    {
+      "id": "invalid-world_size",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 3,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-state_pad_mb",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 0,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-ckpt_quota_gb",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-max_steps",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 0,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-script",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/bin/true",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-args",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [
+          "--fake"
+        ],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-on_checkpoint_error",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "ignore",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-seed",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": -1,
+        "checkpoint": {
+          "interval_steps": 40,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    },
+    {
+      "id": "invalid-interval",
+      "body": {
+        "name": "juniper-s3",
+        "tenant": "default",
+        "team": "default",
+        "script": "/opt/idd/train/train.py",
+        "args": [],
+        "world_size": 4,
+        "max_steps": 220,
+        "seed": 31,
+        "checkpoint": {
+          "interval_steps": 0,
+          "keep_last": 2
+        },
+        "on_checkpoint_error": "retry",
+        "priority": 0,
+        "data": "corpus-v1",
+        "state_pad_mb": 1536,
+        "ckpt_quota_gb": 16.0
+      },
+      "status": 400
+    }
+  ],
+  "pair_order": "baseline first for odd seed index; candidate first otherwise",
+  "warmup_steps": 20,
+  "warmup_processes_discarded": true,
+  "raw_clock": "CLOCK_MONOTONIC of the grading host, shared by all nodes",
+  "storage": {
+    "aggregate_bytes_per_second": 400000000,
+    "connection_bytes_per_second": 100000000
+  }
+}

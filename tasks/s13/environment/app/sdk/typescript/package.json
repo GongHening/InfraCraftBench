@@ -1,0 +1,8 @@
+{
+  "name": "@halyard/sdk",
+  "version": "2.3.0",
+  "private": true,
+  "description": "Halyard TypeScript SDK (no runtime dependencies; built with the toolchain's tsc)",
+  "main": "dist/client.js",
+  "license": "UNLICENSED"
+}

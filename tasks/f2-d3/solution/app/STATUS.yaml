@@ -1,0 +1,183 @@
+task: F2-D3
+variant: p000
+claims:
+- req: REQ-F2-API-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:api.Validation.model_and_messages_required
+  - selftest:api.Validation.non_json_body
+  - selftest:api.Validation.unknown_model
+  - selftest:api.Validation.roles_and_contents
+  - selftest:api.Validation.max_tokens_bounds
+  - selftest:api.Validation.sampling_bounds
+  - selftest:api.Validation.seed_range
+  - selftest:api.Validation.stop_rules
+  - selftest:api.Validation.stop_lone_surrogate
+  - selftest:api.Validation.stream_flags
+  - selftest:api.Validation.unsupported_members
+  - selftest:api.Validation.body_too_large
+  - selftest:api.Accepts.message_shapes
+  - selftest:api.Accepts.seed_extremes
+  - selftest:api.Accepts.stop_forms
+  - selftest:api.Accepts.stream_options_forms
+  - selftest:api.Accepts.neutral_unsupported_members
+  - selftest:api.Accepts.null_members
+  - selftest:api.Accepts.body_at_limit
+- req: REQ-F2-API-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:api.Response.non_stream_fields
+  - selftest:api.Examples.two_messages
+- req: REQ-F2-API-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:context.Limit.exact
+  - selftest:context.Limit.plus_one
+  - selftest:context.Limit.default_max_tokens
+- req: REQ-F2-API-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:api.Validation.request_id_header
+  - selftest:api.Accepts.request_id_charset
+- req: REQ-F2-API-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:api.Accepts.unknown_members
+- req: REQ-F2-SSE-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Events.grammar
+  - selftest:stream.Usage.include_usage
+  - selftest:stream.Examples.e1_split_character
+- req: REQ-F2-SSE-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Events.concat_equals_nonstream
+- req: REQ-F2-SSE-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Examples.e1_split_character
+  - selftest:stream.Examples.e2_max_tokens_inside_character
+- req: REQ-F2-SSE-004
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-SSE-005
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-SEM-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:oracle.Match.greedy
+  - selftest:oracle.Match.seeded
+  - selftest:stream.Examples.e1_split_character
+  - selftest:api.Examples.two_messages
+- req: REQ-F2-SEM-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Examples.e3_stop_across_tokens
+  - selftest:stream.Examples.e4_held_text_released_at_max_tokens
+  - selftest:stream.Examples.e5_earliest_stop_wins
+  - selftest:stream.Examples.e6_stop_ends_inside_character
+- req: REQ-F2-SEM-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Examples.e1_split_character
+  - selftest:stream.Examples.e3_stop_across_tokens
+- req: REQ-F2-SEM-004
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-SEM-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:api.Accepts.lone_surrogate_in_content
+- req: REQ-F2-USG-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:stream.Usage.include_usage
+  - selftest:api.Response.non_stream_fields
+  - selftest:api.Examples.two_messages
+- req: REQ-F2-USG-002
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-CAN-001
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-KV-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:admin.Flush.schema
+- req: REQ-F2-ERR-001
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-ERR-002
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-ERR-003
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-SLO-001
+  status: done
+  p_pass: 0.6
+- req: REQ-F2-OPS-001
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-OBS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:metrics.Names.present
+  - selftest:metrics.Counters.match_requests
+- req: REQ-F2-OBS-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:metrics.Counters.match_requests
+- req: REQ-F2-DEP-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:admin.Readyz.ok
+- req: REQ-F2-DEP-002
+  status: done
+  p_pass: 0.9
+- req: REQ-F2-BAT-001
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-SLO-002
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-KV-001
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-KV-002
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-PRE-001
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-PRE-002
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-CAN-002
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-RES-001
+  status: partial
+  p_pass: 0.5
+- req: REQ-F2-OBS-004
+  status: partial
+  p_pass: 0.5

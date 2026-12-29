@@ -1,0 +1,25 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "frozen_image": null,
+  "languages": {
+    "python": {"version": ">=3.11,<3.14", "use": "Python SDK and testee, development tools, public tests"},
+    "typescript": {"tsc": ">=5.6,<6", "node": ">=22,<25", "use": "TypeScript SDK and testee"},
+    "go": {"version": ">=1.23,<1.26", "use": "drctl operator CLI"},
+    "bash": {"version": ">=5", "use": "entry points"}
+  },
+  "operator_host_tools": {
+    "kubectl": ">=1.30",
+    "kind": ">=0.24",
+    "container_engine": "docker or podman with the evaluator's offline registry"
+  },
+  "external_assets": {
+    "simaccel": "SimAccel daemon interface 0.3 (task/interfaces/simaccel.md), provided per device worker",
+    "runtime": "f3-runtime-v1 lock, frozen torch/numpy/safetensors wheels and image (task/interfaces/environment.md)",
+    "corpus": "corpus-v1 (evaluator asset uploaded through the object API)",
+    "witness": "evaluator lease service (task/interfaces/witness.md)",
+    "wan": "evaluator WAN proxy"
+  },
+  "network_during_build": false,
+  "dependency_policy": "The supplied SDKs and drctl use only their standard libraries. Platform dependencies must be vendored in the submission or be base images already present in the evaluator's offline registry. build.sh never downloads anything; GOPROXY=off and npm offline mode are enforced."
+}

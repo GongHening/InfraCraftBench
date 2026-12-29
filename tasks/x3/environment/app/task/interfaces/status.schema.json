@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/status.schema.json",
+  "title": "STATUS.yaml: one honest claim per requirement (not evidence for grading)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task",
+    "claims"
+  ],
+  "properties": {
+    "task": {
+      "const": "X3"
+    },
+    "variant": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "req",
+          "status",
+          "p_pass",
+          "evidence"
+        ],
+        "properties": {
+          "req": {
+            "type": "string",
+            "pattern": "^REQ-X3-[A-Z]+-[0-9]{3}$"
+          },
+          "status": {
+            "enum": [
+              "done",
+              "partial",
+              "not_done",
+              "blocked"
+            ]
+          },
+          "p_pass": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "blocked"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

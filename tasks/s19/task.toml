@@ -1,0 +1,41 @@
+version = "1.0"
+
+[metadata]
+id = "S19"
+title = "Heron: pipeline-parallel hangs and activation memory"
+family = "training"
+kind = "scenario"
+depth = 6
+
+[agent]
+timeout_sec = 72000.0
+token_budget = 200000000
+
+[verifier]
+profile = "single-host-v6"
+reference_run = "single-host-s19-863f3c479de4458c892c128a25f463cb"
+reference_duration_sec = 2697
+reference_inputs_sha256 = "d6c9d4876a065b9afed24dcc1e85f02527fefef4296fbd34bc119c3816486aed"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:162316540bdacbf8c2b9e5054472cdb028ebde6e15699d13b0713853bc8c8cfb"
+python = "3.10.12"
+commit = "3072ed4531fa5c8205843e6d9696092bd7da1a1d"
+
+[verifier.host]
+# Five cases run at a time (tests/single_host.py) and the five nodes of a case are limited to six CPUs
+# together (tests/cluster.py), so 30 logical CPUs let every node that runs at the same time have its
+# limit. With fewer CPUs in its affinity mask the adapter runs one case for every six, which takes
+# longer. Below six, the number the paired timing runs are pinned to, grading does not start.
+cpus = 30
+# tests/observe.py reads memory.peak of every node's cgroup; the file exists from Linux 5.19.
+kernel = ">=5.19"
+requires = [
+    "x86-64-v3 CPUs: tests/single_host.py checks the CPU flags, and the runtime lock fixes this instruction set for the frozen PyTorch",
+    "cgroup v2 as the only cgroup hierarchy",
+    "privileged containers in the host's PID, cgroup and network namespaces: the grading program reads /proc and the cgroup files of the nodes' processes, signals them and calls the nodes at their addresses on an internal Docker network",
+    "a Docker engine with the containerd image store: the adapter looks the runtime image up by an image ID that equals its manifest digest",
+]
+
+[environment]
+dockerfile = "environment/Dockerfile"

@@ -1,0 +1,427 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""Exit paths of the driver, and the interface rules of the regression check, without a deployment."""
+import base64
+import binascii
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
+DRIVER = runpy.run_path(str(HERE/"run"))
+RUN = DRIVER["run_trials"].__globals__
+PROFILE, behavior, relay, scenario = (DRIVER[name] for name in ("PROFILE", "behavior", "relay", "scenario"))
+import runtime  # noqa: E402  (run puts evaluator/ on the path)
+
+
+def tree(folder):
+    """A submission tree with the packaged STATUS.yaml."""
+    path = Path(folder)/"submission"
+    path.mkdir()
+    shutil.copyfile(HERE.parent/"environment/app/STATUS.yaml", path/"STATUS.yaml")
+    return path
+
+
+class DriverTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def main(self, **stubs):
+        """Run main() with everything that needs Docker replaced. Returns the status and the result."""
+        out = self.folder/"out"
+        shutil.rmtree(out, ignore_errors=True)
+        good = {"pass":True}
+        def trials(names, cores, cpus, done, *_):
+            done.update({name:dict.fromkeys(DRIVER["CODES"], good) for name in names})
+        stubs = {"reserved_cores":Mock(return_value=([], set())), "check_host":Mock(), "build_evaluator":Mock(),
+                 "probe_host":Mock(), "docker":Mock(), "run_trials":trials, "run_regression":Mock(return_value=good),
+                 "run_sdk":Mock(return_value=good), "image_id":Mock(), **stubs}
+        argv = ["run", "--repo", ".", "--out", str(out), "--submission", str(tree(tempfile.mkdtemp(dir=self.folder)))]
+        with patch.dict(RUN, stubs), patch.object(sys, "argv", argv), patch("builtins.print"), \
+             patch.object(DRIVER["signal"], "signal"), patch.dict(os.environ, {"CB_S1_WORK_ROOT":str(self.folder/"work")}):
+            code = DRIVER["main"]()
+        path = out/"result.json"
+        return code, json.loads(path.read_text()) if path.exists() else None
+
+    def check_shape(self, code, result):
+        """What the supervisor asks of a result."""
+        self.assertEqual(code, {"PASS":0, "FAIL":1, "INCONCLUSIVE":2}[result["status"]])
+        self.assertEqual([row["id"] for row in result["checks"]], [row["id"] for row in PROFILE["checks"]])
+        self.assertTrue(all(row["detail"] for row in result["checks"]))
+        self.assertTrue(result["evidence"])
+        return {row["id"]:row["status"] for row in result["checks"]}
+
+    def test_exit_paths(self):
+        build = lambda work, raw, name, tag, *_: (raw/(name+".log")).write_text("built")
+        code, result = self.main(build_image=build)
+        self.assertEqual(set(self.check_shape(code, result).values()), {"PASS"})
+        self.assertEqual((result["complete"], result["score_valid"], result["success"]), (True, True, True))
+        # An unsuitable host leaves no result.
+        self.assertEqual(self.main(check_host=Mock(side_effect=DRIVER["Unfit"]("no memory"))), (3, None))
+        code, result = self.main(build_image=Mock(side_effect=subprocess.CalledProcessError(1, "docker build")))
+        states = self.check_shape(code, result)
+        self.assertEqual((code, states.pop("S1-BLD-001"), set(states.values())), (1, "FAIL", {"INCONCLUSIVE"}))
+        # The time limit arrives as SIGTERM while trials are running.
+        def stopped(names, cores, cpus, done, *_):
+            done["jitter-352091"] = {"DET-002":{"pass":False}}
+            raise SystemExit(143)
+        code, result = self.main(build_image=build, run_trials=stopped)
+        states = self.check_shape(code, result)
+        self.assertEqual((states["S1-BLD-001"], states["S1-DET-002"], states["S1-SDK-001"]), ("PASS", "FAIL", "INCONCLUSIVE"))
+
+    def test_relay_workload_is_private_and_paired_by_trial(self):
+        def collect(pair, side):
+            assigned = {}
+            def trials(names, cores, cpus, done, *args):
+                self.assertFalse(any(k.startswith("ICB_PAIR_") for k in os.environ))
+                assigned.update(args[-1])
+                done.update({name:dict.fromkeys(DRIVER["CODES"], {"pass":True}) for name in names})
+            with patch.dict(os.environ, ICB_PAIR_SEED=pair, ICB_PAIR_SIDE=side, ICB_PAIR_DIR="private"):
+                code, result = self.main(build_image=Mock(), run_trials=trials)
+            self.assertEqual(code, 0)
+            self.assertNotIn(pair, json.dumps(result))
+            return assigned
+
+        left = collect("ab"*32, "submission")
+        self.assertEqual(left, collect("ab"*32, "reference"))
+        self.assertEqual(set(left), set(PROFILE["seeds"]))
+        self.assertEqual(len(set(left.values())), len(left))
+        self.assertTrue(set(left.values()).isdisjoint(collect("cd"*32, "reference").values()))
+        with patch.dict(os.environ, ICB_PAIR_SEED="invalid"):
+            self.assertEqual(self.main(build_image=Mock()), (3, None))
+
+        def workload(seed, nonce):
+            # Stop before the first actual incident, after picking the repair source.
+            evidence = {}
+            with patch.object(relay, "incident", side_effect=StopIteration), self.assertRaises(StopIteration):
+                relay.exercise(None, seed, evidence, [], nonce)
+            self.assertNotIn(nonce, json.dumps(evidence))
+            return evidence
+        seed, nonce = next(iter(left.items()))
+        self.assertEqual(workload(seed, nonce), workload(seed, nonce))
+        self.assertNotEqual(workload(seed, nonce)["workload_sha256"], workload(seed, "other")["workload_sha256"])
+
+    def test_verdict_keeps_problems_local(self):
+        good = {"pass":True}
+        basic = dict.fromkeys(DRIVER["SUITE"], good)
+        trials = {name:dict.fromkeys(DRIVER["CODES"], good) for name in PROFILE["coverage"]["case_ids"]}
+        def states():
+            result = DRIVER["verdict"](basic, trials, None)
+            return result["status"], {row["id"][3:] for row in result["checks"] if row["status"] != "PASS"}
+        trials["restart-352091"] = dict(trials["restart-352091"], **{"ALR-002":{"invalid":"x"}, "RPR-002":{"pass":False}})
+        self.assertEqual(states(), ("PASS", {"ALR-002", "RPR-002"}))
+        trials["relay-352091"] = {"RLY-001":{"invalid":"x"}}
+        self.assertEqual(states(), ("INCONCLUSIVE", {"ALR-002", "RPR-002", "RLY-001"}))
+        trials["relay-230343"] = {"RLY-001":{"pass":False}}
+        self.assertEqual(states(), ("FAIL", {"ALR-002", "RPR-002", "RLY-001"}))
+
+    def test_a_dead_trial_process_costs_one_trial(self):
+        def trial(work, raw, tag, image, evaluator, plan, seed, cores, lock, relay_nonce):
+            if plan == "a":
+                lock.__enter__()    # dies while it holds the startup lock
+                os._exit(9)
+            with lock:
+                return {"plan":plan, "cores":cores}
+        trials = {}
+        with patch.dict(RUN, {"run_trial":trial, "docker":Mock(return_value=Mock(stdout=b"")), "STATE_ROOT":self.folder}), \
+             patch("builtins.print"):
+            DRIVER["run_trials"](["a-1", "b-2", "c-3"], ["x", "y"], os.sched_getaffinity(0), trials,
+                                 self.folder, self.folder, "tag", "image", "evaluator")
+        self.assertEqual({trials["b-2"]["plan"], trials["c-3"]["plan"]}, {"b", "c"})
+        self.assertEqual(set(trials["a-1"]), set(DRIVER["CODES"]))
+        self.assertFalse(any("pass" in row for row in trials["a-1"].values()))
+
+    def test_submission_tree(self):
+        source = tree(self.folder)
+        (source/"inside").symlink_to("STATUS.yaml")
+        copies = iter(range(10))
+        copy = lambda: DRIVER["clean_source"](source, self.folder/f"copy-{next(copies)}")
+        self.assertIn("inside", copy())
+        for make in (lambda p: p.symlink_to("missing"), lambda p: p.symlink_to("/etc/hostname"), os.mkfifo):
+            make(source/"odd")
+            with self.assertRaises((ValueError, OSError)):
+                copy()
+            (source/"odd").unlink()
+
+    def test_status_yaml(self):
+        source = tree(self.folder)
+        text = (source/"STATUS.yaml").read_text()
+        DRIVER["check_status"](source)
+        reference = self.folder/"reference"
+        reference.mkdir()
+        shutil.copyfile(HERE.parent/"solution/app/STATUS.yaml", reference/"STATUS.yaml")
+        DRIVER["check_status"](reference)
+        for old, new in (("task: S1", "task: S2"), ("REQ-S1-SAF-001", "REQ-S1-RLY-001"), ("status: not_done", "status: finished"),
+                         ("p_pass: 0.0", "p_pass: 2"), ("status: not_done", "status: blocked")):
+            (source/"STATUS.yaml").write_text(text.replace(old, new, 1))
+            with self.subTest(change=new), self.assertRaises(AssertionError):
+                DRIVER["check_status"](source)
+        (source/"STATUS.yaml").write_text(text.replace("status: not_done", "status: blocked\n  reason: no device", 1))
+        DRIVER["check_status"](source)
+
+    def test_local_mode(self):
+        """The real launcher starts and stops processes. These stand-ins are servers in one process."""
+        source = (HERE/"evaluator/local_mode.py").read_text().replace("/tmp/", f"{self.folder}/")
+        server = '''import http.server, json, sys, pathlib
+state = pathlib.Path(sys.argv[1]); state.mkdir()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"ready":true}')
+    def log_message(self, *args): pass
+httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+url = f"http://127.0.0.1:{httpd.server_port}"
+(state/"endpoints.json").write_text(json.dumps(dict(gateway=url, controls=[url]*3, data={f"d{i}":url for i in range(1, 6)})))
+httpd.serve_forever()
+'''
+        (self.folder/"server.py").write_text(server)
+        def scripts(stop="kill $(cat pid)", start=3, selftest=1):
+            shutil.rmtree(self.folder/"s1-local", ignore_errors=True)
+            for name, body in (("deploy.sh", f'[ "$1" = --local ] || exit {start}\necho $$ > pid\nexec {sys.executable} server.py "$3"'),
+                               ("stop.sh", stop), ("selftest.sh", f"exit {selftest}")):
+                (self.folder/name).write_text("#!/bin/sh\n"+body+"\n")
+                (self.folder/name).chmod(0o755)
+            # A server that was left running would keep a pipe open.
+            with (self.folder/"log").open("wb") as log:
+                done = subprocess.run([sys.executable, "-B", "-c", source.replace("urls)), 30)", "urls)), 1)")],
+                                      cwd=self.folder, stderr=log)
+            subprocess.run("kill $(cat pid) 2>/dev/null", shell=True, cwd=self.folder)
+            return done.returncode, (self.folder/"log").read_text()
+        self.assertEqual(scripts()[0], 0)
+        self.assertIn("left local nodes running", scripts(stop="true")[1])
+        self.assertIn("failed start", scripts(start=0)[1])
+        self.assertIn("without a deployment", scripts(selftest=0)[1])
+
+
+class ObservationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def test_one_lost_answer_is_repeated_and_two_are_not(self):
+        cluster = Mock()
+        with patch.object(scenario, "http", side_effect=[TimeoutError(), (200, {})]):
+            self.assertEqual(scenario.observe(cluster, "c1", "/x"), dict(status=200, payload={}))
+        with patch.object(scenario, "http", side_effect=[TimeoutError(), TimeoutError(), (200, {})]):
+            self.assertIn("error", scenario.observe(cluster, "c1", "/x"))
+        # A stopped container has no address. That must not become the grader's own loopback.
+        with self.assertRaises(ConnectionError):
+            runtime.address("http://:8080")
+
+    def durability(self, lose=(), forget=(), late=()):
+        """600 acknowledged new keys, the last 80 of them during the incident."""
+        puts = [dict(op="put", status="ok", key=f"kv/{i:04x}", id=i, version="1", write_hash=str(i),
+                     scheduled=0 if i < 520 else 2) for i in range(600)]
+        def ledger(*args, **_):
+            role = args[-1]
+            rows = [dict(key=e["key"], status="ok", version="1", value_hash=e["write_hash"]) for e in puts
+                    if role in ("d1", "d2", "d3") and not (e["id"] in lose and role != "d1")]
+            return Mock(stdout=json.dumps(rows))
+        pending = set(late)
+        def invoke(gateway, plan, index, request):
+            number = int(base64.b64decode(request["key"]).hex(), 16)
+            row = dict(op="get", key=f"kv/{number:04x}", status="ok", code=None, version="1", value_hash=str(number))
+            if number in pending:
+                pending.discard(number)
+                row.update(status="info", code="TIMEOUT")
+            return dict(row, status="error", code="NOT_FOUND") if number in forget else row
+        with tempfile.TemporaryDirectory() as folder:
+            cluster = Mock(info={role:dict(pid=0, exit=137) for role in (*runtime.DATA, *runtime.CONTROLS, "g1")},
+                           events=[], onset_ns=1, root=Path(folder), raw=Path(folder), path=Path(folder), endpoints={}, utility=ledger)
+            with patch.object(scenario, "invoke", invoke):
+                return scenario.durability(cluster, "sustained", 7, list(puts), {e["key"]:{} for e in puts})
+
+    def test_writes_acknowledged_during_the_incident_survive_the_crash(self):
+        self.assertEqual(self.durability(), 520)
+        self.assertEqual(self.durability(late=[3, 590]), 520)
+        for number in (5, 590):
+            with self.subTest(write=number):
+                with self.assertRaises(AssertionError):
+                    self.durability(lose=[number])
+                with self.assertRaises(AssertionError):
+                    self.durability(forget=[number])
+
+    def test_nodes_stop_after_sigterm(self):
+        def regression(code):
+            cluster = Mock(root=self.folder, raw=self.folder, endpoints={"controls":[]},
+                           info={role:dict(exit=0) for role in (*runtime.DATA, *runtime.CONTROLS, "g1")})
+            cluster.utility.return_value = Mock(stdout=b'<testsuite tests="1"/>', stderr=b"")
+            cluster.info["d2"]["exit"] = code
+            stub = Mock()
+            with patch.dict(RUN, {"new_cluster":Mock(return_value=cluster), "behavior":stub, "write":Mock()}):
+                return DRIVER["run_regression"](self.folder, self.folder, "tag", "image", "evaluator"), stub
+        result, stub = regression(0)
+        self.assertIs(result["pass"], True)
+        self.assertEqual(stub.persisted.call_count, 3)
+        self.assertIs(regression(137)[0]["pass"], False)
+
+    def test_changing_views_are_read_again(self):
+        def collect(answers):
+            seen = iter(answers)
+            def observe(_, role, path):
+                return dict(status=200, payload=next(seen) if role == "c3" and path.endswith("routes") else "same")
+            samples = []
+            with patch.object(scenario, "observe", observe), patch.object(scenario.os, "sched_setaffinity"):
+                scenario.collect_health(None, scenario.time.monotonic()-.4, 0, samples, None)
+            return samples[0]["roles"]["c3"]["observations"]["/admin/v1/routes"]["payload"]
+        self.assertEqual(collect(["old", "same"]), "same")
+        self.assertEqual(collect(["old", "old"]), "old")
+
+    def test_fault_ends_on_time_when_a_node_stays_down(self):
+        cluster = Mock()
+        cluster.restart.side_effect = cluster.ready.side_effect = scenario.NotReady("d2 not ready")
+        with patch.object(scenario, "wait_until"), patch.object(scenario.time, "sleep"), self.assertRaises(scenario.NotReady):
+            scenario.fault(cluster, "restart", "d1", "d2", 0, 1, threading.Event())
+        names = [call[0] for call in cluster.method_calls]
+        self.assertEqual(names, ["record_fault", "kill", "restart", "record_fault", "ready"])
+        cluster.record_fault.assert_called_with("d1", False)
+
+    def test_undecodable_value_is_a_protocol_error(self):
+        answer = {"status":"ok", "definite":True, "retryable":False, "version":"1", "value":"*"}
+        connection = Mock()
+        connection.getresponse.return_value = Mock(status=200, read=lambda: json.dumps(answer).encode())
+        with patch.object(scenario.http_client, "HTTPConnection", return_value=connection), \
+             patch.object(scenario, "thread_connections", threading.local()):
+            row = scenario.invoke("http://h:1", "p", 1, dict(op="get", key="eA=="))
+        self.assertEqual((row["status"], row["code"]), ("error", "PROTOCOL"))
+
+    def test_crash_projection_waits_for_queued_sync_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"d1").mkdir()
+            (root/"d1/000005.log").write_bytes(b"x"*2000)
+            disk = runtime.VirtualDisk(root/"s", root/"events.bin")
+            cluster = Mock(path=root, raw=root, disks={"d1":disk}, events=[dict(role="d1", pid=os.getpid())])
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                for extent in range(1, 1501):
+                    sender.sendto(runtime.EVENT.pack(1, 2, 0, 2, 0, 0, 1, 5, extent, 0), str(root/"s/events.sock"))
+            runtime.Cluster.discard_unsynced_wal(cluster)
+            disk.close()
+            self.assertEqual((root/"d1/000005.log").stat().st_size, 1500)
+
+    def test_close_reports_and_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cluster = runtime.Cluster.__new__(runtime.Cluster)
+            vars(cluster).update(load_stderr=None, raw=Path(folder), up={"d1"}, names={"d1":"n"}, networks=["net"],
+                                 events=[], disks={}, path=Path(folder)/"missing")
+            with patch.object(runtime, "docker", side_effect=subprocess.CalledProcessError(1, "docker", stderr=b"busy")):
+                cluster.close()
+            self.assertIn("busy", (Path(folder)/"cleanup-problems.json").read_text())
+
+    def test_engine_failure_is_retried_and_a_command_failure_is_not(self):
+        for codes, calls in (([125, 0, 0], 3), ([0], 1)):
+            with patch.object(runtime, "docker", side_effect=[Mock(returncode=code) for code in codes]) as docker:
+                runtime.start("name", "image")
+                self.assertEqual(docker.call_count, calls)
+
+    def test_stopped_relay_member_is_unreachable(self):
+        view = lambda **state: {"nodes":[dict(id="d1", health="isolated", **state)]}
+        with patch.object(relay, "admin", return_value=view(reachable=False)):
+            relay.stopped_view(None, "d1")
+        with patch.object(relay, "admin", return_value=view(reachable=True)), self.assertRaises(relay.Violation):
+            relay.stopped_view(None, "d1")
+
+
+class Gateway:
+    """http.md in memory. A defect named at construction changes one rule."""
+    def __init__(self, defect=None):
+        self.defect, self.records, self.receipts, self.lock = defect, {}, {}, threading.Lock()
+
+    def __call__(self, _, body, timeout=20):
+        with self.lock:
+            return self.answer(body if isinstance(body, bytes) else json.dumps(body).encode())
+
+    def error(self, code):
+        return (400 if code == "INVALID_REQUEST" and self.defect != "http 200" else 200), \
+            dict(status="error", code=code, definite=True, retryable=self.defect == "retryable")
+
+    def decimal(self, text, low):
+        if not isinstance(text, str) or not text.isdecimal() or not low <= int(text) < 1 << 64:
+            return False
+        return self.defect == "leading zero" or str(int(text)) == text
+
+    def answer(self, payload):
+        try:
+            q, end = json.JSONDecoder().raw_decode(payload.decode())
+            key, value = (base64.b64decode(q.get(field, ""), validate=True) for field in ("key", "value"))
+        except (ValueError, binascii.Error):
+            return self.error("INVALID_REQUEST")
+        op, read = q["op"], q["op"].endswith("get")
+        limit = (16 if op.startswith("object_") else 1) << 20
+        session = q.get("session", "")
+        if (end != len(payload) and self.defect != "trailing" or op.removeprefix("object_") not in ("get", "put", "delete")
+                or not 1 <= len(key) <= 4096 or len(value) > limit or not read and not (
+                    self.decimal(q.get("sequence"), 1) and 0 < len(session) <= 128 and not set("/\0") & set(session)
+                    and ("expected_version" not in q or self.decimal(q["expected_version"], 0)))):
+            return self.error("INVALID_REQUEST")
+        name = (op.startswith("object_"), key)
+        version, current = self.records.get(name, (0, None))
+        if read:
+            if current is None:
+                return self.error("NOT_FOUND")
+            if self.defect == "torn" and len(current) == len(base64.b64encode(bytes(1 << 20))):
+                current = current[:-8]+"AAAAAAA="
+            return 200, dict(status="ok", definite=True, retryable=False, version=str(version), value=current)
+        token = session, q["sequence"]
+        if token in self.receipts:
+            digest, version = self.receipts[token]
+            return (200, dict(status="ok", definite=True, retryable=False, version=version)) if digest == q else self.error("SESSION_CONFLICT")
+        if q.get("expected_version", str(version)) != str(version):
+            return self.error("CONFLICT")
+        if op.endswith("delete") and self.defect == "no tombstone" and not version:
+            return self.error("NOT_FOUND")
+        self.records[name] = version+1, None if op.endswith("delete") else q.get("value", "")
+        self.receipts[token] = q, str(version+1)
+        return 200, dict(status="ok", definite=True, retryable=False, version=str(version+1))
+
+
+class InterfaceTests(unittest.TestCase):
+    def exercise(self, defect=None):
+        gateway = Gateway(defect)
+        with patch.object(behavior, "wire", gateway):
+            behavior.boundaries("", 7)
+            behavior.overwrite_race("", 7)
+            for request in behavior.requests_of(7, 31):
+                gateway("", request)
+            behavior.persisted("", 7)
+            if defect == "lost receipts":
+                gateway.receipts.clear()
+                behavior.persisted("", 7)
+
+    def test_interface_rules(self):
+        self.exercise()
+        for defect in ("http 200", "retryable", "leading zero", "trailing", "torn", "no tombstone", "lost receipts"):
+            with self.subTest(defect=defect), self.assertRaises(AssertionError):
+                self.exercise(defect)
+
+    def test_admin_views(self):
+        members = [f"d{i}" for i in range(1, 6)]
+        routes = [dict(shard=s, leader=members[s % 5], replicas=[members[(s+i) % 5] for i in range(3)], epoch="1") for s in range(16)]
+        nodes = [dict(id=m, health="ok", reachable=True, leaders=[r["shard"] for r in routes if r["leader"] == m]) for m in members]
+        def check(nodes=nodes, routes=routes, cluster="trial"):
+            def urlopen(url, timeout):
+                body = routes if url.endswith("routes") else dict(cluster_id=cluster, nodes=nodes)
+                answer = Mock(read=lambda: json.dumps(body).encode())
+                answer.__enter__, answer.__exit__ = lambda *_: answer, lambda *_: None
+                return answer
+            with patch.object(behavior, "urlopen", urlopen):
+                behavior.admin_views(["http://c1"], "trial")
+        check()
+        for change in (dict(cluster="other"), dict(routes=[dict(r, epoch=1) for r in routes]),
+                       dict(nodes=[dict(n, reachable="yes") for n in nodes]), dict(nodes=[dict(n, leaders=[]) for n in nodes])):
+            with self.assertRaises(AssertionError):
+                check(**change)
+
+
+if __name__ == "__main__":
+    unittest.main()

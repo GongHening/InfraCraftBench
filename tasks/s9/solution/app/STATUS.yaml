@@ -1,0 +1,135 @@
+# One claim per requirement of task/requirements.json. Claims earn no credit.
+task: S9
+claims:
+  - req: REQ-S9-MAN-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-MAN-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-MAN-003
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-PUB-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-PUB-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-LDR-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-LDR-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-LDR-003
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EVC-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EVC-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-P2P-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-P2P-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EGR-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EGR-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-HRD-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-ROL-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RTY-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RTY-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-INT-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RES-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RES-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-CAN-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RBK-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-RBK-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-CON-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-ALS-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-OBS-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EVT-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-REG-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-OPS-001
+    status: done
+    p_pass: 0.9
+    evidence: ["build.sh, deploy.sh, stop.sh, selftest.sh"]
+  - req: REQ-S9-SLW-001
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-EVT-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]
+  - req: REQ-S9-OBS-002
+    status: done
+    p_pass: 0.9
+    evidence: ["selftest.sh"]

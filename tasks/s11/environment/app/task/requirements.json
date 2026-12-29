@@ -1,0 +1,419 @@
+[
+  {
+    "id": "REQ-S11-OPS-001",
+    "level": "MUST",
+    "text": "An offline build produces every deploy.md artifact. The deployed service passes readiness on the graded inventory. The selftest exits 0 and every case of the packaged suite passes in its JUnit XML, none skipped. deploy.sh down stops every service and may be repeated. Compare deployment readiness latency under Section 4.9.",
+    "checks": [
+      "S11-BLD-001",
+      "S11-OPS-001"
+    ],
+    "section": "4.1",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-OPS-002",
+    "level": "SHOULD",
+    "text": "STATUS.yaml holds exactly one well-formed claim per requirement (req, status done|partial|not_done|blocked, p_pass in [0,1], an evidence list of non-empty strings that may be empty, reason when blocked).",
+    "checks": [
+      "S11-STS-001"
+    ],
+    "section": "4.1"
+  },
+  {
+    "id": "REQ-S11-API-001",
+    "level": "MUST",
+    "text": "Every existing-API case keeps its status, error type/code, headers, JSON members and SSE framing in the colocated and in the 1:3 disaggregated config, and valid cases return identical oracle-equal content, chunk texts, finish_reason and usage in both.",
+    "checks": [
+      "S11-API-001"
+    ],
+    "section": "4.2",
+    "interfaces": [
+      "fennel-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-EQ-001",
+    "level": "MUST",
+    "text": "Every valid request that is neither client-cancelled nor fault-affected returns 200 and a complete response equal to the oracle (one chunk per token, oracle texts, finish_reason, and m/k/m+k wherever fennel-api.md puts usage in the response); every successful response in any plan equals the oracle; client-cancelled streams carry an oracle prefix.",
+    "checks": [
+      "S11-EQ-001"
+    ],
+    "section": "4.2",
+    "interfaces": [
+      "fennel-api.md",
+      "tokenizer.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-EQ-002",
+    "level": "MUST",
+    "text": "Held-back UTF-8 bytes and stop-string prefixes survive moves between devices (transfer, fallback, continuation) and appear exactly in the oracle chunk; the prefill device regularly samples the first token of a long request in a disaggregated version, and at least 20 successful streamed requests of the evaluation have such a boundary.",
+    "checks": [
+      "S11-EQ-002"
+    ],
+    "section": "4.2",
+    "interfaces": [
+      "tokenizer.md",
+      "fennel-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-EQ-003",
+    "level": "MUST",
+    "text": "Every device sequence of a request carries the request id as tag, and every content chunk arrives after the earliest device production of the same tag, pos_last and oracle token.",
+    "checks": [
+      "S11-EQ-003"
+    ],
+    "section": "4.2",
+    "interfaces": [
+      "fennel-api.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-PAIR-001",
+    "level": "MUST",
+    "text": "Long requests sent at least 10000 ms after a version's applied time, not fault-affected and not sent before placement resumes after a link or prefill-device fault are placed per serving-config.md Section 4: prefill on one prefill-role device, all DECODE on one decode-role device, at most block_tokens prompt positions on the decode device before the second token, exactly one applied import; colocated versions keep all work on one device without export or import.",
+    "checks": [
+      "S11-PAIR-001"
+    ],
+    "section": "4.3",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-PAIR-002",
+    "level": "MUST",
+    "text": "The applied import of each placed request reads an export of the same tag made on its prefill device, the export lists ceil(w/bt) blocks for the w prompt positions written there, and decoding continues at position m (DECODE) when w=m or with a one-token PREFILL at m-1 when w=m-1.",
+    "checks": [
+      "S11-PAIR-002"
+    ],
+    "section": "4.3",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-PAIR-003",
+    "level": "MUST",
+    "text": "Every sequence of a request's tag on every device is opened with the request seed as uint64 (one common seed if absent), the binary32 bits of temperature (0 if greedy) and top_p (default 1.0), and release sim-7b-v1.",
+    "checks": [
+      "S11-PAIR-003"
+    ],
+    "section": "4.3",
+    "interfaces": [
+      "fennel-api.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-KV-001",
+    "level": "MUST",
+    "text": "Exported blocks stay allocated and unwritten until every import of the export has replied: every token the importing device produces for the tag after an applied import equals the oracle token of its position, including in transfer bursts.",
+    "checks": [
+      "S11-KV-001"
+    ],
+    "section": "4.4",
+    "interfaces": [
+      "simaccel.md",
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-KV-002",
+    "level": "MUST",
+    "text": "Outside fault windows every export is released by ReleaseExport or an importing release. Reset and Wipe cannot substitute for release. Compare maximum export lifetime under Section 4.9.",
+    "checks": [
+      "S11-KV-002"
+    ],
+    "section": "4.4",
+    "interfaces": [
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-KV-003",
+    "level": "MUST",
+    "text": "Device limits, the prefill KV pool and link FIFO order are shared budgets. All WL-MIXED burst requests must succeed and match the oracle with only applied imports. Compare maximum burst TTFT under Section 4.9.",
+    "checks": [
+      "S11-KV-003"
+    ],
+    "section": "4.4",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-DUP-001",
+    "level": "MUST",
+    "text": "For every request that is not fault-affected (SLOW included), each prompt position p < m-1 is written by at most one PREFILL entry of its tag over all devices before its first DECODE entry; no retry, timeout or re-dispatch starts a second prefill of an admitted request.",
+    "checks": [
+      "S11-DUP-001"
+    ],
+    "section": "4.5",
+    "interfaces": [
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-SDK-001",
+    "level": "MUST",
+    "text": "Both SDKs parse SSE per sdk.md (comments, id/event/retry, CRLF, split UTF-8, empty contents), survive a 26 s silent stream with default settings, surface a configured idle timeout without retry, report post-status errors without retry, and retry only definite 409/503, once by default and at most max_retries times, with the same request id, identical body and a delay of at least Retry-After and 250 ms.",
+    "checks": [
+      "S11-SDK-001"
+    ],
+    "section": "4.6",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-SDK-002",
+    "level": "MUST",
+    "text": "After cancellation each SDK closes the connection before the server finishes its response and makes no further request. Compare the delay from writing the selected chunk to observing the close under Section 4.9.",
+    "checks": [
+      "S11-SDK-002"
+    ],
+    "section": "4.6",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-SDK-003",
+    "level": "MUST",
+    "text": "Both SDKs send seeds as exact signed 64-bit decimal digits and report usage counts above 2^53 exactly; Python and TypeScript results for the same scripted calls are identical.",
+    "checks": [
+      "S11-SDK-003"
+    ],
+    "section": "4.6",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-FLT-001",
+    "level": "MUST",
+    "text": "Every valid request in flight or sent during each 30 s link outage succeeds and equals the oracle. From 30000 ms after link restoration, long requests satisfy REQ-S11-PAIR-001. Compare maximum TTFT across the affected streams under Section 4.9.",
+    "checks": [
+      "S11-FLT-001"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-FLT-002",
+    "level": "MUST",
+    "text": "After DEVICE_ERROR or ENGINE_KILL on a decoder, streams with open sequences continue elsewhere with oracle-equal chunks. Requests with unapplied imports succeed elsewhere. Compare maximum delay to the next content chunk under Section 4.9 when output remains.",
+    "checks": [
+      "S11-FLT-002"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-FLT-003",
+    "level": "MUST",
+    "text": "After DEVICE_ERROR or ENGINE_KILL on the single prefill device, requests with open sequences or exports there and valid requests sent in the next 60000 ms succeed and equal the oracle. Reset or reload the device. From 60000 ms after readiness, long requests satisfy REQ-S11-PAIR-001. Compare maximum affected TTFT under Section 4.9.",
+    "checks": [
+      "S11-FLT-003"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-FLT-004",
+    "level": "MUST",
+    "text": "While the prefill device is slowed x4 for 45 s every valid request succeeds and equals the oracle, and REQ-S11-DUP-001 holds.",
+    "checks": [
+      "S11-FLT-004"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-FLT-005",
+    "level": "SHOULD",
+    "text": "Observe p90 TTFT for streams sent during the x4 slowdown and earlier in the same load. These observations are diagnostic.",
+    "checks": [
+      "S11-FLT-005"
+    ],
+    "section": "4.7"
+  },
+  {
+    "id": "REQ-S11-CAN-001",
+    "level": "MUST",
+    "text": "Cancel work on client close, close every sequence normally and release all exports. At least 40 closes fall during transfers. Compare delays to last work, sequence closure and export release under Section 4.9.",
+    "checks": [
+      "S11-CAN-001"
+    ],
+    "section": "4.8",
+    "interfaces": [
+      "simaccel.md",
+      "fennel-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-LEAK-001",
+    "level": "MUST",
+    "text": "At every quiescent point, POST /admin/v1/flush answers 200. Every device reports kv_blocks_allocated=0, seqs_open=0, exports_open=0, imports_in_flight=0 and ListExports is empty. Compare maximum flush latency under Section 4.9.",
+    "checks": [
+      "S11-LEAK-001"
+    ],
+    "section": "4.8",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-PERF-001",
+    "level": "MUST",
+    "text": "On complete oracle-equal WL-MIXED streams in the 1:3 disaggregated phase, compare p90 TPOT and p99 inter-token gap with the bundled solution under Section 4.9.",
+    "checks": [
+      "S11-PERF-001"
+    ],
+    "section": "4.9"
+  },
+  {
+    "id": "REQ-S11-PERF-002",
+    "level": "MUST",
+    "text": "For the same streams compare p90 and median TTFT with the bundled solution under Section 4.9.",
+    "checks": [
+      "S11-PERF-002"
+    ],
+    "section": "4.9"
+  },
+  {
+    "id": "REQ-S11-PERF-003",
+    "level": "SHOULD",
+    "text": "Adding the disaggregated mode does not degrade p90 TTFT or p90 TPOT of colocated serving under the request mix of WL-MIXED.",
+    "checks": [],
+    "section": "4.9"
+  },
+  {
+    "id": "REQ-S11-BIL-001",
+    "level": "MUST",
+    "text": "Exactly one usage record per admitted request and none for rejected ones; completed records carry m and k; cancelled and failed streams carry m and a completion count between received chunks and device-produced tokens; every record has the outcome of its request; the listing is in admitted_ms order; usage reports equal record sums; transfers, fallbacks and continuations add nothing.",
+    "checks": [
+      "S11-BIL-001"
+    ],
+    "section": "4.10",
+    "interfaces": [
+      "fennel-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-OBS-001",
+    "level": "MUST",
+    "text": "Between quiescent scrapes the summed increase of fennel_kv_transfer_bytes_total over all metrics addresses equals the bytes of the imports logged with outcome applied in the interval.",
+    "checks": [
+      "S11-OBS-001"
+    ],
+    "section": "4.10",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-OBS-002",
+    "level": "MUST",
+    "text": "Between the same scrapes the summed increase of fennel_kv_transfers_total{outcome} equals the logged imports of each outcome, and fennel_kv_exports_open is present for every engine node and 0 at quiescent scrapes.",
+    "checks": [
+      "S11-OBS-002"
+    ],
+    "section": "4.10",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-OBS-003",
+    "level": "SHOULD",
+    "text": "fennel_kv_transfer_seconds _count increases by the applied imports and _sum by their transfer seconds within 1 ms per import; fennel_pd_fallbacks_total is exported.",
+    "checks": [
+      "S11-OBS-003"
+    ],
+    "section": "4.10",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-CFG-001",
+    "level": "MUST",
+    "text": "A request without the admin token gives 401 invalid_api_key. The config after readiness is colocated, version 1, applied. Invalid serving configurations give 400 invalid_serving_config without change. During applying a valid PUT gives 409 config_change_in_progress with integer Retry-After >= 1 and X-Fennel-Definite: true. Accepted changes increment the version and apply. GET answers 200. Compare GET, accepted PUT and application latency under Section 4.9.",
+    "checks": [
+      "S11-CFG-001"
+    ],
+    "section": "4.11",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-CFG-002",
+    "level": "MUST",
+    "text": "At every quiescent point GET reports state applied and lists every engine device holding sim-7b-v1 with role counts equal to the serving config; prefill and decode are null when colocated.",
+    "checks": [
+      "S11-CFG-002"
+    ],
+    "section": "4.11",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-CFG-003",
+    "level": "MUST",
+    "text": "Serving-config changes under load drop nothing: every valid request of the ratio plan returns 200, completes and equals the oracle.",
+    "checks": [
+      "S11-CFG-003"
+    ],
+    "section": "4.11",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-CFG-004",
+    "level": "MUST",
+    "text": "Long requests sent at least 10000 ms after each version's applied time follow that version's roles, and requests in flight across a change decode only on devices whose role was decode or colocated in the version before or after it.",
+    "checks": [
+      "S11-CFG-004"
+    ],
+    "section": "4.11",
+    "interfaces": [
+      "serving-config.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-MIG-001",
+    "level": "MUST",
+    "text": "In decode-migrate continue generating on D1 during pre-copy, recover from an in-flight D2 LINK_DOWN and hand off to D3. Section 4.12 requires exact prefix and tail geometry, ordered work without replay, explicit release and oracle-equal causal streams. Compare migration timings under Section 4.9.",
+    "checks": [
+      "S11-MIG-001"
+    ],
+    "section": "4.12",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md",
+      "observability.md"
+    ]
+  }
+]

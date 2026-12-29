@@ -1,0 +1,26 @@
+{
+  "name": "WL-F1-W",
+  "mode": "closed_loop",
+  "arrival": "next_after_completion",
+  "rate_ops_s": null,
+  "clients": 8,
+  "pipeline": 1,
+  "key_count": 32,
+  "key_bytes": 16,
+  "distribution": "zipf",
+  "zipf_theta": 0.99,
+  "value_bytes": 1024,
+  "scan_limit": 100,
+  "warmup_s": 1,
+  "window_s": 4,
+  "mix": {
+    "PUT": 1
+  },
+  "seeds": [
+    17
+  ],
+  "sync": "always",
+  "preload": true,
+  "latency_origin": "scheduled_arrival",
+  "deadline_ms": 5000
+}

@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Bridge the trusted grader to the host-owned Docker and fault-volume observer."""
+import json
+from pathlib import Path
+import sys
+import time
+
+exchange = Path(sys.argv[sys.argv.index("--out") + 1]).parent / "observer"
+temporary = exchange.with_suffix(".tmp")
+temporary.write_text(json.dumps(sys.argv[1:]))
+temporary.rename(exchange.with_suffix(".request"))
+while not exchange.with_suffix(".exit").exists():
+    time.sleep(0.2)
+sys.exit(int(exchange.with_suffix(".exit").read_text()))

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""wrenctl: operator CLI for a Wren deployment (see task/interfaces/wrenctl.md)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+
+
+def fetch(url: str, timeout: float = 5.0, data: bytes | None = None) -> tuple[int, bytes]:
+    try:
+        with urllib.request.urlopen(url, data=data, timeout=timeout) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def coordinator(endpoints: Path) -> str:
+    data = json.loads(endpoints.read_text())
+    return (data.get("coordinator") or data["coord"]).rstrip("/")
+
+
+def show(value, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(value, indent=2, sort_keys=True))
+    elif isinstance(value, dict) and "workers" in value:
+        for worker in value["workers"]:
+            print(f"{worker['id']:<10} {worker['state']:<8} shards={worker.get('shards', 0)} {worker['addr']}")
+    else:
+        print(value)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="wrenctl")
+    parser.add_argument("--endpoints", type=Path, default=Path("/run/wren/endpoints.json"))
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("status", "workers", "plan"):
+        sub.add_parser(name).add_argument("--json", action="store_true")
+    lineage = sub.add_parser("lineage")
+    lineage.add_argument("--json", action="store_true")
+    for option in ("--seed", "--from", "--count"):
+        lineage.add_argument(option, type=int, required=True)
+    lineage.add_argument("--mixture", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        base = coordinator(args.endpoints)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"wrenctl: cannot read endpoints: {error}", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "status":
+            health, _ = fetch(base + "/healthz")
+            ready, _ = fetch(base + "/readyz")
+            status, body = fetch(base + "/v1/workers")
+            workers = json.loads(body)["workers"] if status == 200 else []
+            show({"coordinator": {"url": base, "healthy": health == 200, "ready": ready == 200},
+                  "workers": workers}, args.json)
+            return 0
+        if args.command == "workers":
+            status, body = fetch(base + "/v1/workers")
+            if status != 200:
+                print(f"wrenctl: coordinator returned {status}", file=sys.stderr)
+                return 1
+            show(json.loads(body), args.json)
+            return 0
+        if args.command == "plan":
+            status, body = fetch(base + "/v1/plan")
+            if status == 404:
+                show({"error": "NOT_SUPPORTED", "message": "this coordinator has no plan endpoint"}, args.json)
+                return 2
+            show(json.loads(body), args.json)
+            return 0 if status == 200 else 3
+        request = {"seed": args.seed, "mixture": json.loads(args.mixture.read_text()),
+                   "from_position": getattr(args, "from"), "count": args.count}
+        status, body = fetch(base + "/v1/resolve", data=json.dumps(request).encode())
+        show(json.loads(body), args.json)
+        return {200: 0, 503: 3}.get(status, 2)
+    except (OSError, ValueError) as error:
+        print(f"wrenctl: coordinator unreachable: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

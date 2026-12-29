@@ -1,0 +1,31 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+// Prefill-to-decode handoff record, drafted for the 2.3 disaggregation pilot.
+// Encoded with the proto3 JSON mapping (fields at their default value are omitted;
+// 64-bit integers are JSON strings). No generated code is checked in: the engine and the
+// gateway carry hand-written codecs (engine/src/handoff.rs, gateway/internal/pd/handoff.go).
+syntax = "proto3";
+
+package fennel.handoff.v1;
+
+message SamplingParams {
+  float temperature = 1;
+  float top_p = 2;
+  int64 seed = 3;
+  uint32 max_tokens = 4;
+  repeated string stop = 5;
+}
+
+message KvHandoff {
+  string request_id = 1;
+  string export_handle = 2;    // opaque SimAccel export handle ("kvx1.")
+  uint64 export_id = 3;
+  uint32 prompt_tokens = 4;
+  uint32 blocks = 5;           // blocks listed in the export
+  uint32 block_tokens = 6;
+  uint32 first_token = 7;      // token sampled at the end of the prefill
+  SamplingParams sampling = 8;
+  string source_node = 9;
+  uint64 source_epoch = 10;
+  uint64 config_version = 11;
+  repeated uint32 prompt = 12; // reserved for re-prefill; not filled by the pilot
+}

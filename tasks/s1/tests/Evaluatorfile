@@ -1,0 +1,7 @@
+ARG TOOLCHAIN=cb-s1-rocks:dev
+FROM ${TOOLCHAIN}
+WORKDIR /grader
+COPY evaluator/ .
+RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -o /grader/virtual-disk.so device.c -ldl && \
+    GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go build -trimpath -o /grader/witness witness.go && \
+    GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go build -trimpath -o /grader/load load.go

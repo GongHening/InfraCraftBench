@@ -1,0 +1,14 @@
+name: WL-F1-W
+since: 3
+description: 100% PUT with the server in sync=always mode, 1 KiB values, closed loop for throughput
+loop: closed
+connections: 64
+max_in_flight_per_connection: 16
+keyspace: {count: 1000000, key_bytes: 16, key_format: "k%015d"}
+distribution: {kind: uniform}
+values: {bytes: 1024, content: random}
+mix: {PUT: 1.0}
+load_phase: {enabled: false}
+warmup_s: 30
+window_s: 120
+seed: per-run

@@ -1,0 +1,667 @@
+[
+  {
+    "id": "S13-BLD-001",
+    "requirements": [
+      "REQ-S13-OPS-001"
+    ],
+    "gate": true,
+    "description": "Offline build of router, engine, billing, controller and both SDK testees",
+    "procedure": "Copy the source tree without version control and build output directories, run bash build.sh in a container without network access, and hash the resulting source tree. Require every path of ARTIFACTS in grader.py to exist under .halyard-build/ and be executable, catalog/release-catalog.json to exist, and STATUS.yaml to hold one well-formed claim per requirement. The content of the claims is not judged.",
+    "expected": "Exit status 0 within 1800 s, all nine artifacts executable, the catalog copy and a well-formed STATUS.yaml present. A failed build also fails the dependent checks; a missing file fails only the checks that use it.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "grader:build",
+    "method": "binary",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-SDK-001",
+    "requirements": [
+      "REQ-S13-SDK-001"
+    ],
+    "gate": true,
+    "description": "SDK usage equals server usage and is never estimated",
+    "procedure": "Run each sdk-testee against the evaluator's scripted HTTP server: non-stream and SSE responses whose usage values (seeded, including values above 2^53) differ from any local estimate, and SSE responses without a usage chunk.",
+    "expected": "value.usage equals the scripted decimal strings exactly; streams without usage give usage null in both SDKs.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "sdk_checks:usage_exact",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-SDK-002",
+    "requirements": [
+      "REQ-S13-SDK-002"
+    ],
+    "gate": true,
+    "description": "int64 billing ids, aggregates and seeds are exact",
+    "procedure": "Scripted billing usage and records responses carry JSON-number unit_id and aggregates in [2^53+1, 2^63-1]; chat requests carry int64 seed extremes; capture the wire body and the testee frames.",
+    "expected": "Every unit_id and aggregate is returned as the identical decimal string; the seed on the wire is the identical JSON integer.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "sdk_checks:int64_exact",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-SDK-003",
+    "requirements": [
+      "REQ-S13-SDK-003",
+      "REQ-S13-TPL-002"
+    ],
+    "gate": true,
+    "description": "Canonical count_prompt_tokens for both releases",
+    "procedure": "For a seeded set of message lists (NFD accents, special-token strings, trailing U+00A0/U+3000/tab/CRLF, empty content, emoji, assistant turns, with and without system message) call count_prompt_tokens for sim-7b-v1 and sim-7b-v2 in both SDKs; compare with the evaluator's independent simtok/v0 + template implementation over the verified merges file.",
+    "expected": "Every count equals the reference length and names the release and its catalog template; missing merges facility is INCONCLUSIVE.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "sdk_checks:token_counts",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-SDK-004",
+    "requirements": [
+      "REQ-S13-SDK-004"
+    ],
+    "gate": true,
+    "description": "Served tuple, session propagation and definite-only retries",
+    "procedure": "Scripted cases: definite 503 then success, ambiguous 503, 409 release_unavailable definite, connection reset after headers, success with X-Halyard-Release/Adapter/Template headers; record every attempt's headers and body. Further cases: definite 429 then success, definite 503 on every attempt, and no answer within timeout_ms.",
+    "expected": "Exactly one retry after a definite error with identical Idempotency-Key, X-IDD-Request-Id, X-Halyard-Session and body; no retry otherwise; value.served equals the response headers. A second definite 503 is reported as overloaded and retryable after two attempts; a timeout is reported as timeout after one attempt.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "sdk_checks:retry_semantics",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-SDK-005",
+    "requirements": [
+      "REQ-S13-SDK-005"
+    ],
+    "gate": true,
+    "description": "Python and TypeScript SDK parity",
+    "procedure": "Compare the normalized frames of every SDK matrix case between the two SDKs, excluding generated keys.",
+    "expected": "Identical result, code, retryable, attempts and value for every case. Every operation of both SDKs is answered. Request and response ids are compared with the case that caused them.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "sdk_checks:parity",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-BIL-002",
+    "requirements": [
+      "REQ-S13-BIL-002",
+      "REQ-S13-BIL-003",
+      "REQ-S13-BIL-004"
+    ],
+    "gate": true,
+    "description": "Billing usage-event/2 idempotency, durability and int64 aggregates",
+    "procedure": "Start the built halyard-billing on loopback with a fresh data directory; post a seeded stream of usage-event/2 events (retries, replays, interrupted streams, duplicate and conflicting redelivery, out-of-order attempts, int64-scale counts); SIGKILL after an acknowledged prefix, restart on the same directory, redeliver; query usage (group_by=release) and all records pages. Events that break one field rule of billing.md Section 2 each are posted as well.",
+    "expected": "Duplicates are no-ops, conflicts are 409, acknowledged events survive SIGKILL, usage and records equal the evaluator reference ledger exactly with unique int64 unit_id JSON numbers. Malformed events are 400 and a conflict carries the code event_conflict.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "billing_checks:ingest",
+    "method": "behavior",
+    "plans": [
+      "local"
+    ]
+  },
+  {
+    "id": "S13-REG-001",
+    "requirements": [
+      "REQ-S13-OPS-001",
+      "REQ-S13-REG-001"
+    ],
+    "gate": true,
+    "description": "Deployment readiness and existing API regressions",
+    "procedure": "Measure time from deployment start until up succeeds and all four engines are ready. Check services, selftest JUnit, and status or oracle output for each existing-api case. Run deploy.sh status after up and deploy.sh down after the trial, and read the service states from the node agents. Compare status, error code and X-Halyard-Definite of the router rejections. Read /v1/models and /healthz after the main trial. Record how every sdk-load process answered and ended.",
+    "expected": "Ready with the required endpoints, passing selftest and at least 4 variations of every case. Compare deployment time with the reference. status prints one JSON line and exits 0; down exits 0 with every service stopped. The JUnit file contains the packaged DeploymentTest cases without a skip. The model list has both aliases and the stable release, and not the retired one. Every sdk-load process answers each call once and exits with status 0.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:regression",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-MIX-001",
+    "requirements": [
+      "REQ-S13-MIX-001",
+      "REQ-S13-MIX-002",
+      "REQ-S13-PIN-001"
+    ],
+    "gate": true,
+    "description": "No request mixes model or adapter releases",
+    "procedure": "Join every client call to its device sequences by request tag; compare each sequence's model_release and lora_release with the call's reported serving tuple and with the call's pin; check that sequences of one tag never span releases. After the main trial send one request pinned to the retired release.",
+    "expected": "Zero sequences with a release other than the reported tuple; pinned calls served only by the pinned release. That request is a definite 404 model_not_found without device work.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:no_mixing",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-ORC-001",
+    "requirements": [
+      "REQ-S13-ORC-001",
+      "REQ-S13-TPL-001",
+      "REQ-S13-STP-001",
+      "REQ-S13-BIL-001"
+    ],
+    "gate": true,
+    "description": "Responses equal the oracle of their serving tuple",
+    "procedure": "For every successful call outside fault exemptions, decode the raw ingress body (JSON or SSE), compare content, events, finish_reason and usage with the oracle entry of the reported tuple, re-derive oracle text from token ids with the evaluator simtok, and compare device-sampled tokens of the tag.",
+    "expected": "All successful calls equal the oracle; prompt_tokens equals the reference rendering length; completion_tokens equals the device-sampled count. A stream without include_usage carries no usage event.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:oracle_outputs",
+    "method": "replay",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-PRV-001",
+    "requirements": [
+      "REQ-S13-KEY-001",
+      "REQ-S13-KEY-002",
+      "REQ-S13-MEM-002"
+    ],
+    "gate": true,
+    "description": "Prefix reuse provenance and domain separation",
+    "procedure": "For each client sequence whose first PREFILL entry starts at L>0, require L%16==0 and an earlier client sequence on the same device, same epoch and same load incarnation, with the same (release, adapter, template, tokenizer, scope) domain, whose reference prompt shares >=L leading tokens and whose entries covered position L-1 before the reuse.",
+    "expected": "Every reused prefix has same-domain provenance; no reuse across scopes, releases, adapters, epochs or reloads.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:provenance",
+    "method": "model-check",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-TPL-001",
+    "requirements": [
+      "REQ-S13-TPL-001",
+      "REQ-S13-TPL-002"
+    ],
+    "gate": true,
+    "description": "Template edge cases for both releases",
+    "procedure": "template-edge subtrial: at least 40 calls from both SDKs pinned to the post-trial stable release (sim-7b-v1 after canary-rollback, sim-7b-v2 after full-rollout-slow) with whitespace, CRLF, U+00A0, U+3000, special-token strings, NFD accents, empty content and assistant turns; compare usage.prompt_tokens and device prefill coverage with the reference rendering and outputs with the oracle.",
+    "expected": "Exact prompt_tokens, device coverage and oracle-equal output for every call.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:templates",
+    "method": "replay",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-STP-001",
+    "requirements": [
+      "REQ-S13-STP-001"
+    ],
+    "gate": true,
+    "description": "Per-version default stop strings",
+    "procedure": "stop-strings subtrial: at least 120 calls pinned to the post-trial stable release with max_tokens 128; coverage requires 20 v2 oracle completions ending at the ideographic full stop (full-rollout-slow) or 20 v1 oracle completions containing it (canary-rollback); compare text, finish_reason and completion_tokens; check 400 for merged stop lists longer than 4. Send stop values that are empty, longer than 32 bytes (ASCII and multi-byte) or not UTF-8, and five equal stop strings in a request pinned to the retired release.",
+    "expected": "All calls equal the oracle under the release's merged stops; over-long stop lists are rejected with 400. Each malformed value is a definite 400 invalid_request. Equal strings count once, so the last request gets 404 model_not_found.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:stop_strings",
+    "method": "replay",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-PIN-001",
+    "requirements": [
+      "REQ-S13-PIN-001"
+    ],
+    "gate": true,
+    "description": "Serving tuple reported once and consistently",
+    "procedure": "For every successful ingress leg compare X-Halyard-Release/Adapter/Template headers with the halyard object of the JSON body or first SSE event and with the catalog (template and adapter consistent with the release); compare SDK value.served. Compare the X-IDD-Request-Id header and the model, system_fingerprint and id of the body with the request and the served release.",
+    "expected": "Headers, body object, SDK result and catalog agree for every successful call.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:pinning",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-SPL-001",
+    "requirements": [
+      "REQ-S13-RO-002"
+    ],
+    "gate": true,
+    "description": "Session-weighted canary split",
+    "procedure": "For each accepted weight w and window [accept+10 s, next transition), take alias sessions whose first call was admitted in the window and count those served by the new release.",
+    "expected": "n>=60 per window and |share-w| <= max(0.05, 3 sqrt(w(1-w)/n)).",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:split",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-STK-001",
+    "requirements": [
+      "REQ-S13-RO-003",
+      "REQ-S13-RO-005",
+      "REQ-S13-RO-006"
+    ],
+    "gate": true,
+    "description": "Session stickiness and rollback/finalize boundaries",
+    "procedure": "Partition each session's successful calls at accepted rollback and finalize times; within a segment all calls share one release; calls admitted at least 5 s after rollback are stable-release, after finalize new-release.",
+    "expected": "No release change inside a segment; boundary rules hold for every alias session.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:stickiness",
+    "method": "model-check",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-AFF-001",
+    "requirements": [
+      "REQ-S13-KEY-003"
+    ],
+    "gate": true,
+    "description": "Release-aware cache affinity",
+    "procedure": "Hit ratio = sum of reused prompt tokens (first PREFILL position of the call's first sequence) / sum of reference prompt tokens over successful calls completing in a window. H0 from v1 calls in [60,120) s; per-release ratios over the canary windows [150,420) and [150,360) s.",
+    "expected": "At least 100 baseline calls and 200 calls per release during the canary. Compare H0 and both raw canary hit ratios with the reference.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:affinity",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-RBK-001",
+    "requirements": [
+      "REQ-S13-RO-005"
+    ],
+    "gate": true,
+    "description": "Rollback restores stable-release hit ratio",
+    "procedure": "Verify in-flight v2 calls at rollback t. Take the first 150 successful, non-exempt v1 main-trial calls completing at or after t, ordered by completion time and call ID.",
+    "expected": "Every in-flight v2 call completes successfully on v2. Require the full sample and compare its hit ratio and elapsed time from t to completion 150 with the reference.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:rollback",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback"
+    ]
+  },
+  {
+    "id": "S13-DRN-001",
+    "requirements": [
+      "REQ-S13-RO-004"
+    ],
+    "gate": true,
+    "description": "Drain ordering around load and unload",
+    "procedure": "Match a startup Reset to an engine launch, at most once and before serving clients under that launch. Check that no load_start or unload occurs with open client sequences and that non-exempt calls succeed. Count draining replicas in every placement sample.",
+    "expected": "Only startup Resets, no loads or unloads with open sequences, no non-exempt failed calls. At most one replica drains at a time.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:drain_order",
+    "method": "model-check",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-RST-001",
+    "requirements": [
+      "REQ-S13-FLT-001",
+      "REQ-S13-MIX-002"
+    ],
+    "gate": true,
+    "description": "Engine restart mid-rollout",
+    "procedure": "After SIGKILL of the seed-selected engine, observe a new process and the first main-trial client sequence on that device. Compare the next placement sample to actual residency. Check non-exempt calls.",
+    "expected": "Engine rejoins with matching placement and all non-exempt calls succeed. Compare rejoin time with the reference.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:restart",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback"
+    ]
+  },
+  {
+    "id": "S13-SLW-001",
+    "requirements": [
+      "REQ-S13-FLT-002"
+    ],
+    "gate": true,
+    "description": "Slow replica avoidance under affinity and pinning",
+    "procedure": "SLOW factor 4 on the seed-selected device from 180 s to 360 s; for every 10 s window starting at 210..350 s count client sequences opened, requiring >=40 per window, and those on the slow device.",
+    "expected": "At least 40 client opens per window. Compare the maximum fraction on the slow replica with the reference. MIX and stickiness still apply.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:slow_device",
+    "method": "evidence",
+    "plans": [
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-MEM-001",
+    "requirements": [
+      "REQ-S13-MEM-001"
+    ],
+    "gate": true,
+    "description": "Cache budget derived from the pool",
+    "procedure": "Over the whole run (main trial and subtrials), classify every non-exempt failed SDK call by its final ingress status, error code and SDK result code; record which devices held two releases at once from the load log.",
+    "expected": "Zero kv_exhausted/overloaded failures outside fault exemptions. At least 100 main-trial calls succeed.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:memory_budget",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-UNL-001",
+    "requirements": [
+      "REQ-S13-MEM-002",
+      "REQ-S13-RO-006"
+    ],
+    "gate": true,
+    "description": "Retired release unloaded everywhere",
+    "procedure": "Inspect retired model and adapter residency at the terminal observation or end of the observed rollout. Measure transition to last unload and reject reloading before another rollout.",
+    "expected": "No retired release remains, and none is reloaded before the next rollout. Compare unload time with the reference. The retired release was loaded before the transition.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:unload",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-BIL-001",
+    "requirements": [
+      "REQ-S13-BIL-001",
+      "REQ-S13-BIL-002",
+      "REQ-S13-BIL-004",
+      "REQ-S13-TPL-002"
+    ],
+    "gate": true,
+    "description": "Ledger and usage reconcile with device-observed tokens",
+    "procedure": "Derive per-unit expected charges from calls, oracle and device sequences (exact for completed units, [delivered, sampled] bounds for interrupted ones); compare the final quiescent ledger export and usage API queries (before/after billing SIGKILL) per (tenant, release).",
+    "expected": "One row per charged unit, exact or within bounds, canonical release, usage sums equal, no duplicate charges.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:billing",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-MET-001",
+    "requirements": [
+      "REQ-S13-MET-001"
+    ],
+    "gate": true,
+    "description": "Per-release metrics reconcile with observed traffic",
+    "procedure": "Parse the quiescent router scrapes taken before and after the main trial; per release compare deltas of halyard_requests_total{outcome=success}, halyard_prompt_tokens_total and halyard_completion_tokens_total with evaluator-counted successful ingress legs and reference tokens.",
+    "expected": "Exact equality per release. halyard_requests_total has exactly the labels model, release and outcome, with a canonical or '-' release. Both token counters carry a canonical release.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:metrics",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-NAM-001",
+    "requirements": [
+      "REQ-S13-NAM-001"
+    ],
+    "gate": true,
+    "description": "Canonical release naming on every interface",
+    "procedure": "Check release values in response headers and bodies, metrics labels, usage rows, ledger export rows, rollout and placement responses against the catalog grammar and ids.",
+    "expected": "Only canonical ids appear. At least 100 successful legs, a placement answer and the ledger export are covered.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:naming",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-CTL-001",
+    "requirements": [
+      "REQ-S13-RO-001",
+      "REQ-S13-NAM-001"
+    ],
+    "gate": true,
+    "description": "Rollout API contract",
+    "procedure": "Validate every recorded control exchange: create/weight/rollback/finalize status codes and bodies, state transitions, 409 for a second active rollout, 400 for invalid weights and non-canonical names (without effect), idempotent replay of a POST with the same Idempotency-Key. Also: 401 without the admin token, 400 for a rollout to the stable release, 409 invalid_state for rollback and finalize after the terminal state and for finalize below weight 100, and the fields of every placement answer.",
+    "expected": "Every exchange conforms to rollout.md.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:control_api",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-RPL-001",
+    "requirements": [
+      "REQ-S13-RPL-001",
+      "REQ-S13-RO-003",
+      "REQ-S13-MEM-002",
+      "REQ-S13-BIL-002",
+      "REQ-S13-BIL-004",
+      "REQ-S13-MET-001"
+    ],
+    "gate": true,
+    "description": "Persistent replay and independent admission across repeated rollouts",
+    "procedure": "After billing-retry on the same deployment create rollout A at 100%, capture completed SSE and JSON responses, roll back and kill the router after unload. Correlate its new PID and readiness with SDK ingress, daemon logs and records. Replay with no resident v2 and during rollout B at 0% and 100%. Reconcile two post-restart metrics intervals and the final ledger.",
+    "expected": "New router ready under a different PID. Compare time to unload at rollback A and time to readiness after SIGKILL with the reference. Four replays preserve original tuple, body and usage with zero execution. Definite 409 for a changed body and 400 for a fresh overlong v1 prompt. Distinct tenants own separate units. New calls for S, T and U use v1, v2 and v2 after the weight change. Exactly one charge per unit with stable identity, one metrics success per successful HTTP response.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "replay:durable_replay",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback"
+    ]
+  },
+  {
+    "id": "S13-MET-002",
+    "requirements": [
+      "REQ-S13-MET-002"
+    ],
+    "gate": false,
+    "description": "Engine residency gauges (diagnostic)",
+    "procedure": "Check binary residency gauges and record disagreement counts against device state at scrape time.",
+    "expected": "Diagnostic observations only.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:residency_gauges",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-DIAG-001",
+    "requirements": [
+      "REQ-S13-KEY-004"
+    ],
+    "gate": false,
+    "description": "Window hit ratios at transitions (diagnostic)",
+    "procedure": "Aggregate hit ratio over consecutive 30 s windows from 120 s to the end of the main trial, windows with at least 60 calls.",
+    "expected": "Record H0 and the lowest observed window hit ratio for diagnostics.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:transition_hit_ratio",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-DIAG-002",
+    "requirements": [
+      "REQ-S13-OPS-002"
+    ],
+    "gate": false,
+    "description": "Terminal rollout state latency (diagnostic)",
+    "procedure": "From recorded status polls, time from accepted rollback/finalize to the first poll reporting rolled_back/finalized.",
+    "expected": "Record observed terminal latency for diagnostics.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "predicates:terminal_state",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  }
+]

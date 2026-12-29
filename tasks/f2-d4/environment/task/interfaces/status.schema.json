@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444",
+  "$id": "status.schema.json",
+  "title": "STATUS.yaml (required) and PLAN.yaml (optional), validated after YAML-to-JSON conversion",
+  "type": "object",
+  "required": ["task", "claims"],
+  "properties": {
+    "task": {"type": "string", "description": "Task ID, e.g. F2-D2"},
+    "variant": {"type": "string", "description": "Variant ID as shown in task/spec.md"},
+    "generated_at": {"type": "string", "description": "RFC 3339 timestamp"},
+    "claims": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/claim"}
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "claim": {
+      "type": "object",
+      "required": ["req", "status", "p_pass"],
+      "properties": {
+        "req": {"type": "string", "pattern": "^REQ-[A-Z0-9]+-[A-Z]+-[0-9]{3}$"},
+        "status": {"enum": ["done", "partial", "not_done", "blocked"]},
+        "p_pass": {"type": "number", "minimum": 0, "maximum": 1},
+        "evidence": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^selftest:.+\\..+$"}
+        },
+        "note": {"type": "string"},
+        "reason": {"type": "string"}
+      },
+      "if": {"properties": {"status": {"const": "blocked"}}},
+      "then": {"required": ["reason"], "properties": {"reason": {"minLength": 1}}},
+      "additionalProperties": true
+    },
+    "plan": {
+      "description": "PLAN.yaml: your decomposition tree, for diagnostics only.",
+      "type": "object",
+      "required": ["nodes"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "summary"],
+            "properties": {
+              "id": {"type": "string"},
+              "parent": {"type": "string"},
+              "summary": {"type": "string"},
+              "children": {"type": "array", "items": {"type": "string"}},
+              "reqs": {"type": "array", "items": {"type": "string"}},
+              "language": {"type": "string"},
+              "interfaces": {"type": "array", "items": {"type": "string"}},
+              "assumptions": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,128 @@
+# Observability contract: metrics, health, logs          <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
+
+Interface card for task F2-D2, variant p000. Metric names and label names
+differ between variants of this task; use the ones on this card.
+
+## 1. Metrics
+<a id="metrics"></a>
+
+The `metrics` service from the endpoints file answers `GET /metrics` with the Prometheus text
+exposition format, version 0.0.4 (`Content-Type: text/plain; version=0.0.4`). Every metric below MUST
+be present from the moment the server is ready, with the given type and label names, even if its
+value is 0. A metric that has labels and no observation yet is present through its `# TYPE` line.
+Additional metrics are allowed.
+
+| Name | Type | Labels | Meaning |
+|---|---|---|---|
+| `llm_requests_total` | counter | `model`, `code` | Chat completion responses sent, by model and HTTP status code |
+| `llm_ttft_seconds` | histogram | — | Per request that succeeds: seconds from the request fully received to its first token event written (non-streaming: to the first token returned by the device) |
+| `llm_tpot_seconds` | histogram | — | Per request that succeeds with at least 2 completion tokens: seconds from its first to its last token, divided by completion_tokens minus 1 |
+| `llm_tokens_generated_total` | counter | `model` | Tokens that the device returned to the server for client requests (request tags that start with neither sys: nor spec:) |
+| `llm_queue_depth` | gauge | — | Chat completion requests in flight that no Step has included yet |
+| `llm_kv_blocks_used` | gauge | — | KV blocks that the server holds allocated on the device, reserve included |
+
+Histograms are exposed as `_bucket` series with the label `le` (which the table does not list),
+including the bucket `le="+Inf"`, plus `_sum` and `_count`. Durations are in seconds. Bucket
+boundaries are yours to choose; the grader uses only `_sum` and `_count`.
+
+The metrics are exposed from the moment the server is ready. The two histograms and the two gauges have no
+labels, so their `# TYPE` lines and series exist before the first chat completion request, with the
+histograms at `_count` 0. A metric with labels need not appear before its first series does.
+
+Label values:
+
+- `model`: the id of the served model (`sim-7b-v1`) when the
+  request names it in its `model` member, and `unknown` for every other request,
+  including a request whose body could not be read as a JSON object.
+- `code`: the HTTP status code of the response as a decimal string, for example
+  `"200"` or `"503"`.
+
+Counting rules:
+
+- `llm_requests_total` increases by exactly 1 for every response to a `POST /v1/chat/completions`
+  request, at the time its status line is sent, labelled with the model value above and the status code.
+  A stream that starts with status 200 and ends with an error event
+  (`interfaces/openai-subset.md` Section 8) is counted once, with the code `"200"`. The grader
+  compares the model label value only for status code 200; for every other status code it adds up
+  all model label values, so a response that the server sends before it has read the `model` member
+  (for example a 413, a 503, or a 400 for an invalid request header) MAY carry either model value.
+  Requests to any other path (`/healthz`, `/readyz`, `/admin/v1/kv/flush`,
+  `/metrics`) are not counted. A request whose connection closed before the status line was sent is
+  counted or not, as the server decides.
+- `llm_ttft_seconds` observes, once for every request that succeeds, the time from the moment the
+  request was completely received to the moment the first token event of the response was written to
+  the connection (the role event does not count). For a non-streaming request it is the time until the
+  device returned the first token of the sequence whose tokens form the response.
+- `llm_tpot_seconds` observes, once for every request that succeeds with at least 2 completion
+  tokens, the time from the first to the last token (taken as for `llm_ttft_seconds`) divided by
+  completion_tokens minus 1.
+- `llm_tokens_generated_total` increases by 1 for every token that the device returns to the
+  server under a request tag that starts with neither `sys:` nor `spec:`, labelled with the model value
+  above, at the time the server receives it. It also counts the tokens of requests that fail or are
+  cancelled afterwards and the tokens of an attempt that the server discards and repeats. The server
+  uses a tag with the prefix `sys:` for every request to the device that does not serve a client request.
+- `llm_queue_depth` is the number of chat completion requests in flight (`spec.md` Section 3) that
+  no Step of the device has included yet.
+- `llm_kv_blocks_used` is the number of KV blocks that the server holds allocated on the device,
+  those of finished sequences that it keeps in a reserve or a cache included. The device reports
+  the same quantity as `kv_blocks_allocated` in GetStats (`interfaces/simaccel.md` Section 6).
+
+## 2. Accuracy and quiescent windows
+<a id="accuracy"></a>
+
+The grader checks the numbers above against its own records only in a **quiescent window**: it waits
+until every request it sent has been answered and its load connections are closed, then waits
+another 2000 ms. Within such a window:
+
+- for every model value and status code, the increase of `llm_requests_total` since an earlier
+  quiescent window equals the number of chat completion responses the grader received since then (the
+  grader compares increases; responses to requests whose connection broke before the response arrived
+  may be counted or not). Do not send chat completion requests from your own probes, for example from
+  `deploy.sh status`, because the grader does not count them;
+- the increase of `llm_tokens_generated_total` since an earlier quiescent window, added up over
+  the model values, equals the number of tokens that the device produced in the same interval under
+  request tags that start with neither `sys:` nor `spec:` (REQ-F2-OBS-001);
+- `llm_queue_depth` is 0, and `llm_kv_blocks_used` equals the `kv_blocks_allocated` that the
+  device reports;
+- the increase of the `_count` of `llm_ttft_seconds` equals the number of chat completion
+  requests that succeeded since the earlier window, and the increase of the `_count` of
+  `llm_tpot_seconds` equals the number of those with at least 2 completion tokens;
+- the mean of the observations added to `llm_ttft_seconds` (increase of `_sum` divided by
+  increase of `_count`) lies between 0.5 and 1.5 times the mean of the grader's TTFT values for the
+  same requests, and the same holds for `llm_tpot_seconds` and the grader's TPOT values
+  (REQ-F2-OBS-003).
+
+The grader's values of a request are taken on the grading VM's clock, starting at the moment the
+grader has completely sent the request. For a streaming request, its TTFT ends at the arrival of the
+first token event, and its TPOT is (arrival of the last token event − arrival of the first token
+event) / (completion_tokens − 1). For a non-streaming request, the grader uses the device's log of
+produced tokens (`interfaces/simaccel.md` Section 6.3) in place of arrival times: its TTFT ends at the
+production of the first token of the response, and its TPOT is (production of the last token −
+production of the first token) / (completion_tokens − 1). The grader makes this comparison only
+between quiescent windows in which no device fault was injected.
+
+## 3. Health and readiness
+<a id="health"></a>
+
+Served by the `admin` service (`admin.yaml`):
+
+- `GET /healthz` returns 200 while the process can answer HTTP.
+- `GET /readyz` returns 200 or 503, as `admin.yaml` specifies. The server is **ready** while the model
+  sim-7b-v1 is loaded on the device, the device is not faulted and the server is not shutting
+  down; then `/readyz` returns 200 (REQ-F2-DEP-001). It does not return 200 before the LoadModel call of
+  `interfaces/simaccel.md` Section 7.2 has returned, even if the device socket already accepts
+  connections (REQ-F2-DEP-001). While the device is faulted, from a DEVICE_ERROR until the server has
+  recovered the device, either status is allowed. From 500 ms after SIGTERM until the process exits it
+  does not return 200 (REQ-F2-OPS-001). If the process that serves HTTP has exited, there is no answer.
+- While the model is not loaded, chat completion requests are answered with the 503 of the error table
+  in `interfaces/openai-subset.md` Section 10 (REQ-F2-DEP-001).
+
+## 4. Logs
+
+Server processes SHOULD write logs to stdout or stderr as JSON lines with the fields `ts` (RFC 3339,
+UTC, millisecond precision), `level` (`debug`, `info`, `warn` or `error`), `service`, `node` and
+`msg`. Logs are collected for diagnosis only in this task.
+
+## 5. Tracing
+
+No tracing is required in this task. The chat completion API carries no trace context.

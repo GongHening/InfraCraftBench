@@ -1,0 +1,547 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/evidence.schema.json",
+  "title": "x3-evidence-v1 envelope written by the trusted driver (DRIVER.md)",
+  "type": "object",
+  "required": [
+    "format",
+    "nonce",
+    "submission_sha256",
+    "plan_sha256",
+    "evaluator_materials_sha256",
+    "environment",
+    "build",
+    "inventory",
+    "cases"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "x3-evidence-v1"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "submission_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "evaluator_materials_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_lock_sha256",
+        "dataset_manifest_sha256",
+        "observed_wheel_sha256",
+        "runtime_image_digest",
+        "kind_node_image_digest",
+        "clock",
+        "driver_version",
+        "nodes"
+      ],
+      "properties": {
+        "runtime_lock_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "dataset_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "observed_wheel_sha256": {
+          "type": "object",
+          "required": [
+            "torch",
+            "numpy",
+            "safetensors"
+          ],
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "runtime_image_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "kind_node_image_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "clock": {
+          "const": "host CLOCK_MONOTONIC"
+        },
+        "driver_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 7,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "role"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "control-plane",
+                  "control",
+                  "trainer",
+                  "rollout"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exit_code",
+        "duration_s",
+        "egress_attempts",
+        "log",
+        "tree"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "egress_attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "log": {
+          "$ref": "#/$defs/ref"
+        },
+        "tree": {
+          "$ref": "#/$defs/ref"
+        },
+        "trace": {
+          "$ref": "#/$defs/ref"
+        }
+      }
+    },
+    "inventory": {
+      "$ref": "#/$defs/ref"
+    },
+    "cases": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(deploy|api|clean|scale1|onpolicy|rollout_faults|trainer_faults|control_faults|reward_faults|restart|memory|hotswap|tenancy|sdk_live|adaptive_a|adaptive_b):(13|29|71)$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^/].*$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "tenant",
+        "spec"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{2,62}$"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "plan_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "fault": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "applied_ns"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "applied_ns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cleared_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resumed_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "object"
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "exit_code"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": [
+        "family",
+        "seed",
+        "status",
+        "started_ns",
+        "ended_ns"
+      ],
+      "properties": {
+        "family": {
+          "enum": [
+            "deploy",
+            "api",
+            "clean",
+            "scale1",
+            "onpolicy",
+            "rollout_faults",
+            "trainer_faults",
+            "control_faults",
+            "reward_faults",
+            "restart",
+            "memory",
+            "hotswap",
+            "tenancy",
+            "sdk_live",
+            "adaptive_a",
+            "adaptive_b"
+          ]
+        },
+        "seed": {
+          "enum": [
+            13,
+            29,
+            71
+          ]
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "agent_fail",
+            "infra_error"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "omitted": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "started_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ended_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inventory": {
+          "$ref": "#/$defs/ref"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/job"
+          }
+        },
+        "faults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fault"
+          }
+        },
+        "up_proof": {
+          "type": "object",
+          "required": ["preflight", "timing", "postflight"],
+          "additionalProperties": false,
+          "properties": {
+            "preflight": {"$ref": "#/$defs/ref"},
+            "timing": {"$ref": "#/$defs/ref"},
+            "postflight": {"$ref": "#/$defs/ref"}
+          }
+        },
+        "deploy": {
+          "type": "object",
+          "required": [
+            "up_exit_code",
+            "up_started_ns",
+            "up_ended_ns"
+          ],
+          "properties": {
+            "up_exit_code": {
+              "type": "integer"
+            },
+            "up_started_ns": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "up_ended_ns": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "status_runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "at_ns",
+                  "exit_code",
+                  "stdout_b64",
+                  "expected_ready"
+                ]
+              }
+            },
+            "down_runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "started_ns",
+                  "ended_ns",
+                  "exit_code",
+                  "remaining"
+                ]
+              }
+            },
+            "up_again_exit_code": {
+              "type": "integer"
+            }
+          }
+        },
+        "baseline": {
+          "type": "object",
+          "required": [
+            "runs"
+          ],
+          "properties": {
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "positions",
+                  "elapsed_ns"
+                ]
+              }
+            }
+          }
+        },
+        "sdk_runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "language",
+              "exit_code",
+              "frames_sent",
+              "frames_received",
+              "http_ids"
+            ],
+            "properties": {
+              "frames_sent": {
+                "$ref": "#/$defs/ref"
+              },
+              "frames_received": {
+                "$ref": "#/$defs/ref"
+              },
+              "http_ids": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "cli_runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "argv",
+              "exit_code",
+              "stdout",
+              "stderr",
+              "http_ids"
+            ],
+            "properties": {
+              "stdout": {
+                "$ref": "#/$defs/ref"
+              },
+              "stderr": {
+                "$ref": "#/$defs/ref"
+              }
+            }
+          }
+        },
+        "ostore_blobs": {
+          "type": "string",
+          "pattern": "^[^/].*$"
+        },
+        "audit": {
+          "$ref": "#/$defs/ref"
+        },
+        "audit_rejections": {
+          "$ref": "#/$defs/ref"
+        },
+        "ostore_log": {
+          "$ref": "#/$defs/ref"
+        },
+        "reward_log": {
+          "$ref": "#/$defs/ref"
+        },
+        "http": {
+          "$ref": "#/$defs/ref"
+        },
+        "pods": {
+          "$ref": "#/$defs/ref"
+        },
+        "resources": {
+          "$ref": "#/$defs/ref"
+        },
+        "processes": {
+          "$ref": "#/$defs/ref"
+        },
+        "file_access": {
+          "$ref": "#/$defs/ref"
+        },
+        "metrics": {
+          "$ref": "#/$defs/ref"
+        },
+        "otlp": {
+          "$ref": "#/$defs/ref"
+        },
+        "logs": {
+          "$ref": "#/$defs/ref"
+        },
+        "listeners": {
+          "$ref": "#/$defs/ref"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "jobs",
+              "faults",
+              "audit",
+              "audit_rejections",
+              "ostore_log",
+              "ostore_blobs",
+              "reward_log",
+              "http",
+              "pods",
+              "resources",
+              "processes",
+              "file_access",
+              "metrics",
+              "otlp",
+              "logs"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

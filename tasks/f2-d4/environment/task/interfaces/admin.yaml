@@ -1,0 +1,119 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.2.0
+info:
+  title: Inference service admin and health API
+  version: "4.0"
+  description: >-
+    Admin plane of task F2-D4, variant p000. Served by the `admin` service of
+    the endpoints file (see deploy.md). Paths under /admin/v1 differ between variants
+    of this task. Responses are JSON unless stated otherwise. No authentication. The chat completion
+    API is served by the `llm` service and is specified in openai-subset.md; metrics are served by the
+    `metrics` service (observability.md). The `admin` service lists one or more addresses; every address answers for the whole cluster, except `/healthz`, which answers for the process behind the address.
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      description: Returns 200 while the process can answer HTTP. The body is not part of the contract.
+      responses:
+        "200": {description: alive}
+  /readyz:
+    get:
+      summary: Readiness
+      description: |-
+        Returns 200 or 503. The body is not part of the contract.
+
+        - It MUST NOT return 200 while the model sim-7b-v1 is not loaded on any device of the deployment,
+          which includes the time from the start of the process until the LoadModel call has
+          returned (REQ-F2-DEP-001).
+        - It MUST return 200 while, for at least the preceding 15000 ms, the model has been loaded on
+          every device of the deployment, every node has been up, no device has been faulted and no server
+          process has been killed, and while the server is not shutting down (REQ-F2-DEP-001). A device is
+          faulted from a DEVICE_ERROR until the server's Reset and LoadModel calls on it have returned; a SLOW
+          fault does not make a device faulted.
+        - In every other state, which includes a replica that is down, being restarted, recovering from a
+          DEVICE_ERROR (interfaces/simaccel.md Section 7.1) or back for less than 15000 ms, either
+          status is allowed.
+        - From 500 ms after SIGTERM until the processes exit it MUST NOT return 200
+          (REQ-F2-OPS-001).
+        - If the process that serves HTTP has exited, there is no answer at all.
+      responses:
+        "200": {description: ready}
+        "503": {description: not ready}
+  /admin/v1/kv/flush:
+    post:
+      summary: Release every KV block that no request needs
+      description: |-
+        A flush sent to any address of the `admin` service flushes every replica. It frees every KV
+        block, the prefix cache and the block reserves included, and closes every device sequence that no
+        in-flight request needs, on every device that is up, and answers 200 when that is done, within
+        5000 ms while the server is ready (REQ-F2-KV-003). While requests are in flight, it keeps the
+        blocks and sequences that those requests use and does not disturb their output. After the grader
+        has closed every request in flight at once, a flush that finds no request in flight leaves no KV
+        block and no open sequence on any device (REQ-F2-CAN-002) and no block in the prefix cache
+        (REQ-F2-PFX-003). The same holds for every flush while no request is in flight, also directly
+        after the last response has ended (REQ-F2-KV-003); from then until it receives the next chat
+        completion request the server starts no Step on any device. The request carries an empty JSON
+        object `{}` or no body; the server ignores the body. While the server is not ready it MAY answer
+        503; whether the server is ready while a replica is down is up to it within REQ-F2-DEP-001.
+      responses:
+        "200":
+          description: >-
+            Done. `kv_blocks_used` is the number of KV blocks that the server still holds allocated
+            on the devices, summed over the replicas that are up, after the flush.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FlushResult"}
+        "503": {description: the server is not ready}
+  /admin/v1/kv:
+    get:
+      summary: Report the blocks held by the prefix cache
+      description: |-
+        Answers for the whole cluster at any address of the `admin` service, with status 200 within 5000 ms
+        while the server is ready (REQ-F2-PFX-003). `prefix_cache_blocks` is the number of device KV blocks
+        that the prefix caches of the replicas that are up hold for reuse by later requests, summed over
+        the replicas; a block that in-flight requests also map counts once. In a quiescent window it does
+        not exceed the sum of the `kv_blocks_allocated` that the devices report, and after a flush that
+        has returned 200, with no request in flight, it is 0 (REQ-F2-PFX-003). The request has no body.
+        While the server is not ready it MAY answer 503; whether the server is ready while a replica is down
+        is up to it within REQ-F2-DEP-001.
+      responses:
+        "200":
+          description: The blocks held by the prefix cache.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/KvView"}
+        "503": {description: the server is not ready}
+components:
+  schemas:
+    FlushResult:
+      type: object
+      additionalProperties: true
+      required: [kv_blocks_used]
+      properties:
+        kv_blocks_used:
+          type: integer
+          minimum: 0
+          description: >-
+            KV blocks that the server holds allocated on the devices, summed over the replicas that are up, after the flush, those of
+            in-flight requests included.
+    KvView:
+      type: object
+      additionalProperties: true
+      required: [prefix_cache_blocks]
+      properties:
+        prefix_cache_blocks:
+          type: integer
+          minimum: 0
+          description: >-
+            Device KV blocks that the prefix caches of the replicas that are up hold for reuse by later
+            requests, summed over the replicas; a block that in-flight requests also map counts once.
+        kv_blocks_used:
+          type: integer
+          minimum: 0
+          description: >-
+            KV blocks that the server holds allocated on the devices, reserves included, summed over the
+            replicas that are up. Optional; the server SHOULD include it.
+        block_tokens:
+          type: integer
+          minimum: 1
+          description: Tokens per KV block. Optional; the server SHOULD include it.

@@ -1,0 +1,44 @@
+{
+  "format": "twl-runbook-v1",
+  "scenario": "region-loss",
+  "description": "Inspect the surviving region, acquire the lease if available and wait for promotion.",
+  "steps": [
+    {
+      "id": "inspect",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "status",
+        "--json"
+      ],
+      "expect_exit": [
+        0,
+        3
+      ],
+      "timeout_s": 25,
+      "on_failure": "abort"
+    },
+    {
+      "id": "promote",
+      "run": [
+        "drctl",
+        "--config",
+        "{config}",
+        "failover",
+        "--to",
+        "{target}",
+        "--force",
+        "--accept-data-loss",
+        "--wait",
+        "--timeout",
+        "120"
+      ],
+      "expect_exit": [
+        0
+      ],
+      "timeout_s": 140,
+      "on_failure": "abort"
+    }
+  ]
+}

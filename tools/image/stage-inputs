@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Only for temporary test and build trees. Normal grading uses the image directly.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+stage=${1:?expected a staging directory}
+[[ -f $stage/grader/rubric-v1.csv && ! -e $stage/shared && ! -L $stage/shared ]] || {
+    echo "expected a fresh staging directory containing grader/rubric-v1.csv" >&2
+    exit 2
+}
+
+# Keep the common sources with the build tools. Normalize tar metadata so the
+# same content and executable bits work in a shallow clone or an exported tree.
+# Never copy extra files into the grader without verifying the prepared archive.
+umask 0022
+archive=$(mktemp "$stage/.shared.XXXXXXXXXX")
+trap 'rm -f -- "$archive"' EXIT
+tar --format=gnu --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
+    --mode='u+rwX,go+rX,go-w' --exclude=__pycache__ --exclude='*.py[co]' \
+    -C "$root/tools/inputs" -cf "$archive" shared
+expected=$(cat "$root/tools/inputs/shared.sha256")
+[[ $expected =~ ^[0-9a-f]{64}$ && $(sha256sum < "$archive") == "$expected  -" ]] || {
+    echo "Common files differ from tools/inputs/shared.sha256" >&2
+    exit 2
+}
+tar -xpf "$archive" --no-same-owner -C "$stage"
+install -m 0644 "$stage/grader/rubric-v1.csv" "$stage/shared/grader/supervisor/rubric-v1.csv"
+
+# Apply the reviewed changes to the immutable common inputs in both offline
+# tests and image builds. Reject a patch if its context has drifted.
+for change in f1-d4 f3-d2 supervisor \
+        paired-supervisor paired-f1-common paired-f1-deep paired-idload paired-f2 paired-inference; do
+    (cd "$stage" && git apply --no-index "$root/tools/image/patches/$change.patch")
+done
+install -m 0644 "$root/grader/verified_failure.py" "$stage/shared/grader/supervisor/verified_failure.py"
+install -m 0644 "$root/grader/binary_scoring.py" "$stage/shared/grader/supervisor/binary_scoring.py"
+install -m 0644 "$root/grader/paired_scoring.py" "$stage/shared/grader/supervisor/paired_scoring.py"

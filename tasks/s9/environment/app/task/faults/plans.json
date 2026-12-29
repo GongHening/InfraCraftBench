@@ -1,0 +1,22 @@
+{
+  "schema": "bramble-fault-plans-v1",
+  "note": "Public shape only. Every plan runs once with one fixed evaluator seed. The evaluator chooses target nodes, kill times and injection subsets.",
+  "graded": [
+    {"id": "healthy", "faults": []},
+    {"id": "skew", "faults": [{"kind": "reseal-version", "at_s": 20, "detail": "reopen sim-70b/v2, replace one file, seal; the name maps to a new root"}]},
+    {"id": "hostile", "faults": [{"kind": "corrupt-peer", "nodes": 1, "detail": "one flipped byte in every peer response body of that node"}, {"kind": "throttle-peer", "nodes": 3, "bytes_per_second": 2000000}]},
+    {"id": "crash", "faults": [{"kind": "throttle-ingress", "nodes": 3, "bytes_per_second": 7064128, "detail": "combined origin and peer ingress of the killed nodes"}, {"kind": "daemon-sigkill", "nodes": 3, "times": 2, "restart_after_s": [2, 30]}, {"kind": "power-loss", "nodes": 1, "detail": "unsynced page cache of the cache volume discarded with one of the kills"}]},
+    {"id": "origin-errors", "faults": [{"kind": "origin-503", "window_s": [0, 90], "fraction": 0.25}, {"kind": "origin-stall", "window_s": [0, 90], "fraction": 0.05, "stall_s": 20}]}
+  ],
+  "local": [
+    {"id": "basic", "faults": []},
+    {"id": "hostile", "faults": ["corrupt-peer", "first-attempt 503 at origin and fabric", "body stalls"]},
+    {"id": "crash", "faults": ["daemon-sigkill twice on one node", "ingress of that node limited to 4000000 bytes/s"]},
+    {"id": "canary-fail", "faults": ["unhealthy canary report"]},
+    {"id": "abort", "faults": ["operator abort during distribution", "ingress of every node limited to 4000000 bytes/s"]},
+    {"id": "evict", "faults": ["reduced capacity on two nodes", "legacy pin, then a loader lease, held on an old release"]},
+    {"id": "skew", "faults": ["reseal-version during the rollout"]},
+    {"id": "shared-root", "faults": ["overlapping model canaries sharing one root", "SIGKILL common daemon before A abort", "restart 5 s after abort acceptance", "withhold B reports until A has rolled back"], "accounting_tail_s": 60}
+  ],
+  "canary_reports": "The evaluator engine probe loads the release on each canary when the node agent observes publication and posts a canary-report promptly; unhealthy only in the canary-fail plan. In shared-root A receives no reports and B receives reports only after A rolls back."
+}

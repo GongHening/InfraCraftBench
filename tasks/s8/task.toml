@@ -1,0 +1,31 @@
+version = "1.0"
+
+[metadata]
+id = "S8"
+title = "Lattice FS: incremental checkpoint publication and cross-shard rename"
+family = "storage"
+kind = "scenario"
+depth = 6
+
+[agent]
+timeout_sec = 72000.0
+token_budget = 200000000
+
+[verifier]
+profile = "single-host-v1.3"
+reference_run = "single-host-s8-0302c683e03c48039f047a4946dbfb4a"
+reference_duration_sec = 2474
+reference_inputs_sha256 = "ccfebfd292b5cd2899fa70631004680f186c95e8c1c56ebe8e0811bf580d22a1"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:93e9790867072e1e211a684a9e14299ee2f78ea022dcc5a0d04137e9e2592fcd"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+cpus = 23                 # logical CPUs the adapter pins: 15 for the system under test, 8 for the two clients
+disk = "48G"              # free space the adapter demands in its work filesystem before it starts
+requires = ["15 physical cores for the eight nodes of the system under test and 8 more logical CPUs on other physical cores for the two client nodes", "a work filesystem that keeps user extended attributes (CB_S8_STORAGE, by default next to the output directory)", "a kernel with pidfd_open and pidfd_send_signal", "the subnet 192.0.2.0/24 free for an internal Docker network", "root for the adapter, which otherwise re-executes itself through sudo -n"]

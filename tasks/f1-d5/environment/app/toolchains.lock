@@ -1,0 +1,7 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Baseline offline runtimes, no third-party packages.
+python = 3.11
+node = 20
+typescript = 5.6.3
+go = 1.22
+# Participant may change versions only to installed offline image versions.

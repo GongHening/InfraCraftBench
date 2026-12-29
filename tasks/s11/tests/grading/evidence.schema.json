@@ -1,0 +1,1742 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://infracraftbench.invalid/s11/raw-evidence-v1",
+ "title": "S11 evaluator evidence bundle (bundle.json envelope); runs and baselines use $defs/run and $defs/baseline",
+ "type": "object",
+ "properties": {
+  "payload": {
+   "$ref": "#/$defs/payload"
+  },
+  "hmac_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  }
+ },
+ "required": [
+  "payload",
+  "hmac_sha256"
+ ],
+ "additionalProperties": false,
+ "$defs": {
+  "chunk": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "data_b64": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "at_ms",
+    "data_b64"
+   ],
+   "additionalProperties": false
+  },
+  "oracle": {
+   "type": "object",
+   "properties": {
+    "prompt_tokens": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "token_ids": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "token_bytes_hex": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+     }
+    },
+    "token_events": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "finish_reason": {
+     "enum": [
+      "stop",
+      "length"
+     ]
+    }
+   },
+   "required": [
+    "prompt_tokens",
+    "token_ids",
+    "token_bytes_hex",
+    "token_events",
+    "finish_reason"
+   ],
+   "additionalProperties": false
+  },
+  "call": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "request_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "phase": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "trace",
+      "fault-probe",
+      "config-probe",
+      "recovery-probe",
+      "burst",
+      "probe",
+      "cancel",
+      "background",
+      "existing",
+      "existing-dup",
+      "migration"
+     ]
+    },
+    "class": {
+     "type": "string"
+    },
+    "case": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "tenant": {
+     "type": "string"
+    },
+    "scheduled_ms": {
+     "type": "number"
+    },
+    "sent_ms": {
+     "type": "number"
+    },
+    "headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "body": {},
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "response_headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "chunks": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/chunk"
+     }
+    },
+    "body_b64": {
+     "type": "string"
+    },
+    "ended_ms": {
+     "type": "number"
+    },
+    "client_close_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "cancel": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "oracle": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/oracle"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "request_id",
+    "phase",
+    "kind",
+    "class",
+    "case",
+    "tenant",
+    "scheduled_ms",
+    "sent_ms",
+    "headers",
+    "body",
+    "status",
+    "response_headers",
+    "chunks",
+    "body_b64",
+    "ended_ms",
+    "client_close_ms",
+    "cancel",
+    "oracle"
+   ],
+   "additionalProperties": false
+  },
+  "device_info": {
+   "type": "object",
+   "properties": {
+    "uid": {
+     "type": "string"
+    },
+    "interface": {
+     "type": "string"
+    },
+    "hbm_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "block_tokens": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "kv_block_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_exports": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_imports": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_export_blocks": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_import_blocks": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "link_bandwidth_bytes_per_s": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "link_latency_ns": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "uid",
+    "interface",
+    "hbm_bytes",
+    "block_tokens",
+    "kv_block_bytes",
+    "max_exports",
+    "max_imports",
+    "max_export_blocks",
+    "max_import_blocks",
+    "link_bandwidth_bytes_per_s",
+    "link_latency_ns"
+   ],
+   "additionalProperties": false
+  },
+  "node": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "address": {
+     "type": "string"
+    },
+    "cpus": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "mem_mb": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "device": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/device_info"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "name",
+    "address",
+    "cpus",
+    "mem_mb",
+    "device"
+   ],
+   "additionalProperties": false
+  },
+  "topology": {
+   "type": "object",
+   "properties": {
+    "nodes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/node"
+     }
+    }
+   },
+   "required": [
+    "nodes"
+   ],
+   "additionalProperties": false
+  },
+  "selftest": {
+   "type": "object",
+   "properties": {
+    "exit": {
+     "type": "integer"
+    },
+    "junit": {
+     "type": "string"
+    },
+    "start_ms": {
+     "type": "number"
+    },
+    "end_ms": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "exit",
+    "junit",
+    "start_ms",
+    "end_ms"
+   ],
+   "additionalProperties": false
+  },
+  "deployment": {
+   "type": "object",
+   "properties": {
+    "down": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "exits": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       }
+      },
+      "status_exit": {
+       "type": "integer"
+      },
+      "running": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "exits",
+      "status_exit",
+      "running"
+     ],
+     "additionalProperties": false
+    },
+    "problem": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "build_exit": {
+     "type": "integer"
+    },
+    "up_exit": {
+     "type": "integer"
+    },
+    "started_ms": {
+     "type": "number"
+    },
+    "ready_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "endpoints": {
+     "type": "object"
+    },
+    "selftest": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/selftest"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "build_exit",
+    "up_exit",
+    "started_ms",
+    "ready_ms",
+    "endpoints",
+    "selftest",
+    "down",
+    "problem"
+   ],
+   "additionalProperties": false
+  },
+  "phase": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "start_ms": {
+     "type": "number"
+    },
+    "end_ms": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "name",
+    "start_ms",
+    "end_ms"
+   ],
+   "additionalProperties": false
+  },
+  "config_op": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "method": {
+     "enum": [
+      "GET",
+      "PUT"
+     ]
+    },
+    "sent_ms": {
+     "type": "number"
+    },
+    "ended_ms": {
+     "type": "number"
+    },
+    "request_b64": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "body_b64": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "label",
+    "method",
+    "sent_ms",
+    "ended_ms",
+    "request_b64",
+    "status",
+    "headers",
+    "body_b64"
+   ],
+   "additionalProperties": false
+  },
+  "sequence": {
+   "type": "object",
+   "properties": {
+    "seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "tag_id": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "opened_ms": {
+     "type": "number"
+    },
+    "closed_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "end": {
+     "enum": [
+      "close",
+      "reset",
+      "fault",
+      "wipe",
+      "open"
+     ]
+    },
+    "seed": {
+     "type": "string",
+     "pattern": "^[0-9]{1,20}$"
+    },
+    "temperature_bits": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "top_p_bits": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "model_release_id": {
+     "type": "string",
+     "pattern": "^[0-9]{1,20}$"
+    },
+    "lora_release_id": {
+     "type": "string",
+     "pattern": "^[0-9]{1,20}$"
+    }
+   },
+   "required": [
+    "seq",
+    "epoch",
+    "tag_id",
+    "opened_ms",
+    "closed_ms",
+    "end",
+    "seed",
+    "temperature_bits",
+    "top_p_bits",
+    "model_release_id",
+    "lora_release_id"
+   ],
+   "additionalProperties": false
+  },
+  "step": {
+   "type": "object",
+   "properties": {
+    "step_id": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "start_ms": {
+     "type": "number"
+    },
+    "end_ms": {
+     "type": "number"
+    },
+    "charged_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "model_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "flags": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "step_id",
+    "epoch",
+    "start_ms",
+    "end_ms",
+    "charged_ns",
+    "model_ns",
+    "flags"
+   ],
+   "additionalProperties": false
+  },
+  "entry": {
+   "type": "object",
+   "properties": {
+    "step_id": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pos": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "n_in": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "flags": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "step_id",
+    "seq",
+    "pos",
+    "n_in",
+    "flags"
+   ],
+   "additionalProperties": false
+  },
+  "token": {
+   "type": "object",
+   "properties": {
+    "step_id": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pos_last": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "token": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "produced_ms": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "step_id",
+    "seq",
+    "epoch",
+    "pos_last",
+    "token",
+    "produced_ms"
+   ],
+   "additionalProperties": false
+  },
+  "xfer": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "event": {
+     "enum": [
+      "export",
+      "import",
+      "release"
+     ]
+    },
+    "export_id": {
+     "type": "string",
+     "pattern": "^[0-9]{1,20}$"
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "seq": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "tag_id": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "blocks": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "from": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "from_epoch": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "t_start_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "t_end_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "outcome": {
+     "anyOf": [
+      {
+       "enum": [
+        "applied",
+        "LINK_DOWN",
+        "UNKNOWN_EXPORT",
+        "DEVICE_ERROR",
+        "ABORTED",
+        "CANCELLED"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "released": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "cause": {
+     "anyOf": [
+      {
+       "enum": [
+        "ReleaseExport",
+        "import",
+        "Reset",
+        "fault",
+        "Wipe"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "at_ms",
+    "event",
+    "export_id",
+    "epoch",
+    "seq",
+    "tag_id",
+    "blocks",
+    "bytes",
+    "from",
+    "from_epoch",
+    "t_start_ms",
+    "t_end_ms",
+    "outcome",
+    "released",
+    "cause"
+   ],
+   "additionalProperties": false
+  },
+  "stat": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "state": {
+     "type": "integer"
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "kv_blocks_total": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "kv_blocks_allocated": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "seqs_open": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "exports_open": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "imports_in_flight": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "link_up": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "at_ms",
+    "state",
+    "epoch",
+    "kv_blocks_total",
+    "kv_blocks_allocated",
+    "seqs_open",
+    "exports_open",
+    "imports_in_flight",
+    "link_up"
+   ],
+   "additionalProperties": false
+  },
+  "loaded": {
+   "type": "object",
+   "properties": {
+    "release": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "load_start_ms": {
+     "type": "number"
+    },
+    "load_end_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "unload_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "release",
+    "state",
+    "load_start_ms",
+    "load_end_ms",
+    "unload_ms"
+   ],
+   "additionalProperties": false
+  },
+  "counters": {
+   "type": "object",
+   "properties": {
+    "tokens": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "entries": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "sequences": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "xfers": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "dropped": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "tokens",
+    "entries",
+    "sequences",
+    "xfers",
+    "dropped"
+   ],
+   "additionalProperties": false
+  },
+  "device": {
+   "type": "object",
+   "properties": {
+    "node": {
+     "type": "string"
+    },
+    "uid": {
+     "type": "string"
+    },
+    "tags": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "releases": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "sequences": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/sequence"
+     }
+    },
+    "steps": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/step"
+     }
+    },
+    "entries": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/entry"
+     }
+    },
+    "tokens": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/token"
+     }
+    },
+    "xfers": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/xfer"
+     }
+    },
+    "stats": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/stat"
+     }
+    },
+    "loaded": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/loaded"
+     }
+    },
+    "counters": {
+     "$ref": "#/$defs/counters"
+    }
+   },
+   "required": [
+    "node",
+    "uid",
+    "tags",
+    "releases",
+    "sequences",
+    "steps",
+    "entries",
+    "tokens",
+    "xfers",
+    "stats",
+    "loaded",
+    "counters"
+   ],
+   "additionalProperties": false
+  },
+  "fault": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "LINK_DOWN",
+      "DEVICE_ERROR",
+      "ENGINE_KILL",
+      "SLOW"
+     ]
+    },
+    "target": {
+     "type": "string"
+    },
+    "start_ms": {
+     "type": "number"
+    },
+    "end_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "factor": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "first_effect_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "effects": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "ready_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "pid": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "target",
+    "start_ms",
+    "end_ms",
+    "factor",
+    "first_effect_ms",
+    "effects",
+    "ready_ms",
+    "pid"
+   ],
+   "additionalProperties": false
+  },
+  "scrape": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "endpoint": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "body_b64": {
+     "type": "string"
+    },
+    "process_starts": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   },
+   "required": [
+    "at_ms",
+    "endpoint",
+    "label",
+    "status",
+    "body_b64",
+    "process_starts"
+   ],
+   "additionalProperties": false
+  },
+  "export_info": {
+   "type": "object",
+   "properties": {
+    "export_id": {
+     "type": "string",
+     "pattern": "^[0-9]{1,20}$"
+    },
+    "tag": {
+     "type": "string"
+    },
+    "blocks": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "created_ms": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "export_id",
+    "tag",
+    "blocks",
+    "epoch",
+    "created_ms"
+   ],
+   "additionalProperties": false
+  },
+  "quiesce_device": {
+   "type": "object",
+   "properties": {
+    "node": {
+     "type": "string"
+    },
+    "stats": {
+     "$ref": "#/$defs/stat"
+    },
+    "exports": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/export_info"
+     }
+    }
+   },
+   "required": [
+    "node",
+    "stats",
+    "exports"
+   ],
+   "additionalProperties": false
+  },
+  "capture": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "sent_ms": {
+     "type": "number"
+    },
+    "ended_ms": {
+     "type": "number"
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "body_b64": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "at_ms",
+    "sent_ms",
+    "ended_ms",
+    "status",
+    "body_b64"
+   ],
+   "additionalProperties": false
+  },
+  "quiesce": {
+   "type": "object",
+   "properties": {
+    "label": {
+     "type": "string"
+    },
+    "at_ms": {
+     "type": "number"
+    },
+    "idle_since_ms": {
+     "type": "number"
+    },
+    "flush": {
+     "$ref": "#/$defs/capture"
+    },
+    "config": {
+     "$ref": "#/$defs/capture"
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/quiesce_device"
+     }
+    }
+   },
+   "required": [
+    "label",
+    "at_ms",
+    "idle_since_ms",
+    "flush",
+    "config",
+    "devices"
+   ],
+   "additionalProperties": false
+  },
+  "usage_records": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "body_b64": {
+     "type": "string"
+    },
+    "from_ms": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "to_ms": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "at_ms",
+    "status",
+    "body_b64",
+    "from_ms",
+    "to_ms"
+   ],
+   "additionalProperties": false
+  },
+  "usage_report": {
+   "type": "object",
+   "properties": {
+    "at_ms": {
+     "type": "number"
+    },
+    "tenant": {
+     "type": "string"
+    },
+    "from": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "to": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "status": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "body_b64": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "at_ms",
+    "tenant",
+    "from",
+    "to",
+    "status",
+    "body_b64"
+   ],
+   "additionalProperties": false
+  },
+  "usage": {
+   "type": "object",
+   "properties": {
+    "records": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/usage_records"
+     }
+    },
+    "reports": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/usage_report"
+     }
+    }
+   },
+   "required": [
+    "records",
+    "reports"
+   ],
+   "additionalProperties": false
+  },
+  "seal": {
+   "type": "object",
+   "properties": {
+    "records": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "dropped": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "records",
+    "sha256",
+    "dropped"
+   ],
+   "additionalProperties": false
+  },
+  "run": {
+   "type": "object",
+   "properties": {
+    "plan": {
+     "enum": [
+      "mixed",
+      "ratio",
+      "fault-recovery",
+      "cancel",
+      "decode-migrate"
+     ]
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "epoch_ms": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "capture_end_ms": {
+     "type": "number"
+    },
+    "clock_offset_error_ms": {
+     "type": "number"
+    },
+    "topology": {
+     "$ref": "#/$defs/topology"
+    },
+    "deployment": {
+     "$ref": "#/$defs/deployment"
+    },
+    "phases": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/phase"
+     }
+    },
+    "calls": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/call"
+     }
+    },
+    "config_ops": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/config_op"
+     }
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/device"
+     }
+    },
+    "faults": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/fault"
+     }
+    },
+    "metrics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/scrape"
+     }
+    },
+    "quiesce": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/quiesce"
+     }
+    },
+    "usage": {
+     "$ref": "#/$defs/usage"
+    },
+    "problems": {
+     "type": "object",
+     "propertyNames": {
+      "enum": [
+       "topology",
+       "phases",
+       "calls",
+       "config_ops",
+       "devices",
+       "faults",
+       "metrics",
+       "quiesce",
+       "usage"
+      ]
+     },
+     "additionalProperties": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "seals": {
+     "type": "object",
+     "properties": {
+      "calls": {
+       "$ref": "#/$defs/seal"
+      },
+      "devices": {
+       "$ref": "#/$defs/seal"
+      },
+      "faults": {
+       "$ref": "#/$defs/seal"
+      },
+      "metrics": {
+       "$ref": "#/$defs/seal"
+      },
+      "quiesce": {
+       "$ref": "#/$defs/seal"
+      },
+      "config_ops": {
+       "$ref": "#/$defs/seal"
+      },
+      "usage": {
+       "$ref": "#/$defs/seal"
+      }
+     },
+     "required": [
+      "calls",
+      "devices",
+      "faults",
+      "metrics",
+      "quiesce",
+      "config_ops",
+      "usage"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "plan",
+    "seed",
+    "epoch_ms",
+    "capture_end_ms",
+    "clock_offset_error_ms",
+    "topology",
+    "deployment",
+    "phases",
+    "calls",
+    "config_ops",
+    "devices",
+    "faults",
+    "metrics",
+    "quiesce",
+    "usage",
+    "problems",
+    "seals"
+   ],
+   "additionalProperties": false
+  },
+  "baseline": {
+   "type": "object",
+   "properties": {
+    "seed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "source_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "epoch_ms": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "clock_offset_error_ms": {
+     "type": "number"
+    },
+    "topology": {
+     "$ref": "#/$defs/topology"
+    },
+    "phases": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/phase"
+     }
+    },
+    "calls": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/call"
+     }
+    }
+   },
+   "required": [
+    "seed",
+    "source_sha256",
+    "epoch_ms",
+    "clock_offset_error_ms",
+    "topology",
+    "phases",
+    "calls"
+   ],
+   "additionalProperties": false
+  },
+  "file_entry": {
+   "type": "object",
+   "properties": {
+    "plan": {
+     "type": "string"
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "file": {
+     "type": "string",
+     "pattern": "^runs/[A-Za-z0-9._-]+\\.json$"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "plan",
+    "seed",
+    "file",
+    "sha256",
+    "bytes"
+   ],
+   "additionalProperties": false
+  },
+  "baseline_entry": {
+   "type": "object",
+   "properties": {
+    "seed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "file": {
+     "type": "string",
+     "pattern": "^baselines/[A-Za-z0-9._-]+\\.json$"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "seed",
+    "file",
+    "sha256",
+    "bytes"
+   ],
+   "additionalProperties": false
+  },
+  "payload": {
+   "type": "object",
+   "properties": {
+    "schema": {
+     "const": "s11-raw-evidence-v1"
+    },
+    "collector": {
+     "const": "s11-topology-driver-v1"
+    },
+    "collector_version": {
+     "type": "string"
+    },
+    "run_id": {
+     "type": "string"
+    },
+    "source_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "baseline_sha256": {
+     "type": ["string", "null"],
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "oracle_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "oracle_version": {
+     "type": "string"
+    },
+    "created_utc": {
+     "type": "string"
+    },
+    "runs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/file_entry"
+     }
+    },
+    "baselines": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/baseline_entry"
+     }
+    }
+   },
+   "required": [
+    "schema",
+    "collector",
+    "collector_version",
+    "run_id",
+    "source_sha256",
+    "baseline_sha256",
+    "oracle_sha256",
+    "oracle_version",
+    "created_utc",
+    "runs",
+    "baselines"
+   ],
+   "additionalProperties": false
+  }
+ }
+}

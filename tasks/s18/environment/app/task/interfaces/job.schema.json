@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.local/s18/job.schema.json",
+  "title": "Osprey job submission",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "seed",
+    "max_steps",
+    "world_size",
+    "model",
+    "checkpoint"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "max_steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    },
+    "world_size": {
+      "type": "integer"
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memory_log2_rows",
+        "memory_warmup_steps"
+      ],
+      "properties": {
+        "memory_log2_rows": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 20
+        },
+        "memory_warmup_steps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interval_steps",
+        "keep_last"
+      ],
+      "properties": {
+        "interval_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "keep_last": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "parity": {
+          "const": "xor-v1"
+        }
+      }
+    },
+    "init_from": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "path"
+          ],
+          "properties": {
+            "format": {
+              "enum": [
+                "osprey-ckpt-v1",
+                "osprey-ckpt-v2",
+                "osprey-ckpt-v3"
+              ]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          }
+        }
+      ]
+    }
+  },
+  "if": {
+    "required": [
+      "init_from"
+    ],
+    "properties": {
+      "init_from": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "const": "osprey-ckpt-v3"
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "checkpoint": {
+        "required": [
+          "parity"
+        ]
+      }
+    }
+  }
+}

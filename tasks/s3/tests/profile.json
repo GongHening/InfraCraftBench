@@ -1,0 +1,206 @@
+{
+  "task": "S3",
+  "profile": "juniper-single-host-v5",
+  "seeds": [
+    31,
+    73,
+    127
+  ],
+  "roles": [
+    "controller",
+    "io",
+    "worker-0",
+    "worker-1",
+    "worker-2",
+    "worker-3",
+    "blobstore",
+    "evaluator",
+    "oracle"
+  ],
+  "checks": [
+    {
+      "id": "S3-PAUSE",
+      "gate": true
+    },
+    {
+      "id": "S3-SNAPSHOT",
+      "gate": true
+    },
+    {
+      "id": "S3-PUBLISH",
+      "gate": true
+    },
+    {
+      "id": "S3-DRAIN",
+      "gate": true
+    },
+    {
+      "id": "S3-RESTORE",
+      "gate": true
+    },
+    {
+      "id": "S3-CLEANUP",
+      "gate": true
+    },
+    {
+      "id": "S3-FAULTS",
+      "gate": true
+    },
+    {
+      "id": "S3-REPLAY",
+      "gate": true
+    },
+    {
+      "id": "S3-MEMORY",
+      "gate": true
+    },
+    {
+      "id": "S3-QUOTA",
+      "gate": true
+    },
+    {
+      "id": "S3-RETENTION",
+      "gate": true
+    },
+    {
+      "id": "S3-ETTR",
+      "gate": true
+    },
+    {
+      "id": "S3-WORKLOAD",
+      "gate": true
+    },
+    {
+      "id": "S3-API",
+      "gate": true
+    },
+    {
+      "id": "S3-DEPLOY",
+      "gate": true
+    },
+    {
+      "id": "S3-IOERROR",
+      "gate": true
+    },
+    {
+      "id": "S3-ACK",
+      "gate": true
+    }
+  ],
+  "coverage": {
+    "case_ids": [
+      "sut-clean-31",
+      "baseline-clean-31",
+      "sut-kill_snapshot-31",
+      "sut-kill_write-31",
+      "sut-kill_publish-31",
+      "sut-kill_after-31",
+      "sut-ack_before-31",
+      "sut-ack_after-31",
+      "sut-io_crash-31",
+      "sut-blob_errors-31",
+      "sut-enospc-31",
+      "sut-corrupt-31",
+      "sut-cleanup_race-31",
+      "sut-mixed-31",
+      "reference-mixed-31",
+      "sut-quota-31",
+      "sut-io_fail-31",
+      "sut-cancel-31",
+      "sut-clean-73",
+      "baseline-clean-73",
+      "sut-kill_snapshot-73",
+      "sut-kill_write-73",
+      "sut-kill_publish-73",
+      "sut-kill_after-73",
+      "sut-ack_before-73",
+      "sut-ack_after-73",
+      "sut-io_crash-73",
+      "sut-blob_errors-73",
+      "sut-enospc-73",
+      "sut-corrupt-73",
+      "sut-cleanup_race-73",
+      "sut-mixed-73",
+      "reference-mixed-73",
+      "sut-quota-73",
+      "sut-io_fail-73",
+      "sut-cancel-73",
+      "sut-clean-127",
+      "baseline-clean-127",
+      "sut-kill_snapshot-127",
+      "sut-kill_write-127",
+      "sut-kill_publish-127",
+      "sut-kill_after-127",
+      "sut-ack_before-127",
+      "sut-ack_after-127",
+      "sut-io_crash-127",
+      "sut-blob_errors-127",
+      "sut-enospc-127",
+      "sut-corrupt-127",
+      "sut-cleanup_race-127",
+      "sut-mixed-127",
+      "reference-mixed-127",
+      "sut-quota-127",
+      "sut-io_fail-127",
+      "sut-cancel-127"
+    ],
+    "cases": [
+      {
+        "path": "cases/*/host.jsonl",
+        "value": "/identity",
+        "matches": {
+          "/op": "measured_case_terminal"
+        },
+        "require": [
+          "/terminal",
+          "/submission_clock_ns",
+          "/terminal_clock_ns",
+          "/audited_ranks"
+        ],
+        "minimum": {
+          "/audit_events": 1
+        }
+      }
+    ],
+    "seeds": [
+      {
+        "path": "cases/*/audit.jsonl",
+        "value": "/record/seed",
+        "type": "integer",
+        "matches": {
+          "/op": "audit",
+          "/record/event": "process_start",
+          "/record/backend": "gloo"
+        },
+        "require": [
+          "/pid",
+          "/start_ticks",
+          "/record/workload_sha256",
+          "/record/attempt_id"
+        ]
+      }
+    ],
+    "host_roles": [
+      {
+        "path": "cases/*/blob.jsonl",
+        "value": "/role",
+        "matches": {
+          "/op": "put_complete",
+          "/status": 201
+        },
+        "require": [
+          "/version",
+          "/transfer",
+          "/key",
+          "/sha256"
+        ],
+        "minimum": {
+          "/bytes": 1
+        }
+      }
+    ]
+  },
+  "inputs": [
+    "tasks/f3-d3/tests/grading/replay.py"
+  ]
+}

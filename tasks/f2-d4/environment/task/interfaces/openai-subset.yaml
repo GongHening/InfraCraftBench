@@ -1,0 +1,422 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.2.0
+info:
+  title: OpenAI-compatible chat completions subset
+  version: "1"
+  description: >-
+    Inference API of task F2-D4, variant p000, served by the `llm` service of the
+    endpoints file (deploy.md) over HTTP/1.1 without TLS. This document is the machine-readable form of
+    interfaces/openai-subset.md; the card is normative for every rule that a schema cannot express:
+    validation rules and their order, unsupported members and their neutral values, the null rule, the
+    context limit, the order and content of stream events, held-back text, stop strings, usage, causality
+    and errors, and what a preempted request looks like to its client (Section 19). The error types overloaded (HTTP 503) and internal_error
+    (HTTP 500 and the error event) and the in-flight limit (64) differ
+    between variants of this task. The message text of errors is not part of the contract. Every chat completion request carries an Authorization header with the API key of a tenant (interfaces/tenancy.md); the answers 401, 403 and the order of the checks are specified in interfaces/tenancy.md and openai-subset.md Sections 3.4 and 10.
+paths:
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      summary: Create a chat completion, non-streaming or streaming (server-sent events)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-IDD-Request-Id
+          in: header
+          required: false
+          description: >-
+            The device request tag of the request (interfaces/simaccel.md Section 6.1): all device work
+            for the request is accounted to this tag (REQ-F2-API-004). 1 to 64 bytes from the set
+            [A-Za-z0-9._:/@=+-]; a value that starts with sys: or spec: is invalid as well (400). The
+            grader sends it with every request, with a value that no other request of the deployment
+            carries. Without the header the server chooses the tag (openai-subset.md Section 2.2).
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:/@=+-]{1,64}$"
+      requestBody:
+        required: true
+        description: >-
+          At most 4194304 bytes (larger: 413). Sent with Content-Type
+          application/json and Content-Length.
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChatCompletionRequest"}
+      responses:
+        "200":
+          description: >-
+            The generation. A request with "stream": true gets text/event-stream, any other request
+            application/json.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ChatCompletion"}
+            text/event-stream:
+              itemSchema: {$ref: "#/components/schemas/StreamEvent"}
+        "400":
+          description: >-
+            Invalid request (type invalid_request_error, code null), or prompt_tokens plus max_tokens over
+            the context limit (type invalid_request_error, code context_length_exceeded).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "401":
+          description: >-
+            The Authorization header is missing, malformed or not the key of a tenant (type invalid_request_error,
+            code invalid_api_key).
+          headers:
+            WWW-Authenticate:
+              required: true
+              description: The value is Bearer; a server MAY add parameters after it (interfaces/tenancy.md Section 2).
+              schema: {type: string, pattern: "^Bearer"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "403":
+          description: The key is the key of a suspended tenant (type permission_error, code tenant_suspended).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "404":
+          description: The model member names a model other than sim-7b-v1 (type invalid_request_error, code model_not_found).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "413":
+          description: The body is larger than 4194304 bytes (type invalid_request_error, code null).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "500":
+          description: >-
+            Device or internal failure before the status line has been sent (type internal_error,
+            code null).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+        "503":
+          description: >-
+            In-flight limit reached, model not loaded yet, device recovering from a DEVICE_ERROR, or shutting
+            down (type overloaded, code null).
+          headers:
+            Retry-After:
+              required: true
+              description: delay-seconds (1*DIGIT), at least 1; SHOULD be 1.
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The API key of a tenant (interfaces/tenancy.md Section 1). A missing or invalid key is answered with 401.
+  schemas:
+    ChatCompletionRequest:
+      type: object
+      description: >-
+        A member whose value is null is treated as absent, except model and messages. Integers are JSON
+        numbers without a fraction or an exponent. Members that this document does not define are
+        ignored (REQ-F2-API-005), except the unsupported OpenAI members n, logprobs, top_logprobs, tools,
+        tool_choice, functions, function_call, response_format, presence_penalty, frequency_penalty,
+        logit_bias and max_completion_tokens: a request that carries one of them with a value other than
+        null and other than its neutral value (n 1, logprobs false, tools [], tool_choice "none",
+        functions [], function_call "none", response_format {"type": "text"}, presence_penalty 0,
+        frequency_penalty 0, logit_bias {}; top_logprobs and max_completion_tokens have none) is invalid
+        (openai-subset.md Section 3.3).
+      required: [model, messages]
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+          description: Must be sim-7b-v1; any other string gets 404 model_not_found.
+        messages:
+          type: array
+          minItems: 1
+          items: {$ref: "#/components/schemas/Message"}
+        max_tokens:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 4096
+          default: 256
+        temperature:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 2
+          default: 0
+          description: Converted decimal -> binary64 -> binary32 (openai-subset.md Section 5). 0 is greedy.
+        top_p:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          default: 1
+          description: Converted decimal -> binary64 -> binary32 (openai-subset.md Section 5).
+        seed:
+          type: [integer, "null"]
+          format: int64
+          minimum: -9223372036854775808
+          maximum: 9223372036854775807
+          description: >-
+            Parsed as an exact integer; sent to the device as its two's-complement reinterpretation as
+            uint64. No default: without a seed the server chooses one.
+        stop:
+          description: >-
+            One stop string, or an array of 0 to 4 stop strings
+            (openai-subset.md Section 6.3).
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/StopString"
+            - type: array
+              maxItems: 4
+              items: {$ref: "#/components/schemas/StopString"}
+        stream:
+          type: [boolean, "null"]
+          default: false
+        stream_options:
+          description: Allowed only together with "stream" true.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/StreamOptions"
+      if:
+        required: [stream_options]
+        properties:
+          stream_options: {type: object}
+      then:
+        required: [stream]
+        properties:
+          stream: {const: true}
+    StopString:
+      type: string
+      minLength: 1
+      maxLength: 32
+      description: >-
+        1 to 32 bytes of UTF-8 after JSON unescaping (maxLength counts
+        characters; the byte bound applies). A string with an escaped unpaired surrogate is invalid.
+    Message:
+      type: object
+      required: [role, content]
+      additionalProperties: true
+      description: Members other than role and content are ignored (for example name).
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant]
+        content:
+          type: string
+          description: >-
+            May be empty. The array form and null are invalid. Unpaired surrogate escapes SHOULD be
+            replaced by U+FFFD before tokenization (REQ-F2-SEM-005).
+    StreamOptions:
+      type: object
+      additionalProperties: true
+      description: Members other than include_usage are ignored.
+      properties:
+        include_usage:
+          type: [boolean, "null"]
+          default: false
+          description: true adds exactly one usage event after the finish event.
+    Usage:
+      type: object
+      description: Exactly these three members.
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      additionalProperties: false
+      properties:
+        prompt_tokens:
+          type: integer
+          minimum: 4
+          description: len(encode_chat(messages)) (tokenizer.md Section 7), the 2k + 2 template tokens included.
+        completion_tokens:
+          type: integer
+          minimum: 1
+          description: >-
+            Tokens sampled for the returned generation, including the EOS token, the token that completed
+            a stop string and tokens whose text was held back.
+        total_tokens:
+          type: integer
+          minimum: 5
+          description: prompt_tokens + completion_tokens.
+    AssistantMessage:
+      type: object
+      description: Exactly these two members.
+      required: [role, content]
+      additionalProperties: false
+      properties:
+        role: {const: assistant}
+        content: {type: string, description: The text of the generation (openai-subset.md Section 6).}
+    Choice:
+      type: object
+      required: [index, message, finish_reason]
+      properties:
+        index: {const: 0}
+        message: {$ref: "#/components/schemas/AssistantMessage"}
+        finish_reason:
+          type: string
+          enum: [stop, length]
+        logprobs: {type: "null"}
+    ChatCompletion:
+      type: object
+      required: [id, object, created, model, choices, usage]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: SHOULD start with chatcmpl- and differ between responses.
+        object: {const: chat.completion}
+        created:
+          type: integer
+          description: Unix time in seconds at which the server received the request.
+        model:
+          type: string
+          enum: ["sim-7b-v1"]
+        choices:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {$ref: "#/components/schemas/Choice"}
+        usage: {$ref: "#/components/schemas/Usage"}
+    StreamEvent:
+      type: object
+      description: >-
+        One server-sent event as the WHATWG event-stream parser yields it: exactly one data line and no
+        event, id or retry field. The data is a ChatCompletionChunk, an ErrorResponse (the error event),
+        or the literal [DONE].
+      required: [data]
+      additionalProperties: false
+      properties:
+        data:
+          anyOf:
+            - const: "[DONE]"
+            - type: string
+              contentMediaType: application/json
+              contentSchema:
+                oneOf:
+                  - $ref: "#/components/schemas/ChatCompletionChunk"
+                  - $ref: "#/components/schemas/ErrorResponse"
+    ChatCompletionChunk:
+      description: >-
+        The events of a stream in order: one RoleChunk; one TokenChunk per generated token; one
+        FinishChunk; one UsageChunk if and only if stream_options.include_usage is true; then data [DONE].
+      oneOf:
+        - $ref: "#/components/schemas/RoleChunk"
+        - $ref: "#/components/schemas/TokenChunk"
+        - $ref: "#/components/schemas/FinishChunk"
+        - $ref: "#/components/schemas/UsageChunk"
+    ChunkBase:
+      type: object
+      required: [id, object, created, model, choices]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: The same in every chunk of a response.
+        object: {const: chat.completion.chunk}
+        created:
+          type: integer
+          description: The same in every chunk of a response.
+        model:
+          type: string
+          enum: ["sim-7b-v1"]
+        choices:
+          type: array
+          maxItems: 1
+          items: {$ref: "#/components/schemas/ChunkChoice"}
+        usage:
+          description: null in every chunk except the usage event.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/Usage"
+    ChunkChoice:
+      type: object
+      required: [index, delta, finish_reason]
+      properties:
+        index: {const: 0}
+        delta: {$ref: "#/components/schemas/Delta"}
+        finish_reason:
+          type: [string, "null"]
+          enum: [stop, length, null]
+        logprobs: {type: "null"}
+    Delta:
+      type: object
+      properties:
+        role: {const: assistant}
+        content: {type: string}
+    RoleChunk:
+      description: The role event, the first event of a stream. It carries no text.
+      allOf:
+        - $ref: "#/components/schemas/ChunkBase"
+        - properties:
+            choices:
+              minItems: 1
+              items:
+                properties:
+                  delta:
+                    required: [role]
+                    properties:
+                      content: {maxLength: 0}
+                  finish_reason: {type: "null"}
+    TokenChunk:
+      description: >-
+        A token event: exactly one per generated token, in sampling order, the EOS token and the token
+        that completed a stop string included. content is the token's text under the stream algorithm
+        of tokenizer.md Section 6.2, possibly empty; the event of the last token also carries the text
+        released at the end of the generation.
+      allOf:
+        - $ref: "#/components/schemas/ChunkBase"
+        - properties:
+            choices:
+              minItems: 1
+              items:
+                properties:
+                  delta:
+                    required: [content]
+                    not: {required: [role]}
+                  finish_reason: {type: "null"}
+    FinishChunk:
+      description: The finish event, exactly one, after the last token event. It carries no text.
+      allOf:
+        - $ref: "#/components/schemas/ChunkBase"
+        - properties:
+            choices:
+              minItems: 1
+              items:
+                properties:
+                  delta:
+                    not: {required: [role]}
+                    properties:
+                      content: {maxLength: 0}
+                  finish_reason:
+                    type: string
+                    enum: [stop, length]
+    UsageChunk:
+      description: The usage event, sent only when stream_options.include_usage is true, after the finish event.
+      allOf:
+        - $ref: "#/components/schemas/ChunkBase"
+        - required: [usage]
+          properties:
+            choices: {maxItems: 0}
+            usage: {$ref: "#/components/schemas/Usage"}
+    ErrorObject:
+      type: object
+      description: Exactly these four members, in error responses and in the error event of a stream.
+      required: [message, type, param, code]
+      additionalProperties: false
+      properties:
+        message:
+          type: string
+          description: Human-readable; not part of the contract.
+        type:
+          type: string
+          enum: [invalid_request_error, overloaded, internal_error, permission_error]
+        param:
+          type: [string, "null"]
+          description: The request member that caused a 400 (SHOULD), else null.
+        code:
+          type: [string, "null"]
+          enum: [context_length_exceeded, model_not_found, invalid_api_key, tenant_suspended, null]
+    ErrorResponse:
+      type: object
+      description: The member error and no other member.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error: {$ref: "#/components/schemas/ErrorObject"}

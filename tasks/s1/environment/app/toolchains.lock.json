@@ -1,0 +1,11 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "go": "1.22",
+  "rust": "1.77",
+  "java": "17",
+  "python": "3.11",
+  "native": ["RocksDB 8.x C ABI", "libstdc++", "pthread", "dl", "m"],
+  "network_during_build": false,
+  "release_blocker": "Pin and verify complete evaluator image and native package digests before release."
+}

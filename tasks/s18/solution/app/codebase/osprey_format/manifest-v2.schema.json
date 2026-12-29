@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.local/s18/manifest-v2.schema.json",
+  "title": "osprey-ckpt-v2 manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "job_id",
+    "step",
+    "attempt_id",
+    "transaction_id",
+    "world_size",
+    "layout",
+    "optimizer",
+    "shards",
+    "job_state",
+    "created_unix_ms"
+  ],
+  "properties": {
+    "format": {
+      "const": "osprey-ckpt-v2"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^j-[0-9a-f]{12}$"
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 99999999
+    },
+    "attempt_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "world_size": {
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        12
+      ]
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "memory_log2_rows",
+        "n_params",
+        "n_used",
+        "n_pad",
+        "block_elems",
+        "num_blocks",
+        "groups"
+      ],
+      "properties": {
+        "format": {
+          "const": "osprey-flat-v2"
+        },
+        "memory_log2_rows": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 20
+        },
+        "n_params": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n_pad": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "block_elems": {
+          "const": 65536
+        },
+        "num_blocks": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "groups": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "dense",
+            "memory"
+          ],
+          "properties": {
+            "dense": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "first_block",
+                "block_count"
+              ],
+              "properties": {
+                "first_block": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "block_count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "memory": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "first_block",
+                "block_count"
+              ],
+              "properties": {
+                "first_block": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "block_count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dense_step",
+        "memory_step"
+      ],
+      "properties": {
+        "dense_step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_step": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "shards": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank",
+          "file",
+          "first_block",
+          "block_count",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "file": {
+            "type": "string",
+            "pattern": "^shard-[0-9]{5}-of-[0-9]{5}\\.[0-9a-f]{32}\\.osd$"
+          },
+          "first_block": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "block_count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "job_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "bytes",
+        "sha256"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^job-state\\.[0-9a-f]{32}\\.json$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "created_unix_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

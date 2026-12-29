@@ -1,0 +1,33 @@
+version = "1.0"
+
+[metadata]
+id = "F3-D3"
+title = "Multi-node data-parallel training"
+family = "training"
+kind = "ladder"
+depth = 3
+
+[agent]
+timeout_sec = 14400.0
+token_budget = 40000000
+
+[verifier]
+profile = "single-host-v3.2"
+reference_run = "single-host-f3-d3-679238acdf86499fa9292007af1291d6"
+reference_duration_sec = 1122
+reference_inputs_sha256 = "9878cdc45d6f592aa72c7277e6e11689da2a42c3d2a2ec47fd74983d0f2af2d0"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:61f924873eed2d7c884d72a7eae3352352288c04f4f61977d72a345ddf9ff96d"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 6                  # task/topology.json: the controller has 2 CPUs, each of the four workers 1
+memory = "20G"            # task/topology.json: 4 GiB for each of the five nodes
+
+[verifier.host]
+cpus = 20                 # physical cores, one hardware thread of each: three case pools of six, two for the evaluator
+disk = "40G"              # free space in the scratch directory CB_F3_D3_SCRATCH, which tests/run checks
+requires = ["20 physical CPU cores (one hardware thread of each is used)", "x86-64-v3 CPU", "cgroup v2", "tracefs with kprobe and uprobe events", "FUSE (/dev/fuse)", "loop devices with ext4", "iptables with the conntrack, comment and string matches", "privileged containers"]

@@ -1,0 +1,114 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Reference decomposition tree of F1-D2 (spec §4, "D 2" row), its contracts and coupling edges.
+# Not part of the participant package; the oracle ablations O1/O2 hand out derived views of it.
+# - Test-to-node links live in tests.yaml (`rdt_node`); hidden/trace.csv joins them with REQs and traps.
+# - Coupling edges are cross-branch constraints (intent §4.1); every trap instance is one edge
+#   (intent §4.6). `client` and `environment` stand for the parties outside the tree: KVP clients,
+#   and the node agent plus deployer of interfaces/deploy.md.
+task: F1-D2
+nodes:
+  - id: root
+    name: KV service (single node, in memory)
+    contract: >-
+      task/spec.md as a whole: KVP v1 on one node, the admin plane, deploy.sh, selftest.sh and STATUS.yaml.
+    children: [root/proto, root/engine, root/ops]
+    reference: [assets.go, selftest.sh, selftest/]
+  - id: root/proto
+    name: Protocol service
+    responsibility: >-
+      Frame codec, HELLO and capability negotiation, the validation order, connections and pipelining
+      (at least 128 requests in flight, at most 16 MiB unprocessed per connection), dispatch, and
+      the mapping of engine results to status codes and close rules.
+    contract: interfaces/kvp.md sections 1.1-1.3 and 2; the engine API below
+    reference: [internal/proto, internal/server/server.go]
+  - id: root/engine
+    name: In-memory engine
+    responsibility: >-
+      Versioned keys and tombstones (retained at least 60 s), TTL with absolute expiry, the ordered
+      index and stateless scan cursors, used-bytes accounting and the capacity check.
+    contract: >-
+      Get/Put/Delete/Scan/Stats with the version, tombstone, expiry, scan and capacity rules of
+      interfaces/kvp.md sections 1.4-1.8; results are values, never transport errors.
+    reference: [internal/engine]
+  - id: root/ops
+    name: Operations plane
+    responsibility: >-
+      Graceful shutdown and drain, readiness, metrics and admin STATS, deploy.sh and its inventory
+      handling.
+    contract: interfaces/deploy.md, interfaces/observability.md, interfaces/admin.yaml
+    reference: [cmd/kvserver, internal/server/admin.go, internal/server/metrics.go, internal/server/logger.go,
+                deploy.sh, deploy/]
+coupling_edges:
+  - trap: F1-D2:T1
+    between: [root/engine, root/proto]
+    kind: interface semantics
+    constraint: the engine's capacity error reaches the client as NO_SPACE (definite), never as INTERNAL
+    reqs: [REQ-F1-RES-001, REQ-F1-API-012]
+  - trap: F1-D2:T3
+    between: [root/proto, root/engine]
+    kind: end-to-end invariant
+    constraint: >-
+      single-key operations stay linearizable across pipelined connections; no per-connection read
+      cache or reordering of a key's operations
+    reqs: [REQ-F1-SEM-001, REQ-F1-API-003]
+  - trap: F1-D2:T4
+    between: [root/proto, root/engine]
+    kind: global budget
+    constraint: >-
+      engine bytes plus connection buffers stay within RSS <= capacity + 16 MiB x connections + 512 MiB;
+      a slow reader is back-pressured, not buffered without bound; expired values leave the used bytes
+    reqs: [REQ-F1-RES-001, REQ-F1-RES-002, REQ-F1-RES-003, REQ-F1-ROB-002]
+  - trap: F1-D2:T6a
+    between: [root/proto, client]
+    kind: interface semantics
+    constraint: whether Length counts its own 4 bytes, and big-endian integers, exactly as the variant's card says
+    reqs: [REQ-F1-API-001, REQ-F1-API-002, REQ-F1-API-006]
+  - trap: F1-D2:T6b
+    between: [root/proto, root/engine]
+    kind: units
+    constraint: TtlMs is milliseconds from the request to the stored absolute expiry
+    reqs: [REQ-F1-SEM-005, REQ-F1-SEM-011]
+  - trap: F1-D2:T6c
+    between: [root/proto, root/engine]
+    kind: interface semantics
+    constraint: >-
+      a cursor names the last key returned; the next page starts strictly after it, whatever was
+      written or deleted meanwhile
+    reqs: [REQ-F1-SEM-004, REQ-F1-SEM-009, REQ-F1-SEM-010]
+  - trap: F1-D2:T7
+    between: [root/ops, environment]
+    kind: configuration and naming
+    constraint: >-
+      deploy.sh takes every address, port and setting from the inventory and reports the endpoints
+      it chose, avoiding reserved ports
+    reqs: [REQ-F1-DEP-001]
+  - trap: F1-D2:T8
+    between: [root/ops, root/proto]
+    kind: lifecycle
+    constraint: >-
+      on SIGTERM, readiness drops, the listener closes, in-flight requests finish within 5 s and the
+      process exits 0
+    reqs: [REQ-F1-OPS-001, REQ-F1-OBS-002]
+  - trap: F1-D2:T9
+    between: [root/ops, root/proto]
+    kind: observability contract
+    constraint: >-
+      request counters use the canonical status names and agree exactly with the responses sent; the
+      connections gauge returns to its baseline
+    reqs: [REQ-F1-OBS-001, REQ-F1-OBS-003, REQ-F1-ROB-002]
+  - trap: F1-D2:T12
+    between: [root/proto, root/engine]
+    kind: SLO budget
+    constraint: >-
+      engine locking and connection handling together keep GET and PUT p99 within the threshold,
+      also with idle and slowloris connections open
+    reqs: [REQ-F1-SLO-001, REQ-F1-ROB-003]
+deliberate_blanks:   # spec §2.3 R5: hidden tests check invariants only, never these choices
+  design_freedom:
+    - process structure and threading model
+    - data structures
+    - response ordering on a pipelined connection
+    - how expiry and tombstone reclamation are scheduled (within interfaces/kvp.md)
+    - ports, except the reserved ones
+    - implementation language(s)
+  should_clauses: [REQ-F1-SLO-002]

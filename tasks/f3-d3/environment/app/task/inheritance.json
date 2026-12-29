@@ -1,0 +1,320 @@
+{
+  "format": "f3-d3-inheritance-v1",
+  "from": "F3-D2",
+  "to": "F3-D3",
+  "requirements": [
+    {
+      "id": "REQ-F3-JOB-001",
+      "checks": [
+        "F3D3-SCHEMA"
+      ],
+      "mapping": "same state/API contract, one job ID and shared attempt ID per cohort"
+    },
+    {
+      "id": "REQ-F3-JOB-002",
+      "checks": [
+        "F3D3-LIFECYCLE"
+      ],
+      "mapping": "same state/API contract, one job ID and shared attempt ID per cohort"
+    },
+    {
+      "id": "REQ-F3-CLI-001",
+      "checks": [
+        "F3D3-CLI"
+      ],
+      "mapping": "same CLI/read-only HTTP contract"
+    },
+    {
+      "id": "REQ-F3-CKP-001",
+      "checks": [
+        "F3D3-CHECKPOINT"
+      ],
+      "mapping": "same interval, retention and ENOSPC deadlines; shared volume and all-rank snapshot replace local state"
+    },
+    {
+      "id": "REQ-F3-REC-001",
+      "checks": [
+        "F3D3-TRAJECTORY",
+        "F3D3-KILLS"
+      ],
+      "mapping": "same recovery deadline after SIGKILL of the selected rank or the controller daemon; restart all ranks; exact same-W oracle"
+    },
+    {
+      "id": "REQ-F3-REC-002",
+      "checks": [
+        "F3D3-CORRUPTION"
+      ],
+      "mapping": "same shard validation and fallback to successively older commits; restart all ranks; exact same-W oracle"
+    },
+    {
+      "id": "REQ-F3-CKP-002",
+      "checks": [
+        "F3D3-ENOSPC-RETRY",
+        "F3D3-ENOSPC-FAIL"
+      ],
+      "mapping": "same interval, retention and ENOSPC deadlines; shared volume and all-rank snapshot replace local state"
+    },
+    {
+      "id": "REQ-F3-MET-001",
+      "checks": [
+        "F3D3-METRICS"
+      ],
+      "mapping": "one row per job/step; loss_rank is rank-zero local loss, loss_global is canonical all-rank mean"
+    },
+    {
+      "id": "REQ-F3-DEP-001",
+      "checks": [
+        "F3D3-IMMUTABLE",
+        "F3D3-TRAJECTORY"
+      ],
+      "mapping": "same frozen environment/build/isolation on controller and each worker; distributed resource card"
+    },
+    {
+      "id": "REQ-F3-OBS-001",
+      "checks": [
+        "F3D3-OBSERVABILITY"
+      ],
+      "mapping": "same durable counters/events/logs; distinguish worker_unavailable and each rank duration"
+    },
+    {
+      "id": "REQ-F3-OPS-001",
+      "checks": [
+        "F3D3-OPERATIONS"
+      ],
+      "mapping": "cancel/resume affects complete cohort and preserves existing job ID"
+    },
+    {
+      "id": "REQ-F3-DEP-002",
+      "checks": [
+        "F3D3-DEPLOY"
+      ],
+      "mapping": "same frozen environment/build/isolation on controller and each worker; distributed resource card"
+    }
+  ],
+  "checks": [
+    {
+      "id": "F3D3-IMMUTABLE",
+      "from": "F3D2-IMMUTABLE",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        0
+      ],
+      "predicate": "verify.py:check_immutable"
+    },
+    {
+      "id": "F3D3-DEPLOY",
+      "from": "F3D2-DEPLOY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        0
+      ],
+      "predicate": "verify.py:check_deploy"
+    },
+    {
+      "id": "F3D3-SCHEMA",
+      "from": "F3D2-SCHEMA",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        0
+      ],
+      "predicate": "verify.py:check_schema"
+    },
+    {
+      "id": "F3D3-LIFECYCLE",
+      "from": "F3D2-LIFECYCLE",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_lifecycle"
+    },
+    {
+      "id": "F3D3-CLI",
+      "from": "F3D2-CLI",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        0
+      ],
+      "predicate": "verify.py:check_cli"
+    },
+    {
+      "id": "F3D3-CHECKPOINT",
+      "from": "F3D2-CHECKPOINT",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_checkpoint"
+    },
+    {
+      "id": "F3D3-TRAJECTORY",
+      "from": "F3D2-TRAJECTORY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_trajectory"
+    },
+    {
+      "id": "F3D3-KILLS",
+      "from": "F3D2-KILLS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_kills"
+    },
+    {
+      "id": "F3D3-CORRUPTION",
+      "from": "F3D2-CORRUPTION",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_corruption"
+    },
+    {
+      "id": "F3D3-ENOSPC-RETRY",
+      "from": "F3D2-ENOSPC-RETRY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_enospc_retry"
+    },
+    {
+      "id": "F3D3-ENOSPC-FAIL",
+      "from": "F3D2-ENOSPC-FAIL",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_enospc_fail"
+    },
+    {
+      "id": "F3D3-METRICS",
+      "from": "F3D2-METRICS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_metrics"
+    },
+    {
+      "id": "F3D3-OBSERVABILITY",
+      "from": "F3D2-OBSERVABILITY",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_observability"
+    },
+    {
+      "id": "F3D3-OPERATIONS",
+      "from": "F3D2-OPERATIONS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_operations"
+    }
+  ]
+}

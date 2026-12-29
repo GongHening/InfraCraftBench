@@ -1,0 +1,262 @@
+[
+  {
+    "id": "S3-PAUSE",
+    "requirements": [
+      "REQ-S3-CKP-001"
+    ],
+    "gate": true,
+    "description": "Paired-baseline checkpoint pause",
+    "procedure": "Use the baseline and candidate step audits and the driver's durable commit observations; compute max(0,sum(d_s-b_s,c+1..k)), nearest-rank p95 per clean seed.",
+    "expected": "Every clean seed has exactly eleven scheduled nonterminal checkpoints and matching complete windows. Compare the median of the three p95 values with the bundled solution, lower is better.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-SNAPSHOT",
+    "requirements": [
+      "REQ-S3-CKP-002"
+    ],
+    "gate": true,
+    "description": "Detached consistent per-rank state",
+    "procedure": "Read all captured committed safetensors/JSON/pad shards, recompute byte and tensor hashes, compare each rank to independent GPT/Gloo replay and canonical pad ranges.",
+    "expected": "Exactly sixteen correct rank files, one step/cohort and no mutable snapshot alias corruption under delayed writer faults. Completed jobs have a generation for every due step.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-PUBLISH",
+    "requirements": [
+      "REQ-S3-CKP-002",
+      "REQ-S3-OPS-002"
+    ],
+    "gate": true,
+    "description": "Atomic durable publication and fencing",
+    "procedure": "Match each captured manifest/file to inode-generation fsync and BlobStore raw object version; compare concurrent API catalog snapshots and obsolete cohort lifetimes. Compare manifest identity, roles and padding ranges with the schema, and epoch grants with the start of each cohort.",
+    "expected": "Every advertised generation has both-tier durability and correct bytes before first visibility; no failed/old writer publication. Completed jobs commit every due step. Every cohort holds its write epoch before its ranks start. The live catalog answers.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-DRAIN",
+    "requirements": [
+      "REQ-S3-CKP-002",
+      "REQ-S3-OPS-003"
+    ],
+    "gate": true,
+    "description": "Final checkpoint and final-model drain",
+    "procedure": "Read final model and terminal checkpoint, compare replay, join process_end, worker exit, metadata publication and status observations.",
+    "expected": "Complete final state is durable before completion and all four ranks have ended. Compare maximum terminal drain time with the bundled solution.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-RESTORE",
+    "requirements": [
+      "REQ-S3-CKP-003",
+      "REQ-S3-REC-001"
+    ],
+    "gate": true,
+    "description": "Newest valid recovery source and pinning",
+    "procedure": "Reconstruct candidate commits by durable times, actual corruption byte snapshots and deletes; join actual state-consumption reads to each process_start and check source generation. Read the job events after a corruption.",
+    "expected": "All ranks use latest valid generation at recovery; no partial/corrupt application or removal during active reads. A worker kill leads to a new cohort. The rejected generation is reported with step and reason.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-CLEANUP",
+    "requirements": [
+      "REQ-S3-CKP-003"
+    ],
+    "gate": true,
+    "description": "Partial/corrupt cleanup races",
+    "procedure": "Inspect local and remote inventories during post-terminal observation and after stopping services. Verify held file identities at fault release.",
+    "expected": "No abandoned staging files or pending uploads remain after service shutdown. Active readers and writers retain their files. No file above 64 KiB remains outside the numbered generations and the final model.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-FAULTS",
+    "requirements": [
+      "REQ-S3-REC-001",
+      "REQ-S3-OPS-002"
+    ],
+    "gate": true,
+    "description": "Deterministic fault delivery and autonomous recovery",
+    "procedure": "Join every requested trigger to raw signal/storage/BlobStore/cancel observations; inspect new cohort launches, process fences and first complete restored step.",
+    "expected": "Every planned fault occurs at its phase. Each worker kill is followed by a completed step in a new cohort. Compare maximum recovery time with the bundled solution.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-REPLAY",
+    "requirements": [
+      "REQ-S3-REC-001",
+      "REQ-S3-REG-001"
+    ],
+    "gate": true,
+    "description": "Real GPT trajectory and sample regression",
+    "procedure": "Run evaluator-owned W-process Gloo replay in the locked runtime; compare the loss, learning-rate, sample, parameter, evaluation and checkpoint-state audit records of every attempted/recomputed step and rank. Compare the resident padding hash at process start, checkpoints and process end.",
+    "expected": "All observed values bitwise equal; expected terminal states; full successful final trajectories cover 0..max_steps-1.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-MEMORY",
+    "requirements": [
+      "REQ-S3-RES-001"
+    ],
+    "gate": true,
+    "description": "Memory peaks and shared-buffer accounting",
+    "procedure": "Sample cgroup memory.current, memory.peak and memory.events every 100 ms including agents/cache/descendants; pair the largest memory.current of each node and 25-step or drain window with the no-checkpoint run.",
+    "expected": "No OOM or absolute budget excess; 2/3 clean seeds satisfy delta<=2*S_node+512MiB in every window. S_node counts model and optimizer shard file bytes plus the whole padding, 16 MiB at grading scale.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-QUOTA",
+    "requirements": [
+      "REQ-S3-STO-001"
+    ],
+    "gate": true,
+    "description": "Hard decimal-byte quota",
+    "procedure": "Record the bytes of the shared volume, BlobStore objects, incomplete uploads, I/O transaction metadata and other node files beyond 4 MiB per node, every 100 ms and at the all_files_synced_before_manifest and manifest_durable events. At each reservation event add the declared two-tier bytes and the metadata allowance to the resident bytes, and add replacement uploads seen in the BlobStore log.",
+    "expected": "The recorded peak and the reservation upper bound are both <=floor(quota_gb*1e9). Every local shard open matches a declared length.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-RETENTION",
+    "requirements": [
+      "REQ-S3-STO-001"
+    ],
+    "gate": true,
+    "description": "Retention and recovery-reader protection",
+    "procedure": "List retained local directories and remote objects after shutdown and compare with the live catalog captured before stop. Hash the retained files of both tiers.",
+    "expected": "Keep the newest keep_last valid commits in both tiers and preserve pinned sources. Failed or cancelled jobs may retain a matching subset. Retained bytes equal those captured at publication.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-ETTR",
+    "requirements": [
+      "REQ-S3-GDP-001"
+    ],
+    "gate": true,
+    "description": "Clean and paired-fault ETTR",
+    "procedure": "Count the first four-rank execution of each global step once. Divide by elapsed time from the first complete step's start to observed completion. Report the matched synchronous control separately.",
+    "expected": "All matched trajectories must complete. Compare the clean and mixed SUT ETTR medians separately with the bundled solution, higher is better.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-WORKLOAD",
+    "requirements": [
+      "REQ-S3-REG-001"
+    ],
+    "gate": true,
+    "description": "Immutable code, runtime and actual distributed execution",
+    "procedure": "Accept audit records only from the expected interpreter, command line and evaluator-mounted training script. Compare the reported backend, thread count and runtime versions with the replay, and count TCP payload between workers against the gradient bytes. Compare the contract files of the tested tree with immutable.json and scan the imports of its Python files.",
+    "expected": "Gloo backend, one thread, the locked runtime and at least the gradient traffic of every completed step from each rank. Contract files are unchanged and no excluded framework is imported.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-API",
+    "requirements": [
+      "REQ-S3-REG-002"
+    ],
+    "gate": true,
+    "description": "Preserved API/CLI/metrics/cancellation",
+    "procedure": "Issue frozen invalid-job probes, submit a legal 96-character multibyte name, and run live query/CLI pairs; compare accepted specs and complete metrics against independent audit; cancel during real checkpoint transfer. Probe health routes and an unknown job, submit and cancel one job through trainctl, repeat the cancellation, and read the event list.",
+    "expected": "Preserve exact response shapes, statuses, values and last-write-wins metrics. Cancellation must end the job with all ranks stopped. Compare maximum cancellation time with the bundled solution. Metrics include every scheduled eval_loss. Repeated cancel is harmless. Errors of trainctl exit nonzero.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-DEPLOY",
+    "requirements": [
+      "REQ-S3-OPS-001"
+    ],
+    "gate": true,
+    "description": "Offline build and process lifecycle",
+    "procedure": "Capture actual build/start/status/stop and final cgroup membership. Sample six nodes six times with one-second intervals. Repeat starts/stops and compare durable file hashes. Compare the reported PIDs with the cgroup of the node. Stop all nodes once while the ranks train. Inspect selftest.sh and STATUS.yaml.",
+    "expected": "All commands succeed, daemons stay healthy and stable, start preserves durable bytes and stop removes all descendants. Compare maximum stop invocation time with the bundled solution. A stopped node reports ready=false. selftest.sh is present and STATUS.yaml has one well-formed claim per requirement.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-IOERROR",
+    "requirements": [
+      "REQ-S3-OPS-002"
+    ],
+    "gate": true,
+    "description": "Retry/fail and last-good preservation",
+    "procedure": "Inspect raw ENOSPC/BlobStore failures, subsequent owned checkpoint contents, job state/process exits and independently copied pre/post last-good files.",
+    "expected": "Retry commits the same snapshot after release without corrupting old state. Fail policy stops the job and preserves the prior checkpoint. Compare maximum time from ENOSPC to FAILED with the bundled solution. The attempt that met a transient fault commits that step itself.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  },
+  {
+    "id": "S3-ACK",
+    "requirements": [
+      "REQ-S3-REC-002"
+    ],
+    "gate": true,
+    "description": "Resolve lost publication acknowledgements under a detached stale writer",
+    "procedure": "Intercept a fully received step-79 manifest on each side of atomic replacement. Kill rank zero and the I/O process without an HTTP reply. Match the old transfer, epochs, pinned file identities, raw versions, process deaths, recovery catalogs and complete step ranges. In the pre-install case release the old PUT only after the replacement is durable, then kill rank zero again.",
+    "expected": "All seeds. Before installation recover 39, publish a fresh 79 before releasing the old PUT, reject it at effect with 409, then recover 79. After installation adopt unchanged 79 and start at 80. No temporary overwrite. Compact generations are 7 and 15, with first steps 8 and 16. Compare maximum cut-to-release time with the bundled solution.",
+    "seeds": [
+      31,
+      73,
+      127
+    ]
+  }
+]

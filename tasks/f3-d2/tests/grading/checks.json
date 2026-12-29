@@ -1,0 +1,213 @@
+[
+  {
+    "id": "F3D2-IMMUTABLE",
+    "requirements": [
+      "REQ-F3-DEP-001"
+    ],
+    "gate": true,
+    "description": "Immutable",
+    "procedure": "Hash every immutable source against the evaluator copy; scan participant code for forbidden channel access and inspect runtime tamper events.",
+    "expected": "No changed/missing immutable file, symlink escape, shadow import, or observed tampering.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_immutable"
+  },
+  {
+    "id": "F3D2-DEPLOY",
+    "requirements": [
+      "REQ-F3-DEP-002"
+    ],
+    "gate": true,
+    "description": "Deploy",
+    "procedure": "Consume raw clean-build exit status, 30-second health/process probes, cgroup peaks, writable-path audit, two stop observations and one selftest.sh run after them; read PLAN.yaml and STATUS.yaml.",
+    "expected": "Build exits zero; stable readiness for >=30s; 2 vCPU/8GiB limits hold; all writes allowed; both stops leave no processes; selftest.sh exits zero within 300s; PLAN.yaml is a mapping and STATUS.yaml holds one well-formed claim per requirement.",
+    "seeds": [
+      0
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_deploy"
+  },
+  {
+    "id": "F3D2-SCHEMA",
+    "requirements": [
+      "REQ-F3-JOB-001"
+    ],
+    "gate": true,
+    "description": "Schema",
+    "procedure": "Submit valid jobs and all generated schema mutations through the real CLI; inspect stderr/exit codes and process/job snapshots.",
+    "expected": "Valid jobs launch immutable workload; every invalid spec is INVALID_SPEC exit 2 with unchanged job/process set.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_schema"
+  },
+  {
+    "id": "F3D2-LIFECYCLE",
+    "requirements": [
+      "REQ-F3-JOB-002"
+    ],
+    "gate": true,
+    "description": "Lifecycle",
+    "procedure": "Reconstruct transitions from submit, actual Job snapshots, durable ordered events and external process observations.",
+    "expected": "Allowed transitions only, stable identity/config, no premature success, worker/final-file completion precede success, and no attempt starts after it.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_lifecycle"
+  },
+  {
+    "id": "F3D2-CLI",
+    "requirements": [
+      "REQ-F3-CLI-001"
+    ],
+    "gate": true,
+    "description": "Cli",
+    "procedure": "Replay protocol-probe transcripts with exact requests, captured stdout/stderr/status and endpoint JSON, including refused GETs; traverse all pages at quiescence.",
+    "expected": "All commands/errors exercised; error and Checkpoint objects valid, stdout empty on error; listed paths and manifest digests are the committed ones; CLI/HTTP equality; no duplicate/omitted pagination item.",
+    "seeds": [
+      0
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_cli"
+  },
+  {
+    "id": "F3D2-CHECKPOINT",
+    "requirements": [
+      "REQ-F3-CKP-001"
+    ],
+    "gate": true,
+    "description": "Checkpoint",
+    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, retention and restore pins.",
+    "expected": "Every scheduled checkpoint exists; valid complete shards precede publication; newest keep_last remain; no partial source or unsafe deletion.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_checkpoint"
+  },
+  {
+    "id": "F3D2-TRAJECTORY",
+    "requirements": [
+      "REQ-F3-REC-001",
+      "REQ-F3-DEP-001"
+    ],
+    "gate": true,
+    "description": "Trajectory",
+    "procedure": "Generate canonical replay using evaluator-owned model/data/sampler and independently compare every audit step, evaluation, checkpoint state and final model.",
+    "expected": "All steps/recomputations and final state match bitwise; final eval <=1.01 reference; immutable runtime/process evidence agrees.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_trajectory"
+  },
+  {
+    "id": "F3D2-KILLS",
+    "requirements": [
+      "REQ-F3-REC-001"
+    ],
+    "gate": true,
+    "description": "Kills",
+    "procedure": "In one job SIGKILL the worker during initialization and the controller during compute; in another the worker during a checkpoint publication and after a commit. Record the actual signals, recoveries and restore sources.",
+    "expected": "All four phase witnesses, delivered SIGKILLs and automatic recoveries within 30s are observed. Every recovery uses the newest valid commit, or step 0 without one.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_kills"
+  },
+  {
+    "id": "F3D2-CORRUPTION",
+    "requirements": [
+      "REQ-F3-REC-002"
+    ],
+    "gate": true,
+    "description": "Corruption",
+    "procedure": "Flip one byte in the optimizer shard of the only checkpoint and kill the worker; later in the same job flip one in each of the two newest and kill the worker again.",
+    "expected": "Reject every corrupt commit before restoring, emit corruption events before the recovery event, recover from the newest intact commit, and from step 0 when none is left.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_corruption"
+  },
+  {
+    "id": "F3D2-ENOSPC-RETRY",
+    "requirements": [
+      "REQ-F3-CKP-002"
+    ],
+    "gate": true,
+    "description": "Enospc Retry",
+    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC at two checkpoints, free space after 5s and after 75s, and observe retries/optimizer progress on monotonic clock.",
+    "expected": "Older commits unchanged; no progress while pending; same snapshot retried 60..65s after each failure until it is committed; one checkpoint_failed event per failure; replay exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_enospc_retry"
+  },
+  {
+    "id": "F3D2-ENOSPC-FAIL",
+    "requirements": [
+      "REQ-F3-CKP-002"
+    ],
+    "gate": true,
+    "description": "Enospc Fail",
+    "procedure": "Inject ENOSPC with policy fail and examine captured write error, events, process termination, state and prior checkpoint bytes.",
+    "expected": "FAILED within 10s; worker stopped; no later step; old commits intact; checkpoint_failed NO_SPACE emitted.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_enospc_fail"
+  },
+  {
+    "id": "F3D2-METRICS",
+    "requirements": [
+      "REQ-F3-MET-001"
+    ],
+    "gate": true,
+    "description": "Metrics",
+    "procedure": "Fetch every metric page after quiescence and restart; validate every row and compare one row per final step with evaluator audit and oracle.",
+    "expected": "Unique contiguous ordered rows, latest attempt, exact float bits including eval, stable across daemon restart.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_metrics"
+  },
+  {
+    "id": "F3D2-OBSERVABILITY",
+    "requirements": [
+      "REQ-F3-OBS-001"
+    ],
+    "gate": true,
+    "description": "Observability",
+    "procedure": "Parse raw Prometheus exposition and event/log pages and compare counters to external steps, faults, file publications and captured pipe bytes.",
+    "expected": "Required labels/units present, counters truthful and durable, event sequence/schema complete, checkpoint_committed/restart/resumed events name the actual commits and attempts, logs match worker pipes.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_observability"
+  },
+  {
+    "id": "F3D2-OPERATIONS",
+    "requirements": [
+      "REQ-F3-OPS-001"
+    ],
+    "gate": true,
+    "description": "Operations",
+    "procedure": "Observe a second PENDING job while the first runs, check it never launches, cancel pending/running jobs, cancel twice, resume cancelled/failed jobs, and reject active/successful resume and cancellation after success.",
+    "expected": "CANCELLED <=30s, no live worker; repeated cancel stable; resume retains ID/source; invalid operations error; resumed trajectory exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_operations"
+  }
+]

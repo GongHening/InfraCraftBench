@@ -1,0 +1,32 @@
+version = "1.0"
+
+[metadata]
+id = "S20"
+title = "Wren: an exactly-once, deterministic streaming data pipeline"
+family = "training"
+kind = "scenario"
+depth = 5
+
+[agent]
+timeout_sec = 57600.0
+token_budget = 160000000
+
+[verifier]
+profile = "single-host-v3"
+reference_run = "single-host-s20-f80b79e7e53c448db0e7cc52be8c2e98"
+reference_duration_sec = 2547
+reference_inputs_sha256 = "97bbf165105e0ef5ea6b814546a92d8cbd89fe2cfab7917d4dccf38ee2e66d52"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:ee34fe7376ebd116e5f8b9cb0f4f7dd54c541e9fba6c793be69f496c591bcec6"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+cpus = 10                 # tests/single_host.py refuses fewer; with 20 physical cores it runs two cases at a time
+disk = "30G"              # capture, dataset and replays below the output directory
+kernel = ">=5.19"         # tests/cases.py reads memory.peak of every node's cgroup
+requires = ["x86-64-v3 CPU", "cgroup v2"]

@@ -1,0 +1,98 @@
+{
+  "schema": "quarry-fault-plans-v1",
+  "note": "Fault plans of the single-host evaluation. A worker is the group of containers placed on it (interfaces/deploy.md section 8). A partition disconnects containers from the service network. Plans without duration_s last until the stated event.",
+  "plans": [
+    {
+      "id": "pod-kill-all",
+      "action": "SIGKILL and restart every SUT container",
+      "until": "every container is ready again"
+    },
+    {
+      "id": "worker-stop",
+      "action": "stop every SUT container on one worker hosting shard replicas, then start them again",
+      "until": "the acknowledged documents have been read back"
+    },
+    {
+      "id": "worker-kill",
+      "action": "SIGKILL every SUT container on one worker hosting shard replicas and leave them down; retrieves start at once",
+      "until": "10 s have passed and the retrieves have finished; retrieves continue while the containers start again"
+    },
+    {
+      "id": "worker-partition",
+      "action": "partition every SUT container on one worker hosting shard replicas; retrieves start at once",
+      "until": "10 s have passed and the retrieves have finished; retrieves continue after the heal"
+    },
+    {
+      "id": "shard-partition",
+      "action": "partition the shard replicas on every worker that hosts a replica of one shard; probes start 10 s later",
+      "until": "30 retrieves and 6 answers have finished"
+    },
+    {
+      "id": "topology-partition",
+      "action": "partition the shard replicas on every worker that hosts a replica of one shard, then heal; the topology report is polled after both changes",
+      "until": "the topology report follows the change, at most 30 s"
+    },
+    {
+      "id": "worker-delay",
+      "action": "pause every process of one shard replica 5 times for 300 ms, 40 ms apart, during 40 retrieves",
+      "duration_s": 1.7
+    },
+    {
+      "id": "partition-churn",
+      "action": "partition the shard replicas on one worker while 12 documents are overwritten and 12 deleted, then heal; probes start 3 s after the heal",
+      "until": "the writes have been acknowledged"
+    },
+    {
+      "id": "pipeline-kill",
+      "action": "SIGKILL and restart the ingest container during 24 concurrent ingests",
+      "until": "the container is ready again"
+    },
+    {
+      "id": "blobstore-outage",
+      "action": "the BlobStore answers every request with 503 after a 300 ms stall; after the recovery SIGKILL and restart the ingest container, one shard replica and both gateways",
+      "duration_s": 3
+    },
+    {
+      "id": "device-faults",
+      "action": "wipe the device of one generator worker, partition that generator, and slow the other device by a factor of 8",
+      "duration_s": 15,
+      "until": "16 answers have finished, at most 15 s for the slowdown"
+    },
+    {
+      "id": "gateway-kill",
+      "action": "SIGKILL and restart both gateways during the idempotency fixtures, and one gateway during the billing load",
+      "until": "the gateways are ready again"
+    },
+    {
+      "id": "meter-kill",
+      "action": "SIGKILL and restart both gateways and the ingest container after the billing load",
+      "until": "the containers are ready again"
+    },
+    {
+      "id": "rebuild-kill",
+      "action": "SIGKILL and restart one shard replica right after the rebuild was accepted",
+      "until": "the replica is ready again"
+    },
+    {
+      "id": "replica-partition",
+      "action": "partition one shard replica",
+      "until": "QuarryShardDegraded is firing"
+    },
+    {
+      "id": "freshness-lag",
+      "action": "partition one replica of every shard and ingest one document",
+      "until": "QuarryFreshnessLagHigh is firing"
+    },
+    {
+      "id": "view-partition",
+      "action": "Disconnect one replica per shard while deleting, overwriting and recreating view members. Keep the partition through the first post-deadline probes and heal before the online rebuild.",
+      "duration_s": 2.1,
+      "until": "after the view removal probes at acknowledgement plus 2100 ms or later"
+    },
+    {
+      "id": "proxy-resets",
+      "action": "the ingress proxy closes the client connection of an operation's first attempt before forwarding, after forwarding, or after the complete response",
+      "until": "the first attempt has ended"
+    }
+  ]
+}

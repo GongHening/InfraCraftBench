@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "job_id",
+    "attempt_id",
+    "step",
+    "world_size",
+    "pad_bytes",
+    "files"
+  ],
+  "properties": {
+    "format": {
+      "const": "s3-sharded-v1"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+    },
+    "attempt_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "world_size": {
+      "const": 4
+    },
+    "pad_bytes": {
+      "const": 1610612736
+    },
+    "files": {
+      "type": "array",
+      "minItems": 16,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank",
+          "path",
+          "role",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^rank-[0-3]/(model\\.safetensors|optim\\.safetensors|extra\\.json|padding\\.bin)$"
+          },
+          "role": {
+            "enum": [
+              "model",
+              "optimizer",
+              "extra",
+              "padding"
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 536870912
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "pad_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1207959552
+          }
+        }
+      }
+    }
+  }
+}

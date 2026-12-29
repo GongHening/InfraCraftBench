@@ -1,0 +1,33 @@
+version = "1.0"
+
+[metadata]
+id = "S5"
+title = "Tidewater: online migration from triple replication to erasure coding"
+family = "storage"
+kind = "scenario"
+depth = 6
+
+[agent]
+timeout_sec = 72000.0
+token_budget = 200000000
+
+[verifier]
+profile = "single-host-v6"
+reference_run = "single-host-s5-a29bdd9f6d0f4b1b940d7a636c968beb"
+reference_duration_sec = 1371
+reference_inputs_sha256 = "0180a731b9d1628cd8cf42fcff9f7e004426896fbd8651f71e0f80a4d48a8fbe"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:6c83cfa1af8e43c99c68e6a91148b6e5913d995d6f3149fbb6bc75e5217fbfcc"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+disk = "6G"
+requires = [
+    "an x86-64 Linux host with a Docker engine (the published images are linux/amd64)",
+    "the output directory on a local SSD with an ext4 file system that no other I/O-heavy workload uses",
+]

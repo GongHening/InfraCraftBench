@@ -1,0 +1,28 @@
+{
+  "format": "s3-immutable-v1",
+  "files": {
+    "task/faults/plans.json": "39cc977a65e74df5fc352869bc3fbd427c5b6e929c77d4ab75327b6a0f26af78",
+    "task/interfaces/checkpoint.md": "2f4b15d54ce4cb8f3c74298059e7c263c0760c293a8fcfdc934caefe7e4a69ea",
+    "task/interfaces/checkpoint.schema.json": "6f736ec9f6d0fde8206f9f0e70dba5349f3512bb3fa13d1697ceee37e3aba9fb",
+    "task/interfaces/idtrain.pyi": "0b7cfb156f016c7a038a70dce22406850ff26183a5e2480ea9a094369d3fb5ae",
+    "task/interfaces/io.md": "b12f853b7610c6a356648e5e4afe5e5aa7fde40873a1e131197df5da4594954b",
+    "task/interfaces/job.schema.json": "d41af0f3de71e6f676432cebcbc78e072e3ba139defb9d68e50f93b5b57349b7",
+    "task/interfaces/jobs.md": "5778c7f213866c980d1a6f7be70eb8784ee10df9b0f2b6e6aa780c79154040ef",
+    "task/interfaces/measurements.md": "3726bd7242bc85f69878b57e5a2889b334a5e18ac99acba4ffda39407755269e",
+    "task/interfaces/runtime-lock.schema.json": "b8a872e4e43802ff2f280e4900efe420c12fdca2ed5da903862e6b33c6e48cc4",
+    "task/interfaces/single-host.md": "3a6cd3ec51d20b68dcd9c32d240c95e088b1ddae9d67da97c4ad0dc553c6d354",
+    "task/requirements.json": "06c4197c4ed7ad884526a95dcc98d526bd72045e50f95ca1c81fcf02c45325af",
+    "task/spec.md": "593e693fd0caa65273c13428a6207a4a969bdcda28eaba2dad886a0ffaf8f18b",
+    "task/topology.json": "f76907a44feea92fbdcea6353ca1b91b97aac054f5a822b9beeafeffba0ebf42",
+    "task/workload/incident.csv": "12e5480fb9eabb80a7b32776f9c61f1e77a55dce006a54883743ea161045049a",
+    "task/workload/metadata.json": "b123c90fd2745d5c6d8b7b8f68f8583613eaaefd55d6e10f3c46ed08d748e1ad",
+    "codebase/workload/audit.py": "62eafa0b66446d87cdb324acf9811faf10585cf1e084b894bfb7edb9722d16da",
+    "codebase/workload/corpus.py": "01e34fc22eba933eb4ff88a84ea25ea21c50a68e288a3a211ba517dcaf7c4b2c",
+    "codebase/workload/distributed.py": "b4a64354385819b32143cc697a902aba7a442907b0f45e6b3a81ee42dc98655c",
+    "codebase/workload/padding.py": "fb4c83eb728ff234efea8e3e4c0f77e0255c9734e6b1f1a7eaea94fe9f5c5634",
+    "codebase/workload/sampling.py": "6ccdbf39e997d07150aae828c27b60e573b2966b570e523699e90393869219e6",
+    "codebase/workload/state.py": "12b6d055cb6509ed4a672769bbd436ee8c50ef491c917d43a458aa268af346c7",
+    "codebase/workload/tinygpt.py": "56a59863cf772d0a7c5767b4a836a3f90ccbb2541e866c9163286d93b34242fd",
+    "codebase/workload/train.py": "618ebeda5223304bf4fc80d9790e62e484c16a61798110bc8410e66d769fa1f5"
+  }
+}

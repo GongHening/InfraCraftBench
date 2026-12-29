@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s20-endpoints-v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "coordinator",
+    "workers"
+  ],
+  "properties": {
+    "format": {
+      "const": "s20-endpoints-v1"
+    },
+    "coordinator": {
+      "type": "string",
+      "pattern": "^http://[^/]+:7400$"
+    },
+    "workers": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^data-[0-9]+$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^http://[^/]+:7410$"
+      }
+    }
+  }
+}

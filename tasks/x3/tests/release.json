@@ -1,0 +1,44 @@
+{
+  "repository": "docker.io/congraaa/infracraftbench",
+  "platform": "linux/amd64",
+  "profile_sha256": "cee6f6d08b77f4d83aec5d807cd91c054fd1340ef6e2986b4304c4964d316a61",
+  "images": {
+    "x3-runtime-e40471b1": {
+      "manifest": "sha256:e40471b133f1968305f6ee236368f14ec7c65a58e44065cbe8521b3670c04890"
+    },
+    "x3-builder-cdfcba6f": {
+      "manifest": "sha256:cdfcba6fe3affb7aa157d9ba81c7d93ee1a9de74c4debfa695777d12571392b1"
+    },
+    "x3-kind-node-976ea815": {
+      "manifest": "sha256:976ea815844d5fa93be213437e3ff5754cd599b040946b5cca43ca45c2047114"
+    },
+    "x3-bpf-9f2041c4": {
+      "manifest": "sha256:9f2041c4dae8ca3c46b512fb43ed8524aadf2b4366f5a0053d95011017c637cf"
+    },
+    "x3-assets-v2-20261204-df57d13e": {
+      "manifest": "sha256:df57d13e48546f01842cdf138c9a688d5793ff8e6be5707b55126e6ca6eea06b"
+    }
+  },
+  "tags": {
+    "x3-runtime-e40471b1": [
+      "x3-runtime:dev"
+    ],
+    "x3-builder-cdfcba6f": [
+      "x3-builder:dev2"
+    ],
+    "x3-kind-node-976ea815": [
+      "cbx3-node:v1.30.4"
+    ],
+    "x3-bpf-9f2041c4": [
+      "cbx3-bpf:trixie"
+    ]
+  },
+  "assets": {
+    "x3-assets-v2-20261204-df57d13e": {
+      "CB_X3_ASSETS": "."
+    }
+  },
+  "environment": {
+    "CB_GRADE_TIMEOUT_S": "72000"
+  }
+}

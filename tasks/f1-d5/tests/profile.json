@@ -1,0 +1,238 @@
+{
+  "task": "F1-D5",
+  "profile": "single-host-v7-split-history-paired",
+  "seeds": [
+    17
+  ],
+  "roles": [
+    "c1",
+    "c2",
+    "c3",
+    "n1",
+    "n2",
+    "n3",
+    "n4",
+    "n5"
+  ],
+  "checks": [
+    {
+      "id": "F1-D5-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-API-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SEM-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SEM-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SEM-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-E2E-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-REP-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SHD-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SHD-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-MEM-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-006",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-FLT-007",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-RES-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-ROB-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-OPS-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D5-DIAG-001",
+      "gate": false
+    },
+    {
+      "id": "F1-D5-DIAG-002",
+      "gate": false
+    },
+    {
+      "id": "F1-D5-OBS-002",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/f1-tools"
+  ],
+  "supports_submission": true,
+  "coverage": {
+    "seeds": [
+      {
+        "path": "coverage-observations.jsonl",
+        "value": "/seed",
+        "require": [
+          "/evidence",
+          "/observation_count"
+        ],
+        "minimum": {
+          "/observation_count": 1
+        }
+      }
+    ],
+    "case_ids": [
+      "F1-D5-DEP-001:17",
+      "F1-D5-API-001:17",
+      "F1-D5-SEM-001:17",
+      "F1-D5-SEM-002:17",
+      "F1-D5-SEM-003:17",
+      "F1-D5-E2E-001:17",
+      "F1-D5-REP-001:17",
+      "F1-D5-SHD-001:17",
+      "F1-D5-SHD-002:17",
+      "F1-D5-MEM-001:17",
+      "F1-D5-OBS-001:17",
+      "F1-D5-SDK-001:17",
+      "F1-D5-FLT-001:17:sigkill",
+      "F1-D5-FLT-001:17:powerloss",
+      "F1-D5-FLT-001:17:torn_tail",
+      "F1-D5-FLT-001:17:snapshot_powerloss",
+      "F1-D5-FLT-002:17:sigkill",
+      "F1-D5-FLT-002:17:powerloss_after_1000ms",
+      "F1-D5-FLT-003:17:full",
+      "F1-D5-FLT-003:17:fsync_eio",
+      "F1-D5-FLT-004:17:restart",
+      "F1-D5-FLT-004:17:corruption",
+      "F1-D5-FLT-005:17:leader_partition",
+      "F1-D5-FLT-005:17:minority_partition",
+      "F1-D5-FLT-005:17:bridge_partition",
+      "F1-D5-FLT-005:17:flapping_partition",
+      "F1-D5-FLT-005:17:leader_kill",
+      "F1-D5-FLT-005:17:leader_freeze",
+      "F1-D5-FLT-005:17:leader_clock_back",
+      "F1-D5-FLT-005:17:follower_clock_forward",
+      "F1-D5-FLT-005:17:loss_delay",
+      "F1-D5-FLT-005:17:slow_disk",
+      "F1-D5-FLT-005:17:partition_membership",
+      "F1-D5-FLT-005:17:combined",
+      "F1-D5-FLT-006:17:add",
+      "F1-D5-FLT-006:17:remove_leader",
+      "F1-D5-FLT-006:17:replace_failed",
+      "F1-D5-FLT-006:17:catchup",
+      "F1-D5-FLT-007:17:controller_kill",
+      "F1-D5-FLT-007:17:move_partition",
+      "F1-D5-FLT-007:17:router_restart",
+      "F1-D5-FLT-007:17:stale_route_storm",
+      "F1-D5-OPS-001:17:size_trigger",
+      "F1-D5-OPS-001:17:hot_trigger",
+      "F1-D5-OPS-002:17:join",
+      "F1-D5-OPS-002:17:retire",
+      "F1-D5-RES-001:17:capacity",
+      "F1-D5-RES-001:17:slow_reader",
+      "F1-D5-ROB-001:17:fuzz",
+      "F1-D5-ROB-001:17:connection_cycles",
+      "F1-D5-OPS-003:17:sigterm",
+      "F1-D5-SLO-001:17:A",
+      "F1-D5-SLO-001:17:B",
+      "F1-D5-SLO-001:17:W",
+      "F1-D5-SLO-001:17:A5",
+      "F1-D5-SLO-001:17:idle",
+      "F1-D5-SLO-001:17:snapshot",
+      "F1-D5-SLO-001:17:disk_bound",
+      "F1-D5-DIAG-001:17:fsync_eio",
+      "F1-D5-DIAG-002:17:E",
+      "F1-D5-OBS-002:17:quiescent_metrics"
+    ],
+    "cases": [
+      {
+        "path": "coverage-observations.jsonl",
+        "value": "/case_id",
+        "require": [
+          "/evidence",
+          "/observation_count"
+        ],
+        "minimum": {
+          "/observation_count": 1
+        }
+      }
+    ]
+  },
+  "verified_failure_roles": {
+    "F1-D5-SEM-002": [
+      "c1",
+      "c2",
+      "c3",
+      "n1",
+      "n2",
+      "n3",
+      "n4",
+      "n5"
+    ]
+  }
+}

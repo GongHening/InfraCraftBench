@@ -1,0 +1,23 @@
+{
+  "mode": "nodes",
+  "controller": {"id": "controller", "vcpus": 2, "memory_bytes": 4294967296, "api_port": 7400},
+  "workers": [
+    {"id": "worker-0", "vcpus": 1, "memory_bytes": 2147483648, "stage_slots": 1},
+    {"id": "worker-1", "vcpus": 1, "memory_bytes": 2147483648, "stage_slots": 1},
+    {"id": "worker-2", "vcpus": 1, "memory_bytes": 2147483648, "stage_slots": 1},
+    {"id": "worker-3", "vcpus": 1, "memory_bytes": 2147483648, "stage_slots": 1}
+  ],
+  "stages": 4,
+  "global_batch": 32,
+  "local_volumes": {"/data/heron": null, "/tmp": 536870912, "/dev/shm": 268435456},
+  "shared_volume": {"path": "/shared", "bytes": null, "checkpoint_root": "/shared/ckpt"},
+  "read_only_mounts": {
+    "/opt/app": "built submission",
+    "/opt/heron/workload": "evaluator copy of heron_workload",
+    "/opt/heron/runtime-lock.json": "f3-runtime-v1 lock",
+    "/opt/infracraftbench/torch-venv": "frozen interpreter",
+    "/datasets/corpus-v1": "licensed corpus-v1"
+  },
+  "gloo_timeout_seconds": 600,
+  "fault_scope": ["stage-process", "stage-link", "management-path", "controller-daemon", "shard-durability"]
+}

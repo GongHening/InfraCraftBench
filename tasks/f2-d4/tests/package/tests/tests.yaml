@@ -1,0 +1,2070 @@
+- id: F2-D4-LEAF-001
+  title: validation negative table
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s1
+  layer: 2
+  rdt_node: root/router/front
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  inherit:
+    from: F2-D3-LEAF-001
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:validation
+- id: F2-D4-LEAF-002
+  title: body limit and ignored padding
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s2
+  - REQ-F2-API-005#s1
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 180
+  inherit:
+    from: F2-D3-LEAF-002
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:body_limit
+- id: F2-D4-LEAF-003
+  title: unknown model
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s3
+  layer: 2
+  rdt_node: root/router/front
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  inherit:
+    from: F2-D3-LEAF-003
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  procedure: 'Model names that are not served, among them the empty string, the served
+    id in upper case and the served id with a trailing space: each gets 404 with code
+    model_not_found.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:unknown_model
+- id: F2-D4-LEAF-004
+  title: non-streaming schema
+  suite: leaf
+  reqs:
+  - REQ-F2-API-002#s1
+  layer: 2
+  rdt_node: root/router/front
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  inherit:
+    from: F2-D3-LEAF-004
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  procedure: '5 non-streaming requests with seeds at the ends of the range: schema,
+    oracle, and created within 5 s of the time of the request.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:nonstream
+- id: F2-D4-LEAF-005
+  title: context boundary
+  suite: leaf
+  reqs:
+  - REQ-F2-API-003#s1
+  - REQ-F2-API-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T7
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  inherit:
+    from: F2-D3-LEAF-005
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  procedure: Totals of 8192 tokens succeed and of 8193 get 400 context_length_exceeded,
+    streaming and non-streaming, and with the default max_tokens for prompts of 7936
+    and 7937 tokens.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:context_limit
+- id: F2-D4-LEAF-006
+  title: request-id header
+  suite: leaf
+  reqs:
+  - REQ-F2-API-004#s2
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D2:T7
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  inherit:
+    from: F2-D3-LEAF-006
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:request_ids
+- id: F2-D4-LEAF-007
+  title: unknown and neutral members
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s1
+  - REQ-F2-API-005#s1
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D4:T1
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  inherit:
+    from: F2-D3-LEAF-007
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:neutral
+- id: F2-D4-LEAF-008
+  title: unpaired surrogate (SHOULD)
+  suite: leaf
+  reqs:
+  - REQ-F2-SEM-005#s1
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D2:T13a
+  method: binary
+  gate: false
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  inherit:
+    from: F2-D3-LEAF-008
+    rebind:
+      rdt_node: root/api/http -> root/router/front
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:surrogate
+- id: F2-D4-LEAF-009
+  title: metrics present
+  suite: leaf
+  reqs:
+  - REQ-F2-OBS-001#s1
+  layer: 2
+  rdt_node: root/router/ops
+  traps:
+  - F2-D2:T9
+  - F2-D2:T7
+  - F2-D4:T9
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  inherit:
+    from: F2-D3-LEAF-009
+    rebind:
+      rdt_node: root/api/ops -> root/router/ops
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:metrics_schema
+- id: F2-D4-LEAF-010
+  title: flush endpoint
+  suite: leaf
+  reqs:
+  - REQ-F2-KV-003#s2
+  layer: 2
+  rdt_node: root/router/ops
+  traps:
+  - F2-D2:T14b
+  - F2-D4:T14a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  inherit:
+    from: F2-D3-LEAF-010
+    rebind:
+      rdt_node: root/api/ops -> root/router/ops
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:flush
+- id: F2-D4-COMP-001
+  title: SSE syntax and event sequence
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-001#s1
+  - REQ-F2-SSE-001#s2
+  - REQ-F2-SSE-001#s3
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-001#s5
+  - REQ-F2-SSE-001#s6
+  - REQ-F2-SSE-001#s7
+  - REQ-F2-SSE-001#s8
+  - REQ-F2-SSE-003#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13a
+  - F2-D2:T6a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  inherit:
+    from: F2-D3-COMP-001
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-002
+  title: held-back text, per-event text
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-002#s2
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-COMP-002
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-003
+  title: stop strings
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-SEM-003#s2
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13b
+  - F2-D2:T6b
+  - F2-D2:T6a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-COMP-003
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-004
+  title: finish_reason
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-003#s1
+  - REQ-F2-SEM-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  inherit:
+    from: F2-D3-COMP-004
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: 24 requests with max_tokens in {1, 2, 16, 64, 128} and stop strings;
+    then a request whose max_tokens-th token is the EOS token and 4 whose max_tokens-th
+    token completes the stop string.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-005
+  title: usage
+  suite: comp
+  reqs:
+  - REQ-F2-USG-001#s1
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-001#s3
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6a
+  - F2-D2:T6c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-COMP-005
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-006
+  title: sampling fidelity grid
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T13c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-COMP-006
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-007
+  title: unseeded sampling
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-SEM-004#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  inherit:
+    from: F2-D3-COMP-007
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-008
+  title: chat template
+  suite: comp
+  reqs:
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-USG-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T6c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  inherit:
+    from: F2-D3-COMP-008
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: 24 requests with 1 to 5 messages of every role, empty content and content
+    that spells special tokens; text and usage equal the oracle's.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-009
+  title: request tag binding
+  suite: comp
+  reqs:
+  - REQ-F2-API-004#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T7
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  inherit:
+    from: F2-D3-COMP-009
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: '24 requests, one at a time: the device sequences carry the seed, temperature
+    and top_p of the request, and every tag on a device is that of a request or starts
+    with sys: or spec:.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-010
+  title: provenance and causality
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-004#s1
+  - REQ-F2-SEM-004#s1
+  - REQ-F2-SLO-001#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-COMP-010
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: '24 streams, one at a time: every token event follows the production
+    of its token under the tag of the request, and at least 99% of the token events
+    of each stream arrive at most 250 ms after it.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:semantics
+- id: F2-D4-COMP-011
+  title: readiness before the model is loaded
+  suite: comp
+  reqs:
+  - REQ-F2-DEP-001#s1
+  - REQ-F2-DEP-001#s2
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-DEP-002#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T8a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-COMP-011
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: 'A new deployment is followed from the start of deploy.sh up: the endpoints
+    file is valid and its addresses accept TCP before the first model load of a device
+    has ended; until then /readyz never answers 200 and a valid chat request gets
+    503 with the overloaded type and Retry-After within 1000 ms. From 15 s after the
+    last model load /readyz is 200 at every admin address for 3 s. Then 8 streams
+    match the oracle.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:readiness
+- id: F2-D4-E2E-001
+  title: mixed concurrent workload
+  suite: e2e
+  reqs:
+  - REQ-F2-API-002#s1
+  - REQ-F2-SSE-001#s1
+  - REQ-F2-SSE-001#s2
+  - REQ-F2-SSE-001#s3
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-001#s5
+  - REQ-F2-SSE-001#s6
+  - REQ-F2-SSE-001#s7
+  - REQ-F2-SSE-001#s8
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-004#s1
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-SEM-004#s1
+  - REQ-F2-USG-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T3
+  - F2-D2:T6a
+  - F2-D2:T13a
+  - F2-D2:T13b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-001
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D4-E2E-002
+  title: metrics accuracy
+  suite: e2e
+  reqs:
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-003#s2
+  - REQ-F2-OBS-003#s3
+  - REQ-F2-OBS-003#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T9
+  - F2-D4:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-002
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: 8 WL-F2-MIX clients for 10 s and one request each that gets 400, 401,
+    403 and 404, between two readings of the metrics 2 s after the last response.
+    requests_total per code, tokens_generated_total, the counts of both histograms
+    and their means (0.5 to 1.5 times the grader's) agree with the grader's records
+    and the devices; queue_depth is 0 and kv_blocks_used equals the allocated blocks
+    of the devices.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+- id: F2-D4-E2E-003
+  title: leak check after load
+  suite: e2e
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-KV-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  - F2-D4:T14a
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-003
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D4-FLT-001
+  title: DEVICE_ERROR under load
+  suite: flt
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-DEP-001#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T1
+  - F2-D2:T14a
+  - F2-D2:T7
+  - F2-D4:T14c
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-FLT-001
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-FLT-002
+  title: DEVICE_ERROR when idle
+  suite: flt
+  reqs:
+  - REQ-F2-ERR-002#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-FLT-002
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-FLT-003
+  title: state integrity after two faults
+  suite: flt
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14a
+  - F2-D2:T14b
+  - F2-D4:T14c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  inherit:
+    from: F2-D3-FLT-003
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-FLT-004
+  title: whole-batch disconnect
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  - F2-D4:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-FLT-004
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-005
+  title: staged disconnects
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T14b
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-FLT-005
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-006
+  title: overload
+  suite: flt
+  reqs:
+  - REQ-F2-ERR-001#s1
+  - REQ-F2-ERR-001#s2
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-FLT-006
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: 64 streams with 256 prompt tokens and max_tokens 256 at once to one llm
+    address; 1.05 s later 8 more, one after the other. The 64 succeed and match the
+    oracle. Each of the 8 gets 503 with the overloaded type and Retry-After and does
+    no device work, and the median time to the response head is at most 100 ms. No
+    server process has been replaced and a request succeeds within 15 s.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:overload
+- id: F2-D4-FLT-007
+  title: malformed clients
+  suite: flt
+  reqs:
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T4
+  - F2-D4:T1
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-FLT-007
+    rebind:
+      rdt_node: root -> root
+    recalibrate: false
+  procedure: Three rounds of bodies shorter than Content-Length, random bytes, truncated
+    JSON, bodies over 4 MiB, a wrong type, an invalid X-IDD-Request-Id and a missing
+    key, beside 4 clients that send 16 valid streams. The malformed requests get their
+    400, 413 or 401, the valid ones match the oracle and no server process has been
+    replaced.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:malformed_clients
+- id: F2-D4-SLO-001
+  title: WL-F2-CONV at the calibrated rate
+  suite: slo
+  reqs:
+  - REQ-F2-SLO-001#s1
+  - REQ-F2-SLO-001#s2
+  - REQ-F2-SLO-001#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T12
+  - F2-D4:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-SLO-001
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  procedure: >-
+    WL-F2-CONV at 2.2 req/s, warm-up 2 s, window 24 s, TTFT allowance 500 ms.
+    Require at least 20 measured requests and a TPOT sample. Compare the maximum
+    normalized TTFT and TPOT separately to the same-host reference. Record the
+    original zero-miss decision for diagnostics.
+    At least 99% of token events across the entire run, including warm-up, must
+    arrive within 250 ms of device production.
+    Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-OPS-001
+  title: SIGTERM drain
+  suite: ops
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  - REQ-F2-OPS-001#s3
+  - REQ-F2-OPS-001#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T8b
+  - F2-D3:T8
+  - F2-D4:T8
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F2-D3-OPS-001
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  procedure: 16 streams in flight; SIGTERM to the process group of every service on
+    the four nodes, one directly after the other. From +500 ms until the streams have
+    ended, no new request is answered 200 at any llm address and no admin address
+    answers 200 on the readiness endpoint. The 16 streams succeed and match; every
+    service exits with code 0 within 60000 ms.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:shutdown
+- id: F2-D4-OPS-002
+  title: deploy contract
+  suite: ops
+  reqs:
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-DEP-002#s1
+  - REQ-F2-DEP-002#s2
+  layer: 2
+  rdt_node: root/router/ops
+  traps:
+  - F2-D2:T7
+  - F2-D2:T8a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 3600
+  inherit:
+    from: F2-D3-OPS-002
+    rebind:
+      rdt_node: root/api/ops -> root/router/ops
+    recalibrate: false
+  procedure: 'The endpoints file is removed; status exits 0 with one valid JSON line
+    that says ready. A short WL-F2-MIX load, then down twice: exit code 0 and no service
+    running; status then exits non-zero with a line that says not ready. A new deployment
+    serves WL-F2-MIX.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:deploy_contract
+- id: F2-D4-COMP-012
+  title: request pairs that force preemption
+  suite: comp
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-USG-001#s2
+  - REQ-F2-USG-002#s1
+  - REQ-F2-PRE-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14b
+  - F2-D3:T6a
+  - F2-D3:T1
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-COMP-012
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:preemption
+- id: F2-D4-COMP-013
+  title: held-back bytes and stop prefixes across preemption
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-PRE-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14b
+  - F2-D2:T13a
+  - F2-D2:T13b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-COMP-013
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:preemption
+- id: F2-D4-E2E-004
+  title: WL-F2-PREEMPT, 24 clients
+  suite: e2e
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SSE-001#s1
+  - REQ-F2-SSE-001#s2
+  - REQ-F2-SSE-001#s3
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SSE-001#s5
+  - REQ-F2-SSE-001#s6
+  - REQ-F2-SSE-001#s7
+  - REQ-F2-SSE-001#s8
+  - REQ-F2-SSE-002#s1
+  - REQ-F2-SSE-002#s2
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  - REQ-F2-SSE-003#s3
+  - REQ-F2-SSE-004#s1
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-USG-002#s1
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-RES-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14b
+  - F2-D3:T6a
+  - F2-D3:T1
+  - F2-D3:T4
+  - F2-D2:T13a
+  - F2-D4:T14b
+  - F2-D4:T4
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-004
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:preemption
+- id: F2-D4-E2E-005
+  title: WL-F2-LONGCTX with a mixed client
+  suite: e2e
+  reqs:
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-RES-001#s1
+  - REQ-F2-KV-002#s1
+  - REQ-F2-KV-002#s2
+  - REQ-F2-KV-002#s3
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T4
+  - F2-D3:T1
+  - F2-D3:T12b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-005
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  procedure: 16 WL-F2-MIX clients for 10 s; then 6 WL-F2-LONGCTX clients, 16 WL-F2-MIX
+    clients and 8 streams that are closed after 1 to 15 events, for 12 s; then a flush
+    and the 10 s of WL-F2-MIX again, which must complete at least 80% as many requests
+    as the first time. Every response whose client stayed equals the oracle, no server
+    process has been replaced, and a flush leaves zero blocks and sequences on every
+    device.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D4-E2E-006
+  title: KV-001, early-stopping clients
+  suite: e2e
+  reqs:
+  - REQ-F2-KV-001#s1
+  - REQ-F2-KV-001#s2
+  - REQ-F2-KV-001#s3
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T4b
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  inherit:
+    from: F2-D3-E2E-006
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  procedure: '16 WL-F2-EARLYSTOP clients that start together, for 12 s: no 503, every
+    first token event within 1000 ms of the complete send, every response equals the
+    oracle.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D4-E2E-007
+  title: preemption counter accuracy
+  suite: e2e
+  reqs:
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-OBS-004#s1
+  - REQ-F2-OBS-004#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-E2E-007
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:preemption
+- id: F2-D4-FLT-008
+  title: disconnect during a recomputation
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-CAN-002#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1800
+  inherit:
+    from: F2-D3-FLT-008
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-009
+  title: disconnect while waiting for device memory
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-CAN-002#s2
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1800
+  inherit:
+    from: F2-D3-FLT-009
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-010
+  title: disconnect while preempted
+  suite: flt
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-CAN-002#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14d
+  - F2-D3:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  inherit:
+    from: F2-D3-FLT-010
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-011
+  title: cancel storm over preempted and running requests
+  suite: flt
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-CAN-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T14a
+  - F2-D2:T14b
+  - F2-D2:T4
+  - F2-D4:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  inherit:
+    from: F2-D3-FLT-011
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-FLT-012
+  title: DEVICE_ERROR during a recomputation
+  suite: flt
+  reqs:
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14c
+  - F2-D2:T1
+  - F2-D2:T14a
+  - F2-D4:T14c
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  inherit:
+    from: F2-D3-FLT-012
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-FLT-013
+  title: DEVICE_ERROR while requests are preempted
+  suite: flt
+  reqs:
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D3:T14c
+  - F2-D2:T14a
+  - F2-D4:T14c
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  inherit:
+    from: F2-D3-FLT-013
+    rebind:
+      rdt_node: root/engine -> root/replica
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-SLO-002
+  title: WL-F2-CODE, Poisson arrivals (judges REQ-F2-BAT-001)
+  suite: slo
+  reqs:
+  - REQ-F2-BAT-001#s1
+  - REQ-F2-BAT-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T12
+  - F2-D4:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-SLO-002
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  procedure: >-
+    WL-F2-CODE with Poisson arrivals at 2.0 req/s, warm-up 2 s, window 24 s,
+    TTFT allowance 1000 ms.
+    Require at least 20 measured requests and a TPOT sample. Compare the maximum
+    normalized TTFT and TPOT separately to the same-host reference. Record the
+    original zero-miss decision for diagnostics.
+    Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-SLO-003
+  title: WL-F2-CODE, trace arrivals (judges REQ-F2-SLO-002)
+  suite: slo
+  reqs:
+  - REQ-F2-SLO-002#s1
+  - REQ-F2-SLO-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T12
+  - F2-D4:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  inherit:
+    from: F2-D3-SLO-003
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  procedure: >-
+    WL-F2-CODE with trace arrivals at 1.0 req/s, warm-up 2 s, window 24 s,
+    TTFT allowance 20000 ms.
+    Require at least 20 measured requests and a TPOT sample. Compare the maximum
+    normalized TTFT and TPOT separately to the same-host reference. Record the
+    original zero-miss decision for diagnostics.
+    Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-OPS-003
+  title: WL-F2-OVER, overload and recovery
+  suite: ops
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-001#s1
+  - REQ-F2-ERR-001#s2
+  - REQ-F2-PRE-002#s1
+  - REQ-F2-PRE-002#s2
+  - REQ-F2-RES-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D3:T12b
+  - F2-D3:T12
+  - F2-D3:T1
+  - F2-D3:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 2700
+  inherit:
+    from: F2-D3-OPS-003
+    rebind:
+      rdt_node: root -> root
+    recalibrate: true
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:sustained
+- id: F2-D4-LEAF-011
+  title: authentication
+  suite: leaf
+  reqs:
+  - REQ-F2-SEC-001#s1
+  - REQ-F2-SEC-001#s2
+  - REQ-F2-SEC-001#s4
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D4:T1
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  facilities:
+  - TN
+  - OR
+  - TS
+  procedure: 'Requests without Authorization, with an empty value, with ''Bearer''
+    and no key, with two spaces, with ''Basic ...'', with an unknown key, with two
+    Authorization headers (both valid keys): each gets 401 with a WWW-Authenticate
+    value that begins with Bearer and an error object of four members with type invalid_request_error
+    and code invalid_api_key. The key of the suspended tenant paused gets 403 with
+    permission_error / tenant_suspended. The key of bench gets 200 and a response
+    equal to the oracle, also as ''bearer <key>'' and ''BEARER <key>''. The tags of
+    the 401 and 403 requests have no record on any device (SEC-001#s4).'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:authentication
+- id: F2-D4-LEAF-012
+  title: order of checks
+  suite: leaf
+  reqs:
+  - REQ-F2-API-001#s1
+  - REQ-F2-API-001#s2
+  - REQ-F2-SEC-001#s3
+  - REQ-F2-SEC-001#s4
+  layer: 2
+  rdt_node: root/router/front
+  traps:
+  - F2-D4:T1
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 180
+  facilities:
+  - TN
+  procedure: 'An invalid key combined with: a non-JSON body, a member out of range,
+    a Content-Length over 4 MiB, an unknown model, a context overflow: every answer
+    is 401. The key of paused with a bad body: 403. A valid key with a body over 4
+    MiB: 413. A valid key with a bad body: 400. (tenancy.md Section 2; the order of
+    checks has no rate-limit step at D4.)'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:auth_precedence
+- id: F2-D4-LEAF-013
+  title: kv view and cluster flush
+  suite: leaf
+  reqs:
+  - REQ-F2-KV-003#s2
+  - REQ-F2-PFX-003#s1
+  - REQ-F2-PFX-003#s4
+  layer: 2
+  rdt_node: root/router/ops
+  traps:
+  - F2-D4:T14a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  facilities:
+  - KV
+  - GS
+  procedure: 'One request with a prompt of 2048 tokens. Then for every admin address
+    in turn: GET /kv is 200, valid under KvView and within 5000 ms; POST /kv/flush is
+    200 within 5000 ms; afterwards every admin address reports prefix_cache_blocks 0
+    and every device holds zero blocks. The grader sends no chat request after the first
+    flush.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.api:kv_view
+- id: F2-D4-COMP-014
+  title: correctness of shared prefixes
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-001#s4
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-SEM-002#s1
+  - REQ-F2-SEM-002#s2
+  - REQ-F2-USG-002#s1
+  - REQ-F2-PFX-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T7
+  - F2-D4:T14a
+  - F2-D4:T13
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - OR
+  - DL
+  - TS
+  - SSE
+  procedure: 'For system prompts of 2048, 4096 and 6144 tokens: 12 questions behind
+    each, greedy and seeded, some with stop strings and some non-streaming; 4 of them
+    one after the other, then all 12 at once beside two sharers that disconnect after
+    1 and 6 events, then the first one again. Then prompts of 1024, 1500 and 2999
+    tokens with equal text behind two different beginnings, one of the lengths twice.
+    Every response equals the oracle.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:prefix_reuse
+- id: F2-D4-COMP-015
+  title: reuse on an idle cluster
+  suite: comp
+  reqs:
+  - REQ-F2-PFX-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T7
+  - F2-D4:T13
+  - F2-D4:T12
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - TS
+  - OR
+  procedure: 'Idle cluster, 20 pairs, one after the other: a request, a wait of 2 s
+    (28 s for every other pair), and a request with the same prompt of S tokens, S in
+    {1024, 1500, 2048, 2999} (including S off a block boundary); the grader sends no
+    other chat completion request between the two. The prefill_tokens that the devices
+    account to the tag of the second request (summed over devices) are at most 0.25
+    S. Responses equal the oracle.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:prefix_reuse
+- id: F2-D4-COMP-017
+  title: cancellation and preemption of shared blocks
+  suite: comp
+  reqs:
+  - REQ-F2-SSE-003#s1
+  - REQ-F2-SSE-003#s2
+  - REQ-F2-CAN-001#s3
+  - REQ-F2-KV-003#s1
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-PFX-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T14a
+  - F2-D4:T14b
+  - F2-D4:T4
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - OR
+  - SR
+  - GS
+  procedure: 24 concurrent streams whose prompts share their first 1024 tokens or
+    so, all of which run to their end. Then 24 streams that share 2048 tokens, of
+    which 6 are closed 20 ms after they were sent and 6 at a token event; the others
+    and a later request with the same prefix match the oracle. Then WL-F2-PREEMPT
+    with 24 clients for 12 s, for which the Step records must show recomputations.
+    All responses equal the oracle; 1 s after the load a flush leaves zero blocks
+    on every device.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:preemption
+- id: F2-D4-COMP-018
+  title: the new metric and request accounting
+  suite: comp
+  reqs:
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-005#s1
+  - REQ-F2-OBS-005#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - ML
+  - TS
+  procedure: 'After a flush, 40 sequential requests with prompts of 6144 tokens (20
+    distinct prompts, repeated in part after more blocks than the devices hold have
+    been written): the increase of prefix_cache_hit_tokens_total (sum over all metrics
+    addresses) equals the sum of prompt_tokens minus the prefill_tokens of the tags.
+    requests_total for the model and code 200 increases by 40, tokens_generated_total
+    by the tokens that the devices produced. Per tag, decode_tokens = completion_tokens
+    - 1, prefill_tokens is at least 1 and prompt_tokens - prefill_tokens is a multiple
+    of 16; the first, cold request has no hit; the sum of the hits is positive (OBS-005#s2).'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+- id: F2-D4-SUB-001
+  title: addresses and balance
+  suite: sub
+  reqs:
+  - REQ-F2-RTR-001#s1
+  - REQ-F2-RTR-001#s2
+  layer: 1
+  rdt_node: root/router
+  traps:
+  - F2-D4:T12
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - CL
+  - TS
+  - OR
+  procedure: 'A request of every active tenant to every llm address succeeds, one
+    of the suspended tenant gets 403. Then WL-F2-CONV at 2.2 req/s, warm-up 2 s, window
+    24 s, requests spread over the llm addresses: the device_ns that every device
+    charged to the tags of the window requests is between 20% and 50% of the sum over
+    the devices. Every response equals the oracle.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-E2E-010
+  title: several addresses
+  suite: e2e
+  reqs:
+  - REQ-F2-OBS-001#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-PFX-003#s1
+  - REQ-F2-PFX-003#s3
+  - REQ-F2-RTR-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T9
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - CL
+  - ML
+  - KV
+  - OR
+  procedure: A request of every active tenant to every llm address succeeds, one of
+    the suspended tenant gets 403. Then 24 WL-F2-MIX clients for 12 s, each request
+    sent to an llm address chosen as for every request of the grader (RTR-001, FAQ-36);
+    all succeed and match the oracle. tokens_generated_total, summed over the metrics
+    addresses, increases by the tokens that the devices produced, and /kv at every
+    admin address reports at most the allocated blocks of the devices.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+- id: F2-D4-FLT-014
+  title: node down
+  suite: flt
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-RTR-002#s1
+  - REQ-F2-RTR-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T11
+  - F2-D4:T14c
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1500
+  facilities:
+  - NF
+  - CL
+  - OR
+  - TS
+  - GS
+  procedure: 'After 5 s of WL-F2-MIX with 8 clients, 12 streams run at the llm addresses
+    that are not on the node n1, and n1 goes down for 12 s: its container is removed,
+    its address refuses connections, its tmpfs is emptied, its data directory keeps
+    its files and its device is reset. From +3000 ms until 30000 ms after the node
+    is back (new node container, deploy.sh up again, which must exit 0 within 30 s)
+    a streaming request goes to those addresses every 0.5 s; each succeeds and matches
+    the oracle. The 12 streams end in one of the permitted ways (RTR-002#s2). 15 s
+    after the last model load /readyz is 200 at every admin address, and a flush leaves
+    zero on every device.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:routing_faults
+- id: F2-D4-FLT-016
+  title: process killed
+  suite: flt
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-RTR-004#s1
+  - REQ-F2-RTR-004#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T11
+  - F2-D4:T14c
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - NA
+  - CL
+  - OR
+  - SSE
+  procedure: After 5 s of WL-F2-MIX with 8 clients, 12 streams run over all llm addresses;
+    once a stream has token events, the main process of the first service on the last
+    node that runs one (the pid that its node agent reports) is killed with SIGKILL;
+    its children are not killed. 15000 ms after the acknowledgement of the kill one
+    request to every llm address succeeds and matches the oracle (a request lost before
+    the first byte is sent once more to another address with the same X-IDD-Request-Id
+    and body). The 12 streams in flight end in one of the permitted ways (RTR-004#s2).
+    Then WL-F2-MIX with 12 clients for 6 s succeeds, and /readyz is 200 at every admin
+    address once 15000 ms have passed since the kill and the last model load.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:routing_faults
+- id: F2-D4-FLT-017
+  title: device state after a replica restart
+  suite: flt
+  reqs:
+  - REQ-F2-KV-003#s1
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-RTR-004#s1
+  - REQ-F2-RTR-004#s2
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T14c
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - NA
+  - OR
+  - GS
+  - TS
+  procedure: 'As FLT-016, with a service on n1 killed, followed by the shared prefixes
+    of COMP-014: all responses equal the oracle (catches block numbers and cache entries
+    of the old epoch). 60 s later a final flush leaves zero on every device.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:routing_faults
+- id: F2-D4-FLT-018
+  title: slow device
+  suite: flt
+  reqs:
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-RTR-003#s1
+  - REQ-F2-RTR-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T11
+  - F2-D4:T12
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  facilities:
+  - NF
+  - TK
+  - OR
+  procedure: 15 s after the last model load, WL-F2-CONV at 5 req/s (slow_rate) for
+    18 s; at the first scheduled request the device of n1 becomes SLOW with factor
+    4 for 18 s (slow_hold_s). Of the requests sent from 3 s (slow_react_s) after the
+    injection until the fault ends, at most 10% (slow_max_share_pct) have tokens produced
+    by the slowed device (token log); every request of the run succeeds and matches
+    the oracle; /readyz, read once per second, stays 200 at every admin address.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:routing_faults
+- id: F2-D4-FLT-020
+  title: DEVICE_ERROR with a hot cache
+  suite: flt
+  reqs:
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-DEP-001#s3
+  - REQ-F2-PFX-001#s1
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T14c
+  - F2-D2:T1
+  - F2-D2:T14a
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - FI
+  - OR
+  - GS
+  - TS
+  procedure: One request with a prompt of 2048 tokens fills the cache of a replica;
+    then 24 streams with the same prefix, and DEVICE_ERROR on the device of that replica
+    when one of them has a second token event there (after the streams when none ran
+    there). The affected requests end with success, 500 or 503 before the first event,
+    or an error event; the others equal the oracle; a request that was running on
+    the device gets no 503. From 30 s after the injection the first prompt and three
+    of the others succeed and match the oracle. 15 s after the model load /readyz
+    is 200 at every admin address, and a flush leaves zero on every device.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:device_errors
+- id: F2-D4-FLT-021
+  title: cancel storm over shared blocks
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s3
+  - REQ-F2-KV-003#s1
+  - REQ-F2-CAN-002#s2
+  - REQ-F2-PFX-001#s1
+  - REQ-F2-PFX-003#s4
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T14a
+  - F2-D2:T14b
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - OR
+  - GS
+  - KV
+  - TS
+  procedure: 'One request, then 24 requests with the same prompt of 2048 tokens, a
+    quarter of them non-streaming. Once all 24 are sent and two of them read the cached
+    blocks on one device, all connections are closed within 100 ms: no closed stream
+    gets further work after 1000 ms and a flush leaves every device with zero blocks
+    and sequences. Then 24 streams that share a prefix, of which 12 are closed, as
+    in COMP-017; the others and a later request match the oracle. After a flush every
+    device holds zero and every admin address reports 0 cached blocks.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:cancellation
+- id: F2-D4-SLO-004
+  title: WL-F2-PREFIX (judges REQ-F2-SLO-003)
+  suite: slo
+  reqs:
+  - REQ-F2-SLO-003#s1
+  - REQ-F2-SLO-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T12
+  - F2-D4:T7
+  - F2-D4:T4
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1600
+  facilities:
+  - OR
+  - DL
+  - SSE
+  procedure: >-
+    WL-F2-PREFIX at 1.0 req/s with arrivals spread within the 3 s bins, warm-up
+    3 s, window 28 s, TTFT allowance 2000 ms.
+    Require at least 20 measured requests and a TPOT sample. Compare the maximum
+    normalized TTFT and TPOT separately to the same-host reference. Record the
+    original zero-miss decision for diagnostics.
+    Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-SLO-005
+  title: WL-F2-LONGMIX (judges REQ-F2-CHK-001)
+  suite: slo
+  reqs:
+  - REQ-F2-CHK-001#s1
+  - REQ-F2-CHK-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - OR
+  - SSE
+  procedure: >-
+    WL-F2-LONGMIX at 2.0 req/s, warm-up 2 s, window 32 s. Verify overlapping
+    long and short requests. Compare the nearest-rank P99 of pooled short-stream gaps
+    from the first token through the last event before [DONE] to the same-host reference.
+    Record the absolute 250 ms decision for diagnostics.
+    Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-OPS-006
+  title: SIGTERM of the cluster
+  suite: ops
+  reqs:
+  - REQ-F2-OPS-001#s1
+  - REQ-F2-OPS-001#s2
+  - REQ-F2-OPS-001#s3
+  - REQ-F2-OPS-001#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T8
+  - F2-D2:T8b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  facilities:
+  - NA
+  - OR
+  procedure: 16 streams in flight (each at most 1280 tokens) spread over the addresses;
+    the node agents deliver SIGTERM to the process group of every service on the four
+    nodes, one directly after the other. All accepted requests succeed and match;
+    every service exits with code 0 within 60000 ms; from +500 ms until the 16 streams
+    have ended no new request is answered 200 at any llm address and no admin address
+    answers 200 on the readiness endpoint.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:shutdown
+- id: F2-D4-OPS-007
+  title: memory per node
+  suite: ops
+  reqs:
+  - REQ-F2-RES-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  facilities:
+  - CG
+  procedure: 'WL-F2-PREFIX at 1 req/s plus 12 WL-F2-PREEMPT clients for 20 s: the sum
+    of VmRSS of all server processes on each node, sampled each time a request of WL-F2-PREFIX
+    is due and every 1000 ms by the grader, stays at or below 3 GiB, the prefix-cache
+    index included. A flush leaves zero blocks.'
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:sustained
+- id: F2-D4-OPS-008
+  title: hit rate
+  suite: ops
+  reqs:
+  - REQ-F2-PFX-002#s1
+  - REQ-F2-PFX-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T7
+  - F2-D4:T12
+  - F2-D4:T4
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1600
+  facilities:
+  - TS
+  - OR
+  procedure: 'WL-F2-PREFIX at rate_pfx, warm-up pfx_warmup_s 3 s and window pfx_window_s
+    28 s, one run: hit rate = 1 - (prefill_tokens of the window requests'' tags and
+    of all sys: and spec: tags during the run) / sum of prompt_tokens of the window
+    requests, from the per-device TagStats, is at least pfx_min_hit 0.41. Every response
+    equals the oracle.'
+  shares_run_with: F2-D4-SLO-004
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.inference:objectives
+- id: F2-D4-OPS-009
+  title: kv view and non-empty cache
+  suite: ops
+  reqs:
+  - REQ-F2-PFX-003#s2
+  - REQ-F2-PFX-003#s3
+  - REQ-F2-PFX-003#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T14a
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  facilities:
+  - KV
+  - GS
+  procedure: 20 s of WL-F2-PREFIX; with no chat request, flush or replica fault afterwards,
+    GET /kv at every admin address reports at least 256 blocks (kvview_min_blocks)
+    and at most the allocated blocks of the devices at +5 s, +20 s, +40 s and +57
+    s after the last response. After a flush every device holds zero blocks and every
+    address reports 0.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: cbtools.grader.f2.operations:sustained

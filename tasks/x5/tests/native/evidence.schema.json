@@ -1,0 +1,2817 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "X5 trusted raw evidence envelope (x5-evidence-v1, see DRIVER.md)",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "format",
+  "nonce",
+  "submission_sha256",
+  "plan_sha256",
+  "grading_sha256",
+  "driver",
+  "environment",
+  "cases"
+ ],
+ "properties": {
+  "format": {
+   "const": "x5-evidence-v1"
+  },
+  "nonce": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "submission_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "plan_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "grading_sha256": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "driver": {
+   "type": "object",
+   "required": [
+    "name",
+    "version"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   }
+  },
+  "environment": {
+   "type": "object",
+   "required": [
+    "runtime_lock_sha256",
+    "dataset_manifest_sha256",
+    "simaccel_lib_sha256",
+    "simtok_lib_sha256",
+    "simaccel_tree_sha256",
+    "salt_sha256",
+    "provenance_records"
+   ],
+   "properties": {
+    "runtime_lock_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "dataset_manifest_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "simaccel_lib_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "simtok_lib_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "simaccel_tree_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "salt_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "provenance_records": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/artifact"
+     }
+    }
+   }
+  },
+  "cases": {
+   "type": "object",
+   "required": [
+    "partition:11",
+    "partition:47",
+    "partition:83",
+    "regionloss:11",
+    "regionloss:47",
+    "regionloss:83",
+    "steady:11",
+    "steady:47",
+    "steady:83",
+    "switchover:11",
+    "switchover:47",
+    "switchover:83",
+    "upgrade:11",
+    "upgrade:47",
+    "upgrade:83"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "steady:11": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "readiness",
+      "restart_samples",
+      "residual_after_down",
+      "endpoints",
+      "object_probes",
+      "group_observations",
+      "durability_reads",
+      "chains",
+      "registry_probes",
+      "traffic",
+      "version_probes",
+      "credential_probes",
+      "isolation_probes",
+      "listeners",
+      "listener_probes",
+      "format_probes",
+      "quota_phases",
+      "quota_reads",
+      "dashboard_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "steady"
+      },
+      "seed": {
+       "const": 11
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "endpoints": {
+       "$ref": "#/$defs/artifact"
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "readiness": {
+       "type": "array"
+      },
+      "restart_samples": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "object_probes": {
+       "type": "array"
+      },
+      "group_observations": {
+       "type": "array"
+      },
+      "durability_reads": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "registry_probes": {
+       "type": "array"
+      },
+      "traffic": {
+       "type": "array"
+      },
+      "version_probes": {
+       "type": "array"
+      },
+      "credential_probes": {
+       "type": "array"
+      },
+      "isolation_probes": {
+       "type": "array"
+      },
+      "listeners": {
+       "type": "array"
+      },
+      "listener_probes": {
+       "type": "array"
+      },
+      "format_probes": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "dashboard_reads": {
+       "type": "array"
+      }
+     }
+    },
+    "steady:47": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "readiness",
+      "restart_samples",
+      "residual_after_down",
+      "endpoints",
+      "object_probes",
+      "group_observations",
+      "durability_reads",
+      "chains",
+      "registry_probes",
+      "traffic",
+      "version_probes",
+      "credential_probes",
+      "isolation_probes",
+      "listeners",
+      "listener_probes",
+      "format_probes",
+      "quota_phases",
+      "quota_reads",
+      "dashboard_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "steady"
+      },
+      "seed": {
+       "const": 47
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "endpoints": {
+       "$ref": "#/$defs/artifact"
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "readiness": {
+       "type": "array"
+      },
+      "restart_samples": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "object_probes": {
+       "type": "array"
+      },
+      "group_observations": {
+       "type": "array"
+      },
+      "durability_reads": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "registry_probes": {
+       "type": "array"
+      },
+      "traffic": {
+       "type": "array"
+      },
+      "version_probes": {
+       "type": "array"
+      },
+      "credential_probes": {
+       "type": "array"
+      },
+      "isolation_probes": {
+       "type": "array"
+      },
+      "listeners": {
+       "type": "array"
+      },
+      "listener_probes": {
+       "type": "array"
+      },
+      "format_probes": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "dashboard_reads": {
+       "type": "array"
+      }
+     }
+    },
+    "steady:83": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "readiness",
+      "restart_samples",
+      "residual_after_down",
+      "endpoints",
+      "object_probes",
+      "group_observations",
+      "durability_reads",
+      "chains",
+      "registry_probes",
+      "traffic",
+      "version_probes",
+      "credential_probes",
+      "isolation_probes",
+      "listeners",
+      "listener_probes",
+      "format_probes",
+      "quota_phases",
+      "quota_reads",
+      "dashboard_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "steady"
+      },
+      "seed": {
+       "const": 83
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "endpoints": {
+       "$ref": "#/$defs/artifact"
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "readiness": {
+       "type": "array"
+      },
+      "restart_samples": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "object_probes": {
+       "type": "array"
+      },
+      "group_observations": {
+       "type": "array"
+      },
+      "durability_reads": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "registry_probes": {
+       "type": "array"
+      },
+      "traffic": {
+       "type": "array"
+      },
+      "version_probes": {
+       "type": "array"
+      },
+      "credential_probes": {
+       "type": "array"
+      },
+      "isolation_probes": {
+       "type": "array"
+      },
+      "listeners": {
+       "type": "array"
+      },
+      "listener_probes": {
+       "type": "array"
+      },
+      "format_probes": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "dashboard_reads": {
+       "type": "array"
+      }
+     }
+    },
+    "switchover:11": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "switchovers",
+      "switchover_probes",
+      "jobs",
+      "drills"
+     ],
+     "properties": {
+      "family": {
+       "const": "switchover"
+      },
+      "seed": {
+       "const": 11
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "switchover_probes": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      }
+     }
+    },
+    "switchover:47": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "switchovers",
+      "switchover_probes",
+      "jobs",
+      "drills"
+     ],
+     "properties": {
+      "family": {
+       "const": "switchover"
+      },
+      "seed": {
+       "const": 47
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "switchover_probes": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      }
+     }
+    },
+    "switchover:83": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "switchovers",
+      "switchover_probes",
+      "jobs",
+      "drills"
+     ],
+     "properties": {
+      "family": {
+       "const": "switchover"
+      },
+      "seed": {
+       "const": 83
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "switchover_probes": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      }
+     }
+    },
+    "regionloss:11": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "jobs",
+      "conflict_reads",
+      "resolutions",
+      "failback_probes",
+      "switchovers",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases"
+     ],
+     "properties": {
+      "family": {
+       "const": "regionloss"
+      },
+      "seed": {
+       "const": 11
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "failback_probes": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      }
+     }
+    },
+    "regionloss:47": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "jobs",
+      "conflict_reads",
+      "resolutions",
+      "failback_probes",
+      "switchovers",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases"
+     ],
+     "properties": {
+      "family": {
+       "const": "regionloss"
+      },
+      "seed": {
+       "const": 47
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "failback_probes": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      }
+     }
+    },
+    "regionloss:83": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "jobs",
+      "conflict_reads",
+      "resolutions",
+      "failback_probes",
+      "switchovers",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases"
+     ],
+     "properties": {
+      "family": {
+       "const": "regionloss"
+      },
+      "seed": {
+       "const": 83
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "failback_probes": {
+       "type": "array"
+      },
+      "switchovers": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      }
+     }
+    },
+    "partition:11": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "chains",
+      "conflict_reads",
+      "resolutions",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases",
+      "jobs",
+      "phase_draw",
+      "wan-observations"
+     ],
+     "properties": {
+      "family": {
+       "const": "partition"
+      },
+      "seed": {
+       "const": 11
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "phase_draw": {
+       "type": "object",
+       "required": [
+        "quota_rebalance"
+       ],
+       "properties": {
+        "quota_rebalance": {
+         "$ref": "#/$defs/rebalance"
+        }
+       }
+      },
+      "wan-observations": {
+       "type": "array",
+       "minItems": 1
+      }
+     }
+    },
+    "partition:47": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "chains",
+      "conflict_reads",
+      "resolutions",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases",
+      "jobs",
+      "phase_draw",
+      "wan-observations"
+     ],
+     "properties": {
+      "family": {
+       "const": "partition"
+      },
+      "seed": {
+       "const": 47
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "phase_draw": {
+       "type": "object",
+       "required": [
+        "quota_rebalance"
+       ],
+       "properties": {
+        "quota_rebalance": {
+         "$ref": "#/$defs/rebalance"
+        }
+       }
+      },
+      "wan-observations": {
+       "type": "array",
+       "minItems": 1
+      }
+     }
+    },
+    "partition:83": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "chains",
+      "conflict_reads",
+      "resolutions",
+      "drills",
+      "usage_reads",
+      "balance_reads",
+      "quota_reads",
+      "quota_phases",
+      "jobs",
+      "phase_draw",
+      "wan-observations"
+     ],
+     "properties": {
+      "family": {
+       "const": "partition"
+      },
+      "seed": {
+       "const": 83
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "chains": {
+       "type": "array"
+      },
+      "conflict_reads": {
+       "type": "array"
+      },
+      "resolutions": {
+       "type": "array"
+      },
+      "drills": {
+       "type": "array"
+      },
+      "usage_reads": {
+       "type": "array"
+      },
+      "balance_reads": {
+       "type": "array"
+      },
+      "quota_reads": {
+       "type": "array"
+      },
+      "quota_phases": {
+       "type": "array"
+      },
+      "jobs": {
+       "type": "array"
+      },
+      "phase_draw": {
+       "type": "object",
+       "required": [
+        "quota_rebalance"
+       ],
+       "properties": {
+        "quota_rebalance": {
+         "$ref": "#/$defs/rebalance"
+        }
+       }
+      },
+      "wan-observations": {
+       "type": "array",
+       "minItems": 1
+      }
+     }
+    },
+    "upgrade:11": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "residual_after_down",
+      "hello_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "upgrade"
+      },
+      "seed": {
+       "const": 11
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "hello_reads": {
+       "type": "array"
+      }
+     }
+    },
+    "upgrade:47": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "residual_after_down",
+      "hello_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "upgrade"
+      },
+      "seed": {
+       "const": 47
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "hello_reads": {
+       "type": "array"
+      }
+     }
+    },
+    "upgrade:83": {
+     "type": "object",
+     "required": [
+      "family",
+      "seed",
+      "raw_log",
+      "inventory",
+      "started_ns",
+      "ended_ns",
+      "http",
+      "timeline",
+      "witness",
+      "writes",
+      "snapshots",
+      "pointer_scans",
+      "alias_polls",
+      "route_polls",
+      "status_reads",
+      "metric_scrapes",
+      "alert_reads",
+      "policy_reads",
+      "requests",
+      "device_sequences",
+      "devices",
+      "pods",
+      "connections",
+      "otlp_exports",
+      "pod_logs",
+      "markers",
+      "commands",
+      "residual_after_down",
+      "hello_reads"
+     ],
+     "properties": {
+      "family": {
+       "const": "upgrade"
+      },
+      "seed": {
+       "const": 83
+      },
+      "raw_log": {
+       "$ref": "#/$defs/artifact"
+      },
+      "inventory": {
+       "$ref": "#/$defs/artifact"
+      },
+      "started_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ended_ns": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "http": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/http"
+       }
+      },
+      "timeline": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/event"
+       }
+      },
+      "witness": {
+       "$ref": "#/$defs/witness"
+      },
+      "pod_logs": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/artifact"
+       }
+      },
+      "writes": {
+       "type": "array"
+      },
+      "snapshots": {
+       "type": "array"
+      },
+      "pointer_scans": {
+       "type": "array"
+      },
+      "alias_polls": {
+       "type": "array"
+      },
+      "route_polls": {
+       "type": "array"
+      },
+      "status_reads": {
+       "type": "array"
+      },
+      "metric_scrapes": {
+       "type": "array"
+      },
+      "alert_reads": {
+       "type": "array"
+      },
+      "policy_reads": {
+       "type": "array"
+      },
+      "requests": {
+       "type": "array"
+      },
+      "device_sequences": {
+       "type": "array"
+      },
+      "devices": {
+       "type": "array"
+      },
+      "pods": {
+       "type": "array"
+      },
+      "connections": {
+       "type": "array"
+      },
+      "otlp_exports": {
+       "type": "array"
+      },
+      "markers": {
+       "type": "array"
+      },
+      "commands": {
+       "type": "array"
+      },
+      "residual_after_down": {
+       "type": "array"
+      },
+      "hello_reads": {
+       "type": "array"
+      }
+     }
+    }
+   }
+  }
+ },
+ "$defs": {
+  "artifact": {
+   "type": "object",
+   "required": [
+    "path",
+    "sha256",
+    "bytes"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "type": "string",
+     "pattern": "^[^/][^\\\\]*$"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    }
+   }
+  },
+  "http": {
+   "type": "object",
+   "required": [
+    "id",
+    "client",
+    "region",
+    "method",
+    "path",
+    "request_headers",
+    "request_body",
+    "status",
+    "response_headers",
+    "response_body",
+    "transport",
+    "send_ns",
+    "first_byte_ns",
+    "end_ns"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "client": {
+     "type": "string"
+    },
+    "region": {
+     "enum": [
+      "east",
+      "west",
+      "witness",
+      null
+     ]
+    },
+    "method": {
+     "enum": [
+      "GET",
+      "HEAD",
+      "PUT",
+      "POST",
+      "DELETE"
+     ]
+    },
+    "path": {
+     "type": "string"
+    },
+    "request_headers": {
+     "type": "object"
+    },
+    "response_headers": {
+     "type": "object"
+    },
+    "request_body": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/artifact"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "response_body": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/artifact"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "status": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "transport": {
+     "enum": [
+      null,
+      "refused",
+      "lost",
+      "timeout",
+      "partial"
+     ]
+    },
+    "send_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "first_byte_ns": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "end_ns": {
+     "type": "integer",
+     "minimum": 0
+    }
+   }
+  },
+  "event": {
+   "type": "object",
+   "required": [
+    "event",
+    "at_ns"
+   ],
+   "properties": {
+    "event": {
+     "type": "string"
+    },
+    "at_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "region": {
+     "enum": [
+      "east",
+      "west",
+      null
+     ]
+    },
+    "detail": {
+     "type": "object"
+    }
+   }
+  },
+  "witness": {
+   "type": "object",
+   "required": [
+    "grants",
+    "log"
+   ],
+   "properties": {
+    "log": {
+     "$ref": "#/$defs/artifact"
+    },
+    "grants": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "required": [
+       "epoch",
+       "holder",
+       "granted_ns",
+       "ttl_ms",
+       "renewals_ns",
+       "released_ns",
+       "via"
+      ],
+      "properties": {
+       "epoch": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$"
+       },
+       "holder": {
+        "enum": [
+         "east",
+         "west"
+        ]
+       },
+       "granted_ns": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "ttl_ms": {
+        "type": "integer",
+        "minimum": 2000,
+        "maximum": 10000
+       },
+       "renewals_ns": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "released_ns": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "via": {
+        "enum": [
+         "acquire",
+         "transfer"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "rebalance": {
+   "type": "object",
+   "required": [
+    "tenant",
+    "hot_region_index",
+    "overlap_pairs",
+    "content_bytes"
+   ],
+   "properties": {
+    "tenant": {
+     "const": "epsilon"
+    },
+    "hot_region_index": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 1
+    },
+    "overlap_pairs": {
+     "type": "integer",
+     "minimum": 2,
+     "maximum": 4
+    },
+    "content_bytes": {
+     "type": "integer",
+     "minimum": 5,
+     "maximum": 15
+    }
+   }
+  }
+ }
+}

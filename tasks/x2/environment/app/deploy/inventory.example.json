@@ -1,0 +1,179 @@
+{
+  "schema": "quarry-inventory-v1",
+  "namespace": "quarry-sut",
+  "run_id": "public-example",
+  "kubeconfig": "/run/idd/kubeconfig",
+  "workers": [
+    {
+      "name": "w1",
+      "zone": "z0",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.11"
+    },
+    {
+      "name": "w2",
+      "zone": "z1",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.12"
+    },
+    {
+      "name": "w3",
+      "zone": "z2",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.13"
+    },
+    {
+      "name": "w4",
+      "zone": "z0",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.14"
+    },
+    {
+      "name": "w5",
+      "zone": "z1",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.15"
+    },
+    {
+      "name": "w6",
+      "zone": "z2",
+      "cpu": 2,
+      "memory_bytes": 8589934592,
+      "address": "172.18.0.16"
+    }
+  ],
+  "control_plane": {
+    "name": "kind-control-plane",
+    "cpu": 2,
+    "memory_bytes": 4294967296,
+    "tainted": true
+  },
+  "storage_class": "quarry-fault",
+  "base_images": [
+    "quarry-base/debian-runtime:frozen",
+    "quarry-base/static:frozen"
+  ],
+  "devices": [
+    {
+      "worker": "w5",
+      "socket": "/run/idd/simaccel-0.sock",
+      "weights_dir": "/var/lib/idd/weights",
+      "hbm_bytes": 25769803776
+    },
+    {
+      "worker": "w6",
+      "socket": "/run/idd/simaccel-0.sock",
+      "weights_dir": "/var/lib/idd/weights",
+      "hbm_bytes": 25769803776
+    }
+  ],
+  "blobstore": {
+    "endpoint": "http://blobstore.idd.svc:9000",
+    "bucket": "quarry-public-example",
+    "models_bucket": "models",
+    "token_secret": "quarry-blobstore"
+  },
+  "otlp_endpoint": "http://otel.idd.svc:4318",
+  "secrets": {
+    "tenants": "quarry-tenants",
+    "operator": "quarry-operator",
+    "health": "quarry-health",
+    "internal": "quarry-internal",
+    "blobstore": "quarry-blobstore"
+  },
+  "tenants": [
+    "alpha",
+    "beta",
+    "gamma",
+    "scale",
+    "delta"
+  ],
+  "config": {
+    "schema": "quarry-config-v1",
+    "chunk": {
+      "max_bytes": 1024,
+      "overlap_bytes": 128
+    },
+    "embedding": {
+      "model": "hng-128-v1"
+    },
+    "index": {
+      "shards": 4,
+      "replicas": 2
+    },
+    "retrieval": {
+      "default_k": 10,
+      "max_k": 50
+    },
+    "generation": {
+      "model": "sim-1b-v1",
+      "max_prompt_tokens": 1536,
+      "default_k": 4,
+      "default_max_tokens": 64,
+      "max_tokens_limit": 256
+    },
+    "ingest": {
+      "max_document_bytes": 262144
+    },
+    "idempotency": {
+      "retention_s": 3600
+    },
+    "tenants": {
+      "alpha": {
+        "default_template": "rag-v1",
+        "quota": {
+          "max_documents": 1000000,
+          "max_bytes": 17179869184,
+          "queries_per_second": 500,
+          "burst": 1000,
+          "max_inflight_tokens": 65536
+        }
+      },
+      "beta": {
+        "default_template": "rag-v1",
+        "quota": {
+          "max_documents": 1000000,
+          "max_bytes": 17179869184,
+          "queries_per_second": 500,
+          "burst": 1000,
+          "max_inflight_tokens": 65536
+        }
+      },
+      "gamma": {
+        "default_template": "rag-v1",
+        "quota": {
+          "max_documents": 1000000,
+          "max_bytes": 17179869184,
+          "queries_per_second": 500,
+          "burst": 1000,
+          "max_inflight_tokens": 65536
+        }
+      },
+      "scale": {
+        "default_template": "rag-v1",
+        "quota": {
+          "max_documents": 1000000,
+          "max_bytes": 17179869184,
+          "queries_per_second": 500,
+          "burst": 1000,
+          "max_inflight_tokens": 65536
+        }
+      },
+      "delta": {
+        "default_template": "rag-v1",
+        "quota": {
+          "max_documents": 1000,
+          "max_bytes": 8388608,
+          "queries_per_second": 50,
+          "burst": 100,
+          "max_inflight_tokens": 4096
+        }
+      }
+    }
+  }
+}

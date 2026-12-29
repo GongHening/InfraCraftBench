@@ -1,0 +1,180 @@
+{
+  "task": "S11",
+  "schema": "s11-topology-v1",
+  "status": "graded topology; values marked task_limits are daemon settings of this task",
+  "nodes": [
+    {
+      "name": "gw",
+      "vcpus": 4,
+      "mem_mb": 8192,
+      "devices": [],
+      "hosts": [
+        "fennel-gateway",
+        "fennel-control"
+      ]
+    },
+    {
+      "name": "n1",
+      "vcpus": 2,
+      "mem_mb": 6144,
+      "devices": [
+        {
+          "kind": "SimAccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "block_tokens": 32,
+          "capabilities": [
+            "kv_transfer",
+            "weights_from_data"
+          ],
+          "task_limits": {
+            "max_exports": 32,
+            "max_imports": 8,
+            "max_export_blocks": 1024,
+            "max_import_blocks": 768
+          },
+          "link": {
+            "bandwidth_bytes_per_s": 12500000000,
+            "latency_ns": 30000
+          },
+          "model": "sim-7b-v1",
+          "kv_blocks_total_with_model": 672,
+          "kv_block_bytes": 16777216,
+          "latency_constants": "A100 sim-7b (simaccel.md Section 4)",
+          "index": 0
+        }
+      ],
+      "hosts": [
+        "fennel-engine"
+      ]
+    },
+    {
+      "name": "n2",
+      "vcpus": 2,
+      "mem_mb": 6144,
+      "devices": [
+        {
+          "kind": "SimAccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "block_tokens": 32,
+          "capabilities": [
+            "kv_transfer",
+            "weights_from_data"
+          ],
+          "task_limits": {
+            "max_exports": 32,
+            "max_imports": 8,
+            "max_export_blocks": 1024,
+            "max_import_blocks": 768
+          },
+          "link": {
+            "bandwidth_bytes_per_s": 12500000000,
+            "latency_ns": 30000
+          },
+          "model": "sim-7b-v1",
+          "kv_blocks_total_with_model": 672,
+          "kv_block_bytes": 16777216,
+          "latency_constants": "A100 sim-7b (simaccel.md Section 4)",
+          "index": 0
+        }
+      ],
+      "hosts": [
+        "fennel-engine"
+      ]
+    },
+    {
+      "name": "n3",
+      "vcpus": 2,
+      "mem_mb": 6144,
+      "devices": [
+        {
+          "kind": "SimAccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "block_tokens": 32,
+          "capabilities": [
+            "kv_transfer",
+            "weights_from_data"
+          ],
+          "task_limits": {
+            "max_exports": 32,
+            "max_imports": 8,
+            "max_export_blocks": 1024,
+            "max_import_blocks": 768
+          },
+          "link": {
+            "bandwidth_bytes_per_s": 12500000000,
+            "latency_ns": 30000
+          },
+          "model": "sim-7b-v1",
+          "kv_blocks_total_with_model": 672,
+          "kv_block_bytes": 16777216,
+          "latency_constants": "A100 sim-7b (simaccel.md Section 4)",
+          "index": 0
+        }
+      ],
+      "hosts": [
+        "fennel-engine"
+      ]
+    },
+    {
+      "name": "n4",
+      "vcpus": 2,
+      "mem_mb": 6144,
+      "devices": [
+        {
+          "kind": "SimAccel",
+          "interface": "0.3",
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776,
+          "block_tokens": 32,
+          "capabilities": [
+            "kv_transfer",
+            "weights_from_data"
+          ],
+          "task_limits": {
+            "max_exports": 32,
+            "max_imports": 8,
+            "max_export_blocks": 1024,
+            "max_import_blocks": 768
+          },
+          "link": {
+            "bandwidth_bytes_per_s": 12500000000,
+            "latency_ns": 30000
+          },
+          "model": "sim-7b-v1",
+          "kv_blocks_total_with_model": 672,
+          "kv_block_bytes": 16777216,
+          "latency_constants": "A100 sim-7b (simaccel.md Section 4)",
+          "index": 0
+        }
+      ],
+      "hosts": [
+        "fennel-engine"
+      ]
+    }
+  ],
+  "totals": {
+    "vcpus": 12,
+    "mem_mb": 32768,
+    "devices": 4
+  },
+  "zones": 1,
+  "evaluator_side": [
+    "SimAccel daemons and simfabric (own cores)",
+    "BlobStore with sim-7b-v1 weights",
+    "node agents",
+    "load generators and capture",
+    "fault controller (admin sockets)"
+  ],
+  "network": "all nodes and evaluator clients share one L2 segment; no network faults are injected",
+  "never_faulted": [
+    "gw node",
+    "fennel-gateway process",
+    "fennel-control process"
+  ]
+}

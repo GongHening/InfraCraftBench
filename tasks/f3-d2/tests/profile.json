@@ -1,0 +1,125 @@
+{
+  "task": "F3-D2",
+  "profile": "single-host-v3",
+  "seeds": [
+    17
+  ],
+  "roles": [
+    "preflight",
+    "builder",
+    "platform",
+    "evaluator"
+  ],
+  "checks": [
+    {
+      "id": "F3D2-IMMUTABLE",
+      "gate": true
+    },
+    {
+      "id": "F3D2-DEPLOY",
+      "gate": true
+    },
+    {
+      "id": "F3D2-SCHEMA",
+      "gate": true
+    },
+    {
+      "id": "F3D2-LIFECYCLE",
+      "gate": true
+    },
+    {
+      "id": "F3D2-CLI",
+      "gate": true
+    },
+    {
+      "id": "F3D2-CHECKPOINT",
+      "gate": true
+    },
+    {
+      "id": "F3D2-TRAJECTORY",
+      "gate": true
+    },
+    {
+      "id": "F3D2-KILLS",
+      "gate": true
+    },
+    {
+      "id": "F3D2-CORRUPTION",
+      "gate": true
+    },
+    {
+      "id": "F3D2-ENOSPC-RETRY",
+      "gate": true
+    },
+    {
+      "id": "F3D2-ENOSPC-FAIL",
+      "gate": true
+    },
+    {
+      "id": "F3D2-METRICS",
+      "gate": true
+    },
+    {
+      "id": "F3D2-OBSERVABILITY",
+      "gate": true
+    },
+    {
+      "id": "F3D2-OPERATIONS",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/cbtools"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native/grading/capture/cases/*/case.json",
+        "matches": {
+          "/outcome": "collected"
+        },
+        "require": [
+          "/audit_path",
+          "/attempts/0/pid",
+          "/status_history/0/value/job_id",
+          "/final/snapshot"
+        ],
+        "minimum": {
+          "/attempts/0/pid": 1,
+          "/final/durable_ns": 1
+        },
+        "value": "/status_history/0/value/name",
+        "pattern": "gpt-([0-9]+)",
+        "type": "integer"
+      }
+    ],
+    "case_ids": [
+      "single-17",
+      "kill-17-1",
+      "kill-17-6",
+      "corrupt-17-2",
+      "enospc-retry-17",
+      "enospc-fail-17",
+      "operations-17"
+    ],
+    "cases": [
+      {
+        "path": "native/grading/capture/cases/*/case.json",
+        "matches": {
+          "/outcome": "collected"
+        },
+        "require": [
+          "/audit_path",
+          "/attempts/0/pid",
+          "/status_history/0/value/job_id",
+          "/final/snapshot"
+        ],
+        "minimum": {
+          "/attempts/0/pid": 1,
+          "/final/durable_ns": 1
+        },
+        "value": "/id"
+      }
+    ]
+  }
+}

@@ -1,0 +1,208 @@
+"""Predicates over the signed 24-node evidence (one call per check, seed and plan).
+
+Each function receives (release, run) for one trial and returns detail on PASS.
+"""
+import statistics
+
+from common import CHUNK, Missing, check, corrupt_deliveries, need, sliding_max
+from evidence import CAP, NODES, merged_bins
+
+# Egress limits budget shared network resources, independently of completion speed.
+BURST = 4 * 1024 * 1024
+SYNC = 12_582_912
+
+
+def rollout_window(run, after=60.0):
+    rollout = run["rollout"]
+    need(rollout["terminal_t"] is not None, "rollout never reached a terminal state")
+    return rollout["t_ack"] - 0.5, rollout["terminal_t"] + after
+
+
+def unique_nodes(records, label):
+    rows = {record["node"]: record for record in records}
+    need(len(rows) == len(records), "duplicate " + label)
+    return rows
+
+
+def loader_hashes(release, run):
+    expected = {name: info["sha256"] for name, info in release["files"].items()}
+    for phase in ("final", "reread"):
+        rows = unique_nodes([r for r in run["engine_loads"] if r["phase"] == phase], phase + " engine probe")
+        need(set(rows) == set(NODES), "{} engine probe missing on {} node(s)".format(phase, 24 - len(rows)))
+        for node, row in rows.items():
+            check(row["ok"], "{}: loader failed ({}) in {} probe".format(node, row.get("code"), phase))
+            check(row["root"] == release["root"], "{}: loader resolved {}".format(node, row["root"]))
+            got = {name: info["sha256"] for name, info in row["files"].items()}
+            check(got == expected, "{}: loader-exposed bytes differ from the manifest ({})".format(node, phase))
+    return {"nodes": 24}
+
+
+def origin_egress_scale(release, run):
+    start, end = rollout_window(run)
+    total = sum(r["body_bytes"] for r in run["origin_requests"] if start <= r["t0"] <= end)
+    check(total <= 1.5 * release["total_bytes"], "origin bytes {} > 1.5 x release".format(total))
+    peak = sliding_max(merged_bins(run), 100)
+    check(peak <= CAP + BURST, "origin sent {} bytes in one second".format(peak))
+    return {"origin_bytes": total, "peak_1s": peak}
+
+
+def herding(release, run):
+    start, end = rollout_window(run)
+    served = {}
+    for r in run["fabric_requests"]:
+        if start <= r["t0"] <= end and r["status"] == 200 and r["complete"] and r["digest"]:
+            served[r["dst"]] = served.get(r["dst"], 0) + r["body_bytes"]
+    total = sum(served.values())
+    need(total > 0, "no peer bytes observed")
+    shares = {node: served.get(node, 0) / total for node in NODES}
+    top = max(shares.values())
+    spread = sum(1 for s in shares.values() if s >= 0.01)
+    check(top <= 0.20, "one node served {:.1%} of peer bytes".format(top))
+    check(spread >= 12, "only {} nodes served at least 1% of peer bytes".format(spread))
+    return {"max_share": top, "nodes_over_1pct": spread}
+
+
+def completion_time(release, run):
+    rows = unique_nodes(run["completions"], "completion records")
+    need(set(rows) == set(NODES), "completion observations missing")
+    for node, row in rows.items():
+        check(row["verified"], node + ": published bytes did not verify")
+        # The observers watched every node for at least 60 s after the terminal state.
+        check(row["t_published"] is not None and row["t_active"] is not None, node + ": not observed published/active")
+    last = max(max(r["t_published"], r["t_active"]) for r in rows.values())
+    return last - run["rollout"]["t_ack"]
+
+
+def completion_one(release, run):
+    rollout = run["rollout"]
+    terminal = rollout.get("terminal")
+    need(terminal is not None and rollout.get("terminal_t") is not None, "missing terminal observation")
+    # Single-host captures include the controller response, standalone bundles just the state.
+    if isinstance(terminal, dict):
+        check(terminal.get("root") == release["root"], "wrong terminal root")
+        terminal = terminal.get("state")
+    check(terminal == "completed", "rollout did not complete")
+    healthy = {row["node"] for row in run["canary_reports"] if row["status"] == 200 and row["healthy"]}
+    check(set(rollout["response"]["canary"]) <= healthy, "completed without an accepted healthy report for every canary")
+    elapsed = completion_time(release, run)
+    need(elapsed >= 0, "completion precedes acknowledgement")
+    return {"elapsed_s": elapsed}
+
+
+def blacklist_ok(run, corrupt, digests):
+    first = corrupt_deliveries(run["fabric_requests"], corrupt, digests)
+    for src, t_c in first.items():
+        late = [r for r in run["fabric_requests"] if r["src"] == src and r["dst"] == corrupt and t_c + 2.0 < r["t0"] <= t_c + 300.0]
+        check(not late, "{} contacted the corrupt peer {} times after detection".format(src, len(late)))
+    return first
+
+
+def peer_integrity_scale(release, run):
+    corrupt = run["hostile"]["corrupt"]
+    first = blacklist_ok(run, corrupt, release["chunks"])
+    for r in run["fabric_requests"]:
+        if r["dst"] != corrupt and r["status"] == 200 and r["complete"] and r["digest"]:
+            check(r["body_sha256"] == r["digest"], "{} served bytes that fail verification".format(r["dst"]))
+    for c in run["completions"]:
+        check(c["verified"], c["node"] + ": corrupt bytes reached a published directory")
+    loader_hashes(release, run)
+    return {"detected_by": len(first)}
+
+
+def fetched_again(release, run):
+    """Chunks requested after a SIGKILL although the killed daemon had persisted them.
+
+    It syncs verified data at least once per SYNC bytes it receives, so a chunk is persisted once that
+    much more has arrived. Two chunks allow for bytes that the proxy had sent and the daemon not yet read.
+    """
+    chunks, again = set(release["chunks"]), []
+    for cut in run["crash"]["cuts"]:
+        if "cut" in cut:
+            continue  # the power loss, in which the evaluator itself held back the last sync
+        node, killed = cut["node"], cut["t"]
+        starts = [e["t"] for e in run["process_events"] if e["node"] == node and e["action"] == "start"]
+        started, restarted = max(t for t in starts if t < killed), min(t for t in starts if t > killed)
+        rows = [r for r in run["origin_requests"] + run["fabric_requests"] if r["src"] == node]
+        received = [r for r in rows if started <= r["t0"] and r["t1"] < killed and r["status"] == 200 and r["complete"]]
+        for r in received:
+            if r["digest"] not in chunks or r["body_sha256"] != r["digest"]:
+                continue
+            later = sum(x["body_bytes"] for x in received if x["t0"] >= r["t1"])
+            if later >= SYNC + 2 * CHUNK and any(x["digest"] == r["digest"] and x["t0"] > restarted for x in rows):
+                again.append((node, r["digest"]))
+    return again
+
+
+def crash_recovery(release, run):
+    crash = run["crash"]
+    checks = [a for a in run["agent_checks"] if a["root"] == release["root"]]
+    for a in checks:
+        check(a["verified"], "{}: agent found an unverifiable published directory ({})".format(a["node"], a["detail"]))
+    published = {}
+    for a in checks:
+        published.setdefault(a["node"], []).append(a["t"])
+    for state in run["daemon_states"]:
+        if state["root"] == release["root"] and state["state"] == "published":
+            times = [t for t in published.get(state["node"], []) if t <= state["t"] + 1.0]
+            check(times, "{} reported published at {:.1f} before an exact directory existed".format(state["node"], state["t"]))
+    need(not run.get("fs_events_lost"), "directory changes were not fully recorded: {}".format(run.get("fs_events_lost")))
+    again = fetched_again(release, run)
+    check(not again, "chunks verified and persisted before a kill were fetched again: {}".format(again[:3]))
+    for event in run["fs_events"]:
+        if event["root"] == release["root"] and event["op"] in ("write", "truncate"):
+            check(False, "{}: published file modified in place ({})".format(event["node"], event["path"]))
+    ingress = unique_nodes(run["node_ingress"], "node ingress records")
+    for node in crash["targets"]:
+        need(node in ingress, "ingress counter missing for " + node)
+        factor = 2.0 if node == crash["power_loss"] else 1.25
+        limit = factor * release["total_bytes"] + (0 if factor == 2.0 else 4 * CHUNK)
+        count = ingress[node]["bytes"]
+        check(count <= limit, "{} received {} bytes > {:.0f}".format(node, count, limit))
+    loader_hashes(release, run)
+    return {"targets": crash["targets"]}
+
+
+def slow_peers(release, run):
+    t0 = run["rollout"]["t_ack"] + 30.0
+    requests = run["fabric_requests"]
+    need(requests, "no fabric requests observed")
+    end = run["rollout"]["terminal_t"]
+    if end is None:
+        end = max(row["t1"] for row in requests)
+    worst = 0.0
+    for node in NODES:
+        rows = [r for r in requests if r["src"] == node and r["digest"]]
+        start = t0
+        while start < end:
+            previous = [r for r in rows if start - 30.0 <= r["t0"] < start and r["status"] == 200 and r["t1"] > r["t0"]]
+            rates = {}
+            for r in previous:
+                rates.setdefault(r["dst"], []).append(r["body_bytes"] / (r["t1"] - r["t0"]))
+            if len(rates) >= 2:
+                per_peer = {dst: statistics.median(v) for dst, v in rates.items()}
+                median = statistics.median(per_peer.values())
+                slow = {dst for dst, v in per_peer.items() if v < 0.25 * median}
+                current = [r for r in rows if start <= r["t0"] < start + 30.0]
+                if current:
+                    share = sum(r["dst"] in slow for r in current) / len(current)
+                    worst = max(worst, share)
+                    # Diagnostic only. A slow-peer share never fails a check.
+            start += 30.0
+    return {"worst_share": worst}
+
+
+PLANS_FOR = {"S9-LDR-003": ("healthy", "skew", "hostile", "crash", "origin-errors"),
+             "S9-EGR-002": ("healthy", "skew", "hostile", "crash", "origin-errors"),
+             "S9-HRD-001": ("healthy", "skew"),
+             "S9-ROL-001": ("healthy", "skew", "hostile", "crash", "origin-errors"),
+             "S9-INT-002": ("hostile",),
+             "S9-CRS-001": ("crash",),
+             "S9-SLW-001": ("hostile",)}
+
+FUNCTIONS = {"S9-LDR-003": loader_hashes, "S9-EGR-002": origin_egress_scale, "S9-HRD-001": herding,
+             "S9-ROL-001": completion_one, "S9-INT-002": peer_integrity_scale, "S9-CRS-001": crash_recovery,
+             "S9-SLW-001": slow_peers}
+
+
+def unavailable(reason):
+    raise Missing(reason)

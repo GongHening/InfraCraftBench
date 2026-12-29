@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/s19/job-v2.schema.json",
+  "title": "heron/v2 job specification",
+  "type": "object",
+  "additionalProperties": false,
+  "if": {"required": ["recovery_mode"], "properties": {"recovery_mode": {"const": "local_stage"}}},
+  "then": {"properties": {"schedule": {"const": "1f1b"}}},
+  "required": ["api_version", "name", "seed", "max_steps", "stages", "global_batch", "micro_batches", "seq_len",
+               "checkpoint"],
+  "properties": {
+    "api_version": {"const": "heron/v2"},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+    "max_steps": {"type": "integer", "minimum": 1, "maximum": 100000},
+    "stages": {"const": 4},
+    "global_batch": {"const": 32},
+    "micro_batches": {"type": "integer", "minimum": 1, "maximum": 32},
+    "seq_len": {"enum": [128, 256, 512, 1024]},
+    "schedule": {"enum": ["1f1b", "gpipe"], "default": "1f1b"},
+    "recovery_mode": {"enum": ["pipeline", "local_stage"]},
+    "activation_recompute": {"type": "boolean", "default": false},
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interval_steps", "keep_last"],
+      "properties": {
+        "interval_steps": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "keep_last": {"type": "integer", "minimum": 1, "maximum": 16}
+      }
+    }
+  }
+}

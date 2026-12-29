@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "status-output.schema.json",
+  "title": "The single JSON line printed by deploy.sh status",
+  "type": "object",
+  "required": ["ready"],
+  "properties": {
+    "ready": {"type": "boolean"},
+    "detail": {"type": "string"},
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "ready"],
+        "properties": {
+          "name": {"type": "string"},
+          "node": {"type": "string"},
+          "ready": {"type": "boolean"},
+          "detail": {"type": "string"}
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

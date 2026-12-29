@@ -1,0 +1,27 @@
+{
+  "repository": "docker.io/congraaa/infracraftbench",
+  "platform": "linux/amd64",
+  "profile_sha256": "da725379d2621d446293ef104570ebf00f3ee3da24459d07f6aa51cfcbc4d070",
+  "images": {
+    "toolchain-abd627d7": {
+      "manifest": "sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340"
+    },
+    "f3-d3-assets-v3.1-20261203-c9c20a34": {
+      "manifest": "sha256:c9c20a344a9741424bbd56b1bf8510553dc3a7cfd8d86a6c7978db421162048f"
+    }
+  },
+  "image_environment": {
+    "CB_F3_D3_IMAGE": "toolchain-abd627d7"
+  },
+  "assets": {
+    "f3-d3-assets-v3.1-20261203-c9c20a34": {
+      "CB_F3_RUNTIME": "runtime",
+      "CB_F3_D3_CORPUS": "corpus-v1",
+      "CB_F3_D3_GO": "go/bin/go",
+      "GOMODCACHE": "gomodcache"
+    }
+  },
+  "environment": {
+    "GOPROXY": "off"
+  }
+}

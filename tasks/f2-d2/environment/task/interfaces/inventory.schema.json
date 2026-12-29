@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444",
+  "$id": "inventory.schema.json",
+  "title": "Inventory written by the grader and passed to deploy.sh",
+  "type": "object",
+  "required": ["task", "variant", "deployment_id", "nodes", "models"],
+  "properties": {
+    "task": {"type": "string"},
+    "variant": {"type": "string"},
+    "deployment_id": {"type": "string"},
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "address", "zone", "rack", "cpus", "mem_mb", "data_dir", "tmp_dir", "agent_url", "agent_token"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^n[0-9]+$"},
+          "address": {"type": "string", "description": "IPv4 address services listen on and clients connect to"},
+          "zone": {"type": "string"},
+          "rack": {"type": "string"},
+          "cpus": {"type": "integer", "minimum": 1},
+          "mem_mb": {"type": "integer", "minimum": 1},
+          "data_dir": {"type": "string", "description": "Absolute path of the node's data volume ($IDD_DATA_DIR)"},
+          "tmp_dir": {"type": "string", "description": "Absolute path of the node's scratch tmpfs ($IDD_TMP_DIR)"},
+          "agent_url": {"type": "string", "format": "uri"},
+          "agent_token": {"type": "string"},
+          "devices": {
+            "type": "array",
+            "description": "The simulated accelerators attached to this node; the key is present on every node that has at least one",
+            "items": {
+              "type": "object",
+              "required": ["index", "socket"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0, "description": "Device index i; the socket is /run/idd/simaccel-<i>.sock"},
+                "socket": {"type": "string", "description": "Absolute path of the device's gRPC socket on this node"},
+                "hbm_bytes": {"type": "integer", "minimum": 1, "description": "HBM of the device in bytes"}
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "models": {
+      "type": "array",
+      "minItems": 1,
+      "description": "The models in the read-only model store; each is mounted at its path on every node that has a device",
+      "items": {
+        "type": "object",
+        "required": ["id", "path"],
+        "properties": {
+          "id": {"type": "string", "description": "Model id as used in the request member `model`"},
+          "path": {"type": "string", "description": "Absolute path of the weights directory on the nodes (read-only)"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "config": {
+      "type": "object",
+      "description": "Task-specific settings; an empty object in this task",
+      "additionalProperties": true
+    },
+    "collectors": {
+      "type": "object",
+      "properties": {
+        "otlp_endpoint": {"type": ["string", "null"]},
+        "alert_webhook": {"type": ["string", "null"]}
+      }
+    }
+  },
+  "additionalProperties": true
+}

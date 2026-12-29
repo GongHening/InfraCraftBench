@@ -1,0 +1,78 @@
+{
+  "build_s": {
+    "check": "S20-BLD-001",
+    "direction": "lower"
+  },
+  "deploy_up_s": {
+    "check": "S20-DEP-001",
+    "direction": "lower"
+  },
+  "tokenizer_rejection_s": {
+    "check": "S20-TOK-003",
+    "direction": "lower"
+  },
+  "worker_loss_detection_s": {
+    "check": "S20-FLT-001",
+    "direction": "lower"
+  },
+  "worker_loss_reassignment_s": {
+    "check": "S20-FLT-001",
+    "direction": "lower"
+  },
+  "worker_loss_max_wait_s": {
+    "check": "S20-FLT-001",
+    "direction": "lower"
+  },
+  "worker_loss_overhead": {
+    "check": "S20-FLT-001",
+    "direction": "lower"
+  },
+  "slow_worker_reassignment_s": {
+    "check": "S20-FLT-002",
+    "direction": "lower"
+  },
+  "slow_worker_max_wait_s": {
+    "check": "S20-FLT-002",
+    "direction": "lower"
+  },
+  "slow_worker_overhead": {
+    "check": "S20-FLT-002",
+    "direction": "lower"
+  },
+  "freeze_max_wait_s": {
+    "check": "S20-FLT-003",
+    "direction": "lower"
+  },
+  "thaw_fetch_s": {
+    "check": "S20-FLT-003",
+    "direction": "lower"
+  },
+  "coordinator_max_wait_s": {
+    "check": "S20-CRD-001",
+    "direction": "lower"
+  },
+  "transport_max_wait_s": {
+    "check": "S20-RTY-001",
+    "direction": "lower"
+  },
+  "clean_overhead": {
+    "check": "S20-BKP-001",
+    "direction": "lower"
+  },
+  "clean_p99_wait_over_median_step": {
+    "check": "S20-BKP-001",
+    "direction": "lower"
+  },
+  "revision_publish_s": {
+    "check": "S20-REV-001",
+    "direction": "lower"
+  },
+  "revision_cold_recovery_s": {
+    "check": "S20-REV-002",
+    "direction": "lower"
+  },
+  "revision_max_wait_s": {
+    "check": "S20-REV-002",
+    "direction": "lower"
+  }
+}

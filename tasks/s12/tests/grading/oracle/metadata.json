@@ -1,0 +1,52 @@
+{
+  "schema": "s12-workload-v2",
+  "name": "WL-JUN-2",
+  "provenance": "original synthetic workload; no production trace",
+  "generator": "generate.py",
+  "development_seeds": [
+    11,
+    23,
+    37
+  ],
+  "evaluator_seeds": [
+    529177
+  ],
+  "clock": "elapsed milliseconds from the trial start, scheduled open loop",
+  "duration_ms": 1320000,
+  "catalog": {
+    "tenants": 12,
+    "adapters": 240,
+    "legacy_adapters": 4,
+    "hot_set": 120,
+    "cold_reserves": {
+      "storm": 64,
+      "slot_pressure": 48,
+      "wipe": 8
+    }
+  },
+  "zipf": {
+    "exponent": 1.1,
+    "rate_per_s": 12,
+    "window_ms": [
+      120000,
+      420000
+    ],
+    "base_model_share": 0.1,
+    "streaming_share": 0.85,
+    "max_tokens": [
+      24,
+      96
+    ]
+  },
+  "status": "authored values; not calibrated",
+  "plan": "juniper-v2",
+  "preemption": {
+    "start_ms": 700000,
+    "end_ms": 750000,
+    "residents": 32,
+    "pins": 4,
+    "urgent": 4,
+    "prompt_variants": 64,
+    "select": "first full-length oracle completion before the trial"
+  }
+}

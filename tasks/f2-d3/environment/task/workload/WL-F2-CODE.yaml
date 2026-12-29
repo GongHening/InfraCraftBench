@@ -1,0 +1,82 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-CODE: a code-completion trace replayed open-loop: long prompts, short answers. The offered
+# rate and the arrival form are not part of this file; they are stated by the requirement that uses
+# the workload (REQ-F2-BAT-001 and REQ-F2-SLO-002). Field meanings: README.md.
+name: WL-F2-CODE
+since: 3
+description: >-
+  The code trace of the Azure LLM inference dataset 2023, replayed open-loop. Consecutive entries of
+  the trace from a chosen start entry supply the request shapes (prompt length and output length)
+  and, in the trace form of the arrival, the burst structure; every request carries one user message
+  and asks for a stream. Prompts are long (median 1469 tokens) and answers short (median 13 tokens).
+source:
+  dataset: "Azure LLM inference trace 2023 (code)"
+  file: AzureLLMInferenceTrace_code.csv
+  url: "https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md"
+  licence: CC-BY-4.0
+  credit: "Microsoft Azure Public Dataset; the traces published with the Splitwise paper (ISCA 2024)"
+  columns: [TIMESTAMP, ContextTokens, GeneratedTokens]
+  use_of_columns: "TIMESTAMP gives the arrival time, ContextTokens the prompt length, GeneratedTokens the output length; no text of the trace is used"
+statistics:
+  trace: {requests: 8819, duration_s: 3600}
+  arrivals: {mean_rate_rps: 2.57, interarrival_cv: 13.2, note: "bursty: many requests arrive within a few seconds, then few for minutes"}
+  input_tokens: {median: 1469, p99: 7436, max: 7437}
+  output_tokens: {median: 13, p99: 252, max: 1899, note: "GeneratedTokens of the trace, before the max_tokens cap of request.max_tokens"}
+window:
+  choice: "the fixed seed of the check determines the trace entry at which its one run starts; the start entry is not published"
+  dev_window: "for local runs: the 63 entries of trace seconds [0, 60), 10 of which the filter skips at the context limit of 5120; start again at the first entry when a run needs more entries"
+loop: open
+arrival:
+  note: "which of the two forms a run uses is stated by the requirement that uses the workload"
+  trace:
+    honour_trace_timestamps: true     # scheduled send times follow the scaled trace; they do not depend on responses
+    time_scale: >-
+      A run uses consecutive trace entries in trace order from its start entry, leaving out the
+      entries that the filter skips. Let N be the number of requests of the run, R the rate in
+      requests per second that the requirement states, and t_1 and t_N the trace times of the first
+      and of the N-th entry used. The entry at trace time t is scheduled at (t - t_1) x r / R seconds
+      after the start of the run, with r = (N - 1) / (t_N - t_1). The offered mean rate is therefore
+      R and the burstiness of the trace is kept. The seconds of the schedule are device time
+      (task/spec.md Section 7).
+  poisson:
+    honour_trace_timestamps: false    # the timestamps of the trace are not used
+    rule: >-
+      The i-th request is scheduled at the sum of i inter-arrival times, each drawn independently
+      from an exponential distribution with mean 1/R seconds, where R is the rate in requests per
+      second that the requirement states, in device time (task/spec.md Section 7); the draws come from the
+      run's seed. The request shapes
+      (prompt length and output length) are those of consecutive entries from the start entry, in
+      trace order, leaving out the entries that the filter skips.
+filter: >-
+  A trace entry is skipped when ContextTokens + min(GeneratedTokens, 4096) is larger than
+  5120, the context limit of `models.yaml`. At this limit 892 of the 8819 entries of the
+  trace (10.1%) are skipped.
+request:
+  messages: >-
+    One message with role user. Its content encodes to max(1, ContextTokens - 4) tokens, so that
+    prompt_tokens (which includes the 4 tokens that the chat template adds to a one-message
+    conversation, tokenizer.md) equals max(5, ContextTokens).
+  content: >-
+    Text drawn from the run's seed: lines of source code and comments in the programming languages of common software projects
+    mixed with English words; valid UTF-8; a character may be split over two or more tokens.
+  max_tokens: "min(GeneratedTokens, 4096), at least 1; in the runs of REQ-F2-BAT-001 and REQ-F2-SLO-002 at most 32 (task/spec.md Section 7)"
+  model: "sim-7b-v1"
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5, temperature: 0}
+  - {share: 0.3, temperature: 0.2, top_p: 0.95, seed: uniform-int64}
+  - {share: 0.2, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+stop:
+  share: 0.3                      # fraction of requests that carry the member stop
+  strings: ["\n\n", "```", "\ndef ", "</code>"]
+  per_request: "1 or 2 distinct strings of this list, as an array"
+connections: >-
+  HTTP/1.1, one connection per request, at most 24 at a time; a request whose send time comes while 24
+  are open waits in the client, and this wait counts in its TTFT. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+warmup_s: 0
+requests: 459                     # the length of the runs of REQ-F2-BAT-001 and of REQ-F2-SLO-002
+seed: per-run                     # the fixed seed of the check
+

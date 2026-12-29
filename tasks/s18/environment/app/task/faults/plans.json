@@ -1,0 +1,444 @@
+{
+  "format": "s18-public-plan-v2",
+  "profile": "single-host-v2.2",
+  "seeds": "three evaluator-chosen seeds per run; public development seeds for local use are 1, 2 and 3",
+  "notes": "Synthetic evaluation plan. Seed-dependent values are given as formulas of the evaluator seed. Faults are external, one-shot and unannounced. Step numbers are zero-based. For each seed the cases run one after another on one deployment.",
+  "cases": [
+    {
+      "kind": "clean",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "hold_fsync",
+          "target": "every shard file of checkpoints 3, 7, 11, 15, 19",
+          "seconds": 3.2,
+          "phase": "first fsync of the file on its rank's node"
+        }
+      ]
+    },
+    {
+      "kind": "clean",
+      "role": "comparator",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "notes": "Independent evaluator Gloo run of the same job without faults, for trajectory validation and diagnostic timing. Submission performance uses a separate same-machine reference solution run."
+    },
+    {
+      "kind": "reshard",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "actions": [
+        {
+          "action": "resize",
+          "world_size": 3,
+          "trigger": "the job view reports last_completed_step >= 5"
+        },
+        {
+          "action": "resize",
+          "world_size": 6,
+          "trigger": "the job view reports last_completed_step >= 13"
+        }
+      ]
+    },
+    {
+      "kind": "kill_save",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "rank (seed mod 4)",
+          "phase": "when the first write to its step-11 shard file has succeeded"
+        }
+      ],
+      "expected": "The first attempt fails without committing checkpoint 11. A new attempt completes the job."
+    },
+    {
+      "kind": "kill_ckptd",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "writer daemon (status writer_pid) on the node of rank ((seed+1) mod 4)",
+          "phase": "after the first write to a step-11 shard file on that node has returned",
+          "not_applicable_when": "writer_pid is null"
+        }
+      ]
+    },
+    {
+      "kind": "eio_retry",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 6,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "EIO",
+          "target": "first write to rank ((seed+2) mod 6)'s step-7 shard file",
+          "count": 1
+        },
+        {
+          "kind": "hold_fsync",
+          "target": "first fsync of rank ((seed+3) mod 6)'s step-15 shard file",
+          "seconds": 4
+        }
+      ]
+    },
+    {
+      "kind": "corrupt",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 6,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "flip_byte",
+          "target": "rank ((seed+3) mod 4)'s step-11 shard, seeded offset inside its exp_avg_sq section",
+          "xor": 128,
+          "phase": "after checkpoint 11 is listed"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "rank 0",
+          "phase": "after step_begin of step 14",
+          "notes": "The rank is suspended until the damage is in place."
+        }
+      ]
+    },
+    {
+      "kind": "truncate",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 6,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 6,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "truncate",
+          "target": "rank (seed mod 6)'s step-11 shard",
+          "bytes_removed": 1048576,
+          "phase": "after checkpoint 11 is listed"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "rank 5",
+          "phase": "after step_begin of step 14",
+          "notes": "The rank is suspended until the damage is in place."
+        }
+      ]
+    },
+    {
+      "kind": "resize_inflight",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "hold_fsync",
+          "target": "first fsync of rank 0's step-7 shard file",
+          "seconds": 4.5
+        }
+      ],
+      "actions": [
+        {
+          "action": "resize",
+          "world_size": 6,
+          "trigger": "first write to a shard file of checkpoint 7 on worker-0"
+        },
+        {
+          "action": "resize",
+          "world_size": 3,
+          "trigger": "right after the first resize was accepted",
+          "expected": "409 resize_in_progress"
+        }
+      ]
+    },
+    {
+      "kind": "v1_import",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 3,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        },
+        "init_from": {
+          "format": "osprey-ckpt-v1",
+          "path": "/shared/osprey/import/v1-<seed>/step-7"
+        }
+      },
+      "fixture": "osprey-ckpt-v1 checkpoint of step 7 of the same seed/model/max_steps synthesized by the evaluator: legacy W1=4 rank states, bfloat16 exp_avg_sq, memory counter counted from step 0 (legacy behaviour)",
+      "then": "After the job completes, a second job with seed + 1 imports the same checkpoint. The import must be rejected."
+    },
+    {
+      "kind": "retention",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 6,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 3,
+          "keep_last": 2
+        }
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "rank 1",
+          "phase": "after step_begin of step 19"
+        },
+        {
+          "kind": "hold_read",
+          "target": "first read of a shard file of checkpoint 17 on each node that reads one",
+          "seconds": 1
+        }
+      ]
+    },
+    {
+      "kind": "stripe_import",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 3,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10,
+          "parity": "xor-v1"
+        },
+        "init_from": {
+          "format": "osprey-ckpt-v3",
+          "path": "/shared/osprey/import/v3-<seed>/step-00000007"
+        }
+      },
+      "fixture": "W=4 at step 7. Prior memory counter, slot streams and finite parameter/moment values are supplied by the imported state. Replay starts with its pristine logical bytes.",
+      "faults": [
+        {
+          "kind": "xor_disjoint",
+          "phase": "before the read-only directory is mounted",
+          "blocks": 4
+        }
+      ],
+      "actions": [
+        {
+          "action": "resize",
+          "world_size": 6,
+          "trigger": "the job view reports last_completed_step >= 13"
+        }
+      ],
+      "then": "After the job completes, a second job imports a v3 checkpoint with two damaged blocks in one stripe. The import must be rejected."
+    },
+    {
+      "kind": "stripe_fallback",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 4,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 6,
+          "keep_last": 10,
+          "parity": "xor-v1"
+        }
+      },
+      "faults": [
+        {
+          "kind": "xor_disjoint",
+          "phase": "after checkpoint 5 is listed",
+          "blocks": 4
+        },
+        {
+          "kind": "xor_collision",
+          "phase": "after checkpoint 11 is listed",
+          "blocks": 2
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "rank 0",
+          "phase": "after step_begin of step 14",
+          "notes": "The rank is suspended until the damage is in place."
+        }
+      ]
+    }
+  ],
+  "probes": {
+    "invalid_submissions": [
+      "world_size 5",
+      "world_size 8",
+      "world_size 12",
+      "max_steps 0",
+      "unknown top-level field",
+      "memory_log2_rows 21",
+      "interval_steps 0",
+      "keep_last 0",
+      "init_from outside the import root",
+      "seed -1",
+      "unknown checkpoint.parity",
+      "v3 import without checkpoint.parity"
+    ],
+    "invalid_resizes": [
+      "unknown job",
+      "world_size 5",
+      "world_size \"three\" (not an integer)",
+      "world_size 12",
+      "current world size",
+      "completed job"
+    ],
+    "invalid_requests": [
+      "submission body that is not valid JSON",
+      "unknown route",
+      "unknown job"
+    ],
+    "ospreyctl": [
+      "status of an unknown job (exit 1)",
+      "no command (exit 2)",
+      "unreachable -api address (exit 2)"
+    ],
+    "cancel": "After the cases of a seed, a job like the clean one is cancelled while it runs, then cancelled again. It must reach CANCELLED within 60 s."
+  },
+  "observation": [
+    "audit socket",
+    "process registry",
+    "cgroup memory per node",
+    "file-system calls under /shared/osprey",
+    "API, CLI, events and /metrics polling",
+    "byte copies or block hashes of committed checkpoints"
+  ],
+  "xor_faults": {
+    "xor_disjoint": "Seeded data bit flips in four distinct (section, local block) stripes across ranks. Include params, exp_avg, two exp_avg_sq blocks and a long-shard tail. Missing tail contributors count as zeros.",
+    "xor_collision": "Identical bit flips at the same byte offset of one stripe in two ranks. The XOR is unchanged, both authenticated block hashes fail."
+  }
+}

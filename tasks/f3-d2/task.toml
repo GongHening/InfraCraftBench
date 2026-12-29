@@ -1,0 +1,33 @@
+version = "1.0"
+
+[metadata]
+id = "F3-D2"
+title = "Single-node training runner"
+family = "training"
+kind = "ladder"
+depth = 2
+
+[agent]
+timeout_sec = 7200.0
+token_budget = 20000000
+
+[verifier]
+profile = "single-host-v3"
+reference_run = "single-host-f3-d2-6cbd6591aa5b43d394bcae1f66aee4a4"
+reference_duration_sec = 629
+reference_inputs_sha256 = "913266e0bb908dd9d1bf30131d566c4c1a1496812a381766369eab0de4a5bfe9"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:c667cba4a3adb87cee180385054fdffeea577021b2fffe3d0800f79a8e4e58c7"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 2                  # task/spec.md and task/topology.json: the node the runner is deployed on
+memory = "8G"
+
+[verifier.host]
+cpus = 20                 # seven cases at a time, each in a container limited to 2 CPUs, plus the observer
+disk = "35G"              # captures and working space below the output directory
+requires = ["x86-64-v3 CPU", "cgroup v2", "FUSE (/dev/fuse)", "privileged containers"]

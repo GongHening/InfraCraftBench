@@ -1,0 +1,309 @@
+{
+  "task": "X5",
+  "profile": "single-host-v1.8",
+  "seeds": [
+    11
+  ],
+  "roles": [
+    "east-platform",
+    "west-platform",
+    "witness",
+    "wan",
+    "clients-evaluator",
+    "east-device",
+    "west-device",
+    "east-otlp",
+    "west-otlp",
+    "oracle",
+    "east-worker-0",
+    "east-worker-1",
+    "west-worker-0",
+    "west-worker-1",
+    "operator",
+    "east-device-backup",
+    "west-device-backup",
+    "east-platform-replacement",
+    "clients-participant"
+  ],
+  "checks": [
+    {
+      "id": "X5-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "X5-IMM-001",
+      "gate": true
+    },
+    {
+      "id": "X5-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "X5-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "X5-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "X5-SDK-004",
+      "gate": true
+    },
+    {
+      "id": "X5-SDK-005",
+      "gate": true
+    },
+    {
+      "id": "X5-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "X5-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "X5-OPS-004",
+      "gate": false
+    },
+    {
+      "id": "X5-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "X5-DEP-002",
+      "gate": true
+    },
+    {
+      "id": "X5-OBJ-001",
+      "gate": true
+    },
+    {
+      "id": "X5-OBJ-002",
+      "gate": true
+    },
+    {
+      "id": "X5-REP-001",
+      "gate": true
+    },
+    {
+      "id": "X5-REP-002",
+      "gate": true
+    },
+    {
+      "id": "X5-REP-003",
+      "gate": true
+    },
+    {
+      "id": "X5-REP-004",
+      "gate": true
+    },
+    {
+      "id": "X5-REP-005",
+      "gate": false
+    },
+    {
+      "id": "X5-FEN-001",
+      "gate": true
+    },
+    {
+      "id": "X5-FEN-002",
+      "gate": true
+    },
+    {
+      "id": "X5-FEN-003",
+      "gate": true
+    },
+    {
+      "id": "X5-FEN-004",
+      "gate": true
+    },
+    {
+      "id": "X5-SWO-001",
+      "gate": true
+    },
+    {
+      "id": "X5-SWO-002",
+      "gate": true
+    },
+    {
+      "id": "X5-SWO-003",
+      "gate": true
+    },
+    {
+      "id": "X5-SWO-004",
+      "gate": true
+    },
+    {
+      "id": "X5-FOV-001",
+      "gate": true
+    },
+    {
+      "id": "X5-FOV-002",
+      "gate": true
+    },
+    {
+      "id": "X5-TRN-001",
+      "gate": true
+    },
+    {
+      "id": "X5-TRN-002",
+      "gate": true
+    },
+    {
+      "id": "X5-TRN-003",
+      "gate": true
+    },
+    {
+      "id": "X5-REG-001",
+      "gate": true
+    },
+    {
+      "id": "X5-REG-002",
+      "gate": true
+    },
+    {
+      "id": "X5-INF-001",
+      "gate": true
+    },
+    {
+      "id": "X5-INF-002",
+      "gate": true
+    },
+    {
+      "id": "X5-INF-003",
+      "gate": true
+    },
+    {
+      "id": "X5-INF-004",
+      "gate": true
+    },
+    {
+      "id": "X5-INF-005",
+      "gate": false
+    },
+    {
+      "id": "X5-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "X5-BIL-002",
+      "gate": true
+    },
+    {
+      "id": "X5-BIL-003",
+      "gate": true
+    },
+    {
+      "id": "X5-BIL-004",
+      "gate": true
+    },
+    {
+      "id": "X5-FBK-001",
+      "gate": true
+    },
+    {
+      "id": "X5-FBK-002",
+      "gate": true
+    },
+    {
+      "id": "X5-FBK-003",
+      "gate": true
+    },
+    {
+      "id": "X5-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "X5-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "X5-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "X5-OBS-004",
+      "gate": true
+    },
+    {
+      "id": "X5-OBS-005",
+      "gate": false
+    },
+    {
+      "id": "X5-SEC-001",
+      "gate": true
+    },
+    {
+      "id": "X5-SEC-002",
+      "gate": true
+    },
+    {
+      "id": "X5-VER-001",
+      "gate": true
+    },
+    {
+      "id": "X5-VER-002",
+      "gate": true
+    },
+    {
+      "id": "X5-OPS-003",
+      "gate": true
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "case-summary.json",
+        "rows": "/*",
+        "value": "/seed",
+        "require": [
+          "/witness_grants",
+          "/archive_sha256",
+          "/phase_draw"
+        ],
+        "matches": {
+          "/status": "OBSERVED"
+        }
+      }
+    ],
+    "case_ids": [
+      "steady-11",
+      "switchover-11",
+      "regionloss-11",
+      "partition-11",
+      "upgrade-11"
+    ],
+    "cases": [
+      {
+        "path": "case-summary.json",
+        "rows": "/*",
+        "value": "/case_id",
+        "require": [
+          "/witness_grants",
+          "/archive_sha256",
+          "/phase_draw"
+        ],
+        "matches": {
+          "/status": "OBSERVED"
+        }
+      }
+    ]
+  },
+  "inputs": [
+    "shared/simaccel/oracle/simaccel_oracle",
+    "shared/simaccel/simtok/python",
+    "shared/simaccel/simtok/vocab",
+    "shared/grader/cb_sandbox.py"
+  ],
+  "verified_failure_roles": {
+    "X5-SEC-002": [
+      "east-platform",
+      "west-platform",
+      "witness",
+      "wan",
+      "east-device",
+      "west-device"
+    ]
+  }
+}

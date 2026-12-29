@@ -1,0 +1,38 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-LONGCTX: requests whose context ends at 75% to 100% of the context limit. It is used as the load
+# of the tests of REQ-F2-PRE-001 and REQ-F2-RES-001; it has no latency objective. Field meanings: README.md.
+name: WL-F2-LONGCTX
+since: 3
+description: >-
+  Closed-loop streaming requests with 2048 to 4096 prompt tokens whose max_tokens is chosen so that
+  the context at the end of the generation (prompt_tokens plus completion tokens) is between
+  6144 and 8192 tokens, 75% to 100% of the context limit of 8192 tokens.
+  One such request fills up to 38% of the KV capacity of 21504 tokens of a device.
+loop: closed
+arrival: closed-loop              # a client sends its next request when the previous response has ended
+clients: from-test                # at most 6
+think_time_ms: 0
+connections: "one HTTP/1.1 keep-alive connection per client; a client reconnects after a response that closed the connection"
+request:
+  model: "sim-7b-v1"
+  messages: "one message with role user"
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8.
+  prompt_tokens: {min: 2048, max: 4096, distribution: uniform, note: "counted with the chat template, tokenizer.md"}
+  max_tokens: >-
+    A number T drawn uniformly from 6144 to 8192, minus prompt_tokens; so max_tokens
+    is at least 2048 and prompt_tokens + max_tokens never exceeds 8192.
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5, temperature: 0}
+  - {share: 0.5, temperature: 0.7, seed: uniform-int64}
+stop:
+  share: 0                        # no request carries stop
+tenant: bench                     # every request carries Authorization: Bearer <key of this tenant> (tenants.yaml, interfaces/tenancy.md)
+warmup_s: 0
+window_s: from-test
+response_wait_ms: 600000            # the grader waits this long, from the moment a request was completely sent, for the end of its response (spec.md Section 5)
+seed: per-run                     # the fixed seed of the check
+

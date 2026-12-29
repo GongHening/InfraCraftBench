@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Build the trusted virtual-disk tool from its versioned source and Go checksums.
+set -euo pipefail
+repo=$(realpath "${1:?repository path required}")
+out=$(realpath -m "${2:?tool output path required}")
+mkdir -p "$out"
+read -r -a engine <<< "${CB_DOCKER:-sudo -n docker}"
+"${engine[@]}" run --rm --pull=never --label "org.infracraftbench.run=$CB_SINGLE_HOST_RUN" \
+    --label org.infracraftbench.role=preflight --user "$(id -u):$(id -g)" --read-only \
+    --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 \
+    --tmpfs /tmp:rw,size=2g,mode=1777 --env HOME=/tmp --env GOCACHE=/tmp/cache --env GOMODCACHE=/tmp/modules \
+    --env GOPROXY=https://proxy.golang.org --env GOTOOLCHAIN=local --env CGO_ENABLED=0 \
+    --mount "type=bind,src=$repo/shared/f1-tools,dst=/source,readonly" \
+    --mount "type=bind,src=$out,dst=/out" --workdir /source "${CB_S9_IMAGE:-infracraftbench-build:dev}" \
+    bash -ec 'go build -trimpath -buildvcs=false -mod=readonly -o /out/idfs ./cmd/idfs; go version; sha256sum /out/idfs'

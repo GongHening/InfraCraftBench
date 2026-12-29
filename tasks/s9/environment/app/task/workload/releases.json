@@ -1,0 +1,212 @@
+{
+ "schema": "bramble-workload-v1",
+ "synthetic": true,
+ "note": "Synthetic release layouts. File bytes are pseudo-random and derived from a secret 32-byte key chosen by the evaluator for every run; generate.py shows the construction with a key of your choice.",
+ "chunk_bytes": 4194304,
+ "graded": {
+  "model": "sim-70b",
+  "releases": {
+   "v1": [
+    {
+     "name": "config.json",
+     "bytes": 1413
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-01.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-02.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-03.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-04.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-05.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-06.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-07.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-08.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-09.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-10.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-11.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-12.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-13.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "tok_embeddings.bin",
+     "bytes": 92274688
+    }
+   ],
+   "v2": [
+    {
+     "name": "config.json",
+     "bytes": 1413
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-01.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-02.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-03.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-04.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-05.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-06.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-07.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-08.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-09.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-10.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-11.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-12.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "layers-13.bin",
+     "bytes": 12582912
+    },
+    {
+     "name": "tok_embeddings.bin",
+     "bytes": 92274688
+    }
+   ]
+  },
+  "total_bytes": 268436869,
+  "chunks": 65
+ },
+ "local": {
+  "model": "sim-local",
+  "releases": {
+   "r0": [
+    {
+     "name": "config.json",
+     "bytes": 611
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 6291579
+    }
+   ],
+   "r1": [
+    {
+     "name": "config.json",
+     "bytes": 777
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 8388608
+    },
+    {
+     "name": "layers-01.bin",
+     "bytes": 8388607
+    }
+   ],
+   "r2": [
+    {
+     "name": "config.json",
+     "bytes": 901
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 10485760
+    },
+    {
+     "name": "layers-01.bin",
+     "bytes": 10485760
+    },
+    {
+     "name": "layers-02.bin",
+     "bytes": 7340035
+    },
+    {
+     "name": "tok_embeddings.bin",
+     "bytes": 18874373
+    }
+   ],
+   "r3": [
+    {
+     "name": "config.json",
+     "bytes": 333
+    },
+    {
+     "name": "layers-00.bin",
+     "bytes": 5242880
+    }
+   ]
+  },
+  "totals": {
+   "r0": 6292190,
+   "r1": 16777992,
+   "r2": 47186829,
+   "r3": 5243213
+  }
+ }
+}

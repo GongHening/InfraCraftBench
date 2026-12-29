@@ -1,0 +1,70 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-CONV: a chat conversation trace replayed open-loop. The offered rate is not part of this file;
+# it is stated by the requirements that use the workload (REQ-F2-SLO-001, REQ-F2-RTR-001 and REQ-F2-RTR-003). Field meanings: README.md.
+name: WL-F2-CONV
+since: 2
+description: >-
+  A conversation trace in the format of the Azure LLM inference dataset 2023, replayed open-loop. A run replays
+  consecutive entries of the trace from a chosen start entry, with their time axis scaled to the
+  stated rate; every request carries one user message and asks for a stream.
+source:
+  dataset: "Azure LLM inference trace 2023 (conversation)"
+  file: AzureLLMInferenceTrace_conv.csv
+  url: "https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md"
+  licence: CC-BY-4.0
+  credit: "Microsoft Azure Public Dataset; the traces published with the Splitwise paper (ISCA 2024)"
+  columns: [TIMESTAMP, ContextTokens, GeneratedTokens]
+  use_of_columns: "TIMESTAMP gives the arrival time, ContextTokens the prompt length, GeneratedTokens the output length; no text of the trace is used"
+  data: "the entries that the grader replays are synthetic; they have the format of this dataset and take no data from it"
+statistics:
+  trace: {requests: 1600, duration_s: 160}
+  arrivals: {mean_rate_rps: 10, note: "one entry every 100 ms, so a scaled run has evenly spaced arrivals"}
+  input_tokens: {median: 202, p99: 994, max: 1024}
+  output_tokens: {median: 45, p99: 137, max: 144, note: "GeneratedTokens of the trace, which becomes max_tokens"}
+window:
+  choice: "the fixed seed of the check determines the trace entry at which its one run starts; the start entry is not published"
+  dev_window: "for local runs: make a trace of your own with the statistics above; it is not part of the starter"
+loop: open
+arrival: trace
+honour_trace_timestamps: true     # scheduled send times follow the scaled trace; they do not depend on responses
+time_scale: >-
+  A run uses consecutive trace entries in trace order from its start entry, leaving out the entries
+  that the filter skips. Let N be R x (warm-up + measurement window), rounded to an integer, where R
+  is the rate in requests per second that the requirement states, and let t_1 and t_N be the trace
+  times of the first and of the N-th entry used. The entry at trace time t is scheduled at
+  (t - t_1) x r / R seconds after the start of the run, with r = (N - 1) / (t_N - t_1). The first N
+  requests therefore span the warm-up and the measurement window, their offered mean rate is R in
+  every run.
+filter: >-
+  A trace entry is skipped when ContextTokens + min(GeneratedTokens, 1024)
+  is larger than 8192.
+request:
+  messages: >-
+    One message with role user. Its content encodes to max(1, ContextTokens - 4) tokens, so that
+    prompt_tokens (which includes the 4 tokens that the chat template adds to a one-message
+    conversation, tokenizer.md) equals max(5, ContextTokens).
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8; a character may be split over two or more tokens.
+  max_tokens: "min(GeneratedTokens, 1024), at least 1; no request of this workload asks for more than 1024 tokens"
+  model: "sim-7b-v1"
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5,  temperature: 0}
+  - {share: 0.25, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+  - {share: 0.25, temperature: 0.7, top_p: 0.9, seed: uniform-int64}
+stop:
+  share: 0.2                      # fraction of requests that carry the member stop
+  strings: ["\n\n", "。", " the", "END"]
+  per_request: "1 or 2 distinct strings of this list, as an array"
+connections: >-
+  An HTTP/1.1 keep-alive pool: a request uses an idle connection and opens a new one when none is
+  idle; at most 72 requests are outstanding at a time. A request that is due while 72 are
+  outstanding waits in the client, and its waiting time counts as latency. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+tenant: bench                     # every request carries Authorization: Bearer <key of this tenant> (tenants.yaml, interfaces/tenancy.md)
+warmup_s: 2
+window_s: 24  # REQ-F2-SLO-001 and REQ-F2-RTR-001; REQ-F2-RTR-003 has no warm-up and lasts 18 s
+seed: per-run                     # the fixed seed of the check

@@ -1,0 +1,212 @@
+[
+  {
+    "id": "REQ-F3-JOB-001",
+    "level": "MUST",
+    "text": "Validate and start configured jobs; reject invalid schemas without side effects.",
+    "checks": [
+      "F3D3-SCHEMA"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-JOB-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-JOB-002",
+    "level": "MUST",
+    "text": "Persist the prescribed state machine and accurate read-only job queries.",
+    "checks": [
+      "F3D3-LIFECYCLE"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-JOB-002",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-CLI-001",
+    "level": "MUST",
+    "text": "Implement every CLI command and matching read-only HTTP query, errors and pagination.",
+    "checks": [
+      "F3D3-CLI"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-CLI-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-CKP-001",
+    "level": "MUST",
+    "text": "Atomically and durably checkpoint all state on schedule and safely retain keep_last commits.",
+    "checks": [
+      "F3D3-CHECKPOINT"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-CKP-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-REC-001",
+    "level": "MUST",
+    "text": "Automatically recover from worker or runner kill and match every trajectory/state bit against replay.",
+    "checks": [
+      "F3D3-TRAJECTORY",
+      "F3D3-KILLS"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-REC-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-REC-002",
+    "level": "MUST",
+    "text": "Validate checkpoint bytes, emit corruption events and fall back to the newest intact checkpoint.",
+    "checks": [
+      "F3D3-CORRUPTION"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-REC-002",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-CKP-002",
+    "level": "MUST",
+    "text": "Preserve committed state on ENOSPC and enforce exact retry/fail policy without silent progress.",
+    "checks": [
+      "F3D3-ENOSPC-RETRY",
+      "F3D3-ENOSPC-FAIL"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-CKP-002",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-MET-001",
+    "level": "MUST",
+    "text": "Store last-attempt metrics exactly once per step with correct loss/LR/evaluation bits.",
+    "checks": [
+      "F3D3-METRICS"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-MET-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-DEP-001",
+    "level": "MUST",
+    "text": "Preserve the immutable workload, deterministic runtime and evaluator trust boundary.",
+    "checks": [
+      "F3D3-IMMUTABLE",
+      "F3D3-TRAJECTORY"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-DEP-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-OBS-001",
+    "level": "MUST",
+    "text": "Expose truthful durable metrics, job events, and captured worker logs.",
+    "checks": [
+      "F3D3-OBSERVABILITY"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-OBS-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-OPS-001",
+    "level": "MUST",
+    "text": "Cancel promptly and idempotently; resume eligible jobs with valid state and reject invalid transitions.",
+    "checks": [
+      "F3D3-OPERATIONS"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-OPS-001",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-DEP-002",
+    "level": "MUST",
+    "text": "Build and deploy cleanly, remain stably ready, stop idempotently and obey resource/path boundaries.",
+    "checks": [
+      "F3D3-DEPLOY"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-DEP-002",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-RDZ-001",
+    "level": "MUST",
+    "text": "Gang rendezvous completes within 60 seconds of RUNNING or fails and cleans every worker, including late arrivals.",
+    "checks": [
+      "F3D3-GANG"
+    ]
+  },
+  {
+    "id": "REQ-F3-RDZ-002",
+    "level": "MUST",
+    "text": "Each attempt assigns unique ranks 0..W-1 and initializes a fresh Gloo process group at the requested fixed world size.",
+    "checks": [
+      "F3D3-RANKS"
+    ]
+  },
+  {
+    "id": "REQ-F3-DAT-001",
+    "level": "MUST",
+    "text": "Canonical PCG64 epoch permutations and j=aW+r assign every global micro-batch exactly once; restore preserves the global sample cursor.",
+    "checks": [
+      "F3D3-SHARDING"
+    ]
+  },
+  {
+    "id": "REQ-F3-CKP-003",
+    "level": "MUST",
+    "text": "A checkpoint contains same-step state from every live rank; only rank zero publishes metadata; a rank killed before publication invalidates that transaction.",
+    "checks": [
+      "F3D3-CROSSRANK-CHECKPOINT",
+      "F3D3-CHECKPOINT"
+    ]
+  },
+  {
+    "id": "REQ-F3-REC-003",
+    "level": "MUST",
+    "text": "Any worker failure restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
+    "checks": [
+      "F3D3-WORKER-RESTART",
+      "F3D3-TRAJECTORY",
+      "F3D3-RANKS"
+    ]
+  },
+  {
+    "id": "REQ-F3-OBS-002",
+    "level": "MUST",
+    "text": "Expose truthful per-rank step durations and job-level samples-per-second, cross-checked against evaluator clocks.",
+    "checks": [
+      "F3D3-DISTRIBUTED-METRICS"
+    ]
+  }
+]

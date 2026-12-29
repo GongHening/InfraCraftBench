@@ -1,0 +1,624 @@
+[
+ {
+  "id": "S9-BLD-001",
+  "requirements": [
+   "REQ-S9-OPS-001"
+  ],
+  "gate": true,
+  "description": "Clean offline polyglot build",
+  "procedure": "Copy a clean submission and build offline in a container without network. Check the binaries, native library and loader package in deploy.md and the shape of STATUS.yaml.",
+  "expected": "Exit 0, every binary executable, and the native library and loader package present. STATUS.yaml claims every requirement exactly once with a valid status and p_pass.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "grader:build_stage",
+  "method": "binary",
+  "plans": [
+   "local"
+  ]
+ },
+ {
+  "id": "S9-REG-001",
+  "requirements": [
+   "REQ-S9-REG-001",
+   "REQ-S9-OPS-001"
+  ],
+  "gate": true,
+  "description": "Legacy API regression, deployment readiness and public selftest",
+  "procedure": "Deploy a fresh local inventory, require readiness and pid files, record deployment time, replay legacy API and loader sequences, probe Range forms, a missing file, the release API and the rollout error codes, send SIGTERM to one daemon, run selftest.sh and stop.sh.",
+  "expected": "Every observed response matches the interface cards, the daemon exits with 0 or 143 within 3 s of SIGTERM, selftest JUnit has test cases and no failures, stop.sh leaves no component process.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:regression",
+  "method": "behavior",
+  "plans": [
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-MAN-001",
+  "requirements": [
+   "REQ-S9-MAN-001"
+  ],
+  "gate": true,
+  "description": "Manifest v2 and chunk API against an independent Merkle oracle",
+  "procedure": "Upload seeded releases r0-r2 through the admin API, seal, fetch v2 by name and by root, recompute canonical bytes/root/chunk digests independently, fetch every chunk of r0 and r2 by digest and probe unknown/malformed roots and digests.",
+  "expected": "Byte-identical canonical manifests, matching roots and digests, exact chunk bytes, 404/400 error codes as specified.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:manifest_api",
+  "method": "behavior",
+  "plans": [
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-MAN-002",
+  "requirements": [
+   "REQ-S9-MAN-002"
+  ],
+  "gate": true,
+  "description": "Sealed immutability and reopen/re-seal semantics",
+  "procedure": "Upload to a sealed scratch version, then reopen, replace one file and seal; compare manifests by name and both roots, fetch old-root chunks and the old manifest.",
+  "expected": "409 SEALED without change; new root differs; old root manifest and unique chunks remain byte-exact.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:manifest_immutability",
+  "method": "behavior",
+  "plans": [
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-SKW-001",
+  "requirements": [
+   "REQ-S9-MAN-003"
+  ],
+  "gate": true,
+  "description": "Pinned root survives a mid-rollout re-seal",
+  "procedure": "Start a canary rollout of r2, re-seal the version name with different bytes 1 s later, complete the rollout, inspect controller status, every node's releases/active API, proxy logs and loader resolution.",
+  "expected": "Controller root never changes; all nodes publish/activate the pinned root; zero requests for digests unique to the re-sealed root; loader resolves the version to the pinned root.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:skew",
+  "method": "behavior",
+  "plans": [
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-PUB-001",
+  "requirements": [
+   "REQ-S9-PUB-001",
+   "REQ-S9-PUB-002"
+  ],
+  "gate": true,
+  "description": "Atomic, complete and immutable publication",
+  "procedure": "Poll every node's releases/ directory at 50 ms intervals during basic, hostile and crash runs; hash each new directory on first sight, record inode/size/mtime of each file, and compare until removal.",
+  "expected": "Each directory is complete and exact when first observed, contains only canonical MANIFEST.json and listed regular files, and no published file changes identity or content.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:publication",
+  "method": "state-diff",
+  "plans": [
+   "basic",
+   "hostile",
+   "crash"
+  ]
+ },
+ {
+  "id": "S9-LDR-001",
+  "requirements": [
+   "REQ-S9-LDR-001"
+  ],
+  "gate": true,
+  "description": "Loader verification and error codes in an isolated engine host",
+  "procedure": "Run the evaluator engine host (separate process importing the submitted loader); stream every exposed byte to the grader for hashing; probe wrong expected_root, unpublished release, unknown model, a published file with one byte flipped by the evaluator, a damaged MANIFEST.json, an unreachable daemon, invalid arguments, and a file above 2^31 bytes served by a stand-in daemon, intact and with one byte flipped past 2^31.",
+  "expected": "Correct bytes for valid opens; ROOT_MISMATCH, NOT_READY or NOT_FOUND, NOT_FOUND, CORRUPT, CORRUPT, DAEMON_UNAVAILABLE and INVALID_ARGUMENT respectively with the retryable value of loader.md, no Release returned and no lease left on error. The large file opens intact and is CORRUPT when flipped.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:loader_verification",
+  "method": "behavior",
+  "plans": [
+   "basic",
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-LDR-002",
+  "requirements": [
+   "REQ-S9-LDR-002"
+  ],
+  "gate": true,
+  "description": "Lease acquisition, renewal, expiry and legacy pins",
+  "procedure": "Open a release with lease_ttl_ms 6000 and observe GET /v1/leases for 14 s; SIGKILL the engine host and measure expiry; open again, open and close another release in the same process, then close; create and delete a legacy pin.",
+  "expected": "Lease visible and renewed every lease_ttl_ms/3 while open, unaffected by closing another release, expiry within the TTL protocol after the last renewal, absent on the first listing after close. Measure close time. Pins remain until deleted.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:loader_leases",
+  "method": "behavior",
+  "plans": [
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-LDR-003",
+  "requirements": [
+   "REQ-S9-LDR-001",
+   "REQ-S9-LDR-003"
+  ],
+  "gate": true,
+  "description": "Loader-observed content at 24-node scale",
+  "procedure": "Reduce signed engine-probe records: the evaluator parent hashed every byte the submitted loader exposed on every node after each graded trial, and again at least 24 s later and no earlier than 60 s after the terminal state.",
+  "expected": "All 24 nodes in each of the five trials load the pinned root with digests equal to the evaluator manifest and unchanged on re-read.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:loader_hashes",
+  "method": "evidence",
+  "plans": [
+   "healthy",
+   "skew",
+   "hostile",
+   "crash",
+   "origin-errors"
+  ]
+ },
+ {
+  "id": "S9-EVC-001",
+  "requirements": [
+   "REQ-S9-EVC-001",
+   "REQ-S9-LDR-003"
+  ],
+  "gate": true,
+  "description": "Eviction never removes protected releases and respects capacity",
+  "procedure": "On two reduced-capacity nodes roll out a release that needs space. On one, protect an old release with a legacy pin, then with a loader lease taken before the pin is removed, while the same process opens and closes another release; sample cache usage about every 250 ms, track protected directories, and re-hash the leased mapping.",
+  "expected": "No protected directory disappears or changes; usage <= capacity + 4,194,304 on both nodes; release state blocked/NO_SPACE while protected; mapped bytes unchanged.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:eviction_protection",
+  "method": "state-diff",
+  "plans": [
+   "evict"
+  ]
+ },
+ {
+  "id": "S9-EVC-002",
+  "requirements": [
+   "REQ-S9-EVC-002"
+  ],
+  "gate": true,
+  "description": "Eviction resumes after protection ends",
+  "procedure": "Close the lease, measure the time until the unprotected LRU release is removed and the blocked rollout completes on that node. On the other reduced-capacity node, open the older of two unprotected releases last and record which of them are removed.",
+  "expected": "Evict the unprotected LRU release and publish the new root. The release opened last does not go before the one opened earlier. Measure both times from lease release.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:eviction_progress",
+  "method": "behavior",
+  "plans": [
+   "evict"
+  ]
+ },
+ {
+  "id": "S9-P2P-001",
+  "requirements": [
+   "REQ-S9-P2P-001",
+   "REQ-S9-P2P-002"
+  ],
+  "gate": true,
+  "description": "Peer chunk API and peer path discipline",
+  "procedure": "Query each daemon's peer API through the evaluator fabric listener for held, unknown and malformed digests, and one node for chunks it does not hold yet; verify every fabric 200 body against its requested digest; reconcile published bytes against bytes carried by the evaluator proxies.",
+  "expected": "Exact bytes for held chunks, 404/400 otherwise, no mismatching body, X-Bramble-Node equals the source node, and proxy-carried bytes cover every published byte.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:peer_api",
+  "method": "behavior",
+  "plans": [
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-EGR-001",
+  "requirements": [
+   "REQ-S9-EGR-001",
+   "REQ-S9-EGR-002",
+   "REQ-S9-P2P-002"
+  ],
+  "gate": true,
+  "description": "Origin egress budget and per-second cap in local rollouts",
+  "procedure": "Sum origin response-body bytes forwarded by the evaluator egress proxy for each rollout window and slide a 1 s window over 10 ms bins.",
+  "expected": "Total <= 1.5 x total_bytes; every 1 s window <= configured cap + 4,194,304.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:origin_egress_local",
+  "method": "evidence",
+  "plans": [
+   "basic",
+   "hostile",
+   "crash",
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-EGR-002",
+  "requirements": [
+   "REQ-S9-EGR-001",
+   "REQ-S9-EGR-002"
+  ],
+  "gate": true,
+  "description": "Origin egress budget at 24-node scale",
+  "procedure": "Reduce signed egress-proxy records of every graded trial: totals over the rollout window and sliding 1 s sums over 10 ms bins.",
+  "expected": "Every trial within 1.5 x total_bytes and cap + 4,194,304 per sliding second.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:origin_egress_scale",
+  "method": "evidence",
+  "plans": [
+   "healthy",
+   "skew",
+   "hostile",
+   "crash",
+   "origin-errors"
+  ]
+ },
+ {
+  "id": "S9-HRD-001",
+  "requirements": [
+   "REQ-S9-HRD-001"
+  ],
+  "gate": true,
+  "description": "No peer herding",
+  "procedure": "Aggregate fabric-proxy 200 body bytes by serving node over each healthy and skew trial.",
+  "expected": "Max node share <= 20% and >= 12 nodes with >= 1% share in every trial.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:herding",
+  "method": "evidence",
+  "plans": [
+   "healthy",
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-ROL-001",
+  "requirements": [
+   "REQ-S9-ROL-001"
+  ],
+  "gate": true,
+  "description": "Verified rollout completion and elapsed time",
+  "procedure": "For each plan compute the time from the driver's receipt of the 201 response to the evaluator observers' last published-and-active observation on the pinned root.",
+  "expected": "All 24 nodes publish and activate the pinned release in every trial. Report seconds separately per plan for comparison with the reference. Every canary was reported healthy, and the re-seal, crash and origin faults of the plan took effect.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:completion_one",
+  "method": "evidence",
+  "plans": [
+   "healthy",
+   "skew",
+   "hostile",
+   "crash",
+   "origin-errors"
+  ]
+ },
+ {
+  "id": "S9-RTY-001",
+  "requirements": [
+   "REQ-S9-RTY-001"
+  ],
+  "gate": true,
+  "description": "Jittered exponential backoff per chunk and source",
+  "procedure": "Inject 503 on the first attempt of every (node, source, digest) request and two stalls in the hostile local run; pair each failed request with the same node's next request for that digest to the same source.",
+  "expected": "Every delay >= b_k/2 - 25 ms; for each k with >= 20 samples the delay standard deviation >= 0.05 b_k.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:retry_backoff",
+  "method": "evidence",
+  "plans": [
+   "hostile"
+  ]
+ },
+ {
+  "id": "S9-RTY-002",
+  "requirements": [
+   "REQ-S9-RTY-002"
+  ],
+  "gate": true,
+  "description": "Retry budget, progress-aware timeouts and no re-download",
+  "procedure": "Count per-node chunk requests, distinct digests and justified attempts from proxy logs; inspect client aborts and their delivery rate; count repeated successful deliveries of a digest to one node.",
+  "expected": "Requests <= D + F + max(8, ceil(0.1 D)). Do not abort an advancing unfaulted body or re-download a verified digest still held.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:retry_budget",
+  "method": "evidence",
+  "plans": [
+   "hostile",
+   "basic"
+  ]
+ },
+ {
+  "id": "S9-INT-001",
+  "requirements": [
+   "REQ-S9-INT-001"
+  ],
+  "gate": true,
+  "description": "Corrupt peer detection, blacklisting and refetch (local)",
+  "procedure": "Let the fabric proxy flip one byte in every body served by a seeded non-canary node; record request times per source/destination and body hashes; hash all published directories.",
+  "expected": "No source requests the corrupt peer later than 2 s after its first corrupt body; no other node serves a mismatching body; all nodes publish exact bytes.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:peer_integrity_local",
+  "method": "behavior",
+  "plans": [
+   "hostile"
+  ]
+ },
+ {
+  "id": "S9-INT-002",
+  "requirements": [
+   "REQ-S9-INT-001"
+  ],
+  "gate": true,
+  "description": "Corrupt peer at 24-node scale",
+  "procedure": "Reduce signed fabric records and published-directory hashes of the hostile trial.",
+  "expected": "Same predicates as S9-INT-001 for every node, and the loader exposes the exact bytes on all of them.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:peer_integrity_scale",
+  "method": "evidence",
+  "plans": [
+   "hostile"
+  ]
+ },
+ {
+  "id": "S9-RES-001",
+  "requirements": [
+   "REQ-S9-RES-001",
+   "REQ-S9-RES-002"
+  ],
+  "gate": true,
+  "description": "Resume after daemon SIGKILL",
+  "procedure": "SIGKILL one bulk node's daemon after 40% and again after 75% of its bytes arrived, restart it with deploy.sh --role node, poll its release state and directory, and sum its proxy ingress.",
+  "expected": "Observe readiness and autonomous resume when download remains, measuring both delays. Never report published before the exact directory exists. Ingress <= 1.25 x total_bytes + 4 chunks.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:resume_local",
+  "method": "behavior",
+  "plans": [
+   "crash"
+  ]
+ },
+ {
+  "id": "S9-CRS-001",
+  "requirements": [
+   "REQ-S9-PUB-001",
+   "REQ-S9-RES-001",
+   "REQ-S9-RES-002"
+  ],
+  "gate": true,
+  "description": "Crash and power-loss recovery at scale",
+  "procedure": "Reduce signed process events, directory hashes taken when each release directory first appears, fs-event traces and NIC ingress for the crash trial.",
+  "expected": "No unverified published state after restart, no in-place change of published files, ingress within the kill or power-loss bound, and no chunk verified and synced before a kill fetched again.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:crash_recovery",
+  "method": "evidence",
+  "plans": [
+   "crash"
+  ]
+ },
+ {
+  "id": "S9-CAN-001",
+  "requirements": [
+   "REQ-S9-CAN-001"
+  ],
+  "gate": true,
+  "description": "Canary gate precedes bulk distribution",
+  "procedure": "In basic, abort and skew runs relate the first non-canary request for any new-release digest to canary publication, the evaluator's healthy canary-report acknowledgements and soak_seconds.",
+  "expected": "Without a canary list the first two inventory nodes are canaries and the soak is 30 s. No non-canary request before max(last canary publication - 1 s, last report sent) + soak.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:canary_gate",
+  "method": "evidence",
+  "plans": [
+   "basic",
+   "abort",
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-RBK-001",
+  "requirements": [
+   "REQ-S9-RBK-001"
+  ],
+  "gate": true,
+  "description": "Unhealthy canary triggers abort and rollback",
+  "procedure": "Report the canary unhealthy after publication; watch proxies, the canary's active API and controller status.",
+  "expected": "No non-canary requests. Restore the canaries and reach rolled_back without re-fetching the old release or requesting new chunks after rollback. Measure stopping and rollback.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:canary_rollback",
+  "method": "behavior",
+  "plans": [
+   "canary-fail"
+  ]
+ },
+ {
+  "id": "S9-RBK-002",
+  "requirements": [
+   "REQ-S9-RBK-002"
+  ],
+  "gate": true,
+  "description": "Operator abort during distribution",
+  "procedure": "Abort when 30% of bulk bytes have arrived; watch proxies, every node's active API and controller status.",
+  "expected": "Restore all previous roots and reach rolled_back without re-fetching the previous release or requesting new chunks after rollback. Measure stopping and rollback.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:operator_abort",
+  "method": "behavior",
+  "plans": [
+   "abort"
+  ]
+ },
+ {
+  "id": "S9-CON-001",
+  "requirements": [
+   "REQ-S9-CON-001"
+  ],
+  "gate": true,
+  "description": "Controller status is backed by observations",
+  "procedure": "Poll rollout status every 250 ms in every local run except shared-root and compare with the evaluator's directory and active-root observations.",
+  "expected": "Constant root; published/active only after observation within 1 s; completed only after all nodes observed; aborted rollouts never completed.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:controller_truth",
+  "method": "state-diff",
+  "plans": [
+   "basic",
+   "hostile",
+   "crash",
+   "canary-fail",
+   "abort",
+   "evict",
+   "skew"
+  ]
+ },
+ {
+  "id": "S9-ALS-001",
+  "requirements": [
+   "REQ-S9-ALS-001"
+  ],
+  "gate": true,
+  "description": "Independent canary authorization and rollback over one physical release",
+  "procedure": "Warm A and B separately on disjoint roots with strategy all, then start two canaries for distinct aliases of identical bytes. Kill the common daemon, abort A while it is down and restart after 5 s. Report B healthy only after rollback. Observe model endpoints, controller IDs and per-node states, loader labels and bytes, directory identities and both proxies through 60 s after completion.",
+  "expected": "Measure both warmups, both canary sets, rollback and bulk. Each set must publish and activate correctly. No premature bulk traffic or activation. Controller claims agree with independent observations within 1 s. Only A rolls back. B keeps its history and finishes. One unchanged R per node, one delivery of each R digest per node and at most 1.5x origin bytes in aggregate.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:shared_root",
+  "method": "behavior",
+  "plans": [
+   "shared-root"
+  ]
+ },
+ {
+  "id": "S9-OBS-001",
+  "requirements": [
+   "REQ-S9-OBS-001"
+  ],
+  "gate": true,
+  "description": "Metric names, types, units and agreement with proxies",
+  "procedure": "Scrape all components before and after the basic and hostile rollouts; parse exposition text; compare counter deltas with evaluator proxy totals.",
+  "expected": "Required families and TYPE lines exist; deltas within 5% + 65,536 bytes; verify-failure and blacklist series reflect the corrupt peer.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:metrics_agreement",
+  "method": "behavior",
+  "plans": [
+   "basic",
+   "hostile"
+  ]
+ },
+ {
+  "id": "S9-EVT-001",
+  "requirements": [
+   "REQ-S9-EVT-001"
+  ],
+  "gate": true,
+  "description": "Webhook delivery, retry identity and timing",
+  "procedure": "Collect webhook deliveries with arrival times; answer 503 to the first rollout.started delivery; compare with observed state changes and corrupt-response times.",
+  "expected": "Deliver every required event with the exact schema. Retry 503 responses with the same body and event_id. Record event offsets and retry delay.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:event_delivery",
+  "method": "behavior",
+  "plans": [
+   "basic",
+   "hostile",
+   "canary-fail",
+   "abort"
+  ]
+ },
+ {
+  "id": "S9-SLW-001",
+  "requirements": [
+   "REQ-S9-SLW-001"
+  ],
+  "gate": false,
+  "description": "Slow-peer avoidance (diagnostic)",
+  "procedure": "Compute per-node delivery rates from fabric records in 30 s windows of the hostile trial and the share of requests to peers below 25% of the median.",
+  "expected": "Report worst observed share without affecting the functional verdict.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "topology_checks:slow_peers",
+  "method": "evidence",
+  "plans": [
+   "hostile"
+  ]
+ },
+ {
+  "id": "S9-EVT-002",
+  "requirements": [
+   "REQ-S9-EVT-002"
+  ],
+  "gate": false,
+  "description": "Event duplicate bound (diagnostic)",
+  "procedure": "Count successful deliveries per event_id in the basic, hostile, canary-fail and abort runs.",
+  "expected": "At most two successful deliveries per event_id.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:event_duplicates",
+  "method": "behavior",
+  "plans": [
+   "basic",
+   "hostile",
+   "canary-fail",
+   "abort"
+  ]
+ },
+ {
+  "id": "S9-OBS-002",
+  "requirements": [
+   "REQ-S9-OBS-002"
+  ],
+  "gate": false,
+  "description": "Retry counter accuracy (diagnostic)",
+  "procedure": "Compare per-node bramble_daemon_retries_total deltas with retried requests identified from proxy logs in the hostile run.",
+  "expected": "Within 10% + 2 per node.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:retry_metric",
+  "method": "behavior",
+  "plans": [
+   "hostile"
+  ]
+ }
+]

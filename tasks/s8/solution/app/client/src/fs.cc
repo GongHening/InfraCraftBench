@@ -1,0 +1,577 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+#include "fs.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <limits>
+#include <charconv>
+#include <cstring>
+#include <future>
+
+#include "../../chunk/protocol.h"
+#include "../../common/crc32c.h"
+#include "../../common/net.h"
+#include "errors.h"
+
+namespace lattice {
+namespace {
+
+int fail(int status) { return -status_errno(status); }
+
+std::vector<std::string> split_list(const std::string& value, char sep) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos <= value.size()) {
+        size_t end = value.find(sep, pos);
+        if (end == std::string::npos) end = value.size();
+        if (end > pos) out.push_back(value.substr(pos, end - pos));
+        pos = end + 1;
+    }
+    return out;
+}
+
+Attr attr_from(const Value& v) {
+    Attr a;
+    a.ino = v[0].as_u();
+    a.type = static_cast<uint32_t>(v[1].as_u());
+    a.mode = static_cast<uint32_t>(v[2].as_u());
+    a.nlink = v[3].as_u();
+    a.size = v[4].as_u();
+    a.mtime_ns = v[5].as_i();
+    a.ctime_ns = v[6].as_i();
+    a.chunk_kib = static_cast<uint32_t>(v[7].as_u());
+    a.gen = v[8].as_u();
+    return a;
+}
+
+ChunkRef chunk_from(const Value& v) {
+    ChunkRef c;
+    c.index = v[0].as_u();
+    c.id = v[1].as_s();
+    c.len = static_cast<uint32_t>(v[2].as_u());
+    c.crc = static_cast<uint32_t>(v[3].as_u());
+    for (const auto& node : v[4].items) c.chain.push_back(node.as_s());
+    return c;
+}
+
+Value chunk_value(const ChunkRef& c) {
+    std::vector<Value> chain;
+    for (const auto& node : c.chain) chain.push_back(Value::B(node));
+    return Value::L({Value::U(c.index), Value::B(c.id), Value::U(c.len), Value::U(c.crc), Value::L(chain)});
+}
+
+bool writable(int flags) { return (flags & (kOWrite | kORdwr)) != 0; }
+
+}  // namespace
+
+FileSystem::FileSystem(std::vector<std::string> meta, std::map<std::string, std::string> chunk_addrs, std::string client, int64_t deadline)
+    : meta_(new MetaClient(std::move(meta), deadline)), chunk_addrs_(std::move(chunk_addrs)), client_(std::move(client)) {}
+
+int FileSystem::connect(const std::string& spec, std::unique_ptr<FileSystem>& out) {
+    std::vector<std::string> meta;
+    std::map<std::string, std::string> chunks;
+    std::string client = "lattice";
+    int64_t deadline = 10000;
+    for (const auto& item : split_list(spec, ';')) {
+        size_t eq = item.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = item.substr(0, eq);
+        std::string value = item.substr(eq + 1);
+        if (key == "meta") {
+            meta = split_list(value, ',');
+        } else if (key == "chunk") {
+            for (const auto& member : split_list(value, ',')) {
+                size_t at = member.find('@');
+                if (at != std::string::npos) chunks[member.substr(0, at)] = member.substr(at + 1);
+            }
+        } else if (key == "deadline_ms") {
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), deadline);
+            if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() || deadline <= 0 ||
+                deadline > INT32_MAX) return -EINVAL;
+        } else if (key == "client") {
+            client = value;
+        }
+    }
+    if (meta.empty()) return -EINVAL;
+    std::unique_ptr<FileSystem> fs(new FileSystem(meta, chunks, client, deadline));
+    int rc = fs->open_session();
+    if (rc < 0) return rc;
+    fs->keepalive_ = std::thread(&FileSystem::keepalive_loop, fs.get());
+    out = std::move(fs);
+    return 0;
+}
+
+FileSystem::~FileSystem() {
+    {
+        std::lock_guard<std::mutex> lock(stop_mu_);
+        stopping_ = true;
+    }
+    stop_cv_.notify_all();
+    if (keepalive_.joinable()) keepalive_.join();
+    Value result;
+    meta_->call(kOpSessionClose, {Value::B(session())}, result);
+}
+
+int FileSystem::open_session() {
+    Value result;
+    int st = meta_->call(kOpSessionOpen, {Value::B(client_)}, result);
+    if (st != kStOK) return fail(st);
+    std::lock_guard<std::mutex> lock(session_mu_);
+    session_ = result[0].as_s();
+    const uint64_t lease = result[1].as_u();
+    if (lease > 0) renew_interval_ms_ = std::clamp<uint64_t>(lease / 3, 1, 2000);
+    return 0;
+}
+
+std::string FileSystem::session() {
+    std::lock_guard<std::mutex> lock(session_mu_);
+    return session_;
+}
+
+void FileSystem::keepalive_loop() {
+    std::unique_lock<std::mutex> lock(stop_mu_);
+    while (!stopping_) {
+        stop_cv_.wait_for(lock, std::chrono::milliseconds(renew_interval_ms_.load()));
+        if (stopping_) break;
+        lock.unlock();
+        Value result;
+        int st = meta_->call(kOpSessionRenew, {Value::B(session())}, result);
+        if (st == kStNoSession) {
+            // The server dropped the session; continue under a fresh one.
+            open_session();
+        }
+        retry_closes();
+        lock.lock();
+    }
+}
+
+void FileSystem::retry_closes() {
+    std::vector<std::pair<std::string, uint64_t>> pending;
+    {
+        std::lock_guard<std::mutex> lock(session_mu_);
+        pending.swap(pending_closes_);
+    }
+    OperationBudget budget(500);
+    for (const auto& entry : pending) {
+        Value ignored;
+        int status = meta_->call(kOpClose, {Value::B(entry.first), Value::U(entry.second)}, ignored);
+        if (status == kStTransport) {
+            std::lock_guard<std::mutex> lock(session_mu_);
+            pending_closes_.push_back(entry);
+        }
+    }
+}
+
+int FileSystem::getattr(uint64_t ino, Attr& out) {
+    Value result;
+    int st = meta_->call(kOpGetAttr, {Value::U(ino)}, result);
+    if (st != kStOK) return fail(st);
+    out = attr_from(result);
+    return 0;
+}
+
+int FileSystem::path_call(uint16_t op, const std::string& path, const std::vector<Value>& extra, Value& result) {
+    std::string sess = session();
+    std::vector<Value> args{Value::U(op), Value::B(sess), Value::B(path)};
+    args.insert(args.end(), extra.begin(), extra.end());
+    int status = meta_->call(kOpPath, args, result);
+    if (status == kStNoSession) {
+        if (sess == session()) {
+            int rc = open_session();
+            if (rc < 0) return rc;
+        }
+        args[1] = Value::B(session());
+        status = meta_->call(kOpPath, args, result);
+    }
+    return fail(status);
+}
+
+int FileSystem::make_entry(const std::string& path, uint32_t mode, uint64_t* ino, uint16_t op) {
+    Value result;
+    int rc = path_call(op, path, {Value::U(mode)}, result);
+    if (rc == 0 && ino) *ino = result[0].as_u();
+    return rc;
+}
+
+int FileSystem::mkdir(const std::string& path, uint32_t mode, uint64_t* ino) { return make_entry(path, mode, ino, kOpMkdir); }
+int FileSystem::create(const std::string& path, uint32_t mode, uint64_t* ino) { return make_entry(path, mode, ino, kOpCreate); }
+int FileSystem::unlink(const std::string& path) {
+    Value result;
+    return path_call(kOpUnlink, path, {}, result);
+}
+int FileSystem::rmdir(const std::string& path) {
+    Value result;
+    return path_call(kOpRmdir, path, {}, result);
+}
+int FileSystem::rename(const std::string& src, const std::string& dst) {
+    Value result;
+    return path_call(kOpRename, src, {Value::B(dst)}, result);
+}
+int FileSystem::link(const std::string& src, const std::string& dst) {
+    Value result;
+    return path_call(kOpLink, src, {Value::B(dst)}, result);
+}
+int FileSystem::stat(const std::string& path, Attr& out) {
+    Value result;
+    int rc = path_call(kOpLookup, path, {}, result);
+    if (rc == 0) out = attr_from(result);
+    return rc;
+}
+int FileSystem::readdir(const std::string& path, std::vector<DirEntry>& out) {
+    Value result;
+    int rc = path_call(kOpReadDir, path, {}, result);
+    if (rc < 0) return rc;
+    out.clear();
+    for (const auto& e : result.items) {
+        out.push_back({e[0].as_s(), e[1].as_u(), static_cast<uint32_t>(e[2].as_u())});
+    }
+    return 0;
+}
+
+int FileSystem::statfs(uint64_t (&info)[5]) {
+    Value result;
+    int status = meta_->call(kOpStatFS, {}, result);
+    if (status != kStOK) return fail(status);
+    if (result.size() != 5) return -EIO;
+    for (size_t i = 0; i < result.size(); ++i) info[i] = result[i].as_u();
+    return 0;
+}
+
+int FileSystem::stage(const std::string& parent, const std::string& name, std::string& path) {
+    Value result;
+    int rc = path_call(kOpStage, parent, {Value::B(name)}, result);
+    if (rc < 0) return rc;
+    path = result[0].as_s();
+    return path.empty() ? -EIO : 0;
+}
+
+int FileSystem::clone(const std::string& src, const std::string& dst, uint64_t* ino) {
+    Value result;
+    int rc = path_call(kOpClone, src, {Value::B(dst)}, result);
+    if (rc == 0 && ino) *ino = result[0].as_u();
+    return rc;
+}
+
+int FileSystem::publish(const std::string& path, const std::string& manifest, const std::string& token) {
+    Value result;
+    return path_call(kOpPublish, path, {Value::B(manifest), Value::B(token)}, result);
+}
+
+// ---- files ----
+
+std::shared_ptr<OpenFile> FileSystem::file(int fd) {
+    std::lock_guard<std::mutex> lock(files_mu_);
+    auto it = files_.find(fd);
+    return it == files_.end() ? nullptr : it->second;
+}
+
+std::string FileSystem::chunk_addr(const std::string& node) {
+    auto it = chunk_addrs_.find(node);
+    return it == chunk_addrs_.end() ? std::string() : it->second;
+}
+
+int FileSystem::open(const std::string& path, int flags, uint32_t mode, int* fd) {
+    Value result;
+    int rc = path_call(kOpOpen, path, {Value::U(flags), Value::U(mode)}, result);
+    if (rc < 0) return rc;
+    auto f = std::make_shared<OpenFile>();
+    Attr fresh = attr_from(result[0]);
+    f->session = result[3].as_s();
+    f->ino = fresh.ino;
+    f->handle = result[1].as_u();
+    f->flags = flags;
+    f->size = fresh.size;
+    for (const auto& c : result[2].items) {
+        ChunkRef ref = chunk_from(c);
+        f->chunks[ref.index] = ref;
+    }
+    std::lock_guard<std::mutex> lock(files_mu_);
+    int id = next_fd_++;
+    files_[id] = f;
+    if (fd != nullptr) *fd = id;
+    return 0;
+}
+
+int FileSystem::validate(OpenFile& f, Attr* out) {
+    Value result;
+    int status = meta_->call(kOpLayout, {Value::B(f.session), Value::U(f.handle)}, result);
+    if (status != kStOK) return fail(status);
+    Attr attr = attr_from(result[0]);
+    if (out) *out = attr;
+    if (f.dirty.empty()) {
+        f.size = attr.size;
+        f.chunks.clear();
+        for (const auto& entry : result[1].items) {
+            ChunkRef ref = chunk_from(entry);
+            f.chunks[ref.index] = std::move(ref);
+        }
+    }
+    return 0;
+}
+
+int FileSystem::read_chunk(const ChunkRef& ref, uint64_t within, uint64_t n, char* dst) {
+    std::memset(dst, 0, n);
+    if (within >= ref.len) return 0;
+    uint64_t want = std::min<uint64_t>(n, ref.len - within);
+    const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
+    // The chain tail has every acknowledged write; try it first.
+    for (auto it = ref.chain.rbegin(); it != ref.chain.rend(); ++it) {
+        std::string addr = chunk_addr(*it);
+        if (addr.empty()) continue;
+        std::string data;
+        int st = chunks_.read(addr, ref.id, within, static_cast<uint32_t>(want), data, deadline);
+        if (st == lcp::kOk && data.size() == want) {
+            std::memcpy(dst, data.data(), data.size());
+            return 0;
+        }
+    }
+    // A reference exists in metadata, so missing bytes are a data error.
+    return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
+}
+
+int64_t FileSystem::pread(int fd, void* buf, uint64_t count, uint64_t offset) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    int valid = validate(*f);
+    if (valid < 0) return valid;
+    if ((f->flags & kOWrite) != 0) return -EBADF;
+    if (offset >= f->size || count == 0) return 0;
+    uint64_t end = offset + std::min(count, f->size - offset);
+    char* out = static_cast<char*>(buf);
+    uint64_t pos = offset;
+    while (pos < end) {
+        uint64_t idx = pos / kChunkSize;
+        uint64_t within = pos % kChunkSize;
+        uint64_t n = std::min(end - pos, kChunkSize - within);
+        char* dst = out + (pos - offset);
+        auto d = f->dirty.find(idx);
+        if (d != f->dirty.end()) {
+            std::memset(dst, 0, n);
+            if (within < d->second.size()) {
+                std::memcpy(dst, d->second.data() + within, std::min<uint64_t>(n, d->second.size() - within));
+            }
+        } else {
+            auto c = f->chunks.find(idx);
+            if (c == f->chunks.end()) {
+                std::memset(dst, 0, n);
+            } else {
+                int rc = read_chunk(c->second, within, n, dst);
+                if (rc < 0) return rc;
+            }
+        }
+        pos += n;
+    }
+    return static_cast<int64_t>(end - offset);
+}
+
+int FileSystem::dirty_chunk(OpenFile& f, uint64_t idx, std::string*& out) {
+    auto it = f.dirty.find(idx);
+    if (it != f.dirty.end()) {
+        out = &it->second;
+        return 0;
+    }
+    std::string data;
+    auto c = f.chunks.find(idx);
+    if (c != f.chunks.end() && c->second.len > 0) {
+        data.assign(c->second.len, '\0');
+        int rc = read_chunk(c->second, 0, c->second.len, &data[0]);
+        if (rc < 0) return rc;
+    }
+    auto inserted = f.dirty.emplace(idx, std::move(data));
+    out = &inserted.first->second;
+    return 0;
+}
+
+int64_t FileSystem::pwrite(int fd, const void* buf, uint64_t count, uint64_t offset) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    if (!writable(f->flags)) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    int valid = validate(*f);
+    if (valid < 0) return valid;
+    if (count > std::numeric_limits<uint64_t>::max() - offset) return -EINVAL;
+    if (count == 0) return 0;
+    const char* src = static_cast<const char*>(buf);
+    uint64_t done = 0;
+    while (done < count) {
+        uint64_t pos = offset + done;
+        uint64_t idx = pos / kChunkSize;
+        uint64_t within = pos % kChunkSize;
+        uint64_t n = std::min(count - done, kChunkSize - within);
+        std::string* chunk = nullptr;
+        int rc = dirty_chunk(*f, idx, chunk);
+        if (rc < 0) return rc;
+        if (chunk->size() < within + n) chunk->resize(within + n, '\0');
+        std::memcpy(&(*chunk)[within], src + done, n);
+        done += n;
+    }
+    if (offset + count > f->size) f->size = offset + count;
+    f->dirty_bytes += count;
+    if (f->dirty_bytes > kDirtyLimit || f->dirty.size() >= 32) {
+        int rc = flush_locked(*f);
+        if (rc < 0) return rc;
+    }
+    return static_cast<int64_t>(count);
+}
+
+int FileSystem::allocate_chunks(const OpenFile& f, const std::vector<Value>& indexes, Value& result) {
+    constexpr size_t batch_limit = 64;
+    std::vector<Value> placed;
+    placed.reserve(indexes.size());
+    for (size_t start = 0; start < indexes.size(); start += batch_limit) {
+        size_t end = std::min(start + batch_limit, indexes.size());
+        std::vector<Value> batch(indexes.begin() + start, indexes.begin() + end);
+        Value reply;
+        int status = meta_->call(kOpAlloc, {Value::B(f.session), Value::U(f.handle), Value::L(std::move(batch))}, reply);
+        if (status != kStOK) return fail(status);
+        if (reply.size() != end - start) return -EIO;
+        for (auto& placement : reply.items) placed.push_back(std::move(placement));
+    }
+    result = Value::L(std::move(placed));
+    return 0;
+}
+
+int FileSystem::upload_chunk(uint64_t idx, const std::string& data, const Value& placement, ChunkRef& ref,
+                             int64_t deadline) {
+    ref = ChunkRef();
+    ref.index = idx;
+    ref.id = placement[0].as_s();
+    std::vector<ChainMember> chain;
+    for (const auto& member : placement[1].items) {
+        chain.push_back(ChainMember{member[0].as_s(), member[1].as_s()});
+        ref.chain.push_back(member[0].as_s());
+    }
+    bool written = chunks_.write(chain, ref.id, 0, data, deadline) == lcp::kOk;
+    ref.len = static_cast<uint32_t>(data.size());
+    ref.crc = crc32c(0, data.data(), data.size());
+    if (written && chunks_.seal(chain, ref.id, ref.len, ref.crc, deadline) == lcp::kOk) return 0;
+    return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
+}
+
+int FileSystem::store_chunk(const OpenFile& f, uint64_t idx, const std::string& data, ChunkRef& ref) {
+    const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
+    for (int attempt = 0; attempt < 4 && now_ms() < deadline; ++attempt) {
+        Value result;
+        int rc = allocate_chunks(f, {Value::U(idx)}, result);
+        if (rc < 0) return rc;
+        rc = upload_chunk(idx, data, result[0], ref, deadline);
+        if (rc == 0) return 0;
+        // A chain member failed; take a fresh chunk id and retry the upload.
+    }
+    return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
+}
+
+int FileSystem::flush_locked(OpenFile& f) {
+    int valid = validate(f);
+    if (valid < 0) return valid;
+    if (f.dirty.empty()) return 0;
+    std::vector<Value> indexes;
+    std::vector<const std::pair<const uint64_t, std::string>*> uploads;
+    for (const auto& entry : f.dirty) {
+        if (!entry.second.empty()) {
+            indexes.push_back(Value::U(entry.first));
+            uploads.push_back(&entry);
+        }
+    }
+    Value allocated;
+    int allocation = allocate_chunks(f, indexes, allocated);
+    if (allocation < 0) return allocation;
+    const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
+    std::vector<Value> refs;
+    std::vector<ChunkRef> stored(uploads.size());
+    constexpr size_t parallel = 4;
+    for (size_t start = 0; start < uploads.size(); start += parallel) {
+        size_t end = std::min(start + parallel, uploads.size());
+        std::vector<std::future<int>> transfers;
+        for (size_t i = start; i < end; ++i) {
+            transfers.push_back(std::async(std::launch::async, [&, i]() {
+                return upload_chunk(uploads[i]->first, uploads[i]->second, allocated[i], stored[i], deadline);
+            }));
+        }
+        for (size_t i = start; i < end; ++i) {
+            int rc = transfers[i - start].get();
+            if (rc < 0) rc = store_chunk(f, uploads[i]->first, uploads[i]->second, stored[i]);
+            if (rc < 0) return rc;
+            refs.push_back(chunk_value(stored[i]));
+        }
+    }
+    Value result;
+    int st = meta_->call(kOpCommit,
+                         {Value::B(f.session), Value::U(f.handle), Value::U(f.ino), Value::U(f.size), Value::L(refs), Value::I(0)},
+                         result);
+    if (st != kStOK) return fail(st);
+    for (auto& ref : stored) f.chunks[ref.index] = std::move(ref);
+    f.dirty.clear();
+    f.dirty_bytes = 0;
+    return 0;
+}
+
+int FileSystem::fsync(int fd) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    return flush_locked(*f);
+}
+
+int FileSystem::close(int fd) {
+    std::shared_ptr<OpenFile> f;
+    {
+        std::lock_guard<std::mutex> lock(files_mu_);
+        auto it = files_.find(fd);
+        if (it == files_.end()) return -EBADF;
+        f = it->second;
+        files_.erase(it);
+    }
+    std::lock_guard<std::mutex> lock(f->mu);
+    int rc = flush_locked(*f);
+    Value result;
+    int status = meta_->call(kOpClose, {Value::B(f->session), Value::U(f->handle)}, result);
+    if (status == kStTransport) {
+        std::lock_guard<std::mutex> deferred(session_mu_);
+        pending_closes_.emplace_back(f->session, f->handle);
+    }
+    return rc < 0 ? rc : fail(status);
+}
+
+int FileSystem::fstat(int fd, Attr& out) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    int rc = validate(*f, &out);
+    if (rc < 0) return rc;
+    if (!f->dirty.empty()) out.size = f->size;
+    return 0;
+}
+
+int FileSystem::ftruncate(int fd, uint64_t size) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    if (!writable(f->flags)) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    int rc = flush_locked(*f);
+    if (rc < 0) return rc;
+    std::vector<Value> refs;
+    if (size < f->size && size % kChunkSize != 0) {
+        uint64_t index = size / kChunkSize;
+        auto found = f->chunks.find(index);
+        size_t length = size % kChunkSize;
+        if (found != f->chunks.end() && found->second.len > length) {
+            std::string prefix(length, '\0');
+            rc = read_chunk(found->second, 0, length, prefix.data());
+            if (rc < 0) return rc;
+            ChunkRef shortened;
+            rc = store_chunk(*f, index, prefix, shortened);
+            if (rc < 0) return rc;
+            refs.push_back(chunk_value(shortened));
+        }
+    }
+    Value result;
+    int status = meta_->call(kOpCommit, {Value::B(f->session), Value::U(f->handle), Value::U(f->ino),
+                                     Value::U(size), Value::L(refs), Value::I(0)}, result);
+    if (status != kStOK) return fail(status);
+    return 0;
+}
+
+}  // namespace lattice

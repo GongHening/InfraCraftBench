@@ -1,0 +1,86 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
+package state
+
+// WAL record types written by Tidewater 1.4. Numbers are part of the replication
+// protocol and must never be reused.
+const (
+	RecUploadBegin uint32 = 1
+	RecCommit      uint32 = 2
+	RecDelete      uint32 = 3
+	RecNodeState   uint32 = 4
+	RecLayoutSet   uint32 = 5 // ec-migrate prototype only
+	RecEpoch       uint32 = 6
+)
+
+// ChunkPlan is the replica placement chosen when an upload begins.
+type ChunkPlan struct {
+	Index    uint32   `json:"index"`
+	Length   uint64   `json:"length"`
+	Replicas []string `json:"replicas"`
+}
+
+// UploadBegin reserves an upload id and an object id for a client token.
+type UploadBegin struct {
+	UploadID uint64      `json:"upload_id,string"`
+	ObjectID uint64      `json:"object_id,string"`
+	Key      string      `json:"key"`
+	Size     uint64      `json:"size,string"`
+	Token    string      `json:"token"`
+	Chunks   []ChunkPlan `json:"chunks"`
+	AtMS     int64       `json:"at_ms"`
+}
+
+// ChunkSum carries the client-computed CRC32C of a chunk (8 lowercase hex digits).
+type ChunkSum struct {
+	Index  uint32 `json:"index"`
+	CRC32C string `json:"crc32c"`
+}
+
+// Commit makes an upload the current object of its key.
+type Commit struct {
+	UploadID uint64     `json:"upload_id,string"`
+	ObjectID uint64     `json:"object_id,string"`
+	Key      string     `json:"key"`
+	Version  uint64     `json:"version,string"`
+	Chunks   []ChunkSum `json:"chunks"`
+	AtMS     int64      `json:"at_ms"`
+}
+
+// Delete writes a tombstone version for a key.
+type Delete struct {
+	Key     string `json:"key"`
+	Version uint64 `json:"version,string"`
+	Token   string `json:"token,omitempty"`
+	AtMS    int64  `json:"at_ms"`
+}
+
+// NodeState records liveness decisions so a new primary starts from the same view.
+type NodeState struct {
+	Node  string `json:"node"`
+	State string `json:"state"`
+	AtMS  int64  `json:"at_ms"`
+}
+
+// StripeSet is the prototype's stripe plan: position i of Nodes holds fragment i.
+type StripeSet struct {
+	Index      uint32   `json:"index"`
+	Generation uint32   `json:"generation"`
+	Nodes      []string `json:"nodes"`
+}
+
+// LayoutSet changes an object's state and, when the fields are non-null, its stripe
+// list or per-chunk replica lists. State "GONE" drops the object after garbage collection.
+type LayoutSet struct {
+	ObjectID uint64      `json:"object_id,string"`
+	State    string      `json:"state"`
+	Stripes  []StripeSet `json:"stripes"`
+	Replicas [][]string  `json:"replicas"`
+	AtMS     int64       `json:"at_ms"`
+}
+
+// Epoch is written by a member when it becomes primary.
+type Epoch struct {
+	Epoch  uint64 `json:"epoch,string"`
+	Holder string `json:"holder"`
+}

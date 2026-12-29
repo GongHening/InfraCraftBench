@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/audit.schema.json",
+  "title": "rlpost-audit-v1 record emitted only by the immutable scripts (audit.md)",
+  "type": "object",
+  "required": [
+    "protocol",
+    "seq",
+    "role",
+    "event"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "rlpost-audit-v1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "role": {
+      "enum": [
+        "trainer",
+        "rollout"
+      ]
+    },
+    "event": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "role": {
+          "const": "trainer"
+        },
+        "event": {
+          "enum": [
+            "trainer_start",
+            "stopped",
+            "batch_begin",
+            "update_done",
+            "commit_begin",
+            "commit_done",
+            "trainer_end"
+          ]
+        }
+      },
+      "required": [
+        "job_id",
+        "attempt_id"
+      ]
+    },
+    {
+      "properties": {
+        "role": {
+          "const": "rollout"
+        },
+        "event": {
+          "enum": [
+            "rollout_start",
+            "policy_loaded",
+            "group_begin",
+            "group_done",
+            "group_submitted",
+            "probe_done",
+            "rollout_end"
+          ]
+        }
+      },
+      "required": [
+        "worker_id"
+      ]
+    }
+  ]
+}

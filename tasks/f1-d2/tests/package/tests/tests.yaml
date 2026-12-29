@@ -1,0 +1,1212 @@
+- id: F1-D2-LEAF-001
+  entry: leaf:hello_negotiation
+  suite: leaf
+  reqs:
+  - REQ-F1-API-001#s1
+  - REQ-F1-API-002#s1
+  layer: 2
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T6a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-002
+  entry: leaf:first_frame_not_hello
+  suite: leaf
+  reqs:
+  - REQ-F1-API-005#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-003
+  entry: leaf:hello_versions
+  suite: leaf
+  reqs:
+  - REQ-F1-API-008#s1
+  - REQ-F1-API-001#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-004
+  entry: leaf:framing_vectors
+  suite: leaf
+  reqs:
+  - REQ-F1-API-002#s1
+  layer: 2
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T6a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+  public_twin: F1-D2-PUB-001
+- id: F1-D2-LEAF-005
+  entry: leaf:frame_too_large
+  suite: leaf
+  reqs:
+  - REQ-F1-API-006#s1
+  - REQ-F1-API-006#s2
+  layer: 2
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T6a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-006
+  entry: leaf:bad_magic_short_length
+  suite: leaf
+  reqs:
+  - REQ-F1-API-009#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-007
+  entry: leaf:unknown_opcodes
+  suite: leaf
+  reqs:
+  - REQ-F1-API-004#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-008
+  entry: leaf:malformed_requests
+  suite: leaf
+  reqs:
+  - REQ-F1-API-010#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-009
+  entry: leaf:capability_gating
+  suite: leaf
+  reqs:
+  - REQ-F1-API-011#s1
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-LEAF-010
+  entry: leaf:size_limits
+  suite: leaf
+  reqs:
+  - REQ-F1-API-012#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-001
+  entry: comp:version_sequence
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-002#s1
+  - REQ-F1-SEM-002#s2
+  - REQ-F1-SEM-008#s1
+  layer: 1
+  rdt_node: root/engine
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+  public_twin: F1-D2-PUB-002
+- id: F1-D2-COMP-002
+  entry: comp:conditional_matrix
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root/engine
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-003
+  entry: comp:tombstone_retention
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-007#s1
+  - REQ-F1-SEM-002#s2
+  layer: 1
+  rdt_node: root/engine
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-COMP-004
+  entry: comp:ttl_bounds
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-005#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-005
+  entry: comp:ttl_cleared
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-011#s1
+  - REQ-F1-SEM-005#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-006
+  entry: comp:scan_static
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-004#s1
+  - REQ-F1-SEM-004#s2
+  - REQ-F1-SEM-009#s1
+  - REQ-F1-SEM-009#s2
+  - REQ-F1-SEM-010#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6c
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-007
+  entry: comp:scan_large_values
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-004#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T6c
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-008
+  entry: comp:capacity_exact
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-COMP-009
+  entry: comp:stats_agree
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-003#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T9
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-COMP-010
+  entry: comp:metrics_presence
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-001#s1
+  layer: 2
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T9
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-011
+  entry: comp:request_counters
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T9
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-COMP-012
+  entry: comp:readiness
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-002#s1
+  layer: 2
+  rdt_node: root/ops
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 30
+- id: F1-D2-COMP-013
+  entry: comp:expiry_accounting
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s2
+  - REQ-F1-OBS-003#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T4
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+- id: F1-D2-E2E-001
+  entry: e2e:linearizability
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-SEM-008#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 1800
+- id: F1-D2-E2E-002
+  entry: e2e:scan_concurrent
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-004#s1
+  - REQ-F1-SEM-009#s1
+  - REQ-F1-SEM-009#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T6c
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 300
+- id: F1-D2-E2E-003
+  entry: e2e:pipelining
+  suite: e2e
+  reqs:
+  - REQ-F1-API-003#s1
+  - REQ-F1-API-003#s2
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: none
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-FLT-001
+  entry: flt:fuzz
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-001#s1
+  layer: 1
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-FLT-002
+  entry: flt:disconnects
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T9
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D2-FLT-003
+  entry: flt:conn_cycles
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-002#s2
+  layer: 1
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-FLT-004
+  entry: d2_checks:slow_reader
+  suite: flt
+  reqs:
+  - REQ-F1-RES-003#s1
+  - REQ-F1-RES-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D2-FLT-005
+  entry: flt:memory_bound
+  suite: flt
+  reqs:
+  - REQ-F1-RES-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-OPS-001
+  entry: ops:sigterm_drain
+  suite: ops
+  reqs:
+  - REQ-F1-OPS-001#s1
+  - REQ-F1-OPS-001#s2
+  - REQ-F1-OBS-002#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T8
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-OPS-002
+  entry: ops:fill_delete_recover
+  suite: ops
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  - F1-D2:T4
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D2-OPS-003
+  entry: d2_checks:deploy_contract
+  suite: ops
+  reqs:
+  - REQ-F1-DEP-001#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T7
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+- id: F1-D2-PUB-001
+  entry: d2_checks:public_tests
+  suite: pub
+  reqs:
+  - REQ-F1-API-002#s1
+  - REQ-F1-SEM-002#s1
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-OBS-001#s1
+  - REQ-F1-SLO-002#s1
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: binary
+  gate: false
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-B-LEAF-001
+  entry: b2_leaf:negotiation
+  suite: leaf
+  reqs:
+  - REQ-F1-API-001#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-002
+  entry: b2_leaf:handshake_rejection
+  suite: leaf
+  reqs:
+  - REQ-F1-API-005#s1
+  - REQ-F1-API-008#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-002 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-003
+  entry: b2_leaf:binary_vectors
+  suite: leaf
+  reqs:
+  - REQ-F1-API-002#s1
+  layer: 1
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T6a
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-003 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-004
+  entry: b2_leaf:fragmented_pipeline
+  suite: leaf
+  reqs:
+  - REQ-F1-API-003#s1
+  - REQ-F1-API-003#s2
+  layer: 1
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-004 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-005
+  entry: b2_leaf:unknown_and_precedence
+  suite: leaf
+  reqs:
+  - REQ-F1-API-004#s1
+  - REQ-F1-API-010#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-005 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-006
+  entry: b2_leaf:malformed_bodies
+  suite: leaf
+  reqs:
+  - REQ-F1-API-010#s1
+  layer: 1
+  rdt_node: root/proto
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-006 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-007
+  entry: b2_leaf:capability_scope
+  suite: leaf
+  reqs:
+  - REQ-F1-API-011#s1
+  - REQ-F1-API-001#s1
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-007 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-008
+  entry: b2_leaf:field_size_boundaries
+  suite: leaf
+  reqs:
+  - REQ-F1-API-012#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-008 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-009
+  entry: b2_leaf:frame_limits
+  suite: leaf
+  reqs:
+  - REQ-F1-API-006#s1
+  - REQ-F1-API-006#s2
+  layer: 2
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T6a
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-009 (bxtests-F1-D2-1)
+- id: F1-D2-B-LEAF-010
+  entry: b2_leaf:invalid_header_close
+  suite: leaf
+  reqs:
+  - REQ-F1-API-009#s1
+  layer: 2
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-LEAF-010 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-001
+  entry: b2_semantics:versions_and_conditions
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-002#s1
+  - REQ-F1-SEM-002#s2
+  - REQ-F1-SEM-008#s1
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root/engine
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-002
+  entry: b2_semantics:ttl_bounds
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-005#s1
+  - REQ-F1-SEM-003#s1
+  - REQ-F1-SEM-002#s2
+  - REQ-F1-SEM-008#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6b
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-002 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-003
+  entry: b2_semantics:ttl_replacement
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-011#s1
+  - REQ-F1-SEM-005#s1
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6b
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-003 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-004
+  entry: b2_semantics:tombstone_retention
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-007#s1
+  - REQ-F1-SEM-007#s2
+  - REQ-F1-SEM-002#s2
+  layer: 1
+  rdt_node: root/engine
+  traps: []
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 100
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-004 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-005
+  entry: b2_semantics:capacity_exact
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  - REQ-F1-SEM-003#s1
+  - REQ-F1-SEM-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-005 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-006
+  entry: b2_semantics:minimum_capacity
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  - REQ-F1-SEM-007#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-006 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-007
+  entry: b2_semantics:expiry_capacity
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  - REQ-F1-SEM-002#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  - F1-D2:T4
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-007 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-008
+  entry: b2_semantics:randomized_accounting
+  suite: comp
+  reqs:
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  - REQ-F1-SEM-003#s1
+  - REQ-F1-SEM-002#s1
+  - REQ-F1-SEM-002#s2
+  - REQ-F1-SEM-008#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T1
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1200
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-008 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-009
+  entry: b2_scans:ordered_ranges
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-004#s1
+  - REQ-F1-SEM-004#s2
+  - REQ-F1-SEM-009#s1
+  - REQ-F1-SEM-009#s2
+  - REQ-F1-SEM-010#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6c
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-009 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-010
+  entry: b2_scans:large_pages_and_replay
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-004#s1
+  - REQ-F1-SEM-004#s2
+  - REQ-F1-SEM-009#s1
+  - REQ-F1-SEM-010#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T6c
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-010 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-011
+  entry: b2_scans:mutations_between_pages
+  suite: comp
+  reqs:
+  - REQ-F1-SEM-004#s1
+  - REQ-F1-SEM-004#s2
+  - REQ-F1-SEM-009#s1
+  - REQ-F1-SEM-009#s2
+  - REQ-F1-SEM-010#s1
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F1-D2:T6c
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-011 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-012
+  entry: b2_observability:metric_contract
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-001#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T9
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-012 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-013
+  entry: b2_observability:counters_and_gauges
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-003#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T9
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-013 (bxtests-F1-D2-1)
+- id: F1-D2-B-COMP-014
+  entry: b2_observability:connections_accounting
+  suite: comp
+  reqs:
+  - REQ-F1-OBS-003#s1
+  - REQ-F1-ROB-002#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T9
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 60
+  author_family: OpenAI
+  origin: F1-D2-B-COMP-014 (bxtests-F1-D2-1)
+- id: F1-D2-B-E2E-001
+  entry: b2_e2e:mixed_history
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-SEM-002#s1
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  author_family: OpenAI
+  origin: F1-D2-B-E2E-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-E2E-002
+  entry: b2_e2e:deep_pipeline_history
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  author_family: OpenAI
+  origin: F1-D2-B-E2E-002 (bxtests-F1-D2-1)
+- id: F1-D2-B-E2E-003
+  entry: b2_e2e:contention_history
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-SEM-003#s1
+  - REQ-F1-SEM-008#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  author_family: OpenAI
+  origin: F1-D2-B-E2E-003 (bxtests-F1-D2-1)
+- id: F1-D2-B-FLT-001
+  entry: b2_faults:malformed_isolation
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-001#s1
+  layer: 1
+  rdt_node: root/proto
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1100
+  author_family: OpenAI
+  origin: F1-D2-B-FLT-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-FLT-002
+  entry: b2_faults:abrupt_disconnects
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-001#s1
+  - REQ-F1-SEM-002#s1
+  layer: 1
+  rdt_node: root
+  traps: []
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1100
+  author_family: OpenAI
+  origin: F1-D2-B-FLT-002 (bxtests-F1-D2-1)
+- id: F1-D2-B-FLT-003
+  entry: b2_faults:connection_cycles
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-002#s1
+  - REQ-F1-ROB-002#s2
+  - REQ-F1-RES-002#s1
+  layer: 1
+  rdt_node: root/proto
+  traps:
+  - F1-D2:T4
+  - F1-D2:T9
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  author_family: OpenAI
+  origin: F1-D2-B-FLT-003 (bxtests-F1-D2-1)
+- id: F1-D2-B-FLT-004
+  entry: b2_faults:slow_readers
+  suite: flt
+  reqs:
+  - REQ-F1-RES-003#s1
+  - REQ-F1-RES-003#s2
+  - REQ-F1-RES-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1400
+  author_family: OpenAI
+  origin: F1-D2-B-FLT-004 (bxtests-F1-D2-1)
+- id: F1-D2-B-FLT-005
+  entry: b2_faults:memory_under_load
+  suite: flt
+  reqs:
+  - REQ-F1-RES-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1100
+  author_family: OpenAI
+  origin: F1-D2-B-FLT-005 (bxtests-F1-D2-1)
+- id: F1-D2-B-SLO-001
+  entry: b2_slo:baseline
+  suite: slo
+  reqs:
+  - REQ-F1-SLO-001#s1
+  - REQ-F1-SLO-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1600
+  author_family: OpenAI
+  origin: F1-D2-B-SLO-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-SLO-003
+  entry: b2_slo:idle_slowloris
+  suite: slo
+  reqs:
+  - REQ-F1-ROB-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T12
+  method: statistical
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1800
+  author_family: OpenAI
+  origin: F1-D2-B-SLO-003 (bxtests-F1-D2-1)
+- id: F1-D2-B-OPS-001
+  entry: b2_ops:deployment_and_health
+  suite: ops
+  reqs:
+  - REQ-F1-DEP-001#s1
+  - REQ-F1-OBS-002#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T7
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-OPS-001 (bxtests-F1-D2-1)
+- id: F1-D2-B-OPS-002
+  entry: b2_ops:graceful_shutdown
+  suite: ops
+  reqs:
+  - REQ-F1-OPS-001#s1
+  - REQ-F1-OPS-001#s2
+  - REQ-F1-OBS-002#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T8
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 90
+  author_family: OpenAI
+  origin: F1-D2-B-OPS-002 (bxtests-F1-D2-1)
+- id: F1-D2-B-OPS-003
+  entry: b2_ops:deployment_down
+  suite: ops
+  reqs:
+  - REQ-F1-DEP-001#s1
+  - REQ-F1-OBS-002#s1
+  layer: 1
+  rdt_node: root/ops
+  traps: []
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 1300
+  author_family: OpenAI
+  origin: F1-D2-B-OPS-003 (bxtests-F1-D2-1)

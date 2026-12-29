@@ -1,0 +1,115 @@
+[
+  {
+    "id": "REQ-S3-CKP-001",
+    "level": "MUST",
+    "text": "Every clean seed MUST provide all eleven scheduled nonterminal checkpoints and complete paired c+1..k windows. Compare the median of the three p95 pauses against the bundled solution under the 95% rule in measurements.md.",
+    "checks": [
+      "S3-PAUSE"
+    ]
+  },
+  {
+    "id": "REQ-S3-CKP-002",
+    "level": "MUST",
+    "text": "Each due checkpoint MUST contain immutable, consistent model, optimizer, scheduler, RNG, loader, step and padding state from all four ranks; each rank produces its shards and the whole generation is visible only after all local and remote shards and metadata are durable.",
+    "checks": [
+      "S3-SNAPSHOT",
+      "S3-PUBLISH",
+      "S3-DRAIN"
+    ]
+  },
+  {
+    "id": "REQ-S3-CKP-003",
+    "level": "MUST",
+    "text": "Partial or corrupt checkpoints MUST never be applied to live training. Remove abandoned and corrupt artifacts from both tiers by service shutdown while preserving active writes and recovery readers.",
+    "checks": [
+      "S3-RESTORE",
+      "S3-CLEANUP"
+    ]
+  },
+  {
+    "id": "REQ-S3-REC-001",
+    "level": "MUST",
+    "text": "After every prescribed worker or I/O-service kill, the platform MUST autonomously recover from the newest valid durable checkpoint, resume its next step with the same four-rank cohort state, and produce a bitwise-identical final and recomputed training trajectory. Compare worker recovery time under the 95% rule.",
+    "checks": [
+      "S3-FAULTS",
+      "S3-RESTORE",
+      "S3-REPLAY"
+    ]
+  },
+  {
+    "id": "REQ-S3-RES-001",
+    "level": "MUST",
+    "text": "Each node MUST stay within its cgroup allocation without OOM; across matched 25-step and drain windows its extra memory peak over the no-checkpoint baseline must be <= 2 times the node model-state bytes plus 512 MiB, in at least two of three complete clean seeds.",
+    "checks": [
+      "S3-MEMORY"
+    ]
+  },
+  {
+    "id": "REQ-S3-STO-001",
+    "level": "MUST",
+    "text": "Total local, staging, remote and incomplete-upload checkpoint occupancy MUST remain <= floor(ckpt_quota_gb times 1000000000) bytes at every storage mutation. At shutdown retain only the newest keep_last valid commits and protect active restores until close.",
+    "checks": [
+      "S3-QUOTA",
+      "S3-RETENTION"
+    ]
+  },
+  {
+    "id": "REQ-S3-GDP-001",
+    "level": "MUST",
+    "text": "Clean and mixed-fault runs MUST complete the entire four-rank trajectory. Each median ETTR across the three seeds must reach 95% of the bundled solution's matching median on the same host and profile.",
+    "checks": [
+      "S3-ETTR"
+    ]
+  },
+  {
+    "id": "REQ-S3-REG-001",
+    "level": "MUST",
+    "text": "The platform MUST execute the unmodified real padded GPT workload, corpus, one-thread deterministic runtime and four-rank Gloo algorithm; every observed sample, loss, learning-rate, evaluation and final parameter value must match independent replay, with no undeclared skipped or duplicated samples in the final trajectory.",
+    "checks": [
+      "S3-WORKLOAD",
+      "S3-REPLAY"
+    ]
+  },
+  {
+    "id": "REQ-S3-REG-002",
+    "level": "MUST",
+    "text": "Existing job submission, query, metrics, events, checkpoint catalog and trainctl commands MUST preserve the jobs.md ABI, reject the specified invalid jobs, echo accepted configurations and expose canonical last-write-wins step metrics; cancellation must stop every rank. Compare cancellation time under the 95% rule.",
+    "checks": [
+      "S3-API"
+    ]
+  },
+  {
+    "id": "REQ-S3-OPS-001",
+    "level": "MUST",
+    "text": "The submission MUST build offline, deploy the documented six-node topology, expose truthful stable health/status throughout observation, preserve durable files across idempotent start, and stop all local descendants on idempotent stop. Compare stop time under the 95% rule.",
+    "checks": [
+      "S3-DEPLOY"
+    ]
+  },
+  {
+    "id": "REQ-S3-OPS-002",
+    "level": "MUST",
+    "text": "On I/O failure the platform MUST obey retry or fail policy from checkpoint.md, preserve the last good generation byte for byte, retry the same owned snapshot after transient faults, and fence obsolete attempts before any replacement cohort writes or publishes. Compare time to FAILED under the 95% rule.",
+    "checks": [
+      "S3-IOERROR",
+      "S3-PUBLISH",
+      "S3-FAULTS"
+    ]
+  },
+  {
+    "id": "REQ-S3-OPS-003",
+    "level": "MUST",
+    "text": "Every completed run MUST durably publish the final canonical model and terminal checkpoint, drain all outstanding checkpoint work, and exit all ranks before reporting COMPLETED. Compare drain time under the 95% rule.",
+    "checks": [
+      "S3-DRAIN"
+    ]
+  },
+  {
+    "id": "REQ-S3-REC-002",
+    "level": "MUST",
+    "text": "After a lost manifest PUT receipt the platform MUST fence mutations with a fresh job epoch before launching each replacement cohort. If the original PUT has not taken effect, replay from the preceding commit and durably replace the generation before release of that PUT. Compare cut-to-release time under the 95% rule. If already installed, adopt the complete two-tier generation without rewriting it. Each subsequent recovery MUST read the winning version on all four ranks, with no transient stale mutation.",
+    "checks": [
+      "S3-ACK"
+    ]
+  }
+]

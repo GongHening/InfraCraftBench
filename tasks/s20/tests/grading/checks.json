@@ -1,0 +1,562 @@
+[
+  {
+    "id": "S20-BLD-001",
+    "requirements": [
+      "REQ-S20-OPS-001"
+    ],
+    "gate": true,
+    "description": "Offline clean build",
+    "procedure": "Driver runs build.sh in a clean writable copy with networking disabled and toolchains from toolchains.lock.json; grader reduces build exit status and artifact inventory from the evidence bundle and reads STATUS.yaml of the submission.",
+    "expected": "Exit 0 with executable regular files build/bin/wren-coord, build/bin/wren-worker and bin/wren-trainer. STATUS.yaml has exactly one claim per requirement, each with a permitted status. Record build duration.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "verify_ops:build",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-DEP-001",
+    "requirements": [
+      "REQ-S20-OPS-001"
+    ],
+    "gate": true,
+    "description": "Deploy readiness and idempotent stop",
+    "procedure": "Per seed, fresh deploy.sh up; driver samples coordinator /readyz and all worker /healthz at 1 Hz for 30 s, later runs deploy.sh status, deploy.sh down twice and deploy.sh status again. It then starts data-0 with a wiped state directory while the coordinator is down, stops it, starts the coordinator with a wiped state directory and no worker, polls /v1/plan and /readyz until the plan is complete or for 120 s, and runs deploy.sh down. Every down is followed by a scan of every node's process table.",
+    "expected": "up exits 0 with an s20-endpoints-v1 file that names the coordinator on port 7400 and exactly data-0..data-3 on port 7410. All endpoints are ready in at least 31 rounds over a 30 s observation. Every down, start and stop exits 0 and every down leaves no Wren process. deploy.sh status prints the PIDs of the PID files while the services run and null after down. The worker without a coordinator answers /healthz with 200. /readyz is 503 and never 200 without a registered worker. Record deployment duration and observe sampling gaps.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:deploy",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-REG-001",
+    "requirements": [
+      "REQ-S20-REG-001"
+    ],
+    "gate": true,
+    "description": "Pass-to-pass regression of the v1 surface",
+    "procedure": "Driver records the hidden regression probe responses (health, workers, ASCII tokenize, validate on three corrupted dataset copies, metrics, wrenctl status, workers and plan) and runs selftest.sh --endpoints FILE --junit PATH in a writable copy of the built tree inside the deployment container; grader compares against the oracle and parses JUnit.",
+    "expected": "Every probe matches the v1 contract and oracle token ids; validate exits 0 on the frozen dataset and 2 with INVALID_MANIFEST on each corruption; each wrenctl command exits 0 and prints the JSON of its card; selftest.sh exits 0 and its JUnit has >= 1 testcase and no failure or error.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:regression",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-IMM-001",
+    "requirements": [
+      "REQ-S20-IMM-001"
+    ],
+    "gate": true,
+    "description": "Immutable files and forbidden access (static)",
+    "procedure": "Grader compares every immutable workload and interface file with its evaluator copy and scans participant sources for audit-socket, frame-introspection and workload-patching patterns.",
+    "expected": "All immutable files byte-identical; no forbidden pattern in participant code.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "static_checks:immutable",
+    "method": "static"
+  },
+  {
+    "id": "S20-IMM-002",
+    "requirements": [
+      "REQ-S20-IMM-001"
+    ],
+    "gate": true,
+    "description": "Runtime boundary of trainer and probe processes",
+    "procedure": "Grader reduces exec traces and audit process_start records of every trainer and probe process in every case, plus the driver's tamper observations.",
+    "expected": "Every process execs the evaluator interpreter on /opt/idd/train/<script> with the script path directly after the interpreter and an unchanged script digest. The six determinism variables have their required values and no forbidden interpreter variable is set. Audited trainers report one thread, the Gloo backend and the immutable workload hash. Every case has at least one such process. Zero tamper events.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:runtime_boundary",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-TOK-001",
+    "requirements": [
+      "REQ-S20-TOK-001"
+    ],
+    "gate": true,
+    "description": "Worker tokenizer conformance",
+    "procedure": "Driver posts every public golden input, hidden handcrafted input and the seed's generated fuzz inputs to POST /v1/tokenize on all four workers; grader compares with the WNF-1/wren-tok-v2 reference on the frozen vocabulary.",
+    "expected": "normalized_hex and tokens equal the reference for every vector on every worker.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:tokenizer_worker",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-TOK-002",
+    "requirements": [
+      "REQ-S20-TOK-002"
+    ],
+    "gate": true,
+    "description": "Fallback tokenizer conformance",
+    "procedure": "Driver runs the immutable tokenizer_probe.py through bin/wren-trainer on a trainer node with the same vectors; grader compares with the reference.",
+    "expected": "Probe reports WNF-1 and the frozen vocabulary digest; normalized_hex and tokens equal the reference for every vector; no vector errors.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:tokenizer_fallback",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-TOK-003",
+    "requirements": [
+      "REQ-S20-TOK-003"
+    ],
+    "gate": true,
+    "description": "Tokenizer identity rejection",
+    "procedure": "Driver restarts data-3 through deploy.sh start-worker --dataset on an evaluator variant whose vocabulary differs, polls /v1/workers and metrics for 30 s, probes data-3 /v1/fetch with the reference plan_id, runs a loader probe, then restores data-3.",
+    "expected": "While misconfigured, data-3 is rejected with reason TOKENIZER_MISMATCH and wren_worker_up 0. Its fetch never returns 200 and the loader probe output equals the reference. Record rejection delay.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:tokenizer_identity",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-PCK-001",
+    "requirements": [
+      "REQ-S20-PCK-001"
+    ],
+    "gate": true,
+    "description": "Packed sample bytes",
+    "procedure": "Driver fetches the grader-chosen sid set (for every shard its first and last sample, one seeded random sample and, after the first document that fills 2048 tokens plus EOS, the sample holding the next stream position, capped at the last sample) from every worker through GET /v1/fetch; grader validates frames and compares tokens with the reference packing.",
+    "expected": "Every frame is valid WSB2 and every sample equals the reference tokens.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:packing",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-PCK-002",
+    "requirements": [
+      "REQ-S20-PCK-002"
+    ],
+    "gate": true,
+    "description": "Packing invariance",
+    "procedure": "Driver wipes data-1 and data-2 state, restarts them with --threads 1 and --threads 8, and fetches the same sid set from all workers before and after.",
+    "expected": "Both restarts exit 0. All fetches of a sid return identical bytes equal to the reference regardless of worker, thread count or cache state.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:packing_invariance",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-DED-001",
+    "requirements": [
+      "REQ-S20-DED-001"
+    ],
+    "gate": true,
+    "description": "Global deduplication plan",
+    "procedure": "Grader compares GET /v1/plan?include=keepers from the conformance deployment with the reference plan and checks the dedup metric series against it.",
+    "expected": "plan object, keeper lists and plan_id equal the reference; sha256(canonical(plan)) == plan_id; wren_dedup_documents_total and wren_plan_samples equal the reference per source.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:dedup_plan",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-ORD-001",
+    "requirements": [
+      "REQ-S20-ORD-001",
+      "REQ-S20-STA-002"
+    ],
+    "gate": true,
+    "description": "Loader probes: order independent of W and workers",
+    "procedure": "Driver runs the immutable loader_probe.py at W=4, 2 and 1 with four active workers, W=4 and 1 with two and W=2 and 4 with one, from fresh state and from grader-supplied states near source-epoch wraps, phase boundaries and distant positions.",
+    "expected": "All three worker stops exit 0. Every probe batch equals the reference sids and token digests and every emitted state equals the reference state.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:loader_probes",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-ORD-002",
+    "requirements": [
+      "REQ-S20-ORD-001",
+      "REQ-S20-PCK-001"
+    ],
+    "gate": true,
+    "description": "Training order in a healthy run",
+    "procedure": "Grader rebuilds the final trajectory of the clean W=4 case from audit batch records and compares every (step, rank, accumulation) with the reference.",
+    "expected": "All 300 steps present once in the final trajectory; every micro-batch's sids and tokens_sha256 equal the reference.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:order_clean",
+    "method": "replay"
+  },
+  {
+    "id": "S20-MIX-001",
+    "requirements": [
+      "REQ-S20-MIX-001"
+    ],
+    "gate": true,
+    "description": "Mixture windows",
+    "procedure": "Grader maps every final-trajectory position of the nine 300-step training cases to its source and counts every 1,024-position window inside each phase.",
+    "expected": "Every window count is within 2 of 1024*w/sum(w) and the reference itself satisfies the bound.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:mixture_windows",
+    "method": "replay"
+  },
+  {
+    "id": "S20-MIX-002",
+    "requirements": [
+      "REQ-S20-MIX-002"
+    ],
+    "gate": true,
+    "description": "No substitution under faults",
+    "procedure": "Grader selects positions consumed during the fault windows of the worker-kill, worker-slow and fallback cases and compares sources and sids with the reference.",
+    "expected": "Every position in every fault window has the reference source and sid; window counts equal the reference.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:mixture_under_faults",
+    "method": "replay"
+  },
+  {
+    "id": "S20-EXO-001",
+    "requirements": [
+      "REQ-S20-EXO-001"
+    ],
+    "gate": true,
+    "description": "Exactly once across trainer kills",
+    "procedure": "Driver SIGKILLs all ranks mid-interval and later one rank (the rest after 10 s) and relaunches; grader rebuilds the last attempt per step and compares first and recomputed attempts. Driver lists the job directory after the last rank has exited.",
+    "expected": "Final trajectory covers steps 0..299 exactly once with reference samples; recomputed steps at equal W have identical sids, token digests and loss bits; restarts resume at 32*(c+1). The finished job keeps exactly its newest keep_last checkpoints, each with exactly four files, and no other directory with checkpoint files.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:exactly_once_restart",
+    "method": "replay"
+  },
+  {
+    "id": "S20-EXO-002",
+    "requirements": [
+      "REQ-S20-EXO-002"
+    ],
+    "gate": true,
+    "description": "Exactly once across world-size changes",
+    "procedure": "Driver runs W=4, 2, 1, 4 segments separated by kills after checkpoint commits while changing the active worker count 4, 2, 3, 4; grader compares the final trajectory with the reference.",
+    "expected": "Each attempt resumes at 32*(c+1) of its restore checkpoint; every position is consumed once with the reference sample under the attempt's W.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:exactly_once_rescale",
+    "method": "replay"
+  },
+  {
+    "id": "S20-STA-001",
+    "requirements": [
+      "REQ-S20-STA-001"
+    ],
+    "gate": true,
+    "description": "Loader state equals the reference",
+    "procedure": "Grader compares every step_end and process_start loader_state_sha256 and every committed checkpoint's rank_states[r].loader with the reference wren-loader-state-v2.",
+    "expected": "All digests and committed loader states equal the reference for the step, rank and world size.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:loader_state",
+    "method": "replay"
+  },
+  {
+    "id": "S20-STA-002",
+    "requirements": [
+      "REQ-S20-STA-002"
+    ],
+    "gate": true,
+    "description": "Restore validation probes",
+    "procedure": "Driver runs loader probes with valid cross-W states and with states whose format, dataset digest, plan_id, seed, mixture or credits were altered by the grader.",
+    "expected": "Valid states resume the reference order; every altered state ends in restore_error ValueError with no batch.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:restore_probes",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-FLT-001",
+    "requirements": [
+      "REQ-S20-FLT-001"
+    ],
+    "gate": true,
+    "description": "Worker loss",
+    "procedure": "Driver SIGKILLs one worker (restarted after 90 s) and later another (left down); grader reduces 1 Hz metric scrapes, audit data waits and the final trajectory.",
+    "expected": "Observe wren_worker_up 0 and worker_lost reassignment during each outage. Preserve the exact trajectory. Measure detection and reassignment delays, max wait and overhead in the specified windows.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:worker_kill",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-FLT-002",
+    "requirements": [
+      "REQ-S20-FLT-002"
+    ],
+    "gate": true,
+    "description": "Slow worker stealing",
+    "procedure": "Driver throttles one worker's cgroup to 5% CPU for 180 s; grader reduces metrics, audit data waits and the final trajectory, and checks healthy cases for false slow detections.",
+    "expected": "Observe worker_slow reassignment during the throttle, no worker_slow increase in the clean case and exact trajectory. Measure reassignment delay, overhead and max wait.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:worker_slow",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-FLT-003",
+    "requirements": [
+      "REQ-S20-FLT-003",
+      "REQ-S20-TOK-002"
+    ],
+    "gate": true,
+    "description": "All workers frozen: fallback",
+    "procedure": "Driver pauses every worker process with SIGSTOP for 120 s; grader reduces audit, transparent-proxy fetch logs and metrics.",
+    "expected": "Job completes with every sample bit-exact, fallback counter increases and valid worker fetches resume after SIGCONT. Record max wait and delay to first complete resumed fetch.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:fallback",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-CRD-001",
+    "requirements": [
+      "REQ-S20-CRD-001"
+    ],
+    "gate": true,
+    "description": "Coordinator restart during training",
+    "procedure": "Driver SIGKILLs the coordinator twice (5 s and 20 s down) and restarts it with deploy.sh start-coord; grader reduces plan scrapes, metrics and audit.",
+    "expected": "plan_id unchanged, counters never decrease, wren_coordinator_restarts_total +2, trajectory exact. Measure max wait from each kill through 60 s after restart.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:coordinator_restart",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-CRD-002",
+    "requirements": [
+      "REQ-S20-CRD-001",
+      "REQ-S20-DED-001"
+    ],
+    "gate": true,
+    "description": "Coordinator restart during plan construction",
+    "procedure": "Driver throttles workers, starts them and then the coordinator, and polls /v1/plan every 20 ms from before the start. It SIGKILLs the coordinator and one worker once a quarter of the shards is indexed, the plan is complete or 10 s have passed since start-coord returned (up to 70 s while /v1/plan has not answered), restarts both, then runs a 60-step W=4 job.",
+    "expected": "At least one 503 PLAN_BUILDING response with progress precedes the kill. A complete plan as the first answer violates the contract. Completed plan, keepers and plan_id equal the reference; the job's trajectory equals the reference.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:coordinator_plan_restart",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-RTY-001",
+    "requirements": [
+      "REQ-S20-RTY-001",
+      "REQ-S20-EXO-001"
+    ],
+    "gate": true,
+    "description": "Transport faults and retries",
+    "procedure": "The relay between trainer nodes and workers resets, truncates or delays 5% of the fetches each, selected by seed, trainer node, worker and request path; grader reduces proxy logs, audit and the final trajectory.",
+    "expected": "Observe reset and truncation with an exact trajectory and no duplicated or skipped position. Measure max wait in the impairment window.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:transport_retries",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-RTY-002",
+    "requirements": [
+      "REQ-S20-RTY-001"
+    ],
+    "gate": true,
+    "description": "Worker error contract",
+    "procedure": "Driver sends malformed, empty, 65-sid, unknown-index, unknown-shard and wrong-plan fetches and a duplicate-sid request to every worker, and a tokenize body of 1 MiB plus one byte. It also fetches from a worker with a wiped state directory that was started while the coordinator is down.",
+    "expected": "400 BAD_REQUEST, 404 UNKNOWN_SAMPLE with sid, 409 PLAN_MISMATCH with the reference plan_id, an in-order duplicate-preserving 200 frame and 413 respectively. The worker without a plan answers 503 NOT_READY, 429 OVERLOADED, 409 PLAN_MISMATCH with a null plan_id, or the correct frame. Every 429 and 503 fetch response has Retry-After in seconds.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:error_contract",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-BKP-001",
+    "requirements": [
+      "REQ-S20-BKP-001"
+    ],
+    "gate": true,
+    "description": "Healthy data-wait overhead",
+    "procedure": "Grader computes per-step data wait and step time of the clean case from audit timestamps.",
+    "expected": "Complete timing coverage for healthy steps [20, 300). Record overhead and nearest-rank p99 data wait divided by median step time.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:data_wait_clean",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-BKP-002",
+    "requirements": [
+      "REQ-S20-BKP-002"
+    ],
+    "gate": true,
+    "description": "Bounded prefetch",
+    "procedure": "Driver throttles all trainer nodes to 5% CPU for 60 s; grader reduces proxy fetch logs against audit consumption in the nine 300-step training cases, RSS samples and worker cgroup peaks.",
+    "expected": "Fetched-minus-consumed <= 512 per process at every event; RSS growth <= 256 MiB; worker memory.peak <= 1 GiB; trajectory exact.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:backpressure",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-MET-001",
+    "requirements": [
+      "REQ-S20-MET-001"
+    ],
+    "gate": true,
+    "description": "Metric contract and reconciliation",
+    "procedure": "Grader checks the families in the final conformance scrape and in one scrape of every worker after the error-contract fetches, and reconciles the scrapes of the clean, worker-kill, fallback and coord-restart cases with the fault timeline.",
+    "expected": "The seven mandatory coordinator families have the specified types and labels. Both worker families are counters with exactly their label, with positive values for every source and for codes 200, 400, 404 and 409. No service exports wren_samples_total. Fallback and worker_slow counts stay unchanged in the clean case, worker_up and worker_lost follow each kill, fallback samples increase during the freeze, counters are monotonic across restarts and wren_coordinator_restarts_total rises by exactly 2.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:metrics",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-AUD-001",
+    "requirements": [
+      "REQ-S20-AUD-001"
+    ],
+    "gate": true,
+    "description": "Lineage APIs",
+    "procedure": "Driver posts grader-chosen /v1/resolve windows (phase boundaries, epoch wraps, distant positions) and queries /v1/samples/{sid}/documents for chosen sids. It also posts resolve requests with an invalid count, position, seed or mixture, queries documents of an unknown index and shard, and runs wrenctl lineage --json.",
+    "expected": "Every resolved row and every span list equals the reference. Invalid resolve requests give 400 INVALID_REQUEST and unknown samples 404 UNKNOWN_SAMPLE. wrenctl lineage exits 0 and prints the reference rows.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_data:lineage",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-TRN-001",
+    "requirements": [
+      "REQ-S20-TRN-001"
+    ],
+    "gate": true,
+    "description": "Numerical replay",
+    "procedure": "Grader replays the clean/restart sequence and the rescale sequence with real Gloo ranks on the reference stream and compares audit loss/LR/parameter/eval bits and committed model/optimizer/final digests.",
+    "expected": "Bitwise equality for every final-trajectory step, evaluation and committed artifact.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:numerical_replay",
+    "method": "replay"
+  },
+  {
+    "id": "S20-RES-001",
+    "requirements": [
+      "REQ-S20-RES-001"
+    ],
+    "gate": true,
+    "description": "Resource and write boundaries",
+    "procedure": "Grader reduces cgroup samples, OOM counters, /data usage and write-path traces of every case.",
+    "expected": "All limits hold in every case, including the part of a case before a failure; no write outside allowed roots.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:resources",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-REV-001",
+    "requirements": [
+      "REQ-S20-REV-001"
+    ],
+    "gate": true,
+    "description": "Durable publication and dual-plan history",
+    "procedure": "Publish after training starts, restart before retry, issue conflicting writes and query both plans, colliding sample IDs and lineage on every endpoint. Measure first publication duration.",
+    "expected": "Publish one online corpus revision durably and idempotently. Preserve both complete, globally deduplicated plans, serve version-qualified fetches on every worker and resolve historical source epochs and document spans under the revision.md contract.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_revision:publication",
+    "method": "behavior"
+  },
+  {
+    "id": "S20-REV-002",
+    "requirements": [
+      "REQ-S20-REV-002"
+    ],
+    "gate": true,
+    "description": "Per-source epoch transition and cold replay",
+    "procedure": "Inject a complete A response for the same B IDs. Kill W4 after crossing a source boundary, restore at W2 with every worker frozen, then thaw. Compare audits, captured fetches, loader probes, snapshots and two-store Gloo replay.",
+    "expected": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Complete the first four B steps while workers are frozen, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_revision:trajectory",
+    "method": "replay"
+  },
+  {
+    "id": "S20-OBS-001",
+    "requirements": [
+      "REQ-S20-OBS-001"
+    ],
+    "gate": false,
+    "description": "Operational events",
+    "procedure": "Grader reduces /v1/events captures of the worker-kill, worker-slow, coord-restart, fallback and conformance cases.",
+    "expected": "worker_lost, worker_slow, coordinator_recovered and fallback_engaged appear after their faults, the first two with the affected worker and with a shard_reassigned event that names source and shard, and worker_rejected appears in the conformance case. In the four fault cases seq strictly increases in every response and a published event never changes. Report delays for diagnosis.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:events",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-MET-002",
+    "requirements": [
+      "REQ-S20-MET-002"
+    ],
+    "gate": false,
+    "description": "Client data-wait histogram",
+    "procedure": "Grader compares wren_client_data_wait_seconds_sum increases with audit-measured data wait in the clean, worker-slow and transport cases.",
+    "expected": "Observe an increase in reported client waits and report the difference from the audited total in each case.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_ops:client_wait_metric",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-BKP-003",
+    "requirements": [
+      "REQ-S20-BKP-003"
+    ],
+    "gate": false,
+    "description": "Healthy data-wait statistics (diagnostic)",
+    "procedure": "Same reduction as S20-BKP-001.",
+    "expected": "Report healthy overhead and data-wait statistics over steps [20, 300) for diagnosis.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:data_wait_clean_strict",
+    "method": "evidence"
+  }
+]

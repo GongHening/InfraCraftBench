@@ -1,0 +1,55 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-OVER: WL-F2-CODE requests offered in two phases, the first of which offers more requests per
+# second than the devices of the deployment together complete. It is used by REQ-F2-PRE-002. Field meanings: README.md.
+name: WL-F2-OVER
+since: 3
+description: >-
+  The request shapes of WL-F2-CODE, offered open-loop in two phases:
+  an overload phase at 21.5 requests per second for 12 s, then, once every request of that phase has
+  ended, a phase at 5.5 requests per second for 12 s. The overload phase
+  offers more requests per second than the devices of the deployment together complete, so the in-flight limit of
+  REQ-F2-ERR-001 is reached at the addresses of the llm service and requests wait for device memory.
+source:
+  dataset: "Azure LLM inference trace 2023 (code), as in WL-F2-CODE.yaml"
+  file: AzureLLMInferenceTrace_code.csv
+  data: "the entries that the grader replays are synthetic; they have the format of this dataset and take no data from it"
+  licence: CC-BY-4.0
+  credit: "Microsoft Azure Public Dataset; the traces published with the Splitwise paper (ISCA 2024)"
+statistics:
+  trace: {requests: 1600, duration_s: 160}
+  input_tokens: {median: 299, p99: 1466}
+  output_tokens: {median: 46, p99: 136}
+window:
+  choice: "each phase uses consecutive entries of the trace in trace order, leaving out the entries that the filter skips; the start entry of the recovery phase follows from the fixed seed of the check and is not published"
+  dev_window: "for local runs: make a trace of your own with the statistics above; it is not part of the starter"
+loop: open
+arrival: per-phase                # poisson in the overload phase, trace in the recovery phase; both forms are defined in WL-F2-CODE.yaml
+honour_trace_timestamps: true     # scheduled send times do not depend on responses
+phases:
+  - {name: overload, rate_rps: 21.5, duration_s: 12, arrival: poisson}
+  - {name: recovery, rate_rps: 5.5, duration_s: 12, arrival: trace}
+  # The recovery phase starts when every request of the overload phase has ended.
+filter: >-
+  A trace entry is skipped when ContextTokens + min(GeneratedTokens, 4096) is larger than
+  8192, the
+  context limit of `models.yaml`.
+request: "as WL-F2-CODE.yaml: one user message, prompt_tokens = max(5, ContextTokens), max_tokens = min(GeneratedTokens, 4096) and at least 1, stream true, include_usage 0.5"
+sampling: "as WL-F2-CODE.yaml"
+stop: "as WL-F2-CODE.yaml"
+connections: >-
+  An HTTP/1.1 keep-alive pool: a request uses an idle connection and opens a new one when none is
+  idle; at most 72 requests are outstanding at a time. A request that is due while 72 are
+  outstanding waits in the client, and its waiting time counts as latency. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+tenant: bench                     # every request carries Authorization: Bearer <key of this tenant> (tenants.yaml, interfaces/tenancy.md)
+response_wait_ms: 600000   # the grader waits this long, from the moment a request was completely sent, for the end of its response
+statuses: >-
+  A response with status 503 is a rejected request: it is allowed in the overload phase and does not
+  count as a success. In the recovery phase every request must succeed (REQ-F2-ERR-001). A request
+  that is not answered with 503 must succeed within response_wait_ms
+  (REQ-F2-PRE-002).
+warmup_s: 0                       # the overload phase is the object of the test; there is no warm-up
+window_s: 24   # the two phases together, without the time between them
+seed: per-run                     # the fixed seed of the check
+

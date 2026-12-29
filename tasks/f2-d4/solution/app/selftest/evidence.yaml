@@ -1,0 +1,73 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# REQ -> selftest case IDs (classname.name), used to fill STATUS.yaml evidence (scripts/status.py).
+# A requirement that no case of the self-test can observe from outside (device accounting, faults, disconnects, overload, SIGTERM,
+# SLO) has no entry.
+REQ-F2-API-001:
+  - api.Validation.model_and_messages_required
+  - api.Validation.non_json_body
+  - api.Validation.unknown_model
+  - api.Validation.roles_and_contents
+  - api.Validation.max_tokens_bounds
+  - api.Validation.sampling_bounds
+  - api.Validation.seed_range
+  - api.Validation.stop_rules
+  - api.Validation.stop_lone_surrogate
+  - api.Validation.stream_flags
+  - api.Validation.unsupported_members
+  - api.Validation.body_too_large
+  - api.Accepts.message_shapes
+  - api.Accepts.seed_extremes
+  - api.Accepts.stop_forms
+  - api.Accepts.stream_options_forms
+  - api.Accepts.neutral_unsupported_members
+  - api.Accepts.null_members
+  - api.Accepts.body_at_limit
+REQ-F2-API-002:
+  - api.Response.non_stream_fields
+  - api.Examples.two_messages
+REQ-F2-API-003:
+  - context.Limit.exact
+  - context.Limit.plus_one
+  - context.Limit.default_max_tokens
+REQ-F2-API-004:
+  - api.Validation.request_id_header
+  - api.Accepts.request_id_charset
+REQ-F2-API-005:
+  - api.Accepts.unknown_members
+REQ-F2-SSE-001:
+  - stream.Events.grammar
+  - stream.Usage.include_usage
+  - stream.Examples.e1_split_character
+REQ-F2-SSE-002:
+  - stream.Events.concat_equals_nonstream
+REQ-F2-SSE-003:
+  - stream.Examples.e1_split_character
+  - stream.Examples.e2_max_tokens_inside_character
+REQ-F2-SEM-001:
+  - oracle.Match.greedy
+  - oracle.Match.seeded
+  - stream.Examples.e1_split_character
+  - api.Examples.two_messages
+REQ-F2-SEM-002:
+  - stream.Examples.e3_stop_across_tokens
+  - stream.Examples.e4_held_text_released_at_max_tokens
+  - stream.Examples.e5_earliest_stop_wins
+  - stream.Examples.e6_stop_ends_inside_character
+REQ-F2-SEM-003:
+  - stream.Examples.e1_split_character
+  - stream.Examples.e3_stop_across_tokens
+REQ-F2-SEM-005:
+  - api.Accepts.lone_surrogate_in_content
+REQ-F2-USG-001:
+  - stream.Usage.include_usage
+  - api.Response.non_stream_fields
+  - api.Examples.two_messages
+REQ-F2-KV-003:
+  - admin.Flush.schema
+REQ-F2-OBS-001:
+  - metrics.Names.present
+  - metrics.Counters.match_requests
+REQ-F2-OBS-003:
+  - metrics.Counters.match_requests
+REQ-F2-DEP-001:
+  - admin.Readyz.ok

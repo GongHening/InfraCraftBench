@@ -1,0 +1,482 @@
+{
+  "task": "F1-D2",
+  "profile": "single-host-v2-paired",
+  "roles": [
+    "n1",
+    "deployer",
+    "builder",
+    "evaluator"
+  ],
+  "seeds": [
+    1005,
+    1023,
+    1048,
+    1049,
+    1053,
+    1059,
+    1071,
+    1076,
+    1077,
+    1084,
+    1094,
+    1117,
+    1134,
+    1146,
+    1161,
+    1162,
+    1168,
+    1170,
+    1179,
+    1240,
+    1245,
+    1255,
+    1262,
+    1276,
+    1326,
+    1331,
+    1336,
+    1350,
+    1380,
+    1389,
+    1390,
+    1392,
+    1401,
+    1427,
+    1443,
+    1475,
+    1476,
+    1484,
+    1523,
+    1561,
+    1622,
+    1638,
+    1639,
+    1658,
+    1663,
+    1665,
+    1680,
+    1705,
+    1706,
+    1713,
+    1718,
+    1724,
+    1731,
+    1763,
+    1764,
+    1772,
+    1773,
+    1790,
+    1815,
+    1824,
+    1828,
+    1843,
+    1880,
+    1886,
+    1892,
+    1911,
+    1925,
+    1938,
+    1942,
+    1962,
+    1969,
+    1971
+  ],
+  "checks": [
+    {
+      "id": "F1-D2-B-LEAF-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-006",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-007",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-008",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-009",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-LEAF-010",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-006",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-007",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-008",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-009",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-LEAF-010",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-006",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-007",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-008",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-009",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-010",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-011",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-012",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-013",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-COMP-014",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-006",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-007",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-008",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-009",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-010",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-011",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-012",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-COMP-013",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-E2E-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-E2E-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-E2E-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-E2E-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-E2E-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-E2E-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-FLT-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-FLT-005",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-SLO-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-B-OPS-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-OPS-003",
+      "gate": true
+    },
+    {
+      "id": "F1-D2-PUB-001",
+      "gate": false
+    }
+  ],
+  "inputs": [
+    "shared/cbtools",
+    "shared/f1-suites"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native-check-observations.jsonl",
+        "require": [
+          "/check",
+          "/elapsed_ns",
+          "/observations_sha256"
+        ],
+        "minimum": {
+          "/elapsed_ns": 1
+        },
+        "value": "/seed"
+      }
+    ],
+    "case_ids": [
+      "F1-D2-B-LEAF-001/run-1",
+      "F1-D2-B-LEAF-002/run-1",
+      "F1-D2-B-LEAF-003/run-1",
+      "F1-D2-B-LEAF-004/run-1",
+      "F1-D2-B-LEAF-005/run-1",
+      "F1-D2-B-LEAF-006/run-1",
+      "F1-D2-B-LEAF-007/run-1",
+      "F1-D2-B-LEAF-008/run-1",
+      "F1-D2-B-LEAF-009/run-1",
+      "F1-D2-B-LEAF-010/run-1",
+      "F1-D2-LEAF-001/run-1",
+      "F1-D2-LEAF-002/run-1",
+      "F1-D2-LEAF-003/run-1",
+      "F1-D2-LEAF-004/run-1",
+      "F1-D2-LEAF-005/run-1",
+      "F1-D2-LEAF-006/run-1",
+      "F1-D2-LEAF-007/run-1",
+      "F1-D2-LEAF-008/run-1",
+      "F1-D2-LEAF-009/run-1",
+      "F1-D2-LEAF-010/run-1",
+      "F1-D2-B-COMP-001/run-1",
+      "F1-D2-B-COMP-002/run-1",
+      "F1-D2-B-COMP-003/run-1",
+      "F1-D2-B-COMP-004/run-1",
+      "F1-D2-B-COMP-005/run-1",
+      "F1-D2-B-COMP-006/run-1",
+      "F1-D2-B-COMP-007/run-1",
+      "F1-D2-B-COMP-008/run-1",
+      "F1-D2-B-COMP-009/run-1",
+      "F1-D2-B-COMP-010/run-1",
+      "F1-D2-B-COMP-011/run-1",
+      "F1-D2-B-COMP-012/run-1",
+      "F1-D2-B-COMP-013/run-1",
+      "F1-D2-B-COMP-014/run-1",
+      "F1-D2-COMP-001/run-1",
+      "F1-D2-COMP-002/run-1",
+      "F1-D2-COMP-003/run-1",
+      "F1-D2-COMP-004/run-1",
+      "F1-D2-COMP-005/run-1",
+      "F1-D2-COMP-006/run-1",
+      "F1-D2-COMP-007/run-1",
+      "F1-D2-COMP-008/run-1",
+      "F1-D2-COMP-009/run-1",
+      "F1-D2-COMP-010/run-1",
+      "F1-D2-COMP-011/run-1",
+      "F1-D2-COMP-012/run-1",
+      "F1-D2-COMP-013/run-1",
+      "F1-D2-B-E2E-001/run-1",
+      "F1-D2-B-E2E-002/run-1",
+      "F1-D2-B-E2E-003/run-1",
+      "F1-D2-E2E-001/run-1",
+      "F1-D2-E2E-002/run-1",
+      "F1-D2-E2E-003/run-1",
+      "F1-D2-B-FLT-001/run-1",
+      "F1-D2-B-FLT-002/run-1",
+      "F1-D2-B-FLT-003/run-1",
+      "F1-D2-B-FLT-004/run-1",
+      "F1-D2-B-FLT-005/run-1",
+      "F1-D2-FLT-001/run-1",
+      "F1-D2-FLT-002/run-1",
+      "F1-D2-FLT-003/run-1",
+      "F1-D2-FLT-004/run-1",
+      "F1-D2-FLT-005/run-1",
+      "F1-D2-B-SLO-001/run-1",
+      "F1-D2-B-SLO-003/run-1",
+      "F1-D2-B-OPS-001/run-1",
+      "F1-D2-B-OPS-002/run-1",
+      "F1-D2-B-OPS-003/run-1",
+      "F1-D2-OPS-001/run-1",
+      "F1-D2-OPS-002/run-1",
+      "F1-D2-OPS-003/run-1",
+      "F1-D2-PUB-001/run-1"
+    ],
+    "cases": [
+      {
+        "path": "native-check-observations.jsonl",
+        "require": [
+          "/check",
+          "/elapsed_ns",
+          "/observations_sha256"
+        ],
+        "minimum": {
+          "/elapsed_ns": 1
+        },
+        "value": "/case"
+      }
+    ]
+  }
+}

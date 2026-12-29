@@ -1,0 +1,34 @@
+version = "1.0"
+
+[metadata]
+id = "S12"
+title = "Juniper: hot-loading hundreds of LoRA adapters"
+family = "inference"
+kind = "scenario"
+depth = 5
+
+[agent]
+timeout_sec = 57600.0
+token_budget = 160000000
+
+[verifier]
+profile = "single-host-v7"
+reference_run = "single-host-s12-ace5ad91526d49a0bc1ee60c3b11d9d8"
+reference_duration_sec = 1621
+reference_inputs_sha256 = "0e6ba90064ff1b42fb1cc14cfb507ca8e8c8c79b53d1d1eb37066d5a8112370a"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:acf038122216268fa3538d3774ee6a94ce4dcb66f9ee09214b6e8f854640e4f6"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+cpus = 16
+requires = [
+    "x86-64 Linux host with a Docker engine",
+    "16 physical cores in the CPU affinity of the grading program; hardware threads of one core count once",
+    "16 GiB of free space below the output directory for the build, the adapter caches and the device logs of one trial",
+]

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The upstream grader names build containers itself.
+set -euo pipefail
+if [[ ${1:-} == run && ${*} == *" --name cb-build-"* ]]; then
+    shift
+    set -- run --label "org.infracraftbench.run=$CB_SINGLE_HOST_RUN" \
+        "$@"
+fi
+read -r -a engine_options <<< "${CB_F1_D4_DOCKER_OPTIONS:-}"
+exec "$CB_F1_D4_DOCKER_BIN" "${engine_options[@]}" "$@"

@@ -1,0 +1,106 @@
+{
+  "format": "s18-topology-v1",
+  "nodes": [
+    {
+      "id": "controller",
+      "role": "controller",
+      "address": "controller",
+      "api_port": 8080,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000
+    },
+    {
+      "id": "worker-0",
+      "role": "worker",
+      "address": "worker-0",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    },
+    {
+      "id": "worker-1",
+      "role": "worker",
+      "address": "worker-1",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    },
+    {
+      "id": "worker-2",
+      "role": "worker",
+      "address": "worker-2",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    },
+    {
+      "id": "worker-3",
+      "role": "worker",
+      "address": "worker-3",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    },
+    {
+      "id": "worker-4",
+      "role": "worker",
+      "address": "worker-4",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    },
+    {
+      "id": "worker-5",
+      "role": "worker",
+      "address": "worker-5",
+      "agent_port": 8081,
+      "vcpus": 2,
+      "memory_bytes": 4294967296,
+      "data_bytes": 8000000000,
+      "tmp_bytes": 2000000000,
+      "rank_slots": 1
+    }
+  ],
+  "shared_volume": {
+    "mount": "/shared",
+    "bytes": 64000000000,
+    "checkpoint_root": "/shared/osprey/ckpt",
+    "import_root": "/shared/osprey/import"
+  },
+  "network": {
+    "rendezvous_ports": [
+      29400,
+      29599
+    ],
+    "reserved_ports": [
+      8080,
+      8081,
+      9464
+    ]
+  },
+  "graded_world_sizes": [
+    3,
+    4,
+    6
+  ],
+  "worker_memory_max_bytes": 4294967296,
+  "cpu": "x86-64-v3, 2 dedicated vCPU per node",
+  "notes": "Development topology; storage and network rates are evaluator properties, not calibrated contract values."
+}

@@ -1,0 +1,15 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Grading topology of F2-D3 (agent-visible as task/topology.yaml).
+task: F2-D3
+deploy_mode: nodes
+sut_total: {cpus: 12, mem_gb: 48}      # the SUT budget of every task (spec §1); this task uses part of it
+nodes:
+  - {name: n1, cpus: 4, mem_mb: 8192, zone: z1, rack: r1, data_volume_mib: 256, tmp_gib: 1}
+devices:                                # the device daemon runs on grader cores, outside the node's 4 vCPUs
+  # kv_capacity_tokens: KV cache size in tokens once sim-7b-v1 is loaded (320 blocks of 16 tokens or
+  # 160 blocks of 32 tokens).
+  - {node: n1, index: 0, kind: simaccel, hbm_gib: 16, kv_capacity_tokens: 5120,
+     socket: /run/idd/simaccel-0.sock}
+models:                                 # read-only model store, mounted at the given path on the listed nodes
+  - {id: sim-7b-v1, path: /models/sim-7b-v1, nodes: [n1]}
+blobstore: false

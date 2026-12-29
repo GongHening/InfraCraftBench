@@ -1,0 +1,8 @@
+minute,event,jobs_checkpointing,rename_ok,rename_duplicate,rename_vanished,eval_short_reads,resume_zero_regions,gc_chunks_deleted,orphan_bytes_ratio,meta_p99_reported,meta_p99_client_ms
+0,rolling restart of m2 begins,31,0,0,0,0,0,0,0.04,12,9
+2,shard 1 leader moves,31,18,0,0,0,0,0,0.04,13,1840
+3,shard 3 leader moves,31,22,2,1,0,0,0,0.04,15,3120
+4,users report missing and duplicated step directories,29,25,3,2,1,0,0,0.04,12,240
+11,restart complete,24,24,0,0,0,0,0,0.05,9,8
+38,resume of job-1186 reads zero-filled optimizer regions,20,20,0,0,0,7,412,0.05,9,8
+2880,capacity alarm; statfs reports 41 percent free,18,18,0,0,0,0,0,0.31,10,9

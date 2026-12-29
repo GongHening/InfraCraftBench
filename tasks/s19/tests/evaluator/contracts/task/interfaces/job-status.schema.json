@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/s19/job-status.schema.json",
+  "title": "heron job status document",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["job_id", "name", "api_version", "state", "spec", "attempt", "attempt_id", "automatic_launches",
+               "last_committed_step", "failure_reason", "created_unix_ms", "updated_unix_ms"],
+  "properties": {
+    "job_id": {"type": "string", "pattern": "^j-[0-9a-f]{12}$"},
+    "name": {"type": "string"},
+    "api_version": {"enum": ["heron/v1", "heron/v2"]},
+    "state": {"enum": ["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]},
+    "spec": {
+      "type": "object",
+      "required": ["api_version", "name", "seed", "max_steps", "stages", "global_batch", "micro_batches",
+                   "seq_len", "schedule", "activation_recompute", "checkpoint"],
+      "properties": {
+        "api_version": {"const": "heron/v2"},
+        "schedule": {"enum": ["1f1b", "gpipe"]},
+        "recovery_mode": {"enum": ["pipeline", "local_stage"]},
+        "activation_recompute": {"type": "boolean"}
+      }
+    },
+    "attempt": {"type": "integer", "minimum": 0},
+    "attempt_id": {"type": ["string", "null"], "description": "Ends in -a<N> for attempt number N (job-api.md)."},
+    "automatic_launches": {"type": "integer", "minimum": 0},
+    "last_committed_step": {"type": ["integer", "null"], "minimum": 0},
+    "failure_reason": {"enum": [null, "RESTART_BUDGET_EXHAUSTED", "INTERNAL"]},
+    "created_unix_ms": {"type": "integer", "minimum": 0},
+    "updated_unix_ms": {"type": "integer", "minimum": 0}
+  }
+}

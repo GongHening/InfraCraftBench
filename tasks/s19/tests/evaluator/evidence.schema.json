@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/s19/evidence.schema.json",
+  "title": "s19-evidence-v1 capture bundle (capture.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "nonce", "submission_sha256", "reference_platform_sha256", "environment", "build",
+               "selftest", "api_probes", "tamper_events", "cases", "reference_pairs", "files"],
+  "properties": {
+    "protocol": {"const": "s19-evidence-v1"},
+    "nonce": {"$ref": "#/$defs/hex64"},
+    "submission_sha256": {"$ref": "#/$defs/hex64"},
+    "reference_platform_sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/hex64"}]},
+    "environment": {
+      "type": "object",
+      "required": ["lock", "nodes", "workload_readonly", "dataset_readonly", "observers"],
+      "properties": {
+        "lock": {"type": "object"},
+        "nodes": {"type": "object", "minProperties": 5,
+                  "additionalProperties": {"type": "object",
+                                           "required": ["cpu_isa", "image_digest", "python_version", "torch_version"]}},
+        "workload_readonly": {"const": true},
+        "dataset_readonly": {"const": true},
+        "observers": {"type": "array", "items": {"type": "object", "required": ["name", "version", "sha256"]}}
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": ["exit_code", "offline", "duration_ms", "log"],
+      "properties": {"exit_code": {"type": "integer"}, "offline": {"type": "boolean"},
+                     "duration_ms": {"type": "integer", "minimum": 0}, "log": {"$ref": "#/$defs/relpath"}}
+    },
+    "selftest": {
+      "type": "object",
+      "required": ["exit_code", "junit", "log"],
+      "properties": {"exit_code": {"type": ["integer", "null"]},
+                     "junit": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/relpath"}]},
+                     "log": {"$ref": "#/$defs/relpath"}}
+    },
+    "api_probes": {"type": "array", "items": {"$ref": "#/$defs/apiProbe"}},
+    "tamper_events": {"type": "array", "items": {
+      "type": "object", "required": ["case_id", "at_ns", "node", "pid", "kind", "detail"],
+      "properties": {"case_id": {"type": "string"}, "at_ns": {"$ref": "#/$defs/ns"}, "node": {"type": "string"},
+                     "pid": {"type": "integer"}, "kind": {"type": "string"}, "detail": {"type": "string"}}}},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}},
+    "reference_pairs": {"type": "array", "items": {
+      "type": "object", "required": ["case_id", "reference_platform_sha256", "outcome"],
+      "properties": {"case_id": {"type": "string"}, "reference_platform_sha256": {"$ref": "#/$defs/hex64"},
+                     "outcome": {"enum": ["collected", "agent_fail", "infra_error"]}, "reason": {"type": "string"},
+                     "case": {"$ref": "#/$defs/case"}}}},
+    "files": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["path", "bytes", "sha256"],
+      "properties": {"path": {"$ref": "#/$defs/relpath"}, "bytes": {"type": "integer", "minimum": 0},
+                     "sha256": {"$ref": "#/$defs/hex64"}}}}
+  },
+  "$defs": {
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "ns": {"type": "integer", "minimum": 0},
+    "relpath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"},
+    "httpObservation": {
+      "type": "object", "required": ["at_ns", "status", "body"],
+      "properties": {"at_ns": {"$ref": "#/$defs/ns"}, "status": {"type": "integer"}, "body": {}}
+    },
+    "apiProbe": {
+      "type": "object",
+      "required": ["id", "seed", "request", "status", "body", "jobs_before", "jobs_after", "stage_pids_before",
+                   "stage_pids_after", "trace_ref"],
+      "properties": {
+        "id": {"type": "string"}, "seed": {"type": "integer"},
+        "request": {"type": "object", "required": ["method", "path", "body_text"]},
+        "status": {"type": "integer"}, "body": {},
+        "jobs_before": {"type": ["array", "null"], "items": {"type": "string"}},
+        "jobs_after": {"type": ["array", "null"], "items": {"type": "string"}},
+        "stage_pids_before": {"type": "array", "items": {"type": "integer"}},
+        "stage_pids_after": {"type": "array", "items": {"type": "integer"}},
+        "trace_ref": {"type": "string"}
+      }
+    },
+    "process": {
+      "type": "object",
+      "required": ["pid", "node", "role", "start_ns", "end_ns", "exit_code", "exit_signal", "exe", "argv", "env",
+                   "imports", "vmhwm_samples", "trace_ref"],
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1}, "node": {"type": "string"},
+        "role": {"enum": ["stage", "agent", "controller", "watchdog", "other"]},
+        "start_ns": {"$ref": "#/$defs/ns"}, "end_ns": {"type": ["integer", "null"]},
+        "exit_code": {"type": ["integer", "null"]}, "exit_signal": {"type": ["integer", "null"]},
+        "exe": {"type": "string"}, "argv": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "imports": {"type": "array", "items": {"type": "object", "required": ["module", "path", "sha256"]}},
+        "vmhwm_samples": {"type": "array", "items": {"type": "object", "required": ["at_ns", "bytes"]}},
+        "trace_ref": {"type": "string"}
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": ["pid", "attempt_id", "stage", "rank", "world_size", "backend", "timeout_seconds", "rendezvous_id",
+                   "completed_ns", "trace_ref"],
+      "properties": {"pid": {"type": "integer"}, "attempt_id": {"type": "string"},
+                     "stage": {"type": "integer", "minimum": 0, "maximum": 3}, "rank": {"type": "integer"},
+                     "world_size": {"type": "integer"}, "backend": {"type": "string"},
+                     "timeout_seconds": {"type": "number"}, "rendezvous_id": {"type": "string"},
+                     "completed_ns": {"$ref": "#/$defs/ns"}, "trace_ref": {"type": "string"}}
+    },
+    "fault": {
+      "type": "object",
+      "required": ["id", "kind", "at_ns", "effective", "detail", "trace_ref"],
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"enum": ["SIGKILL", "SIGSTOP", "link_drop", "link_delay", "durability_hold", "byte_flip",
+                          "controller_kill", "management_delay", "api_cancel"]},
+        "stage": {"type": ["integer", "null"]}, "link": {"type": ["array", "null"]},
+        "node": {"type": ["string", "null"]}, "pid": {"type": ["integer", "null"]},
+        "attempt_id": {"type": ["string", "null"]}, "at_ns": {"$ref": "#/$defs/ns"},
+        "release_ns": {"type": ["integer", "null"]}, "observed_step": {"type": ["integer", "null"]},
+        "checkpoint_step": {"type": ["integer", "null"]}, "delayed_packets": {"type": ["integer", "null"]},
+        "shared_extra_bytes": {"type": "integer", "minimum": 0},
+        "effective": {"type": "boolean"}, "detail": {"type": "string"}, "trace_ref": {"type": "string"}
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": ["id", "seed", "kind", "spec", "outcome"],
+      "properties": {"id": {"type": "string"}, "seed": {"type": "integer"}, "kind": {"type": "string"},
+                     "spec": {"type": "object"}, "outcome": {"enum": ["collected", "agent_fail", "infra_error"]},
+                     "reason": {"type": "string"},
+                     "gaps": {"description": "Fields that could not be collected or were malformed, with the reason",
+                              "type": "object", "additionalProperties": {"type": "string"}}}
+    },
+    "daemonStatus": {
+      "description": "One deploy.sh status and the process that its daemon_pid names on the node",
+      "type": "object", "required": ["node", "at_ns", "exit_code", "status_json", "daemon"],
+      "properties": {"node": {"type": "string"}, "at_ns": {"$ref": "#/$defs/ns"}, "exit_code": {"type": "integer"},
+                     "status_json": {},
+                     "daemon": {"oneOf": [{"type": "null"},
+                                          {"type": "object", "required": ["pid", "role", "idle"]}]}}
+    },
+    "collectedCase": {
+      "description": "Fields of a case that ran. The adapter moves a field that is malformed to gaps.",
+      "type": "object",
+      "properties": {
+        "job_id": {"type": "string"},
+        "deployment": {
+          "type": "object", "required": ["start", "readiness"],
+          "properties": {
+            "start": {"type": "array", "items": {"type": "object", "required": ["node", "at_ns", "exit_code", "status_json"]}},
+            "readiness": {"type": "array", "items": {"type": "object", "required": ["node", "at_ns", "health", "ready"]}},
+            "stops": {"type": "array", "items": {"type": "object", "required": ["at_ns", "exit_codes", "remaining_pids"]}},
+            "resources": {"type": "object", "additionalProperties": {
+              "type": "object", "required": ["memory_peak_bytes", "oom_kills", "escaped_pids"]}},
+            "isolation": {"type": "object", "additionalProperties": {
+              "type": "object", "required": ["root_read_only", "mounts"],
+              "properties": {"root_read_only": {"type": "boolean"},
+                             "mounts": {"type": "array", "items": {"type": "object",
+                                                                   "required": ["destination", "rw"]}}}}},
+            "status": {"type": "array", "items": {"$ref": "#/$defs/daemonStatus"}},
+            "stopped_status": {"type": "array", "items": {"$ref": "#/$defs/daemonStatus"}}
+          }
+        },
+        "submit": {"$ref": "#/$defs/httpObservation"},
+        "queued": {"type": "object", "required": ["submit", "oversized", "jobs"],
+                   "properties": {"job_id": {"type": "string"},
+                                  "jobs": {"type": ["array", "null"], "items": {"type": "string"}}},
+                   "additionalProperties": {"$ref": "#/$defs/httpObservation"}},
+        "command_line": {"type": "array", "items": {"type": "object", "required": ["args", "exit_code", "output"]}},
+        "operations": {"type": "array", "items": {
+          "type": "object", "required": ["op", "at_ns"],
+          "properties": {"op": {"enum": ["cancel", "controller_kill", "controller_start"]},
+                         "at_ns": {"$ref": "#/$defs/ns"}, "settled_ns": {"type": "integer"},
+                         "status": {"type": "integer"}, "body": {}, "ready": {"type": "boolean"},
+                         "exit_code": {"type": "integer"}}}},
+        "processes": {"type": "array", "items": {"$ref": "#/$defs/process"}},
+        "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+        "audit_path": {"$ref": "#/$defs/relpath"}, "hooks_path": {"$ref": "#/$defs/relpath"},
+        "p2p_path": {"$ref": "#/$defs/relpath"},
+        "p2p_observer": {"type": "object", "required": ["complete"],
+                         "properties": {"complete": {"type": "boolean"}, "reason": {"type": "string"}}},
+        "fs_path": {"$ref": "#/$defs/relpath"},
+        "metrics_path": {"$ref": "#/$defs/relpath"},
+        "status_history": {"type": "array", "items": {"$ref": "#/$defs/httpObservation"}},
+        "event_observations": {"type": "array", "items": {
+          "type": "object", "required": ["first_seen_ns", "event"],
+          "properties": {"first_seen_ns": {"$ref": "#/$defs/ns"}, "event": {}}}},
+        "events_final": {"type": "array"},
+        "events_pages": {"type": "array", "items": {
+          "type": "object", "required": ["limit", "pages"],
+          "properties": {"limit": {"type": "integer"}, "pages": {"type": "array", "items": {
+            "type": "object", "required": ["after", "status", "body"]}}}}},
+        "events_before_controller_kill": {"type": "array"},
+        "events_after_controller_restart": {"type": "array"},
+        "checkpoint_views": {"type": "array", "items": {"$ref": "#/$defs/httpObservation"}},
+        "commits": {"type": "array", "items": {
+          "type": "object",
+          "required": ["step", "rename_ns", "first_listed_ns", "manifest_copy", "shards_copy", "writer_pid",
+                       "writer_attempt_id"],
+          "properties": {"step": {"type": "integer", "minimum": 0}, "rename_ns": {"$ref": "#/$defs/ns"},
+                         "first_listed_ns": {"type": ["integer", "null"]},
+                         "manifest_copy": {"$ref": "#/$defs/relpath"}, "shards_copy": {"$ref": "#/$defs/relpath"},
+                         "writer_pid": {"type": "integer"}, "writer_attempt_id": {"type": ["string", "null"]}}}},
+        "inventory": {"type": "array", "items": {
+          "type": "object", "required": ["at_ns", "manifests", "shard_dirs", "tmp_files"],
+          "properties": {"at_ns": {"$ref": "#/$defs/ns"},
+                         "shared_extra_bytes": {"type": "integer", "minimum": 0},
+                         "manifests": {"type": "array", "items": {"type": "string", "pattern": "^[0-9]{8}\\.json$"}},
+                         "shard_dirs": {"type": "array", "items": {"type": "string",
+                                                                    "pattern": "^shards/[0-9]{8}/[^/]+$"}},
+                         "tmp_files": {"type": "array", "items": {"type": "string"}}}}},
+        "memory": {"type": "array", "items": {
+          "type": "object", "required": ["node", "peak_bytes", "oom_kills", "source", "max_sample_gap_ms", "samples"],
+          "properties": {"node": {"type": "string"}, "peak_bytes": {"type": "integer", "minimum": 0},
+                         "oom_kills": {"type": "integer", "minimum": 0},
+                         "source": {"enum": ["memory.peak", "sampled"]},
+                         "max_sample_gap_ms": {"type": "integer", "minimum": 0},
+                         "samples": {"type": "integer", "minimum": 0}}}},
+        "faults": {"type": "array", "items": {"$ref": "#/$defs/fault"}}
+      }
+    },
+    "auditLine": {
+      "description": "One line of audit_path: the collector's receipt of a heron-audit-v1 record",
+      "type": "object", "required": ["at_ns", "node", "pid", "record"],
+      "properties": {"at_ns": {"$ref": "#/$defs/ns"}, "node": {"type": "string"}, "pid": {"type": "integer"},
+                     "record": {"type": "object"}}
+    },
+    "p2pLine": {
+      "description": "One line of p2p_path: one reconstructed Gloo point-to-point message between stage processes",
+      "type": "object",
+      "required": ["attempt_id", "src_stage", "dst_stage", "src_pid", "dst_pid", "bytes", "first_byte_ns",
+                   "last_byte_ns", "trace_ref"],
+      "properties": {"attempt_id": {"type": "string"}, "src_stage": {"type": "integer"},
+                     "rendezvous_id": {"type": "string"}, "dtype": {"type": "string"}, "contiguous": {"type": "boolean"},
+                     "shape": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                     "dst_stage": {"type": "integer"}, "src_pid": {"type": "integer"}, "dst_pid": {"type": "integer"},
+                     "src_hook": {"type": "integer", "minimum": 0}, "dst_hook": {"type": "integer", "minimum": 0},
+                     "bytes": {"type": "integer", "minimum": 0}, "first_byte_ns": {"$ref": "#/$defs/ns"},
+                     "last_byte_ns": {"$ref": "#/$defs/ns"}, "trace_ref": {"type": "string"}}
+    },
+    "fsLine": {
+      "description": "One line of fs_path: a normalized filesystem operation under /shared/ckpt/<job_id>/",
+      "type": "object", "required": ["at_ns", "node", "pid", "op", "path", "result", "trace_ref"],
+      "properties": {"at_ns": {"$ref": "#/$defs/ns"}, "node": {"type": "string"}, "pid": {"type": "integer"},
+                     "op": {"enum": ["mkdir", "write_close", "fsync", "fdatasync", "rename", "unlink", "rmdir",
+                                     "open_read"]},
+                     "path": {"type": "string"}, "target": {"type": ["string", "null"]},
+                     "result": {"type": "integer"}, "trace_ref": {"type": "string"}}
+    },
+    "metricsLine": {
+      "description": "One line of metrics_path: a raw GET /metrics response",
+      "type": "object", "required": ["at_ns", "status", "text"],
+      "properties": {"at_ns": {"$ref": "#/$defs/ns"}, "status": {"type": "integer"}, "text": {"type": "string"}}
+    }
+  }
+}

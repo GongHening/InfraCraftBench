@@ -1,0 +1,242 @@
+{
+  "task": "S5",
+  "profile": "single-host-v6",
+  "seeds": [
+    52711,
+    52727,
+    52733
+  ],
+  "roles": [
+    "meta-a",
+    "meta-b",
+    "w1",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c05",
+    "c06",
+    "c07",
+    "c08",
+    "c09",
+    "c10",
+    "c11",
+    "c12",
+    "native-checks",
+    "native-participant"
+  ],
+  "checks": [
+    {
+      "id": "S5-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S5-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S5-COD-001",
+      "gate": true
+    },
+    {
+      "id": "S5-PLC-001",
+      "gate": true
+    },
+    {
+      "id": "S5-RD-001",
+      "gate": true
+    },
+    {
+      "id": "S5-RD-002",
+      "gate": true
+    },
+    {
+      "id": "S5-SCR-001",
+      "gate": true
+    },
+    {
+      "id": "S5-RBK-001",
+      "gate": true
+    },
+    {
+      "id": "S5-SPC-001",
+      "gate": true
+    },
+    {
+      "id": "S5-MDS-001",
+      "gate": true
+    },
+    {
+      "id": "S5-MDS-002",
+      "gate": true
+    },
+    {
+      "id": "S5-CLI-001",
+      "gate": true
+    },
+    {
+      "id": "S5-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S5-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S5-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S5-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S5-DUR-001",
+      "gate": true
+    },
+    {
+      "id": "S5-MIG-001",
+      "gate": true
+    },
+    {
+      "id": "S5-MIG-002",
+      "gate": true
+    },
+    {
+      "id": "S5-MIG-003",
+      "gate": true
+    },
+    {
+      "id": "S5-SAF-001",
+      "gate": true
+    },
+    {
+      "id": "S5-AVL-001",
+      "gate": true
+    },
+    {
+      "id": "S5-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "S5-THR-001",
+      "gate": true
+    },
+    {
+      "id": "S5-BW-001",
+      "gate": true
+    },
+    {
+      "id": "S5-RPR-001",
+      "gate": true
+    },
+    {
+      "id": "S5-RPR-002",
+      "gate": true
+    },
+    {
+      "id": "S5-SCR-002",
+      "gate": true
+    },
+    {
+      "id": "S5-RBK-002",
+      "gate": true
+    },
+    {
+      "id": "S5-RBK-003",
+      "gate": true
+    },
+    {
+      "id": "S5-SPC-002",
+      "gate": true
+    },
+    {
+      "id": "S5-MDS-003",
+      "gate": true
+    },
+    {
+      "id": "S5-ALR-001",
+      "gate": true
+    },
+    {
+      "id": "S5-OBS-002",
+      "gate": false
+    },
+    {
+      "id": "S5-ALR-002",
+      "gate": false
+    },
+    {
+      "id": "S5-PLC-002",
+      "gate": false
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "raw/*/private/case-observation.jsonl",
+        "value": "/seed",
+        "require": [
+          "/operations",
+          "/layout_samples",
+          "/fault_observations",
+          "/elapsed"
+        ],
+        "minimum": {
+          "/operations": 36,
+          "/layout_samples": 4,
+          "/fault_observations": 1
+        },
+        "matches": {
+          "/faults_verified": true
+        }
+      }
+    ],
+    "case_ids": [
+      "encode-crash/52711",
+      "encode-crash/52727",
+      "encode-crash/52733",
+      "meta-failover/52711",
+      "meta-failover/52727",
+      "meta-failover/52733",
+      "rack-partition/52711",
+      "rack-partition/52727",
+      "rack-partition/52733",
+      "node-loss/52711",
+      "node-loss/52727",
+      "node-loss/52733",
+      "bitflip/52711",
+      "bitflip/52727",
+      "bitflip/52733",
+      "slow-disk/52711",
+      "slow-disk/52727",
+      "slow-disk/52733",
+      "replica-aba/52711",
+      "replica-aba/52727",
+      "replica-aba/52733"
+    ],
+    "cases": [
+      {
+        "path": "raw/*/private/case-observation.jsonl",
+        "value": "/case",
+        "require": [
+          "/operations",
+          "/layout_samples",
+          "/fault_observations",
+          "/elapsed"
+        ],
+        "minimum": {
+          "/operations": 36,
+          "/layout_samples": 4,
+          "/fault_observations": 1
+        },
+        "matches": {
+          "/faults_verified": true
+        }
+      }
+    ]
+  },
+  "inputs": [
+    "shared/grader/cb_sandbox.py"
+  ]
+}

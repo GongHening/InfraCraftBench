@@ -1,0 +1,13 @@
+{
+  "deploy_seconds": {"check": "S14-DEP-001", "direction": "lower"},
+  "snapshot_patch_ms": {"check": "S14-SNP-001", "direction": "lower"},
+  "snapshot_whoami_ms": {"check": "S14-SNP-001", "direction": "lower"},
+  "snapshot_dispatch_ms": {"check": "S14-SNP-001", "direction": "lower"},
+  "snapshot_held_ms": {"check": "S14-SNP-001", "direction": "lower"},
+  "snapshot_unheld_ms": {"check": "S14-SNP-001", "direction": "lower"},
+  "median_ratio": {"check": "S14-HIT-002", "direction": "lower"},
+  "p95_ms": {"check": "S14-HIT-002", "direction": "lower"},
+  "pressure_admission_s": {"check": "S14-EVC-002", "direction": "lower"},
+  "pressure_completion_s": {"check": "S14-EVC-002", "direction": "lower"},
+  "retry_wait_ms": {"check": "S14-SDK-002", "direction": "lower"}
+}

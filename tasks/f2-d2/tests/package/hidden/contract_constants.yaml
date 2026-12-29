@@ -1,0 +1,25 @@
+conv_max_tokens: 1024
+event_lag_ms: 250
+event_lag_pct: 99
+rate_conv: 0.7
+slo_decision:
+- max_misses: 0
+  min_requests: 459
+- max_misses: 1
+  min_requests: 662
+- max_misses: 2
+  min_requests: 838
+- max_misses: 3
+  min_requests: 1001
+- max_misses: 4
+  min_requests: 1157
+- max_misses: 5
+  min_requests: 1307
+slo_drain_s: 120
+slo_window_s: 1200
+tpot_add_ms: 5
+tpot_min_tokens: 16
+tpot_mult: 5
+ttft_add_ms: 15000
+ttft_mult: 6
+warmup_s: 60

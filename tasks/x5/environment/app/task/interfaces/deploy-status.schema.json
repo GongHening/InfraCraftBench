@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Output of deploy.sh status",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "ready",
+    "version",
+    "regions"
+  ],
+  "properties": {
+    "format": {
+      "const": "twl-deploy-status-v1"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "east",
+        "west"
+      ],
+      "properties": {
+        "east": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ready",
+            "pods",
+            "pvcs",
+            "geo_format_max"
+          ],
+          "properties": {
+            "ready": {
+              "type": "boolean"
+            },
+            "pods": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "node",
+                  "ready"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "node": {
+                    "type": "string"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "pvcs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "node",
+                  "storage_class"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "node": {
+                    "type": "string"
+                  },
+                  "storage_class": {
+                    "const": "idd-fault"
+                  }
+                }
+              }
+            },
+            "geo_format_max": {
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        },
+        "west": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ready",
+            "pods",
+            "pvcs",
+            "geo_format_max"
+          ],
+          "properties": {
+            "ready": {
+              "type": "boolean"
+            },
+            "pods": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "node",
+                  "ready"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "node": {
+                    "type": "string"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "pvcs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "node",
+                  "storage_class"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "node": {
+                    "type": "string"
+                  },
+                  "storage_class": {
+                    "const": "idd-fault"
+                  }
+                }
+              }
+            },
+            "geo_format_max": {
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+time_utc,component,observation,value,note
+2026-09-02T03:10Z,ops,data node data-2 kernel patch (rolling),reboot,illustrative
+2026-09-02T03:11Z,trainer,step time p50,0.71 s,healthy baseline
+2026-09-02T03:14Z,trainer,longest data wait in one step,41 s,data-2 slow while rebooting
+2026-09-02T03:14Z,loader,forum share of samples (10 min window),0.4%,configured 16.7%
+2026-09-02T03:30Z,coord,coordinator restarted by node maintenance,1,in-memory assignments lost
+2026-09-02T03:31Z,audit,duplicate sample ids since previous checkpoint,2311,re-delivered shards
+2026-09-03T11:05Z,trainer,rescale 4 to 2 ranks from checkpoint 11999,ok,checkpoint restored with resharding hack
+2026-09-03T11:20Z,audit,positions skipped after rescale,1870,prefetched samples never trained
+2026-09-04T07:42Z,worker,all workers unreachable (switch failure),95 s,python fallback engaged
+2026-09-04T07:44Z,audit,fallback samples differing from worker samples for same docs,6.2%,normalization and invalid bytes
+2026-09-05T09:00Z,audit,same seed re-run: first differing step,3,packer thread scheduling
+2026-09-06T16:00Z,audit,total duplicated or skipped samples over run,0.7%,cumulative

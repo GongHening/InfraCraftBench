@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.invalid/x3/checkpoint.schema.json",
+  "title": "checkpoint.json written last under jobs/<job_id>/checkpoints/<version:019d>/",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "job_id",
+    "tenant",
+    "version",
+    "updates_applied",
+    "members",
+    "created_at_ms"
+  ],
+  "properties": {
+    "format": {
+      "const": "rlpost-checkpoint-v1"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,62}$"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "updates_applied": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "members": {
+      "type": "array",
+      "minItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "key",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4194304
+          }
+        }
+      }
+    },
+    "created_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    }
+  }
+}

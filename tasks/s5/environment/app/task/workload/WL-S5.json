@@ -1,0 +1,179 @@
+{
+ "schema": "wl-s5-v1",
+ "synthetic": true,
+ "notice": "Authored development workload. It is not derived from any production trace. Graded trials use the compact corpus of spec.md section 4.",
+ "chunk_size": 4194304,
+ "content_generator": {
+  "name": "tw-content-v1",
+  "definition": "Object bytes are the concatenation over block b = 0,1,2,... of SHAKE-256(utf8(label) || u64_big_endian(b)) with 65536 output bytes, truncated to the object size. label = '<seed>|<key>|<put sequence number>'.",
+  "note": "Readers verify SHA-256 of every returned byte range against the generator."
+ },
+ "populations": {
+  "cold": {
+   "objects": 600,
+   "key_prefix": "cold/",
+   "classes": [
+    {
+     "name": "tiny",
+     "fraction": 0.12,
+     "size_bytes": [
+      1024,
+      4194304
+     ],
+     "footprint_eligible": false
+    },
+    {
+     "name": "tiny_tail",
+     "fraction": 0.08,
+     "size_bytes": [
+      4194305,
+      5242880
+     ],
+     "footprint_eligible": false
+    },
+    {
+     "name": "medium",
+     "fraction": 0.3,
+     "size_bytes": [
+      8388608,
+      25165824
+     ],
+     "footprint_eligible": true
+    },
+    {
+     "name": "large",
+     "fraction": 0.4,
+     "size_bytes": [
+      25165825,
+      50331648
+     ],
+     "footprint_eligible": true
+    },
+    {
+     "name": "xlarge",
+     "fraction": 0.1,
+     "size_bytes": [
+      67108864,
+      167772160
+     ],
+     "footprint_eligible": true
+    }
+   ],
+   "verification_subset_fraction": 0.1
+  },
+  "hot_small": {
+   "objects": 150,
+   "key_prefix": "hot/s/",
+   "size_bytes": [
+    1048576,
+    4194304
+   ]
+  },
+  "hot_multi": {
+   "objects": 50,
+   "key_prefix": "hot/m/",
+   "size_bytes": [
+    8388608,
+    25165824
+   ],
+   "note": "footprint-eligible but read at least once per 60 s, so never cold"
+  },
+  "late_cold": {
+   "objects": 150,
+   "key_prefix": "late/",
+   "size_bytes": [
+    8388608,
+    50331648
+   ],
+   "written_s": [
+    1400,
+    1600
+   ],
+   "note": "turns cold between 1700 and 1900 s"
+  }
+ },
+ "key_alphabet_note": "About 2% of keys contain a space, '+', a precomposed or a decomposed accented letter; keys are never normalized.",
+ "rates_per_s": {
+  "range": {
+   "rate": 16.0,
+   "length_bytes": [
+    65536,
+    1048576
+   ],
+   "targets": {
+    "hot_small": 0.7,
+    "hot_multi": 0.25,
+    "ingested": 0.05
+   }
+  },
+  "get_small": {
+   "rate": 5.0,
+   "targets": {
+    "hot_small": 1.0
+   }
+  },
+  "put_small": {
+   "rate": 4.0,
+   "size_bytes": [
+    65536,
+    4194304
+   ],
+   "key_prefix": "ing/"
+  },
+  "put_large": {
+   "rate": 0.05,
+   "size_bytes": [
+    16777216,
+    67108864
+   ],
+   "key_prefix": "ing/"
+  },
+  "overwrite": {
+   "rate": 0.5,
+   "targets": "ingested keys",
+   "size_bytes": [
+    65536,
+    4194304
+   ]
+  },
+  "delete": {
+   "rate": 3.0,
+   "targets": "ingested keys older than 120 s, oldest first"
+  },
+  "verify": {
+   "rate": 0.5,
+   "targets": "cold verification subset",
+   "mode": "whole object or a range"
+  }
+ },
+ "arrivals": "Poisson per operation class, seeded; latency is measured from the scheduled send time",
+ "phases_s": {
+  "preload": [
+   0,
+   900
+  ],
+  "foreground": [
+   900,
+   3300
+  ],
+  "final_read": [
+   3600,
+   4200
+  ]
+ },
+ "op_classes": [
+  "preload_cold",
+  "preload_hot",
+  "late_cold",
+  "range",
+  "get_small",
+  "put_small",
+  "put_large",
+  "overwrite",
+  "delete",
+  "verify",
+  "hot",
+  "pre_fault",
+  "final"
+ ]
+}

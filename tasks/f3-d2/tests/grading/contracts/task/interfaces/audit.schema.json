@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "seq",
+    "event",
+    "job_id",
+    "attempt_id",
+    "rank",
+    "W",
+    "resumed_from_step",
+    "skip_ranges"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "f3-audit-v1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "event": {
+      "enum": [
+        "process_start",
+        "step_begin",
+        "step_end",
+        "eval_end",
+        "stopped",
+        "process_end"
+      ]
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "attempt_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rank": {
+      "const": 0
+    },
+    "W": {
+      "const": 1
+    },
+    "resumed_from_step": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "skip_ranges": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "loss_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "lr_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "sample_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "param_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "max_steps": {
+      "type": "integer"
+    },
+    "workload_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "runtime": {
+      "type": "object"
+    },
+    "determinism_env": {
+      "type": "object"
+    },
+    "threads": {
+      "const": 1
+    },
+    "next_step": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "step_begin"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "step_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "loss_hex",
+          "lr_hex",
+          "sample_digest",
+          "param_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "eval_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "loss_hex",
+          "sample_digest"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "process_start"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "seed",
+          "max_steps",
+          "workload_sha256",
+          "runtime",
+          "determinism_env",
+          "threads"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "stopped"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "next_step"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "process_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "next_step"
+        ]
+      }
+    }
+  ]
+}

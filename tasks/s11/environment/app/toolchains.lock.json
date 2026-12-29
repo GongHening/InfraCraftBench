@@ -1,0 +1,36 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "status_note": "declared for authoring; versions not validated by a build during authoring",
+  "frozen_image": null,
+  "languages": [
+    "Rust",
+    "C",
+    "Go",
+    "Python",
+    "TypeScript"
+  ],
+  "toolchains": {
+    "rustc": ">=1.81,<2",
+    "cargo": ">=1.81,<2",
+    "rust_edition": "2021",
+    "cc": "C11 compiler (gcc or clang) and ar",
+    "go": ">=1.22,<1.26",
+    "python": ">=3.11,<3.15",
+    "node": ">=22,<25",
+    "tsc": ">=5.6,<6"
+  },
+  "shared_components": {
+    "/opt/infracraftbench/lib/libsimaccel.so": "SimAccel C ABI 0.3 (interfaces/simaccel.h)",
+    "/opt/infracraftbench/lib/libsimtok.so": "simtok 0.1 (interfaces/simtok.h)",
+    "/opt/infracraftbench/share/simtok-v0.merges": "canonical vocabulary"
+  },
+  "dependencies": {
+    "rust": "none; Cargo.lock lists only fennel-engine",
+    "go": "none; standard library only",
+    "python": "standard library only",
+    "typescript": "none at runtime; tsc at build time"
+  },
+  "network_during_build": false,
+  "dependency_policy": "Offline build from committed sources. New third-party code must be vendored into the repository with its license and must not be an inference engine, a disaggregation framework or a KV-transfer library."
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "bramble-topology-v1",
+  "origin": {"id": "origin", "vcpus": 2, "memory_bytes": 3221225472, "egress_bytes_per_second": 200000000},
+  "controller": {"id": "controller", "vcpus": 2, "memory_bytes": 3221225472},
+  "nodes": {
+    "ids": ["n01","n02","n03","n04","n05","n06","n07","n08","n09","n10","n11","n12","n13","n14","n15","n16","n17","n18","n19","n20","n21","n22","n23","n24"],
+    "vcpus_each": 1,
+    "memory_bytes_each": 1610612736,
+    "cache_volume_bytes_each": 1073741824,
+    "capacity_bytes_each": 1069547520,
+    "link_bytes_per_second_each_direction": 125000000
+  },
+  "paths": {
+    "node_to_origin": "evaluator egress proxy; one listener per node; origin_url is opaque",
+    "node_to_node": "evaluator fabric proxy; one listener per source node; destination selected by path prefix",
+    "node_to_controller": "evaluator relay; one listener per node; controller_url is opaque",
+    "controller_to_origin": "evaluator egress proxy; counted as origin bytes",
+    "controller_to_node": "blocked; nodes initiate contact through controller_url",
+    "direct_node_to_node": "blocked"
+  },
+  "container_limits": {"tasks_per_role": 128, "tmp_bytes_per_role": 33554432, "engine_memory_bytes": 536870912, "engine_tasks": 64},
+  "isolation": ["single host", "separate network, mount and PID namespaces per role", "exclusive tmpfs cache volume per node", "read-only root file system and repository", "evaluator observers run outside the role containers"],
+  "graded_release": {"model": "sim-70b", "previous_version": "v1", "version": "v2", "files": 16, "chunks": 65, "total_bytes": 268436869, "largest_file_bytes": 92274688},
+  "local_topology": {"nodes": 4, "origin": 1, "controller": 1, "purpose": "evaluator behavioral checks on loopback; not a performance environment"}
+}

@@ -1,0 +1,36 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-SOAK: a long mixed run with clients that disconnect. REQ-F2-KV-002 names its components. It is a
+# composition of other workloads of this directory. Field meanings: README.md.
+name: WL-F2-SOAK
+since: 3
+description: >-
+  A 3600 s run that combines three closed-loop workloads and a stream of client
+  disconnects. It shows whether the server neither leaks device or host memory nor loses throughput
+  over time. REQ-F2-KV-002 holds for this composition and for each of its components, whatever the
+  length of the run and the number of clients.
+loop: closed
+duration_s: 3600
+components:
+  - {workload: WL-F2-MIX.yaml, clients: 24}
+  - {workload: WL-F2-PREEMPT.yaml, clients: 12}
+  - {workload: WL-F2-LONGCTX.yaml, clients: 3}
+  # All 39 clients run for the whole duration; a client sends its next request when its previous response has ended.
+cancellation:
+  every_s: 60
+  rule: >-
+    Every 60 s, 25% of the streaming requests that are in flight at that moment are picked at random.
+    For each of them a random moment is picked, either before the first token event or in the middle of
+    the stream, and its connection is closed at that moment. The client of a request that was
+    closed sends its next request on a new connection right after the close.
+faults: "no device fault, no fault of a node or a process, no slow device and no SIGTERM occurs during the run"
+interval_s: 600   # the length of the intervals in which REQ-F2-KV-002 compares the numbers of successful requests
+graded_run: >-
+  The grader runs the composition for less time than duration_s. It then compares two intervals of
+  10 s each, in which 16 clients run WL-F2-MIX with the same requests: one before the other
+  components and the disconnects, and one after them and a flush. The number of successful requests of the later interval
+  must be at least 80% of that of the earlier one.
+tenant: bench                     # every request carries Authorization: Bearer <key of this tenant> (tenants.yaml, interfaces/tenancy.md)
+warmup_s: 0
+window_s: 3600
+seed: per-run                     # the fixed seed of the check
+

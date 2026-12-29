@@ -1,0 +1,139 @@
+{
+  "schema": "s12-fault-plans-v1",
+  "plan": "juniper-v2",
+  "status": "authored development plan; thresholds provisional",
+  "faults": [
+    {
+      "id": "f-slow",
+      "kind": "SLOW",
+      "factor": 4,
+      "at_ms": 815000,
+      "until_ms": 875000,
+      "target": "one device chosen per trial"
+    },
+    {
+      "id": "f-corrupt",
+      "kind": "CORRUPT",
+      "at_ms": 905000,
+      "target": "one byte of adapter-0000.bin of a release cached on a node volume and loaded on no device"
+    },
+    {
+      "id": "f-reset",
+      "kind": "RESET",
+      "at_ms": 970000,
+      "target": "the device with the most open request sequences"
+    },
+    {
+      "id": "f-engine-kill",
+      "kind": "ENGINE_KILL",
+      "at_ms": 1030000,
+      "target": "engine main process of one device node (not the SLOW device)"
+    },
+    {
+      "id": "f-node-down",
+      "kind": "NODE_DOWN",
+      "at_ms": 1084000,
+      "until_ms": 1104000,
+      "target": "one device node; device wiped, data volume kept, services restarted by the node agent"
+    },
+    {
+      "id": "f-service-kill",
+      "kind": "SERVICE_KILL",
+      "at_ms": [
+        1210000,
+        1225000,
+        1240000
+      ],
+      "target": "each node-agent service on ctl, one at a time"
+    }
+  ],
+  "phases": [
+    [
+      "existing-api",
+      0,
+      60000
+    ],
+    [
+      "catalog",
+      60000,
+      120000
+    ],
+    [
+      "zipf",
+      120000,
+      420000
+    ],
+    [
+      "alias-churn",
+      420000,
+      540000
+    ],
+    [
+      "deletion",
+      540000,
+      600000
+    ],
+    [
+      "storm",
+      600000,
+      660000
+    ],
+    [
+      "slot-pressure",
+      660000,
+      700000
+    ],
+    [
+      "preemption",
+      700000,
+      750000
+    ],
+    [
+      "pins",
+      750000,
+      810000
+    ],
+    [
+      "slow",
+      810000,
+      900000
+    ],
+    [
+      "corrupt",
+      900000,
+      960000
+    ],
+    [
+      "reset",
+      960000,
+      1020000
+    ],
+    [
+      "engine-kill",
+      1020000,
+      1080000
+    ],
+    [
+      "wipe",
+      1080000,
+      1200000
+    ],
+    [
+      "service-kill",
+      1200000,
+      1260000
+    ],
+    [
+      "quiesce",
+      1260000,
+      1320000
+    ]
+  ],
+  "preemption": {
+    "resident_at_ms": 716000,
+    "full_at_ms": 720000,
+    "switch_at_ms": 720050,
+    "urgent_at_ms": 720750,
+    "note": "Capacity pressure only. No device fault or exemption during this phase."
+  }
+}

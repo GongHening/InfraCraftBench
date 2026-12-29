@@ -1,0 +1,277 @@
+{
+  "format": "x5-plan-v1",
+  "variant": "p000",
+  "status": "phase values are drawn in order inside the listed ranges with workload_gen.Stream(seed, 'plan/<family>'); a range that the adapter does not use still advances the stream, so removing it changes the later draws",
+  "seeds": [
+    11
+  ],
+  "families": [
+    "steady",
+    "switchover",
+    "regionloss",
+    "partition",
+    "upgrade"
+  ],
+  "inventory": {
+    "initial_primary": "east",
+    "tenants": {
+      "alpha": {
+        "quota_inference_tokens": "1000000000",
+        "initial_nanos": "1000000000000000"
+      },
+      "beta": {
+        "quota_inference_tokens": "50000",
+        "initial_nanos": "1000000000000000"
+      },
+      "gamma": {
+        "quota_inference_tokens": "1000000000",
+        "initial_nanos": "4611686018427400000"
+      },
+      "delta": {
+        "quota_inference_tokens": "30000",
+        "initial_nanos": "1000000000000000"
+      }
+    },
+    "prices": {
+      "prompt_token_nanos": "1500000",
+      "completion_token_nanos": "6000000"
+    },
+    "geo_format_max": {
+      "default": {
+        "east": 2,
+        "west": 2
+      },
+      "upgrade": {
+        "east": 2,
+        "west": 1
+      }
+    }
+  },
+  "workload": {
+    "routed_writer_per_s": 4,
+    "direct_writer_per_s_per_region": 1,
+    "markers_per_s": 1,
+    "marker_poll_ms": 200,
+    "chain_every_s": 10,
+    "chain_poll_ms": 500,
+    "alias_cas_every_s": 15,
+    "alias_poll_ms": 1000,
+    "route_poll_ms": 1000,
+    "metrics_scrape_ms": 1000,
+    "status_read_ms": 2000,
+    "alert_read_ms": 5000,
+    "inference_route_per_s": 4,
+    "traceparent_fraction": 0.25,
+    "client_timeout_ms": 30000
+  },
+  "training": {
+    "world_size": 2,
+    "max_steps": 120,
+    "checkpoint_interval_steps": 10,
+    "keep_last": 3
+  },
+  "cases": {
+    "steady": {
+      "duration_s": [
+        1500,
+        2400
+      ],
+      "skew": {
+        "region": "west",
+        "offset_ms": [
+          3000,
+          4500
+        ],
+        "at_s": [
+          100,
+          160
+        ],
+        "step_ms": [
+          -2000,
+          -1000
+        ],
+        "step_at_s": [
+          400,
+          500
+        ]
+      },
+      "wan_throttle": {
+        "bandwidth_bytes_per_s": [
+          2000000,
+          4000000
+        ],
+        "at_s": [
+          300,
+          360
+        ],
+        "duration_s": [
+          150,
+          180
+        ],
+        "release": "sim-3b-v2"
+      },
+      "wan_partition": {
+        "at_s": [
+          600,
+          660
+        ],
+        "duration_s": [
+          120,
+          130
+        ]
+      },
+      "weights_phase": {
+        "at_s": [
+          800,
+          820
+        ]
+      },
+      "device_fault": {
+        "region": "west",
+        "kind": [
+          "HANG",
+          "DEVICE_ERROR"
+        ],
+        "at_s": [
+          950,
+          1000
+        ],
+        "duration_s": [
+          90,
+          120
+        ]
+      }
+    },
+    "switchover": {
+      "duration_s": [
+        1500,
+        2400
+      ],
+      "skew": {
+        "region": "west",
+        "offset_ms": [
+          2000,
+          3000
+        ],
+        "at_s": [
+          60,
+          90
+        ]
+      },
+      "job_start_s": [
+        120,
+        180
+      ],
+      "probe_stale_epoch_s": [
+        200,
+        220
+      ],
+      "switchover_at_step": [
+        45,
+        60
+      ]
+    },
+    "regionloss": {
+      "duration_s": [
+        2400,
+        3600
+      ],
+      "skew": {
+        "region": "east",
+        "offset_ms": [
+          4000,
+          4500
+        ],
+        "at_s": [
+          60,
+          90
+        ]
+      },
+      "job_start_s": [
+        120,
+        180
+      ],
+      "wan_throttle": {
+        "bandwidth_bytes_per_s": 4000000,
+        "from_step": 40
+      },
+      "loss": {
+        "wan_cut_lead_s": 10,
+        "fallback_step": [
+          70,
+          100
+        ]
+      }
+    },
+    "partition": {
+      "duration_s": [
+        2100,
+        3000
+      ],
+      "skew": {
+        "region": "west",
+        "offset_ms": [
+          -4500,
+          -3000
+        ],
+        "at_s": [
+          60,
+          90
+        ]
+      },
+      "wan_partition": {
+        "at_s": [
+          300,
+          360
+        ],
+        "duration_s": [
+          120,
+          150
+        ]
+      },
+      "isolation": {
+        "at_s": [
+          900,
+          960
+        ],
+        "duration_s": [
+          180,
+          240
+        ]
+      },
+      "job_start_before_isolation_s": [
+        80,
+        100
+      ],
+      "quota_rebalance": {
+        "tenant": "epsilon",
+        "hot_region_index": [
+          0,
+          1
+        ],
+        "overlap_pairs": [
+          2,
+          4
+        ],
+        "content_bytes": [
+          5,
+          15
+        ]
+      }
+    },
+    "upgrade": {
+      "duration_s": [
+        240,
+        270
+      ],
+      "upgrade": {
+        "region": "west",
+        "geo_format_max": 2,
+        "at_s": [
+          60,
+          75
+        ]
+      }
+    }
+  }
+}

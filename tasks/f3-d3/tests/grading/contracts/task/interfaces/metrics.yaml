@@ -1,0 +1,55 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+openapi: 3.1.0
+info: {title: F3-D3 metrics, version: 1.0.0-dev}
+paths:
+  /api/v1/jobs/{id}/metrics:
+    get:
+      description: 'Ascending unique steps >= from_step (default 0), limit 1..1000 (default 100). Last completed cohort wins; loss_rank is rank-zero loss and loss_global is canonical all-rank mean. Invalid query is 400 INVALID_ARGUMENT.'
+      responses:
+        '200': {description: '{items:[Metric],next_step:integer|null}'}
+  /metrics:
+    get:
+      responses:
+        '200':
+          description: >-
+            Prometheus text exposition 0.0.4. All sample values are finite. While no job changes,
+            every series, including any you add, keeps its labels and value across a controller
+            restart; do not expose series that follow the process lifetime, such as uptime or start time.
+components:
+  schemas:
+    Metric:
+      type: object
+      additionalProperties: false
+      required: [step, attempt_id, loss_global, loss_rank, lr]
+      properties:
+        step: {type: integer, minimum: 0}
+        attempt_id: {type: string}
+        loss_global: {type: number}
+        loss_rank: {type: number}
+        lr: {type: number}
+        eval_loss: {type: number}
+prometheus:
+  train_steps_total:
+    type: counter
+    labels: [job]
+    semantics: Number of unique recorded logical steps (job,step); recomputation replaces the row without incrementing this counter; durable across runner restart.
+  train_step_duration_seconds:
+    type: gauge
+    labels: [job, rank]
+    semantics: Most recent completed step_begin to step_end duration in seconds; finite and positive; one series for each rank='0'..'W-1'; within 20 percent of the evaluator audit clock.
+  train_checkpoints_total:
+    type: counter
+    labels: [job, result]
+    semantics: Durable count of actual commit or failed write attempts; result=committed or failed; both series exist even at zero.
+  train_restarts_total:
+    type: counter
+    labels: [job, reason]
+    semantics: Durable automatic restart count; reason=worker_killed, runner_killed or worker_unavailable; all three series exist even at zero; explicit resume is not a restart.
+  train_jobs:
+    type: gauge
+    labels: [state]
+    semantics: Count of known jobs in each state; expose all five state values, including zero.
+  train_samples_per_second:
+    type: gauge
+    labels: [job]
+    semantics: "At quiescence, take the most recent min(30,completed_steps) final-trajectory steps. A step's end time is the maximum of all rank step_end times. Value is 32*(number_of_steps-1)/(last_end-first_end) in samples/second; zero before two complete steps. Within 20 percent of evaluator audit timestamps; persist the last value across controller restart. Do not sum rank throughput or count tokens."

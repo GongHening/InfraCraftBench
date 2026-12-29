@@ -1,0 +1,44 @@
+{
+  "mode": "nodes",
+  "controller": {
+    "id": "controller",
+    "cpus": 2,
+    "memory_gib": 4
+  },
+  "workers": [
+    {
+      "id": "worker-0",
+      "cpus": 1,
+      "memory_gib": 4,
+      "slots": 1
+    },
+    {
+      "id": "worker-1",
+      "cpus": 1,
+      "memory_gib": 4,
+      "slots": 1
+    },
+    {
+      "id": "worker-2",
+      "cpus": 1,
+      "memory_gib": 4,
+      "slots": 1
+    },
+    {
+      "id": "worker-3",
+      "cpus": 1,
+      "memory_gib": 4,
+      "slots": 1
+    }
+  ],
+  "per_node": {
+    "data_bytes": 4294967296,
+    "tmp_bytes": 1073741824
+  },
+  "shared": {
+    "mount": "/shared",
+    "bytes": 2147483648,
+    "checkpoint_root": "/shared/ckpt",
+    "semantics": "POSIX fault volume, per-node proxy gates failed-node access"
+  }
+}

@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Write or check the F2-D4 manifest for the library staged by tests/run."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+LIBRARY = HERE.parents[2] / "shared/cbtools"
+MANIFEST = HERE / "package/hidden/verifier-manifest.json"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare without writing")
+    args = parser.parse_args()
+    files = {path.relative_to(LIBRARY): path for path in LIBRARY.rglob("*.py")}
+    for name in ("api", "context", "inference", "operations", "wire", "workloads"):
+        files[Path(f"grader/f2/{name}.py")] = HERE / f"native/{name}.py"
+    files[Path("runtime/simaccel.py")] = HERE / "native/simaccel.py"
+    hashes = {key.as_posix(): hashlib.sha256(files[key].read_bytes()).hexdigest() for key in sorted(files)}
+    data = json.dumps(hashes, indent=2).encode()
+    if args.check:
+        if not MANIFEST.is_file() or MANIFEST.read_bytes() != data:
+            raise SystemExit(f"{MANIFEST} differs from the staged grading library")
+    else:
+        MANIFEST.write_bytes(data)
+
+
+if __name__ == "__main__":
+    main()

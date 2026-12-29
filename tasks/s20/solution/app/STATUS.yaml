@@ -1,0 +1,133 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Implementation claims and confidence estimates based on source review.
+# No new build, test, timing measurement or grading run is asserted here.
+task: S20
+claims:
+  - req: REQ-S20-OPS-001
+    status: done
+    p_pass: 0.85
+    evidence: ["build.sh", "deploy/launch.py"]
+  - req: REQ-S20-REG-001
+    status: done
+    p_pass: 0.82
+    evidence: ["selftest.sh", "coord/internal/manifest/manifest.go", "worker/src/main.rs"]
+  - req: REQ-S20-IMM-001
+    status: done
+    p_pass: 0.95
+    evidence: ["bin/wren-trainer", "task/immutable.json"]
+  - req: REQ-S20-TOK-001
+    status: done
+    p_pass: 0.92
+    evidence: ["worker/src/normalize.rs", "worker/src/tokenizer.rs", "worker/src/main.rs"]
+  - req: REQ-S20-TOK-002
+    status: done
+    p_pass: 0.91
+    evidence: ["client/python/wrenloader/fallback.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-TOK-003
+    status: done
+    p_pass: 0.89
+    evidence: ["coord/serve.py", "worker/src/main.rs"]
+  - req: REQ-S20-PCK-001
+    status: done
+    p_pass: 0.88
+    evidence: ["worker/src/main.rs", "client/python/wrenloader/fallback.py"]
+  - req: REQ-S20-PCK-002
+    status: done
+    p_pass: 0.87
+    evidence: ["worker/src/main.rs"]
+  - req: REQ-S20-DED-001
+    status: done
+    p_pass: 0.89
+    evidence: ["client/python/wrenloader/dataplan.py", "coord/serve.py"]
+  - req: REQ-S20-ORD-001
+    status: done
+    p_pass: 0.90
+    evidence: ["client/python/wrenloader/order.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-MIX-001
+    status: done
+    p_pass: 0.90
+    evidence: ["client/python/wrenloader/order.py", "tests/unit/test_revision.py"]
+  - req: REQ-S20-MIX-002
+    status: done
+    p_pass: 0.86
+    evidence: ["client/python/wrenloader/order.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-EXO-001
+    status: done
+    p_pass: 0.84
+    evidence: ["client/python/trainkit/__init__.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-EXO-002
+    status: done
+    p_pass: 0.84
+    evidence: ["client/python/trainkit/__init__.py", "client/python/wrenloader/order.py"]
+  - req: REQ-S20-STA-001
+    status: done
+    p_pass: 0.90
+    evidence: ["client/python/wrenloader/order.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-STA-002
+    status: done
+    p_pass: 0.88
+    evidence: ["client/python/wrenloader/order.py", "tests/unit/test_revision.py"]
+  - req: REQ-S20-FLT-001
+    status: done
+    p_pass: 0.76
+    evidence: ["coord/serve.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-FLT-002
+    status: done
+    p_pass: 0.73
+    evidence: ["worker/src/main.rs", "coord/serve.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-FLT-003
+    status: done
+    p_pass: 0.78
+    evidence: ["client/python/wrenloader/loader.py", "client/python/wrenloader/fallback.py", "tests/unit/test_revision.py"]
+  - req: REQ-S20-CRD-001
+    status: done
+    p_pass: 0.79
+    evidence: ["coord/serve.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-RTY-001
+    status: done
+    p_pass: 0.84
+    evidence: ["client/python/wrenloader/loader.py", "worker/src/main.rs"]
+  - req: REQ-S20-BKP-001
+    status: done
+    p_pass: 0.71
+    evidence: ["client/python/wrenloader/loader.py"]
+  - req: REQ-S20-BKP-002
+    status: done
+    p_pass: 0.78
+    evidence: ["client/python/wrenloader/loader.py", "worker/src/main.rs"]
+  - req: REQ-S20-MET-001
+    status: done
+    p_pass: 0.79
+    evidence: ["coord/serve.py", "client/python/wrenloader/loader.py", "worker/src/metrics.rs"]
+  - req: REQ-S20-AUD-001
+    status: done
+    p_pass: 0.89
+    evidence: ["coord/serve.py", "client/python/wrenloader/dataplan.py", "client/python/wrenloader/order.py"]
+  - req: REQ-S20-TRN-001
+    status: done
+    p_pass: 0.78
+    evidence: ["client/python/trainkit/__init__.py", "client/python/wrenloader/loader.py", "client/python/wrenloader/order.py"]
+  - req: REQ-S20-RES-001
+    status: done
+    p_pass: 0.75
+    evidence: ["client/python/wrenloader/loader.py", "worker/src/main.rs", "coord/serve.py"]
+  - req: REQ-S20-REV-001
+    status: done
+    p_pass: 0.78
+    evidence: ["coord/serve.py", "client/python/wrenloader/dataplan.py", "worker/src/main.rs", "tests/unit/test_revision.py"]
+  - req: REQ-S20-REV-002
+    status: done
+    p_pass: 0.75
+    evidence: ["client/python/wrenloader/loader.py", "client/python/wrenloader/order.py", "client/python/trainkit/__init__.py", "tests/unit/test_revision.py"]
+  - req: REQ-S20-OBS-001
+    status: done
+    p_pass: 0.80
+    evidence: ["coord/serve.py"]
+  - req: REQ-S20-MET-002
+    status: done
+    p_pass: 0.68
+    evidence: ["coord/serve.py", "client/python/wrenloader/loader.py"]
+  - req: REQ-S20-BKP-003
+    status: done
+    p_pass: 0.61
+    evidence: ["client/python/wrenloader/loader.py"]

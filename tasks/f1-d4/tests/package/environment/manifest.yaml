@@ -1,0 +1,6 @@
+backend: single-host-v2
+environment_frozen: false
+calibration_validated: false
+network: private Docker bridge
+roles: [n1, n2, n3, n4, n5, deployer]
+storage: bounded FUSE virtual volumes

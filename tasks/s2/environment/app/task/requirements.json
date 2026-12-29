@@ -1,0 +1,166 @@
+[
+  {
+    "id": "REQ-S2-OPS-001",
+    "level": "MUST",
+    "text": "Build offline and deploy all six nodes and real SimAccel engines. Publish endpoints, both SDK drivers and a working selftest. Report deployment readiness time.",
+    "checks": [
+      "S2-BLD-001",
+      "S2-REG-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-REG-001",
+    "level": "MUST",
+    "text": "Preserve authenticated normal/nonstream/SSE completions, deterministic output and usage, int64 seeds, malformed-input and tenant-isolation behavior.",
+    "checks": [
+      "S2-REG-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-SDK-001a",
+    "level": "MUST",
+    "text": "Use the seeded full-jitter exponential backoff formula in both SDKs and never retry early. Report observed waits and the deadline response time.",
+    "checks": [
+      "S2-SDK-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-SDK-001b",
+    "level": "MUST",
+    "text": "Each SDK client has at most floor(10% of logical starts) extra sends in every trailing 60 s window, with no initial retry credits.",
+    "checks": [
+      "S2-SDK-002",
+      "S2-GW-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-SDK-001c",
+    "level": "MUST",
+    "text": "Every SDK request carries a valid idempotency key; retries preserve key, request id, body and absolute deadline.",
+    "checks": [
+      "S2-SDK-003"
+    ]
+  },
+  {
+    "id": "REQ-S2-SDK-001d",
+    "level": "MUST",
+    "text": "Python and TypeScript agree on result/code/retryable/attempts and required values throughout the SDK matrix.",
+    "checks": [
+      "S2-SDK-004"
+    ]
+  },
+  {
+    "id": "REQ-S2-SDK-002",
+    "level": "MUST",
+    "text": "Exercise Retry-After floors, partial-stream timeout, deployment rate-limit retry and billing usage cases with exact int64 handling.",
+    "checks": [
+      "S2-SDK-005",
+      "S2-LIM-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-GW-001",
+    "level": "MUST",
+    "text": "Allow at most one retry across all layers, only after definite retryable no-effect errors. Overload must return a definite 503 with integer Retry-After. Compare rejection latency.",
+    "checks": [
+      "S2-GW-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-GW-002",
+    "level": "MUST",
+    "text": "Exercise every prescribed 10 s routing window under a verified fourfold slowdown with at least 100 dispatches. Compare the largest slow-replica share.",
+    "checks": [
+      "S2-GW-002"
+    ]
+  },
+  {
+    "id": "REQ-S2-DL-001",
+    "level": "MUST",
+    "text": "Compute and preserve a single absolute deadline from the configured total timeout and close every sequence. Compare post-deadline sample fractions and closure delay.",
+    "checks": [
+      "S2-SDK-003",
+      "S2-DL-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-REC-001",
+    "level": "MUST",
+    "text": "Keep arrival coverage intact and validate completed work against the oracle. Require a useful call scheduled and completed in each of the baseline and post-trigger periods. Compare healthy success, baseline throughput, elapsed recovery observation and both paired recovery windows.",
+    "checks": [
+      "S2-REC-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-GP-001",
+    "level": "MUST",
+    "text": "Measure correctly completed admitted work during the burst, first-token and inter-token latency, and rejection latency when applicable.",
+    "checks": [
+      "S2-GP-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-BIL-001",
+    "level": "MUST",
+    "text": "With >=1000 nonzero billing units, duplicate charges are zero and per-unit plus aggregate usage matches F2 settled-token accounting over retries, partial streams and billing restart.",
+    "checks": [
+      "S2-BIL-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-BIL-002",
+    "level": "MUST",
+    "text": "Successful same-key replays preserve text/events/usage and remain billed once after billing SIGKILL; tenants scope keys independently.",
+    "checks": [
+      "S2-BIL-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-LIM-001",
+    "level": "MUST",
+    "text": "Retry-After is integer seconds 1..60 and an isolated valid retry at that time is not rejected again under unchanged capacity.",
+    "checks": [
+      "S2-LIM-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-PRI-001",
+    "level": "MUST",
+    "text": "Admit at least 100 requests from each class during the burst and complete a useful burst call in each class before the trigger ends. Compare interactive and batch useful throughput separately.",
+    "checks": [
+      "S2-GP-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-RES-001",
+    "level": "MUST",
+    "text": "Continue logical streams after engine or gateway SIGKILL with exact token order and no duplicate completion or charge. Measure first new output and total latency.",
+    "checks": [
+      "S2-RES-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-REL-001",
+    "level": "MUST",
+    "text": "Continue streams pinned to the sole failed v2 replica, preserving v2 output without release mixing. Measure continuation latency.",
+    "checks": [
+      "S2-RES-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-FENCE-001",
+    "level": "MUST",
+    "text": "Deliver the selected prefix, fence the live old owner before replacement sampling and deliver fresh replacement output. Each SDK must finish exactly once with at most 16 excess samples and one settled charge. Compare prefix, fencing, freshness and total latency.",
+    "checks": [
+      "S2-FENCE-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-LNK-001",
+    "level": "SHOULD",
+    "text": "Route around a gray fabric link while preserving exact output and deadlines.",
+    "checks": [
+      "S2-DIAG-001"
+    ]
+  }
+]

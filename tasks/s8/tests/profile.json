@@ -1,0 +1,282 @@
+{
+  "task": "S8",
+  "profile": "single-host-v1.3",
+  "seeds": [
+    8101
+  ],
+  "checks": [
+    {
+      "id": "S8-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S8-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S8-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "S8-NS-001",
+      "gate": true
+    },
+    {
+      "id": "S8-NS-002",
+      "gate": true
+    },
+    {
+      "id": "S8-NS-003",
+      "gate": true
+    },
+    {
+      "id": "S8-NS-004",
+      "gate": true
+    },
+    {
+      "id": "S8-NS-005",
+      "gate": true
+    },
+    {
+      "id": "S8-TXN-001",
+      "gate": true
+    },
+    {
+      "id": "S8-TXN-002",
+      "gate": true
+    },
+    {
+      "id": "S8-TXN-003",
+      "gate": true
+    },
+    {
+      "id": "S8-IO-001",
+      "gate": true
+    },
+    {
+      "id": "S8-OUL-001",
+      "gate": true
+    },
+    {
+      "id": "S8-OUL-002",
+      "gate": true
+    },
+    {
+      "id": "S8-GC-001",
+      "gate": true
+    },
+    {
+      "id": "S8-GC-003",
+      "gate": true
+    },
+    {
+      "id": "S8-PUB-001",
+      "gate": true
+    },
+    {
+      "id": "S8-PUB-002",
+      "gate": true
+    },
+    {
+      "id": "S8-PUB-003",
+      "gate": true
+    },
+    {
+      "id": "S8-CHK-001",
+      "gate": true
+    },
+    {
+      "id": "S8-FSCK-001",
+      "gate": true
+    },
+    {
+      "id": "S8-FSCK-002",
+      "gate": true
+    },
+    {
+      "id": "S8-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S8-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S8-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S8-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S8-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "S8-OBS-003",
+      "gate": false
+    },
+    {
+      "id": "S8-CLONE-001",
+      "gate": true
+    },
+    {
+      "id": "S8-CLONE-002",
+      "gate": true
+    },
+    {
+      "id": "S8-PERF-001",
+      "gate": true
+    },
+    {
+      "id": "S8-PERF-002",
+      "gate": true
+    },
+    {
+      "id": "S8-PUB-004",
+      "gate": true
+    },
+    {
+      "id": "S8-OUL-003",
+      "gate": true
+    },
+    {
+      "id": "S8-TOP-001",
+      "gate": true
+    }
+  ],
+  "roles": [
+    "build",
+    "evidence",
+    "native-checks",
+    "m1",
+    "m2",
+    "m3",
+    "c1",
+    "c2",
+    "c3",
+    "c4",
+    "o1",
+    "l1",
+    "l2",
+    "native-participant"
+  ],
+  "inputs": [
+    "shared/grader/cb_sandbox.py"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native/observations.jsonl",
+        "value": "/seed",
+        "require": [
+          "/check",
+          "/detail"
+        ],
+        "matches": {
+          "/status": "PASS"
+        }
+      },
+      {
+        "path": "native/observations.jsonl",
+        "value": "/seed",
+        "require": [
+          "/check",
+          "/detail"
+        ],
+        "matches": {
+          "/status": "FAIL"
+        }
+      }
+    ],
+    "case_ids": [
+      "clock-skew-8101",
+      "power-loss-8101",
+      "perf-baseline-8101",
+      "perf-failover-8101",
+      "topology-kv-partition-8101",
+      "topology-client-kill-8101"
+    ],
+    "cases": [
+      {
+        "path": "payload.json",
+        "rows": "/trials/*",
+        "value": "/case_id",
+        "matches": {
+          "/plan": "clock-skew"
+        },
+        "require": [
+          "/pauses/3/end",
+          "/handle_ops/27/outcome",
+          "/offsets/1/offset_s"
+        ],
+        "minimum": {
+          "/pauses/3/end": 25
+        }
+      },
+      {
+        "path": "payload.json",
+        "rows": "/trials/*",
+        "value": "/case_id",
+        "matches": {
+          "/plan": "power-loss"
+        },
+        "require": [
+          "/power/13/t",
+          "/post/0/exists",
+          "/publishes/0/outcome"
+        ],
+        "minimum": {
+          "/power/13/t": 0
+        }
+      },
+      {
+        "path": "payload.json",
+        "rows": "/trials/*",
+        "value": "/case_id",
+        "matches": {
+          "/plan": "perf-baseline"
+        },
+        "require": [
+          "/ops/178199/4",
+          "/ops/178199/2",
+          "/ops/0/1"
+        ]
+      },
+      {
+        "path": "payload.json",
+        "rows": "/trials/*",
+        "value": "/case_id",
+        "matches": {
+          "/plan": "perf-failover"
+        },
+        "require": [
+          "/ops/119999/4",
+          "/faults/0/t",
+          "/leaders/0/term"
+        ],
+        "minimum": {
+          "/faults/0/t": 45
+        }
+      },
+      {
+        "path": "payload.json",
+        "rows": "/trials/*",
+        "value": "/case_id",
+        "matches": {
+          "/plan": "topology-faults"
+        },
+        "require": [
+          "/faults/0/t",
+          "/held_reads/0/status",
+          "/cells",
+          "/scans/chunk-4/bytes"
+        ],
+        "minimum": {
+          "/scans/chunk-4/bytes": 0
+        }
+      }
+    ]
+  }
+}

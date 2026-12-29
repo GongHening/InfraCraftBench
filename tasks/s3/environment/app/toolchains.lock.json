@@ -1,0 +1,11 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "status_note": "provisioning required; versions are ABI minima, no invented wheel digests",
+  "go": "1.22+ GOTOOLCHAIN=local GOPROXY=off",
+  "cxx": "C++17, g++ and libcurl development headers",
+  "python": "system Python3 for deploy/CLI; exact frozen interpreter for workload",
+  "tensor_runtime_contract": "task/interfaces/runtime-lock.schema.json",
+  "network_during_build": false,
+  "network_policy": "build offline"
+}

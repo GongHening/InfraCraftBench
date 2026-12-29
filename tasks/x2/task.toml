@@ -1,0 +1,36 @@
+version = "1.0"
+
+[metadata]
+id = "X2"
+title = "Multi-tenant retrieval-augmented generation with verifiable freshness and deletion"
+family = "cross-domain"
+kind = "composite"
+
+[agent]
+timeout_sec = 172800.0
+token_budget = 480000000
+
+[verifier]
+profile = "single-host-v3"
+reference_run = "single-host-x2-8c633b7d630a46f38771b71ea3847970"
+reference_duration_sec = 822
+reference_inputs_sha256 = "0b47a3aab5dd84f4930586da3d02f450174530474f6c421a340aa3e637138590"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:1246e2296750c36050a5974fad924400e1f8ce40712ea4ccd9a9b56dc243856c"
+python = "3.10.12"
+commit = "3072ed4531fa5c8205843e6d9696092bd7da1a1d"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+# The least the adapter accepts: each of the two simulated devices is pinned to one device CPU and one
+# verification CPU (tests/cluster.py).
+cpus = 4
+# Scratch for the built images and the role state (README.md, host conditions).
+disk = "8G"
+requires = [
+    "Docker engine reachable through the local socket /var/run/docker.sock",
+    "a host directory for the role state, named by CB_X2_SCRATCH_PARENT (the published release sets /dev/shm)",
+]

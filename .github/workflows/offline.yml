@@ -1,0 +1,21 @@
+name: Offline checks
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  materials-and-grader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare offline test dependencies
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml; from jsonschema import Draft202012Validator'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml python3-jsonschema
+          fi
+      - run: PATH="/usr/bin:$PATH" bash tools/check-offline

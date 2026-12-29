@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infracraftbench.local/s18/job-state-v2.schema.json",
+  "title": "osprey-jobstate-v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "job_id",
+    "step",
+    "transaction_id",
+    "seed",
+    "max_steps",
+    "model",
+    "world_size",
+    "optimizer",
+    "data_cursor",
+    "eval_rng",
+    "slot_noise"
+  ],
+  "properties": {
+    "format": {
+      "const": "osprey-jobstate-v2"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^j-[0-9a-f]{12}$"
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "max_steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memory_log2_rows",
+        "memory_warmup_steps"
+      ],
+      "properties": {
+        "memory_log2_rows": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 20
+        },
+        "memory_warmup_steps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "world_size": {
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        12
+      ]
+    },
+    "optimizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dense_step",
+        "memory_step"
+      ],
+      "properties": {
+        "dense_step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_step": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "data_cursor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "eval_rng": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "state_hex"
+      ],
+      "properties": {
+        "format": {
+          "const": "torch-cpu-generator-v1"
+        },
+        "state_hex": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2})+$"
+        }
+      }
+    },
+    "slot_noise": {
+      "type": "array",
+      "minItems": 12,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "format",
+          "slot",
+          "state"
+        ],
+        "properties": {
+          "format": {
+            "const": "osprey-slot-noise-v1"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 11
+          },
+          "state": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        }
+      }
+    }
+  }
+}

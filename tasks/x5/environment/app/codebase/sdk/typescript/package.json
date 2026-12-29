@@ -1,0 +1,9 @@
+{
+  "name": "twinlake-sdk",
+  "version": "0.1.0-starter",
+  "private": true,
+  "description": "Twinlake TypeScript SDK starter; no npm dependencies, built with the preinstalled tsc",
+  "main": "testee.js",
+  "dependencies": {},
+  "devDependencies": {}
+}

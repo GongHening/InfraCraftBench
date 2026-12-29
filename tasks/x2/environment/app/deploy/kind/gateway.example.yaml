@@ -1,0 +1,59 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Illustrative only: shows labels, limits, probes and secret references required by deploy.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quarry-gateway
+  namespace: quarry-sut
+  labels:
+    app.kubernetes.io/part-of: quarry
+    quarry.io/role: gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: quarry-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: quarry-gateway
+        app.kubernetes.io/part-of: quarry
+        quarry.io/role: gateway
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: quarry-gateway
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: gateway
+          image: quarry/gateway:v1
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          env:
+            - name: QUARRY_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: quarry-internal
+                  key: secret
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 400m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false

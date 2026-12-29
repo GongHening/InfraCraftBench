@@ -1,0 +1,392 @@
+{
+  "task": "S19",
+  "profile": "single-host-v6",
+  "seeds": [
+    1907,
+    3119,
+    4423
+  ],
+  "roles": [
+    "controller",
+    "worker-0",
+    "worker-1",
+    "worker-2",
+    "worker-3",
+    "build",
+    "selftest",
+    "replay",
+    "fault-proxy"
+  ],
+  "checks": [
+    {
+      "id": "S19-SAF-001",
+      "gate": true
+    },
+    {
+      "id": "S19-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "S19-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S19-API-001",
+      "gate": true
+    },
+    {
+      "id": "S19-API-002",
+      "gate": true
+    },
+    {
+      "id": "S19-SCH-001",
+      "gate": true
+    },
+    {
+      "id": "S19-SCH-002",
+      "gate": true
+    },
+    {
+      "id": "S19-SCH-003",
+      "gate": true
+    },
+    {
+      "id": "S19-SCH-004",
+      "gate": true
+    },
+    {
+      "id": "S19-SCH-005",
+      "gate": true
+    },
+    {
+      "id": "S19-NUM-001",
+      "gate": true
+    },
+    {
+      "id": "S19-NUM-002",
+      "gate": true
+    },
+    {
+      "id": "S19-NUM-003",
+      "gate": true
+    },
+    {
+      "id": "S19-NUM-004",
+      "gate": true
+    },
+    {
+      "id": "S19-NUM-005",
+      "gate": true
+    },
+    {
+      "id": "S19-MEM-001",
+      "gate": true
+    },
+    {
+      "id": "S19-CKP-001",
+      "gate": true
+    },
+    {
+      "id": "S19-CKP-002",
+      "gate": true
+    },
+    {
+      "id": "S19-CKP-003",
+      "gate": true
+    },
+    {
+      "id": "S19-CKP-004",
+      "gate": true
+    },
+    {
+      "id": "S19-HNG-001",
+      "gate": true
+    },
+    {
+      "id": "S19-HNG-002",
+      "gate": true
+    },
+    {
+      "id": "S19-HNG-003",
+      "gate": true
+    },
+    {
+      "id": "S19-HNG-004",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-001",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-002",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-003",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-004",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-005",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-006",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-007",
+      "gate": false
+    },
+    {
+      "id": "S19-REC-008",
+      "gate": true
+    },
+    {
+      "id": "S19-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S19-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "S19-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "S19-OBS-004",
+      "gate": false
+    },
+    {
+      "id": "S19-PRF-001",
+      "gate": true
+    },
+    {
+      "id": "S19-PRF-002",
+      "gate": false
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "raw/capture.json",
+        "rows": "/cases/*",
+        "value": "/seed",
+        "require": [
+          "/groups/3/completed_ns",
+          "/status_history/0/body/spec/seed",
+          "/deployment/readiness/0/at_ns",
+          "/memory/0/peak_bytes",
+          "/processes/0/pid"
+        ],
+        "matches": {
+          "/outcome": "collected",
+          "/groups/3/world_size": 4
+        },
+        "type": "integer"
+      }
+    ],
+    "case_ids": [
+      "pp-m1-1907",
+      "pp-m3-1907",
+      "pp-m5-1907",
+      "pp-m6-1907",
+      "pp-m8-1907",
+      "pp-m12-1907",
+      "recompute-1907",
+      "gpipe-1907",
+      "v1-1907",
+      "long-1907",
+      "perf-1907",
+      "slowlink-1907",
+      "local-1907",
+      "kill-1907",
+      "stop-1907",
+      "partition-1907",
+      "ckptrace-1907",
+      "corrupt-1907",
+      "controller-1907",
+      "launchdelay-1907",
+      "crashloop-1907",
+      "cancel-1907",
+      "pp-m1-3119",
+      "pp-m3-3119",
+      "pp-m5-3119",
+      "pp-m6-3119",
+      "pp-m8-3119",
+      "pp-m12-3119",
+      "recompute-3119",
+      "gpipe-3119",
+      "v1-3119",
+      "long-3119",
+      "perf-3119",
+      "slowlink-3119",
+      "local-3119",
+      "kill-3119",
+      "stop-3119",
+      "partition-3119",
+      "ckptrace-3119",
+      "corrupt-3119",
+      "controller-3119",
+      "launchdelay-3119",
+      "crashloop-3119",
+      "cancel-3119",
+      "pp-m1-4423",
+      "pp-m3-4423",
+      "pp-m5-4423",
+      "pp-m6-4423",
+      "pp-m8-4423",
+      "pp-m12-4423",
+      "recompute-4423",
+      "gpipe-4423",
+      "v1-4423",
+      "long-4423",
+      "perf-4423",
+      "slowlink-4423",
+      "local-4423",
+      "kill-4423",
+      "stop-4423",
+      "partition-4423",
+      "ckptrace-4423",
+      "corrupt-4423",
+      "controller-4423",
+      "launchdelay-4423",
+      "crashloop-4423",
+      "cancel-4423",
+      "perf-1907-baseline",
+      "perf-3119-baseline",
+      "perf-4423-baseline",
+      "unknown-field-1907",
+      "micro-batches-0-1907",
+      "micro-batches-33-1907",
+      "micro-batches-float-1907",
+      "seq-len-100-1907",
+      "stages-3-1907",
+      "global-batch-64-1907",
+      "recovery-unknown-1907",
+      "recovery-null-1907",
+      "local-gpipe-1907",
+      "schedule-zb-1907",
+      "recompute-string-1907",
+      "max-steps-0-1907",
+      "keep-last-0-1907",
+      "missing-name-1907",
+      "bad-name-1907",
+      "api-v3-1907",
+      "mixed-v1-v2-1907",
+      "v1-recovery-1907",
+      "v1-mbs-3-1907",
+      "v1-mbs-64-1907",
+      "malformed-1907",
+      "array-body-1907",
+      "unknown-job-1907",
+      "unknown-cancel-1907",
+      "bad-limit-1907",
+      "unknown-field-3119",
+      "micro-batches-0-3119",
+      "micro-batches-33-3119",
+      "micro-batches-float-3119",
+      "seq-len-100-3119",
+      "stages-3-3119",
+      "global-batch-64-3119",
+      "recovery-unknown-3119",
+      "recovery-null-3119",
+      "local-gpipe-3119",
+      "schedule-zb-3119",
+      "recompute-string-3119",
+      "max-steps-0-3119",
+      "keep-last-0-3119",
+      "missing-name-3119",
+      "bad-name-3119",
+      "api-v3-3119",
+      "mixed-v1-v2-3119",
+      "v1-recovery-3119",
+      "v1-mbs-3-3119",
+      "v1-mbs-64-3119",
+      "malformed-3119",
+      "array-body-3119",
+      "unknown-job-3119",
+      "unknown-cancel-3119",
+      "bad-limit-3119",
+      "unknown-field-4423",
+      "micro-batches-0-4423",
+      "micro-batches-33-4423",
+      "micro-batches-float-4423",
+      "seq-len-100-4423",
+      "stages-3-4423",
+      "global-batch-64-4423",
+      "recovery-unknown-4423",
+      "recovery-null-4423",
+      "local-gpipe-4423",
+      "schedule-zb-4423",
+      "recompute-string-4423",
+      "max-steps-0-4423",
+      "keep-last-0-4423",
+      "missing-name-4423",
+      "bad-name-4423",
+      "api-v3-4423",
+      "mixed-v1-v2-4423",
+      "v1-recovery-4423",
+      "v1-mbs-3-4423",
+      "v1-mbs-64-4423",
+      "malformed-4423",
+      "array-body-4423",
+      "unknown-job-4423",
+      "unknown-cancel-4423",
+      "bad-limit-4423"
+    ],
+    "cases": [
+      {
+        "path": "raw/capture.json",
+        "rows": "/cases/*",
+        "value": "/id",
+        "require": [
+          "/groups/3/completed_ns",
+          "/status_history/0/body/spec/seed",
+          "/deployment/readiness/0/at_ns",
+          "/memory/0/peak_bytes",
+          "/processes/0/pid"
+        ],
+        "matches": {
+          "/outcome": "collected",
+          "/groups/3/world_size": 4
+        }
+      },
+      {
+        "path": "raw/capture.json",
+        "rows": "/reference_pairs/*/case",
+        "value": "/id",
+        "require": [
+          "/groups/3/completed_ns",
+          "/status_history/0/body/spec/seed",
+          "/deployment/readiness/0/at_ns",
+          "/memory/0/peak_bytes",
+          "/processes/0/pid"
+        ],
+        "matches": {
+          "/outcome": "collected",
+          "/groups/3/world_size": 4
+        }
+      },
+      {
+        "path": "raw/capture.json",
+        "rows": "/api_probes/*",
+        "value": "/id",
+        "require": [
+          "/at_ns",
+          "/request/method",
+          "/request/path",
+          "/status"
+        ],
+        "minimum": {
+          "/status": 100
+        }
+      }
+    ]
+  }
+}

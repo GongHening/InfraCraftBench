@@ -1,0 +1,429 @@
+{
+  "task": "X2",
+  "profile": "single-host-v3",
+  "seeds": [
+    5
+  ],
+  "roles": [
+    "builder",
+    "sdk-evaluator",
+    "ingest",
+    "gateway-0",
+    "gateway-1",
+    "generator-w5",
+    "generator-w6",
+    "device-w5",
+    "device-w6",
+    "shard-0-0",
+    "shard-0-1",
+    "shard-1-0",
+    "shard-1-1",
+    "shard-2-0",
+    "shard-2-1",
+    "shard-3-0",
+    "shard-3-1",
+    "collector",
+    "selftest",
+    "config-probe",
+    "blobstore",
+    "otlp",
+    "recording-proxy",
+    "sdk-participant"
+  ],
+  "checks": [
+    {
+      "id": "X2-IMM-001",
+      "gate": true
+    },
+    {
+      "id": "X2-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "X2-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "X2-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "X2-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "X2-SDK-004",
+      "gate": true
+    },
+    {
+      "id": "X2-DEP-002",
+      "gate": true
+    },
+    {
+      "id": "X2-DEP-003",
+      "gate": true
+    },
+    {
+      "id": "X2-CFG-001",
+      "gate": true
+    },
+    {
+      "id": "X2-API-001",
+      "gate": true
+    },
+    {
+      "id": "X2-API-002",
+      "gate": true
+    },
+    {
+      "id": "X2-API-003",
+      "gate": true
+    },
+    {
+      "id": "X2-ING-001",
+      "gate": true
+    },
+    {
+      "id": "X2-ING-002",
+      "gate": true
+    },
+    {
+      "id": "X2-ING-003",
+      "gate": true
+    },
+    {
+      "id": "X2-EMB-001",
+      "gate": true
+    },
+    {
+      "id": "X2-IDX-001",
+      "gate": true
+    },
+    {
+      "id": "X2-IDX-002",
+      "gate": true
+    },
+    {
+      "id": "X2-IDX-003",
+      "gate": true
+    },
+    {
+      "id": "X2-IDX-004",
+      "gate": true
+    },
+    {
+      "id": "X2-FRS-001",
+      "gate": true
+    },
+    {
+      "id": "X2-FRS-002",
+      "gate": true
+    },
+    {
+      "id": "X2-DEL-001",
+      "gate": true
+    },
+    {
+      "id": "X2-DEL-002",
+      "gate": true
+    },
+    {
+      "id": "X2-DEL-004",
+      "gate": true
+    },
+    {
+      "id": "X2-ISO-001",
+      "gate": true
+    },
+    {
+      "id": "X2-ISO-002",
+      "gate": true
+    },
+    {
+      "id": "X2-ISO-003",
+      "gate": true
+    },
+    {
+      "id": "X2-REB-001",
+      "gate": true
+    },
+    {
+      "id": "X2-REB-002",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-001",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-002",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-003",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-004",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-005",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-006",
+      "gate": true
+    },
+    {
+      "id": "X2-FT-007",
+      "gate": true
+    },
+    {
+      "id": "X2-GEN-001",
+      "gate": true
+    },
+    {
+      "id": "X2-GEN-002",
+      "gate": true
+    },
+    {
+      "id": "X2-GEN-003",
+      "gate": true
+    },
+    {
+      "id": "X2-GEN-004",
+      "gate": true
+    },
+    {
+      "id": "X2-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "X2-SLO-002",
+      "gate": true
+    },
+    {
+      "id": "X2-SLO-003",
+      "gate": false
+    },
+    {
+      "id": "X2-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "X2-BIL-002",
+      "gate": true
+    },
+    {
+      "id": "X2-QTA-001",
+      "gate": true
+    },
+    {
+      "id": "X2-QTA-002",
+      "gate": true
+    },
+    {
+      "id": "X2-QTA-003",
+      "gate": true
+    },
+    {
+      "id": "X2-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "X2-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "X2-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "X2-OBS-004",
+      "gate": false
+    },
+    {
+      "id": "X2-UPG-001",
+      "gate": true
+    },
+    {
+      "id": "X2-VIEW-001",
+      "gate": true
+    },
+    {
+      "id": "X2-VIEW-002",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/simaccel",
+    "shared/grader/cb_sandbox.py"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "seed-*/ops.jsonl",
+        "value": "/seed",
+        "require": [
+          "/attempts",
+          "/request_id",
+          "/scheduled_ns"
+        ],
+        "minimum": {
+          "/scheduled_ns": 1
+        }
+      }
+    ],
+    "case_ids": [
+      "X2-IMM-001:0",
+      "X2-DEP-001:0",
+      "X2-SDK-001:5",
+      "X2-SDK-002:5",
+      "X2-SDK-003:5",
+      "X2-SDK-004:5",
+      "X2-DEP-002:5",
+      "X2-DEP-003:5",
+      "X2-CFG-001:5",
+      "X2-API-001:5",
+      "X2-API-002:5",
+      "X2-API-003:5",
+      "X2-ING-001:5",
+      "X2-ING-002:5",
+      "X2-ING-003:5",
+      "X2-EMB-001:5",
+      "X2-IDX-001:5",
+      "X2-IDX-002:5",
+      "X2-IDX-003:5",
+      "X2-IDX-004:5",
+      "X2-FRS-001:5",
+      "X2-FRS-002:5",
+      "X2-DEL-001:5",
+      "X2-DEL-002:5",
+      "X2-DEL-004:5",
+      "X2-ISO-001:5",
+      "X2-ISO-002:5",
+      "X2-ISO-003:5",
+      "X2-REB-001:5",
+      "X2-REB-002:5",
+      "X2-FT-001:5",
+      "X2-FT-002:5",
+      "X2-FT-003:5",
+      "X2-FT-004:5",
+      "X2-FT-005:5",
+      "X2-FT-006:5",
+      "X2-FT-007:5",
+      "X2-GEN-001:5",
+      "X2-GEN-002:5",
+      "X2-GEN-003:5",
+      "X2-GEN-004:5",
+      "X2-SLO-001:5",
+      "X2-SLO-002:5",
+      "X2-SLO-003:5",
+      "X2-BIL-001:5",
+      "X2-BIL-002:5",
+      "X2-QTA-001:5",
+      "X2-QTA-002:5",
+      "X2-QTA-003:5",
+      "X2-OBS-001:5",
+      "X2-OBS-002:5",
+      "X2-OBS-003:5",
+      "X2-OBS-004:5",
+      "X2-UPG-001:5",
+      "X2-VIEW-001:5",
+      "X2-VIEW-002:5"
+    ],
+    "cases": [
+      {
+        "path": "check-observations.jsonl",
+        "rows": "",
+        "value": "/case_id",
+        "require": [
+          "/detail",
+          "/completed_ns"
+        ],
+        "matches": {
+          "/status": "PASS"
+        },
+        "minimum": {
+          "/completed_ns": 1
+        }
+      },
+      {
+        "path": "check-observations.jsonl",
+        "rows": "",
+        "value": "/case_id",
+        "require": [
+          "/detail",
+          "/completed_ns"
+        ],
+        "matches": {
+          "/status": "FAIL"
+        },
+        "minimum": {
+          "/completed_ns": 1
+        }
+      },
+      {
+        "path": "sdk/sdk-checks.json",
+        "rows": "/*",
+        "value": "/case_id",
+        "require": [
+          "/detail",
+          "/completed_ns"
+        ],
+        "matches": {
+          "/status": "PASS"
+        },
+        "minimum": {
+          "/completed_ns": 1
+        }
+      },
+      {
+        "path": "sdk/sdk-checks.json",
+        "rows": "/*",
+        "value": "/case_id",
+        "require": [
+          "/detail",
+          "/completed_ns"
+        ],
+        "matches": {
+          "/status": "FAIL"
+        },
+        "minimum": {
+          "/completed_ns": 1
+        }
+      }
+    ],
+    "inner_roles": [
+      {
+        "path": "seed-*/facility-listeners.json",
+        "rows": "/*",
+        "value": "/role",
+        "container": "/container",
+        "require": [
+          "/address",
+          "/observed_ns"
+        ],
+        "outer": "collector"
+      }
+    ]
+  },
+  "verified_failure_roles": {
+    "X2-DEL-001": [
+      "collector",
+      "recording-proxy",
+      "gateway-0",
+      "gateway-1",
+      "ingest",
+      "shard-0-0",
+      "shard-0-1",
+      "shard-1-0",
+      "shard-1-1",
+      "shard-2-0",
+      "shard-2-1",
+      "shard-3-0",
+      "shard-3-1"
+    ]
+  }
+}

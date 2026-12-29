@@ -1,0 +1,32 @@
+version = "1.0"
+
+[metadata]
+id = "S13"
+title = "Halyard: version skew during a rolling model upgrade"
+family = "inference"
+kind = "scenario"
+depth = 5
+
+[agent]
+timeout_sec = 57600.0
+token_budget = 160000000
+
+[verifier]
+profile = "single-host-v4"
+reference_run = "single-host-s13-2b245786317b4eca8438ad52133215bf"
+reference_duration_sec = 1932
+reference_inputs_sha256 = "95a5e93adc8ed35428be47e4126c59356b952b58ac4fd8992ffb1a4c29343987"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:aac35eaede8b226a089c6c05860538f0bddcba0306b7882dffb622928909b13f"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+
+[verifier.host]
+# cpus is the minimum tests/run accepts. The number of its six trials that tests/run runs at a time is the
+# number of available CPUs divided by six, rounded down (at least one), unless CB_S13_PARALLEL_TRIALS sets the limit.
+cpus = 8
+requires = ["x86-64 with the x86-64-v3 instruction set"]

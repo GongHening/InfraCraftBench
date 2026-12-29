@@ -1,0 +1,532 @@
+{
+  "task": "S18",
+  "profile": "single-host-v2.2",
+  "seeds": [
+    17,
+    29,
+    43,
+    3,
+    31,
+    59
+  ],
+  "roles": [
+    "controller",
+    "worker-0",
+    "worker-1",
+    "worker-2",
+    "worker-3",
+    "worker-4",
+    "worker-5"
+  ],
+  "checks": [
+    {
+      "id": "S18-DEP-001",
+      "gate": true
+    },
+    {
+      "id": "S18-DEP-002",
+      "gate": false
+    },
+    {
+      "id": "S18-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "S18-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "S18-API-001",
+      "gate": true
+    },
+    {
+      "id": "S18-LAY-001",
+      "gate": true
+    },
+    {
+      "id": "S18-DET-001",
+      "gate": true
+    },
+    {
+      "id": "S18-DET-002",
+      "gate": true
+    },
+    {
+      "id": "S18-DET-003",
+      "gate": true
+    },
+    {
+      "id": "S18-CKP-001",
+      "gate": true
+    },
+    {
+      "id": "S18-CKP-002",
+      "gate": true
+    },
+    {
+      "id": "S18-CKP-003",
+      "gate": true
+    },
+    {
+      "id": "S18-CKP-004",
+      "gate": true
+    },
+    {
+      "id": "S18-CKP-005",
+      "gate": true
+    },
+    {
+      "id": "S18-ASY-001",
+      "gate": true
+    },
+    {
+      "id": "S18-ASY-002",
+      "gate": true
+    },
+    {
+      "id": "S18-MEM-001",
+      "gate": true
+    },
+    {
+      "id": "S18-MEM-002",
+      "gate": true
+    },
+    {
+      "id": "S18-MEM-003",
+      "gate": true
+    },
+    {
+      "id": "S18-REC-001",
+      "gate": true
+    },
+    {
+      "id": "S18-REC-002",
+      "gate": true
+    },
+    {
+      "id": "S18-REC-003",
+      "gate": true
+    },
+    {
+      "id": "S18-RSH-001",
+      "gate": true
+    },
+    {
+      "id": "S18-RSH-002",
+      "gate": true
+    },
+    {
+      "id": "S18-RSH-003",
+      "gate": true
+    },
+    {
+      "id": "S18-RSH-004",
+      "gate": false
+    },
+    {
+      "id": "S18-INS-001",
+      "gate": true
+    },
+    {
+      "id": "S18-INS-002",
+      "gate": true
+    },
+    {
+      "id": "S18-INS-003",
+      "gate": true
+    },
+    {
+      "id": "S18-INS-004",
+      "gate": true
+    },
+    {
+      "id": "S18-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S18-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "S18-OBS-003",
+      "gate": true
+    },
+    {
+      "id": "S18-PRF-001",
+      "gate": true
+    },
+    {
+      "id": "S18-PRF-002",
+      "gate": false
+    },
+    {
+      "id": "S18-XOR-001",
+      "gate": true
+    },
+    {
+      "id": "S18-XOR-002",
+      "gate": true
+    },
+    {
+      "id": "S18-XOR-003",
+      "gate": true
+    },
+    {
+      "id": "S18-XOR-004",
+      "gate": true
+    }
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "seed-*/*/observation.json",
+        "value": "/seed",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        }
+      },
+      {
+        "path": "static-inspector/observations.json",
+        "rows": "/*",
+        "value": "/seed",
+        "require": [
+          "/containers",
+          "/oracle_observation"
+        ],
+        "minimum": {
+          "/command_count": 5
+        }
+      }
+    ],
+    "case_ids": [
+      "clean-17",
+      "reshard-17",
+      "kill_save-17",
+      "kill_ckptd-17",
+      "eio_retry-17",
+      "corrupt-17",
+      "truncate-17",
+      "resize_inflight-17",
+      "v1_import-17",
+      "retention-17",
+      "stripe_import-17",
+      "stripe_fallback-17",
+      "baseline-clean-17",
+      "clean-29",
+      "reshard-29",
+      "kill_save-29",
+      "kill_ckptd-29",
+      "eio_retry-29",
+      "corrupt-29",
+      "truncate-29",
+      "resize_inflight-29",
+      "v1_import-29",
+      "retention-29",
+      "stripe_import-29",
+      "stripe_fallback-29",
+      "baseline-clean-29",
+      "clean-43",
+      "reshard-43",
+      "kill_save-43",
+      "kill_ckptd-43",
+      "eio_retry-43",
+      "corrupt-43",
+      "truncate-43",
+      "resize_inflight-43",
+      "v1_import-43",
+      "retention-43",
+      "stripe_import-43",
+      "stripe_fallback-43",
+      "baseline-clean-43",
+      "inspector-show-3",
+      "inspector-verify-3",
+      "inspector-plan-3",
+      "inspector-stripe-3",
+      "inspector-show-31",
+      "inspector-verify-31",
+      "inspector-plan-31",
+      "inspector-stripe-31",
+      "inspector-show-59",
+      "inspector-verify-59",
+      "inspector-plan-59",
+      "inspector-stripe-59"
+    ],
+    "cases": [
+      {
+        "path": "seed-*/clean/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/ASY-002/overlapped_transactions": 5
+        },
+        "matches": {}
+      },
+      {
+        "path": "seed-*/reshard/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/RSH-001/target_world_sizes"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/RSH-001/requests": 2
+        },
+        "matches": {
+          "/world_size": 6
+        }
+      },
+      {
+        "path": "seed-*/kill_save/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/REC-002/kill_count": 1
+        },
+        "matches": {}
+      },
+      {
+        "path": "seed-*/kill_ckptd/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/writer_probe/os_pids",
+          "/writer_probe/reported"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {}
+      },
+      {
+        "path": "seed-*/eio_retry/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/CKP-005/faults"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {
+          "/reduced/CKP-005/retry": true
+        }
+      },
+      {
+        "path": "seed-*/corrupt/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/REC-001/changes",
+          "/reduced/REC-001/rejections"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {
+          "/corruption_mode": "checksum"
+        }
+      },
+      {
+        "path": "seed-*/truncate/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/REC-001/changes",
+          "/reduced/REC-001/rejections"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {
+          "/corruption_mode": "size"
+        }
+      },
+      {
+        "path": "seed-*/resize_inflight/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/RSH-001/target_world_sizes"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/RSH-003/save_writes": 1
+        },
+        "matches": {}
+      },
+      {
+        "path": "seed-*/v1_import/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/rank_restore_steps"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {
+          "/first_observed_step": 8
+        }
+      },
+      {
+        "path": "seed-*/retention/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/CKP-004/inventory"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/REC-002/kill_count": 1,
+          "/reduced/CKP-004/retained_restore_samples": 1
+        },
+        "matches": {}
+      },
+      {
+        "path": "seed-*/stripe_import/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/rank_restore_steps",
+          "/reduced/XOR-001/transactions"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/XOR-001/parity_commits": 2,
+          "/reduced/XOR-002/repairs": 4,
+          "/reduced/XOR-002/parity_read_bytes": 1
+        },
+        "matches": {
+          "/world_size": 6,
+          "/reduced/XOR-002/attempts": 2,
+          "/first_observed_step": 8,
+          "/reduced/RSH-001/requests": 1,
+          "/reduced/XOR-002/rejections": 0
+        }
+      },
+      {
+        "path": "seed-*/stripe_fallback/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/rank_restore_steps",
+          "/reduced/XOR-001/transactions"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192,
+          "/reduced/XOR-001/parity_commits": 5,
+          "/reduced/XOR-003/repairs": 4,
+          "/reduced/XOR-003/parity_read_bytes": 1
+        },
+        "matches": {
+          "/world_size": 4,
+          "/reduced/XOR-003/attempts": 2,
+          "/reduced/XOR-003/kills": 1,
+          "/reduced/XOR-003/double_erasures": 1,
+          "/reduced/XOR-003/rejections": 1
+        }
+      },
+      {
+        "path": "seed-*/comparator/timing.json",
+        "value": "/case_id",
+        "require": [
+          "/rank_containers",
+          "/checkpoints",
+          "/end_ns_by_step"
+        ],
+        "matches": {
+          "/world_size": 4
+        },
+        "minimum": {
+          "/verified_steps": 24,
+          "/elapsed_ns": 1
+        }
+      },
+      {
+        "path": "static-inspector/observations.json",
+        "rows": "/*",
+        "value": "/case_id",
+        "require": [
+          "/containers",
+          "/oracle_observation"
+        ],
+        "minimum": {
+          "/command_count": 5
+        }
+      }
+    ]
+  },
+  "verified_failure_roles": {
+    "S18-PRF-001": [
+      "controller",
+      "worker-0",
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5"
+    ]
+  }
+}

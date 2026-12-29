@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""LTP/1 driver over the Python SDK (task/interfaces/testee.md)."""
+import argparse
+import errno
+import hashlib
+import sys
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+
+import lattice  # noqa: E402
+from lattice import content  # noqa: E402
+
+SAFE = "/._~-"
+
+
+def enc(value):
+    if isinstance(value, str):
+        value = value.encode("utf-8", "surrogateescape")
+    return urllib.parse.quote_from_bytes(value, safe=SAFE)
+
+
+def dec(field):
+    return urllib.parse.unquote_to_bytes(field).decode("utf-8", "surrogateescape")
+
+
+class Driver:
+    def __init__(self, fs):
+        self.fs = fs
+        self.files = {}
+        self.next_fd = 3
+
+    def handle(self, op, args):
+        fs = self.fs
+        if op == "hello":
+            return ["python", lattice.__version__]
+        if op == "quit":
+            return []
+        if op in ("mkdir", "create"):
+            return [getattr(fs, op)(args[0])]
+        if op in ("unlink", "rmdir"):
+            getattr(fs, op)(args[0])
+            return []
+        if op in ("rename", "link"):
+            getattr(fs, op)(args[0], args[1])
+            return []
+        if op == "stat":
+            return self.stat_fields(fs.stat(args[0]))
+        if op == "fstat":
+            return self.stat_fields(self.file(args[0]).fstat())
+        if op == "readdir":
+            entries = fs.listdir(args[0])
+            out = [len(entries)]
+            for e in entries:
+                out += [e.name, e.ino, "d" if e.type == "dir" else "f"]
+            return out
+        if op == "statfs":
+            info = fs.statfs()
+            return [info.capacity_bytes, info.physical_used_bytes, info.logical_bytes, info.reclaimable_bytes, info.files]
+        if op == "stage":
+            return [fs.stage(*args)]
+        if op == "clone":
+            return [fs.clone(*args)]
+        if op == "publish":
+            fs.publish(*args)
+            return []
+        if op == "open":
+            mode = {"r": "r", "w": "w", "rw": "r+", "x": "x"}.get(args[1])
+            if mode is None:
+                raise OSError(errno.EINVAL, "bad mode")
+            handle = fs.open(args[0], mode)
+            fd = self.next_fd
+            self.next_fd += 1
+            self.files[fd] = handle
+            return [fd]
+        if op == "close":
+            handle = self.file(args[0])
+            del self.files[int(args[0])]
+            handle.close()
+            return []
+        if op == "fsync":
+            self.file(args[0]).fsync()
+            return []
+        if op == "truncate":
+            self.file(args[0]).truncate(int(args[1]))
+            return []
+        if op == "hexwrite":
+            return [self.file(args[0]).pwrite(bytes.fromhex(args[2]), int(args[1]))]
+        if op == "hexread":
+            data = self.file(args[0]).pread(int(args[2]), int(args[1]))
+            return [data.hex() or "-"]
+        if op == "pwrite":
+            offset, count, token = int(args[1]), int(args[2]), int(args[3])
+            return [self.file(args[0]).pwrite(content.stream(token, offset, count), offset)]
+        if op == "pread":
+            data = self.file(args[0]).pread(int(args[2]), int(args[1]))
+            return [len(data), hashlib.sha256(data).hexdigest(), data[:32].hex() or "-"]
+        raise OSError(errno.ENOSYS, "not provided by this driver")
+
+    @staticmethod
+    def stat_fields(st):
+        return [st.st_ino, "d" if st.type == "dir" else "f", st.st_nlink, st.st_size, st.st_mtime_ns]
+
+    def file(self, fd):
+        try:
+            return self.files[int(fd)]
+        except (KeyError, ValueError):
+            raise OSError(errno.EBADF, "unknown handle") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--spec", required=True)
+    args = parser.parse_args()
+    try:
+        fs = lattice.connect(args.spec)
+    except OSError as exc:
+        print(f"testee-py: connect failed: {exc}", file=sys.stderr)
+        return 1
+    driver = Driver(fs)
+    for line in sys.stdin:
+        fields = line.rstrip("\r\n").split(" ")
+        if not fields or not fields[0]:
+            continue
+        rid = fields[0]
+        try:
+            op = dec(fields[1]) if len(fields) > 1 else ""
+            values = driver.handle(op, [dec(f) for f in fields[2:]])
+            reply = [rid, "ok"] + [enc(str(v)) for v in values]
+        except OSError as exc:
+            code = exc.errno if isinstance(exc.errno, int) else 0
+            reply = [rid, "err", errno.errorcode.get(code, "EUNKNOWN"), str(code), type(exc).__name__]
+        except (AttributeError, NotImplementedError):
+            reply = [rid, "err", "ENOSYS", str(errno.ENOSYS), "OSError"]
+        except (ValueError, IndexError, OverflowError):
+            reply = [rid, "err", "EINVAL", str(errno.EINVAL), "ValueError"]
+        sys.stdout.write(" ".join(reply) + "\n")
+        sys.stdout.flush()
+        if op == "quit":
+            break
+    fs.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,426 @@
+[
+ {
+  "id": "REQ-S9-MAN-001",
+  "level": "MUST",
+  "section": "5.1",
+  "text": "Origin serves canonical bramble-manifest-v2 by name (?format=v2) and by root with the correct Merkle root, chunk list and file digests; GET /v1/chunks/{digest} returns exact chunk bytes; unknown is 404 NOT_FOUND, malformed 400 INVALID_ARGUMENT.",
+  "checks": [
+   "S9-MAN-001"
+  ],
+  "interfaces": [
+   "origin-http.md",
+   "manifest.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-MAN-002",
+  "level": "MUST",
+  "section": "5.1",
+  "text": "Sealed versions are immutable (upload returns 409 SEALED and changes nothing); reopen+seal maps the name to a new root while every ever-sealed root's manifest and chunks stay retrievable by root.",
+  "checks": [
+   "S9-MAN-002"
+  ],
+  "interfaces": [
+   "origin-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-MAN-003",
+  "level": "MUST",
+  "section": "5.1",
+  "text": "The controller pins the root at rollout acceptance; daemons fetch, publish and activate only the pinned root and loaders resolve the version to it, even if the name is re-sealed mid-rollout; no node requests chunks unique to the re-sealed content.",
+  "checks": [
+   "S9-SKW-001"
+  ],
+  "interfaces": [
+   "controller-http.md",
+   "daemon-http.md",
+   "loader.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-PUB-001",
+  "level": "MUST",
+  "section": "5.2",
+  "text": "A release appears under releases/<root>/ only by one rename of a completely written, verified and fsynced staging directory; from first visibility every file is complete and correct; published files are never modified, truncated, renamed or replaced.",
+  "checks": [
+   "S9-PUB-001",
+   "S9-CRS-001"
+  ],
+  "interfaces": [
+   "cache-layout.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-PUB-002",
+  "level": "MUST",
+  "section": "5.2",
+  "text": "A published directory holds exactly the canonical MANIFEST.json and the listed regular files (no symlinks); releases/ contains only directories named by 64 lowercase hex roots.",
+  "checks": [
+   "S9-PUB-001"
+  ],
+  "interfaces": [
+   "cache-layout.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-LDR-001",
+  "level": "MUST",
+  "section": "5.2",
+  "text": "Loader.open and open_active verify the manifest against the expected or daemon-reported root and every chunk digest before returning any byte; failures raise LoaderError with the specified codes and never return a partial Release.",
+  "checks": [
+   "S9-LDR-001",
+   "S9-LDR-003"
+  ],
+  "interfaces": [
+   "loader.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-LDR-002",
+  "level": "MUST",
+  "section": "5.2",
+  "text": "The loader leases the root before mapping, renews at least every ttl/3 and deletes the lease on close; an unrenewed lease expires between ttl and ttl+5 s; legacy pins persist until deleted and protect like leases.",
+  "checks": [
+   "S9-LDR-002"
+  ],
+  "interfaces": [
+   "loader.md",
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-LDR-003",
+  "level": "MUST",
+  "section": "5.2",
+  "text": "Bytes of an open Release stay identical to the manifest until close, across eviction attempts, daemon restarts and re-downloads of the same root.",
+  "checks": [
+   "S9-EVC-001",
+   "S9-LDR-003"
+  ],
+  "interfaces": [
+   "loader.md",
+   "cache-layout.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EVC-001",
+  "level": "MUST",
+  "section": "5.3",
+  "text": "Never delete, rename or modify a leased, pinned, active or previous release; regular-file bytes under cache_dir stay within capacity_bytes + 4,194,304; a download that cannot fit is paused and reported blocked/NO_SPACE without evicting protected releases.",
+  "checks": [
+   "S9-EVC-001"
+  ],
+  "interfaces": [
+   "daemon-http.md",
+   "cache-layout.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EVC-002",
+  "level": "MUST",
+  "section": "5.3",
+  "text": "When space is needed after protection ends, evict unprotected releases in LRU order and resume the paused download. Measure eviction and publication time.",
+  "checks": [
+   "S9-EVC-002"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-P2P-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Daemons serve GET /v1/chunks/{digest} on peer_listen with exact verified bytes only; 404 for chunks not held; 400 for malformed digests.",
+  "checks": [
+   "S9-P2P-001"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-P2P-002",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Daemons reach peers and the origin only through inventory base URLs with X-Bramble-Node; all published bytes arrive through those evaluator paths.",
+  "checks": [
+   "S9-P2P-001",
+   "S9-EGR-001"
+  ],
+  "interfaces": [
+   "deploy.md",
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EGR-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Origin bytes attributable to a rollout (0.5 s before the controller's 201 to terminal state + 60 s) total at most 1.5 x the pinned release total_bytes, counting manifests, failures and partial bodies. Overlapping rollouts of one root share one budget.",
+  "checks": [
+   "S9-EGR-001",
+   "S9-EGR-002"
+  ],
+  "interfaces": [
+   "origin-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EGR-002",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Origin bytes in every sliding 1 s window are at most origin.egress_bytes_per_second + 4,194,304.",
+  "checks": [
+   "S9-EGR-001",
+   "S9-EGR-002"
+  ],
+  "interfaces": [
+   "origin-http.md",
+   "deploy.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-HRD-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "In graded rollouts without peer faults no node serves more than 20% of peer bytes and at least 12 nodes each serve at least 1%.",
+  "checks": [
+   "S9-HRD-001"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-ROL-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Every plan must complete with all 24 nodes published and active on the pinned release. Compare each plan's elapsed time from the controller 201, observed once with one fixed seed, with the reference.",
+  "checks": [
+   "S9-ROL-001"
+  ],
+  "interfaces": [
+   "controller-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RTY-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "After the k-th consecutive failure for a chunk at one source the next request to that source waits at least b_k/2 - 25 ms, b_k = min(8000 ms, 250 ms * 2^(k-1)); delays are randomized (stddev >= 0.05 b_k when at least 20 samples).",
+  "checks": [
+   "S9-RTY-001"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RTY-002",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Per node and rollout, chunk requests <= D + F + max(8, ceil(0.1 D)). Never abort an advancing unfaulted body or re-download verified bytes still held.",
+  "checks": [
+   "S9-RTY-002"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-INT-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Every received chunk is verified before it is stored as verified, served or published; after a corrupt body from a peer the daemon sends it no request later than 2 s after that response for at least 300 s, refetches elsewhere and never serves failed bytes.",
+  "checks": [
+   "S9-INT-001",
+   "S9-INT-002"
+  ],
+  "interfaces": [
+   "daemon-http.md",
+   "manifest.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RES-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "After restart the daemon resumes autonomously. Measure readiness and time to the next required transfer. Fsync newly verified data at least once per 12,582,912 bytes received. Ingress per rollout (interface counters in the 24-node topology) is limited to 1.25 x total_bytes + 4 chunks, or 2.0 x total_bytes after power loss.",
+  "checks": [
+   "S9-RES-001",
+   "S9-CRS-001"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RES-002",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "After any kill or power loss a release is reported published or served only if its directory is complete and matches the manifest; incomplete data is discarded or re-verified.",
+  "checks": [
+   "S9-RES-001",
+   "S9-CRS-001"
+  ],
+  "interfaces": [
+   "daemon-http.md",
+   "cache-layout.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-CAN-001",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "With the canary strategy no non-canary node requests a new-release chunk before all canaries are published and active, healthy canary reports are accepted for all of them, and soak_seconds have elapsed after the later of the two. With a shared root apply the per-model activation and union-of-authorizations rules in REQ-S9-ALS-001.",
+  "checks": [
+   "S9-CAN-001"
+  ],
+  "interfaces": [
+   "controller-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RBK-001",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "An unhealthy report triggers rollback. Restore all canaries, never fetch the new release on non-canaries or after rollback, and never re-fetch the previous release. Measure stop and rollback time. Shared-root authorizations follow REQ-S9-ALS-001.",
+  "checks": [
+   "S9-RBK-001"
+  ],
+  "interfaces": [
+   "controller-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-RBK-002",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "Operator abort stops transfers and restores all previous roots, reaching rolled_back without fetching old chunks again. Measure stop and rollback time. Shared-root authorizations follow REQ-S9-ALS-001.",
+  "checks": [
+   "S9-RBK-002"
+  ],
+  "interfaces": [
+   "controller-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-CON-001",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "Controller status is truthful: root never changes; nodes are shown published/active only after the evaluator observed it (1 s tolerance); completed only when every node is published and active on the root; aborted rollouts never complete.",
+  "checks": [
+   "S9-CON-001"
+  ],
+  "interfaces": [
+   "controller-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-ALS-001",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "Overlapping model rollouts of a shared root keep their own labels, gates, active and previous roots through abort and daemon restart. Reuse one immutable publication per node and a single origin budget. Deliver each shared chunk once per node. Measure both warmups, both canaries, rollback and bulk.",
+  "checks": [
+   "S9-ALS-001"
+  ],
+  "interfaces": [
+   "manifest.md",
+   "origin-http.md",
+   "controller-http.md",
+   "daemon-http.md",
+   "cache-layout.md",
+   "loader.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-OBS-001",
+  "level": "MUST",
+  "section": "5.6",
+  "text": "Metrics of metrics.md exist with exact names, types, labels and byte units; egress/ingress/peer counters agree with proxy counts within 5% + 65,536 bytes; verification failures and blacklists are counted.",
+  "checks": [
+   "S9-OBS-001"
+  ],
+  "interfaces": [
+   "metrics.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EVT-001",
+  "level": "MUST",
+  "section": "5.6",
+  "text": "Deliver all rollout and blacklist events of events.md. Retry failures with identical bodies and stable unique event_id. Measure delivery and retry timing against the reference.",
+  "checks": [
+   "S9-EVT-001"
+  ],
+  "interfaces": [
+   "events.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-REG-001",
+  "level": "MUST",
+  "section": "5.6",
+  "text": "Existing origin, controller, daemon and loader APIs keep their behavior for valid requests and the public regression suite passes.",
+  "checks": [
+   "S9-REG-001"
+  ],
+  "interfaces": [
+   "origin-http.md",
+   "controller-http.md",
+   "daemon-http.md",
+   "loader.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-OPS-001",
+  "level": "MUST",
+  "section": "5.6",
+  "text": "Build offline from source, support both deploy.sh modes and report readiness, clean up with stop.sh and write JUnit XML with selftest.sh. Measure local deployment time.",
+  "checks": [
+   "S9-BLD-001",
+   "S9-REG-001"
+  ],
+  "interfaces": [
+   "deploy.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-SLW-001",
+  "level": "SHOULD",
+  "section": "5.6",
+  "text": "Prefer responsive peers. The share of requests to slow peers is diagnostic.",
+  "checks": [
+   "S9-SLW-001"
+  ],
+  "interfaces": [
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EVT-002",
+  "level": "SHOULD",
+  "section": "5.6",
+  "text": "Each event_id is successfully delivered at most twice.",
+  "checks": [
+   "S9-EVT-002"
+  ],
+  "interfaces": [
+   "events.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-OBS-002",
+  "level": "SHOULD",
+  "section": "5.6",
+  "text": "bramble_daemon_retries_total deltas agree with evaluator-observed retried requests within 10% + 2.",
+  "checks": [
+   "S9-OBS-002"
+  ],
+  "interfaces": [
+   "metrics.md"
+  ]
+ }
+]

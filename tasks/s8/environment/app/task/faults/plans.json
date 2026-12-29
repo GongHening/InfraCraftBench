@@ -1,0 +1,25 @@
+{
+  "schema": "s8-fault-plans-v1",
+  "note": "Timings are seeded by the evaluator within the stated ranges. Every plan runs once with one fixed seed.",
+  "local": [
+    {"id": "kv-kill", "target": "process reporting shard leadership via /status (replica 0 when none)", "signal": "SIGKILL", "restart_after_s": 3, "per_run": 3},
+    {"id": "kv-pause", "target": "process reporting shard leadership", "signal": "SIGSTOP", "duration_s": [4, 6], "per_run": 3},
+    {"id": "meta-kill", "target": "one meta process", "signal": "SIGKILL", "down_s": 30, "down_s_at_publish": 10, "probe_from_s": 15},
+    {"id": "meta-pause", "target": "all meta processes", "signal": "SIGSTOP", "duration_s": [2, 15]},
+    {"id": "chunk-kill", "target": "one chunk server", "signal": "SIGKILL", "restart": "after the reads and writes of that outage"},
+    {"id": "client-kill", "target": "testee process", "signal": "SIGKILL", "moments": ["during writes", "holding handles", "owning a stage"]},
+    {"id": "client-pause", "target": "testee process", "signal": "SIGSTOP", "duration_s": [8, 25], "idle_duration_s": 11},
+    {"id": "clone-lifetime", "target": "two staged clones and a retained public source", "compose": ["gc-pause", "client-kill", "meta-kill"], "gc_stop_s": [10, 45], "client_kill": "owner of unpublished branch after close", "meta_kill": "first configured metadata process at other branch publish dispatch", "meta_down_s": 30, "reclaim_measurements_from": ["owner_kill", "last_source_close", "last_clone_unlink"]},
+    {"id": "gc-pause", "target": "gc-1", "signal": "SIGSTOP", "duration_s": [10, 45], "repeat": "until the workload ends"}
+  ],
+  "topology": [
+    {"id": "kv-partition", "target": "shard leader", "effect": "drop traffic to and from its two peers; metadata processes still reach it", "duration_s": 8, "quiescence_s": 180},
+    {"id": "client-kill", "targets": ["a data writer", "a holder of an open-unlinked file", "the owner of a populated stage"], "signal": "SIGKILL", "quiescence_s": 180},
+    {"id": "clock-skew", "effect": "host clock offsets of up to 2 s between any two hosts, combined with client-pause 8 s and 25 s"},
+    {"id": "power-loss", "targets": "all metadata and chunk nodes", "effect": "simultaneous power cut dropping volatile caches (file data not covered by a successful fsync or fdatasync), then restart"},
+    {"id": "perf-baseline", "effect": "no fault; 2,000 operations/s for 120 s, measured over [30, 120) s"},
+    {"id": "perf-failover", "effect": "kv-kill of a shard leader at t=45 s under 2,000 operations/s for 120 s; restart after 3 s"}
+  ],
+  "concurrency_rule": "At most one shard leader, one meta process or one chunk server is faulty at a time, except meta-pause and power-loss.",
+  "application_level_sleep_is_not_a_fault": true
+}

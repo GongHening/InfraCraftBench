@@ -1,0 +1,242 @@
+{
+  "task": "S11",
+  "profile": "single-host-v3",
+  "seeds": [
+    41101
+  ],
+  "checks": [
+    {
+      "id": "S11-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S11-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "S11-STS-001",
+      "gate": false
+    },
+    {
+      "id": "S11-API-001",
+      "gate": true
+    },
+    {
+      "id": "S11-EQ-001",
+      "gate": true
+    },
+    {
+      "id": "S11-EQ-002",
+      "gate": true
+    },
+    {
+      "id": "S11-EQ-003",
+      "gate": true
+    },
+    {
+      "id": "S11-PAIR-001",
+      "gate": true
+    },
+    {
+      "id": "S11-PAIR-002",
+      "gate": true
+    },
+    {
+      "id": "S11-PAIR-003",
+      "gate": true
+    },
+    {
+      "id": "S11-KV-001",
+      "gate": true
+    },
+    {
+      "id": "S11-KV-002",
+      "gate": true
+    },
+    {
+      "id": "S11-KV-003",
+      "gate": true
+    },
+    {
+      "id": "S11-DUP-001",
+      "gate": true
+    },
+    {
+      "id": "S11-SDK-001",
+      "gate": true
+    },
+    {
+      "id": "S11-SDK-002",
+      "gate": true
+    },
+    {
+      "id": "S11-SDK-003",
+      "gate": true
+    },
+    {
+      "id": "S11-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "S11-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "S11-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "S11-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "S11-FLT-005",
+      "gate": false
+    },
+    {
+      "id": "S11-CAN-001",
+      "gate": true
+    },
+    {
+      "id": "S11-LEAK-001",
+      "gate": true
+    },
+    {
+      "id": "S11-PERF-001",
+      "gate": true
+    },
+    {
+      "id": "S11-PERF-002",
+      "gate": true
+    },
+    {
+      "id": "S11-BIL-001",
+      "gate": true
+    },
+    {
+      "id": "S11-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S11-OBS-002",
+      "gate": true
+    },
+    {
+      "id": "S11-OBS-003",
+      "gate": false
+    },
+    {
+      "id": "S11-CFG-001",
+      "gate": true
+    },
+    {
+      "id": "S11-CFG-002",
+      "gate": true
+    },
+    {
+      "id": "S11-CFG-003",
+      "gate": true
+    },
+    {
+      "id": "S11-CFG-004",
+      "gate": true
+    },
+    {
+      "id": "S11-MIG-001",
+      "gate": true
+    }
+  ],
+  "roles": [
+    "gw",
+    "n1",
+    "n2",
+    "n3",
+    "n4",
+    "deployer",
+    "build",
+    "sdk",
+    "preflight",
+    "runtime-builder",
+    "evaluator",
+    "fabric",
+    "blobstore",
+    "device-n1",
+    "device-n2",
+    "device-n3",
+    "device-n4"
+  ],
+  "plans": [
+    "mixed",
+    "ratio",
+    "fault-recovery",
+    "cancel",
+    "decode-migrate"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "arm-observations.jsonl",
+        "value": "/seed",
+        "require": [
+          "/wire_calls",
+          "/first_send_ms",
+          "/last_end_ms",
+          "/capture_sha256"
+        ],
+        "minimum": {
+          "/wire_calls": 78,
+          "/responded": 70,
+          "/simulated_devices": 4,
+          "/wire_span_ms": 1
+        }
+      }
+    ],
+    "case_ids": [
+      "mixed/41101",
+      "ratio/41101",
+      "fault-recovery/41101",
+      "cancel/41101",
+      "decode-migrate/41101"
+    ],
+    "cases": [
+      {
+        "path": "arm-observations.jsonl",
+        "value": "/case",
+        "require": [
+          "/wire_calls",
+          "/first_send_ms",
+          "/last_end_ms",
+          "/capture_sha256"
+        ],
+        "minimum": {
+          "/wire_calls": 78,
+          "/responded": 70,
+          "/simulated_devices": 4,
+          "/wire_span_ms": 1
+        }
+      }
+    ],
+    "inner_roles": [
+      {
+        "path": "inner-roles.jsonl",
+        "value": "/role",
+        "require": [
+          "/pid",
+          "/affinity",
+          "/public_endpoint"
+        ],
+        "minimum": {
+          "/pid": 1
+        },
+        "container": "/container",
+        "outer": "evaluator"
+      }
+    ]
+  },
+  "inputs": [
+    "shared/cbtools",
+    "shared/simaccel",
+    "shared/f1-tools/cmd/idnode",
+    "shared/f1-tools/internal/clockskew"
+  ]
+}

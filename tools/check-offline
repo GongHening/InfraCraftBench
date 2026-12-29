@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Run from a checkout. Keep each adapter's imports and module names isolated.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Exercise the current working tree with the same inputs as an image build.
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+cp -a grader tools tasks docs README.md LICENSE "$stage/"
+tools/image/stage-inputs "$stage"
+cd "$stage"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$PWD/shared:$PWD/shared/grader:$PWD/shared/simaccel/oracle"
+python3 -m unittest discover -s tools/tests
+# The F2 adapters overlay separate patches on the staged library. An update
+# to shared/cbtools must still work with each patch in isolation.
+for overlay in f2-d2/tests/verifier-rules.patch f2-d3/tests/native.patch; do
+    work="$stage/${overlay%%/*}"
+    mkdir -p "$work/shared"
+    cp -a shared/{cbtools,simaccel} "$work/shared/"
+    patch --batch --fuzz=0 --silent -d "$work" -p1 < "tasks/$overlay"
+    python3 -m compileall -q "$work/shared/cbtools"
+done
+(cd f2-d2 && sha256sum --strict --quiet -c ../tasks/f2-d2/tests/verifier-rules.sha256)
+python3 tasks/f2-d4/tests/refresh-verifier-manifest --check
+(cd tasks/f2-d4/tests && sha256sum --quiet -c evaluator-lock.sha256)
+(cd tasks/f3-d3/tests && sha256sum --strict --quiet -c inputs.SHA256)
+# Exercise the S11 collector overlay with the same schedule and pacing as tests/run.
+mkdir "$stage/s11-evaluator"
+tasks/s11/tests/prepare-evaluator "$stage/s11-evaluator" --paced
+python3 -m compileall -q "$stage/s11-evaluator"
+while IFS= read -r directory; do
+    task_root="${directory%%/tests*}/tests"
+    echo "Testing $directory"
+    PYTHONPATH="$PYTHONPATH:$PWD/$task_root:$PWD/$directory" python3 -m unittest discover -s "$directory"
+done < <(find tasks/*/tests -name 'test_*.py' -printf '%h\n' | sort -u)

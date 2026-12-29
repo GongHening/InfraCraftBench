@@ -1,0 +1,24 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "frozen_image": null,
+  "status": "declared-unpinned",
+  "toolchains": {
+    "rustc": ">=1.81,<2",
+    "cargo": ">=1.81,<2",
+    "cc": "C11 compiler with ar (gcc >= 12 or clang >= 15)",
+    "go": ">=1.22,<1.26 (GOTOOLCHAIN=local)",
+    "jdk": "21 (javac, jar, java)",
+    "python": ">=3.11,<3.15"
+  },
+  "external": {
+    "libsimaccel.so": "SimAccel C ABI 0.3, /opt/infracraftbench/lib",
+    "libsimtok.so": "simtok 0.1, /opt/infracraftbench/lib",
+    "simtok-v0.merges": "/opt/infracraftbench/share"
+  },
+  "network_during_build": false,
+  "dependency_policy": "Standard libraries only: no third-party Rust crates, Go modules, Java libraries or Python packages. Cargo.lock and go.mod are committed; cargo runs --locked --offline, go runs with GOPROXY=off. Any dependency you add must be vendored in the repository and work offline.",
+  "runtime": {
+    "nodes": "glibc x86-64 Linux, python3 standard library, /opt/infracraftbench read-only, no compilers",
+    "sdk_hosts": "python3 >= 3.11 and java 21 on PATH for the SDK executables"
+  }
+}

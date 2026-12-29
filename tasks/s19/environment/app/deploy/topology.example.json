@@ -1,0 +1,16 @@
+{
+  "nodes": [
+    {"id": "controller", "role": "controller", "address": "10.19.0.2"},
+    {"id": "worker-0", "role": "worker", "address": "10.19.0.10"},
+    {"id": "worker-1", "role": "worker", "address": "10.19.0.11"},
+    {"id": "worker-2", "role": "worker", "address": "10.19.0.12"},
+    {"id": "worker-3", "role": "worker", "address": "10.19.0.13"}
+  ],
+  "controller_api": "http://10.19.0.2:7400",
+  "ckpt_root": "/shared/ckpt",
+  "dataset": "/datasets/corpus-v1",
+  "workload_dir": "/opt/heron/workload",
+  "python": "/opt/infracraftbench/torch-venv/bin/python",
+  "runtime_lock": "/opt/heron/runtime-lock.json",
+  "audit_socket": "/run/heron/audit.sock"
+}

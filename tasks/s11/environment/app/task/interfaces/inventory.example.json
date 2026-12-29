@@ -1,0 +1,103 @@
+{
+  "task": "S11",
+  "variant": "p000",
+  "deployment_id": "example-only",
+  "nodes": [
+    {
+      "name": "gw",
+      "address": "10.42.0.10",
+      "cpus": 4,
+      "mem_mb": 8192,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.42.0.10:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": []
+    },
+    {
+      "name": "n1",
+      "address": "10.42.0.11",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.42.0.11:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    },
+    {
+      "name": "n2",
+      "address": "10.42.0.12",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.42.0.12:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    },
+    {
+      "name": "n3",
+      "address": "10.42.0.13",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.42.0.13:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    },
+    {
+      "name": "n4",
+      "address": "10.42.0.14",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.42.0.14:7070",
+      "agent_token": "replace-with-node-token",
+      "devices": [
+        {
+          "index": 0,
+          "socket": "/run/idd/simaccel-0.sock",
+          "hbm_bytes": 25769803776
+        }
+      ]
+    }
+  ],
+  "blobstore": {
+    "url": "http://10.42.0.250:9000",
+    "token": "replace-with-blobstore-token"
+  },
+  "config": {
+    "tenants": [
+      {
+        "id": "acme",
+        "api_key": "sk-fennel-dev-acme"
+      },
+      {
+        "id": "globex",
+        "api_key": "sk-fennel-dev-globex"
+      }
+    ],
+    "admin_token": "adm-fennel-dev"
+  }
+}

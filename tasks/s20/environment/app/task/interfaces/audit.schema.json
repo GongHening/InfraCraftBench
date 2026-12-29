@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s20-audit-v1",
+  "title": "Records written by the immutable trainer to /run/idd/audit.sock (one compact JSON object per line)",
+  "type": "object",
+  "required": [
+    "protocol",
+    "seq",
+    "event",
+    "job",
+    "attempt_id",
+    "rank",
+    "W"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "s20-audit-v1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "event": {
+      "enum": [
+        "process_start",
+        "step_begin",
+        "batch_request",
+        "batch",
+        "step_end",
+        "eval_end",
+        "checkpoint_ready",
+        "checkpoint_done",
+        "process_end"
+      ]
+    },
+    "job": {
+      "type": "string"
+    },
+    "attempt_id": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "W": {
+      "enum": [
+        1,
+        2,
+        4,
+        8
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "process_start"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "seed",
+          "max_steps",
+          "resumed_from_step",
+          "position",
+          "loader_state_sha256",
+          "workload_sha256",
+          "threads",
+          "backend",
+          "runtime"
+        ],
+        "properties": {
+          "event": {
+            "const": "process_start"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "max_steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resumed_from_step": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "loader_state_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "workload_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "threads": {
+            "const": 1
+          },
+          "backend": {
+            "const": "gloo"
+          },
+          "runtime": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "step_begin"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "event": {
+            "const": "step_begin"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "batch_request"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "accumulation"
+        ],
+        "properties": {
+          "event": {
+            "const": "batch_request"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "accumulation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "batch"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "accumulation",
+          "sids",
+          "tokens_sha256"
+        ],
+        "properties": {
+          "event": {
+            "const": "batch"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "accumulation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sids": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "tokens_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "step_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "loss_hex",
+          "loss_global_hex",
+          "lr_hex",
+          "sample_digest",
+          "loader_state_sha256"
+        ],
+        "properties": {
+          "event": {
+            "const": "step_end"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "loss_hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          },
+          "loss_global_hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          },
+          "lr_hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "sample_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "param_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "loader_state_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "eval_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step",
+          "loss_hex",
+          "sample_digest"
+        ],
+        "properties": {
+          "event": {
+            "const": "eval_end"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "loss_hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          },
+          "sample_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "checkpoint_ready"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "event": {
+            "const": "checkpoint_ready"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "checkpoint_done"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "event": {
+            "const": "checkpoint_done"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "process_end"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "next_step"
+        ],
+        "properties": {
+          "event": {
+            "const": "process_end"
+          },
+          "next_step": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  ]
+}

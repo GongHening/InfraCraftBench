@@ -1,0 +1,117 @@
+{
+  "schema_version": "f1-d5-inventory-v1",
+  "nodes": [
+    {
+      "id": "c1",
+      "role": "control",
+      "address": "10.77.0.1",
+      "zone": "a",
+      "cpus": 0.667,
+      "mem_mb": 2048,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.1:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "c2",
+      "role": "control",
+      "address": "10.77.0.2",
+      "zone": "b",
+      "cpus": 0.667,
+      "mem_mb": 2048,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.2:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "c3",
+      "role": "control",
+      "address": "10.77.0.3",
+      "zone": "a",
+      "cpus": 0.667,
+      "mem_mb": 2048,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.3:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "n1",
+      "role": "data",
+      "address": "10.77.0.11",
+      "zone": "a",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.11:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "n2",
+      "role": "data",
+      "address": "10.77.0.12",
+      "zone": "b",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.12:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "n3",
+      "role": "data",
+      "address": "10.77.0.13",
+      "zone": "a",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.13:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "n4",
+      "role": "data",
+      "address": "10.77.0.14",
+      "zone": "b",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.14:7070",
+      "agent_token": "evaluator-supplied"
+    },
+    {
+      "id": "n5",
+      "role": "data",
+      "address": "10.77.0.15",
+      "zone": "a",
+      "cpus": 2,
+      "mem_mb": 6144,
+      "data_dir": "/data",
+      "tmp_dir": "/tmp/idd",
+      "agent_url": "http://10.77.0.15:7070",
+      "agent_token": "evaluator-supplied"
+    }
+  ],
+  "config": {
+    "capacity_bytes": 1073741824,
+    "sync": "always",
+    "active_nodes": [
+      "n1",
+      "n2",
+      "n3",
+      "n4"
+    ],
+    "initial_shards": 4,
+    "automatic_split": true,
+    "automatic_balance": true,
+    "split_bytes": 67108864,
+    "split_ops_per_second": 5000,
+    "split_hot_seconds": 60
+  }
+}

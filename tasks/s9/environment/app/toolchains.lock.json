@@ -1,0 +1,17 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "go": "1.22",
+  "rust": "1.77",
+  "c": "C99 compiler (gcc 12 or clang 15 or newer), POSIX.1-2008 libc",
+  "python": "3.11",
+  "dependencies": {
+    "go": "standard library only; go.mod declares no requirements",
+    "rust": "no crates; Cargo.lock lists only brambled",
+    "c": "libc only",
+    "python": "standard library only"
+  },
+  "network_during_build": false,
+  "offline_policy": "build.sh sets GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local and runs cargo with --offline --locked; any new dependency must be vendored with its license",
+  "release_blocker": "Pin the evaluator image and toolchain digests before release."
+}

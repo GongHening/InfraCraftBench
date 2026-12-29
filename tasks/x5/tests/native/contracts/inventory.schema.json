@@ -1,0 +1,433 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Evaluator inventory given to deploy.sh",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "namespace",
+    "initial_primary",
+    "regions",
+    "tenants",
+    "prices",
+    "credentials",
+    "models_catalog"
+  ],
+  "properties": {
+    "format": {
+      "const": "twl-inventory-v1"
+    },
+    "namespace": {
+      "const": "twl-sut"
+    },
+    "initial_primary": {
+      "enum": [
+        "east",
+        "west"
+      ]
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "east",
+        "west"
+      ],
+      "properties": {
+        "east": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kubeconfig",
+            "context",
+            "workers",
+            "client_base",
+            "peer_base",
+            "witness_url",
+            "otlp_endpoint",
+            "geo_format_max",
+            "registry"
+          ],
+          "properties": {
+            "kubeconfig": {
+              "type": "string",
+              "minLength": 1
+            },
+            "context": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workers": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "role"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "role": {
+                    "enum": [
+                      "device",
+                      "training"
+                    ]
+                  }
+                }
+              }
+            },
+            "client_base": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "peer_base": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "witness_url": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "otlp_endpoint": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "geo_format_max": {
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "registry": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "west": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kubeconfig",
+            "context",
+            "workers",
+            "client_base",
+            "peer_base",
+            "witness_url",
+            "otlp_endpoint",
+            "geo_format_max",
+            "registry"
+          ],
+          "properties": {
+            "kubeconfig": {
+              "type": "string",
+              "minLength": 1
+            },
+            "context": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workers": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "role"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "role": {
+                    "enum": [
+                      "device",
+                      "training"
+                    ]
+                  }
+                }
+              }
+            },
+            "client_base": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "peer_base": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "witness_url": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "otlp_endpoint": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "geo_format_max": {
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "registry": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "tenants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta"
+      ],
+      "properties": {
+        "alpha": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "quota",
+            "initial_nanos"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "quota": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "inference_tokens"
+              ],
+              "properties": {
+                "inference_tokens": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            },
+            "initial_nanos": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "beta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "quota",
+            "initial_nanos"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "quota": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "inference_tokens"
+              ],
+              "properties": {
+                "inference_tokens": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            },
+            "initial_nanos": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "gamma": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "quota",
+            "initial_nanos"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "quota": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "inference_tokens"
+              ],
+              "properties": {
+                "inference_tokens": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            },
+            "initial_nanos": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "delta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "quota",
+            "initial_nanos"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "quota": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "inference_tokens"
+              ],
+              "properties": {
+                "inference_tokens": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            },
+            "initial_nanos": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        "epsilon": {
+          "$ref": "#/properties/tenants/properties/delta"
+        }
+      }
+    },
+    "prices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prompt_token_nanos",
+        "completion_token_nanos"
+      ],
+      "properties": {
+        "prompt_token_nanos": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "completion_token_nanos": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        }
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operator",
+        "health",
+        "replication",
+        "witness"
+      ],
+      "properties": {
+        "operator": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "health": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "replication": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "east_to_west",
+            "west_to_east"
+          ],
+          "properties": {
+            "east_to_west": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "west_to_east": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          }
+        },
+        "witness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "east",
+            "west"
+          ],
+          "properties": {
+            "east": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "west": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          }
+        }
+      }
+    },
+    "models_catalog": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

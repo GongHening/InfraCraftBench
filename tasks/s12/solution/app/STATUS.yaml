@@ -1,0 +1,413 @@
+{
+  "task": "S12",
+  "claims": [
+    {
+      "req": "REQ-S12-OPS-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "build.sh",
+        "deploy.sh",
+        "selftest.sh"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-REG-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/chat.go",
+        "juniper/tests/public_test.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-NAM-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/catalog_v2.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-VER-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/router/catalog_v2.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-VER-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/router/catalog_v2.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-VER-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/router/catalog_v2.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-ALI-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/alias_history_test.go",
+        "juniper/registry/catalog_v2.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-ALI-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/alias_history_test.go",
+        "juniper/registry/catalog_v2.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-DEL-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-DEL-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-DEL-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-LOD-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-LOD-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-LOD-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/registry/syncer.py"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-EVI-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-EVI-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-EVI-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-EVI-004",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go",
+        "juniper/engine/native/bridge.c",
+        "juniper/router/catalog_v2.go",
+        "juniper/registry/registryd.py",
+        "juniper/router/alias_history_test.go",
+        "juniper/router/placement_test.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-BAT-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/engine/src/device.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-BAT-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/engine/src/device.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-RTE-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/engines.go",
+        "juniper/router/engines_recovery_test.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-RTE-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/engines.go",
+        "juniper/router/engines_recovery_test.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-REC-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-REC-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-REC-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-REC-004",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/scheduler.rs",
+        "juniper/router/engines.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-INT-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/syncer.py",
+        "juniper/engine/src/scheduler.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-INT-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/syncer.py",
+        "juniper/engine/src/scheduler.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-INT-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/syncer.py",
+        "juniper/engine/src/scheduler.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-INT-004",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/syncer.py",
+        "juniper/engine/src/scheduler.rs"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-USE-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/adapter_usage.go",
+        "juniper/router/adapter_usage_test.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-USE-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/router/adapter_usage.go",
+        "juniper/router/adapter_usage_test.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-SDK-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/sdk/python/juniper/client.py",
+        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-SDK-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/sdk/python/juniper/client.py",
+        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-SDK-003",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/sdk/python/juniper/client.py",
+        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-SDK-004",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/sdk/python/juniper/client.py",
+        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-SDK-005",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/sdk/python/juniper/client.py",
+        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-MET-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/metrics.rs",
+        "juniper/router/metrics.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-MET-002",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/engine/src/metrics.rs",
+        "juniper/router/metrics.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    },
+    {
+      "req": "REQ-S12-ISO-001",
+      "status": "partial",
+      "p_pass": 0.5,
+      "evidence": [
+        "juniper/registry/catalog_v2.py",
+        "juniper/router/chat.go"
+      ],
+      "reason": "Source provided. No build or grading result for single-host-v6."
+    }
+  ]
+}

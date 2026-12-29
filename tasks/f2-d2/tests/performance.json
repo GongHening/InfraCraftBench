@@ -1,0 +1,3 @@
+{
+  "slo_001_joint_critical": {"check":"F2-D2-SLO-001","direction":"lower"}
+}

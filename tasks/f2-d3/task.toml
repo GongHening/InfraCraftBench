@@ -1,0 +1,33 @@
+version = "1.0"
+
+[metadata]
+id = "F2-D3"
+title = "INF-2"
+family = "inference"
+kind = "ladder"
+depth = 3
+
+[agent]
+timeout_sec = 14400.0
+token_budget = 40000000
+
+[verifier]
+profile = "single-host-v3-paired"
+reference_run = "single-host-f2-d3-14f71fcf3f0e4e419f908fbff9c56948"
+reference_duration_sec = 2972
+reference_inputs_sha256 = "150d31c0312dbfc9fed47bfcdf105df6419e104737701e5a2696f3d1a4727060"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:c560d44d2d1781d2537e33429534fd09cecf9373f98a258c60ac654ed7906405"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 16                 # instruction.md: vCPUs available to the agent's workloads
+memory = "58G"            # instruction.md: 58 GiB
+
+[verifier.host]
+cpus = 8                  # four for the node n1, four for the simulator, the load generators and the checkers (tests/evaluate.py)
+# The oracle loads the kit's library only when every CPU has the x86-64-v3 instruction set.
+requires = ["x86-64-v3 CPUs"]

@@ -1,0 +1,12 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+[package]
+name = "cinder-engine"
+version = "0.8.0"
+edition = "2021"
+
+[[bin]]
+name = "cinder-engine"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"

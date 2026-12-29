@@ -1,0 +1,238 @@
+{
+  "schema": "s20-fault-plans-v1",
+  "status": "Public description of the evaluated fault classes. One fixed seed selects the trigger step and the target of each fault. A window_steps pair [a, b] means one step s with a <= s < b; the fault starts when the first rank completes step s. Durations, from_step and until_step are exact.",
+  "job": {
+    "world_size": 4,
+    "max_steps": 300,
+    "checkpoint": {
+      "interval_steps": 25,
+      "keep_last": 4
+    },
+    "mixture_phases": 2,
+    "second_phase_from_step": 150
+  },
+  "plans": [
+    {
+      "id": "clean",
+      "faults": []
+    },
+    {
+      "id": "trainer-restart",
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "every trainer rank",
+          "window_steps": [
+            50,
+            75
+          ],
+          "relaunch": "evaluator, same world size"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "one trainer rank; the others 10 s later",
+          "window_steps": [
+            150,
+            175
+          ],
+          "relaunch": "evaluator, same world size"
+        }
+      ]
+    },
+    {
+      "id": "rescale",
+      "faults": [
+        {
+          "kind": "world-size-change",
+          "sequence": [
+            4,
+            2,
+            1,
+            4
+          ],
+          "at": "SIGKILL after a checkpoint commit, relaunch at the new world size"
+        },
+        {
+          "kind": "worker-count-change",
+          "sequence": [
+            4,
+            2,
+            3,
+            4
+          ],
+          "via": "deploy.sh stop-worker / start-worker"
+        }
+      ]
+    },
+    {
+      "id": "worker-kill",
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "one data worker",
+          "window_steps": [
+            40,
+            60
+          ],
+          "restart_after_s": 90
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "another data worker",
+          "window_steps": [
+            160,
+            180
+          ],
+          "restart_after_s": null
+        }
+      ]
+    },
+    {
+      "id": "worker-slow",
+      "faults": [
+        {
+          "kind": "cpu-throttle",
+          "target": "one data worker",
+          "cpu_fraction": 0.05,
+          "duration_s": 180,
+          "window_steps": [
+            50,
+            70
+          ]
+        }
+      ]
+    },
+    {
+      "id": "workers-frozen",
+      "faults": [
+        {
+          "kind": "SIGSTOP",
+          "target": "every data worker",
+          "duration_s": 120,
+          "window_steps": [
+            50,
+            60
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coordinator-restart",
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "coordinator",
+          "window_steps": [
+            60,
+            80
+          ],
+          "down_s": 5,
+          "restart": "deploy.sh start-coord"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "coordinator",
+          "window_steps": [
+            180,
+            200
+          ],
+          "down_s": 20,
+          "restart": "deploy.sh start-coord"
+        }
+      ]
+    },
+    {
+      "id": "coordinator-plan-restart",
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "coordinator and one worker",
+          "when": "The workers start first, at 5% CPU, then the coordinator. SIGKILL follows as soon as /v1/plan reports PLAN_BUILDING with indexed_shards at a quarter of total_shards or more or the plan is complete, at the latest 10 s after deploy.sh start-coord returns, or 70 s while /v1/plan has not answered. At least one PLAN_BUILDING response must be observed before it.",
+          "restart": "deploy.sh start-coord, then start-worker; the CPU limit is lifted afterwards"
+        }
+      ],
+      "job": {
+        "max_steps": 60
+      }
+    },
+    {
+      "id": "transport",
+      "faults": [
+        {
+          "kind": "transport",
+          "target": "trainer-to-worker connections",
+          "from_step": 20,
+          "until_step": 280,
+          "effects": [
+            "reset before response",
+            "response truncated mid-body",
+            "response delayed 4 s"
+          ],
+          "fraction_each": 0.05,
+          "selection": "fixed per trainer node, worker and request path (interfaces/worker-api.md)"
+        }
+      ]
+    },
+    {
+      "id": "trainer-starvation",
+      "faults": [
+        {
+          "kind": "cpu-throttle",
+          "target": "every trainer node",
+          "cpu_fraction": 0.05,
+          "duration_s": 60,
+          "window_steps": [
+            50,
+            60
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tokenizer-identity",
+      "faults": [
+        {
+          "kind": "misconfigured-worker",
+          "target": "data-3",
+          "via": "deploy.sh start-worker --dataset <variant with another vocabulary>"
+        }
+      ]
+    },
+    {
+      "id": "revision",
+      "job": {
+        "max_steps": "T + 83, T chosen from the reference source sizes",
+        "mixture_phases": "End one A epoch at T, pause another source mid-epoch and resume it later.",
+        "revision": "from_step T and the SHA-256 of the second manifest"
+      },
+      "faults": [
+        {
+          "kind": "online-publication",
+          "target": "all nodes",
+          "effect": "Expose B during W4 training. Try the wrong digest, publish, lose the acknowledgement, SIGKILL the coordinator, recover, retry and send a conflicting proposal."
+        },
+        {
+          "kind": "previous-plan-response",
+          "target": "trainer fetches",
+          "effect": "A valid WSB2 frame and X-Wren-Plan from A can replace a B response for the same IDs."
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "all trainer ranks after T and before the next checkpoint",
+          "relaunch": "Restore the last pre-T checkpoint at W2 with every worker stopped."
+        },
+        {
+          "kind": "SIGSTOP",
+          "target": "every worker",
+          "duration": "From before W2 startup through the first four B steps. SIGCONT and require renewed worker traffic."
+        },
+        {
+          "kind": "historical-probes",
+          "target": "coordinator, all workers and immutable loader probes",
+          "effect": "Interleave plans and verify duplicate ownership, source epoch lineage, stale state rejection and cold restore."
+        }
+      ]
+    }
+  ],
+  "seeds": "one fixed evaluator seed; every plan runs once"
+}

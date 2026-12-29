@@ -1,0 +1,85 @@
+{
+  "protocol": "s19-fault-plans-v1",
+  "selection": "Every plan runs once per fixed evaluation seed on a fresh deployment. Target stages, links and trigger steps are drawn by the evaluator within the ranges below and are not revealed to the system under test.",
+  "clock": "evaluator CLOCK_MONOTONIC; a fault with trigger step T is injected after the evaluator receives a fwd_begin record of step T (zero-based) from the target stage",
+  "plans": [
+    {
+      "id": "healthy",
+      "workloads": ["WL-S19-PP", "WL-S19-RECOMPUTE", "WL-S19-GPIPE", "WL-S19-V1", "WL-S19-LONG", "WL-S19-PERF"],
+      "faults": [],
+      "expect": "SUCCEEDED, one attempt, no incident events"
+    },
+    {
+      "id": "slow-link",
+      "workloads": ["WL-S19-SLOWLINK"],
+      "micro_batches": 6,
+      "faults": [{"kind": "link_delay", "link": "one of (0,1), (1,2), (2,3)", "one_way_delay_ms": 150, "duration": "whole job"}],
+      "expect": "SUCCEEDED, one attempt, no incident events, exact trajectory"
+    },
+    {
+      "id": "split-update",
+      "workloads": ["WL-S19-LOCAL"],
+      "faults": [{"kind": "SIGKILL", "target": "one of two released stages", "trigger_step": 40,
+                  "phase": "all ranks reached AdamW after draining traffic, only two emitted step_end"}],
+      "expect": "worker_failed, replace that stage, preserve peer PIDs, fresh Gloo rendezvous, restore step 39 locally and redo step 40 once"
+    },
+    {
+      "id": "stage-kill",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "one stage process", "trigger_step_range": [4, 6], "phase": "micro-batch compute"}],
+      "expect": "one worker_failed, relaunch and complete the first restored step"
+    },
+    {
+      "id": "stage-freeze",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGSTOP", "target": "one stage process", "trigger_step_range": [4, 6], "hold_seconds": 150, "then": "SIGCONT if the process still exists"}],
+      "expect": "hang_detected process_frozen; relaunch and complete the first restored step after the freeze"
+    },
+    {
+      "id": "link-drop",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "link_drop", "link": "(1,2)", "trigger_step_range": [4, 6], "duration_seconds": 75, "scope": "all TCP between the two stage nodes"}],
+      "expect": "hang_detected link_stall; first restored step after release; restart budget respected"
+    },
+    {
+      "id": "checkpoint-race",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "durability_hold", "target": "one stage's shard files of one scheduled checkpoint", "checkpoint_step": 5, "hold_seconds": 20},
+                 {"kind": "SIGKILL", "target": "the held stage", "after_hold_start_seconds": 5}],
+      "expect": "the interrupted checkpoint is never published or restored; recovery from the previous manifest"
+    },
+    {
+      "id": "corrupt-shard",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "byte_flip", "target": "tensor data of one shard file of the newest committed manifest", "checkpoint_step": 7, "trigger_step": 9},
+                 {"kind": "SIGKILL", "target": "one stage process", "after": "the flip"}],
+      "expect": "checkpoint_rejected for the corrupted step; restore from the next older valid manifest"
+    },
+    {
+      "id": "controller-restart",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "controller daemon", "trigger_step_range": [4, 6]},
+                 {"kind": "deploy_start", "target": "controller node", "after_seconds": 5}],
+      "expect": "no new attempt, events and catalog preserved, SUCCEEDED"
+    },
+    {
+      "id": "launch-delay",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "one stage process", "trigger_step_range": [4, 6]},
+                 {"kind": "management_delay", "target": "controller-to-agent packets of one worker", "delay_seconds": 6, "window_seconds": 20, "starts": "at the kill"}],
+      "expect": "exactly one process per (attempt, stage); same recovery checks as stage-kill"
+    },
+    {
+      "id": "crash-loop",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "one fixed logical stage", "repeat": 5, "trigger": "during the third step of each attempt"}],
+      "expect": "four automatic launches at least 5 s apart, then FAILED RESTART_BUDGET_EXHAUSTED"
+    },
+    {
+      "id": "cancel",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "api_cancel", "trigger_step_range": [4, 6]}, {"kind": "api_cancel", "after_seconds": 2}],
+      "expect": "CANCELLED with no live stage process; second cancel idempotent"
+    }
+  ]
+}

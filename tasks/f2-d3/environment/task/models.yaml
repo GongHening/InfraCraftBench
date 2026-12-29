@@ -1,0 +1,41 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Model card of task F2-D3, variant p000: the one model that the service serves.
+# The device values below are those of this variant's device; at start-up, read them from GetDeviceInfo
+# (interfaces/simaccel.md Sections 2 and 4) rather than from this file.
+models:
+  - id: sim-7b-v1                 # the value of the `model` member of a request (interfaces/openai-subset.md)
+    family: sim-7b                  # LoadModelRequest.model_id and ModelInfo.model_id (simaccel.proto)
+    version: v1                     # LoadModelRequest.version and ModelInfo.version
+    weights_path: /models/sim-7b-v1    # read-only; LoadModelRequest.path is empty or exactly this
+    weights_gib: 13.5                # HBM taken by the weights (interfaces/simaccel.md Section 2.1)
+    load_time_s: 6.75                # device time of a LoadModel; the device starts with no model loaded
+    tokenizer: simtok-v0                    # interfaces/tokenizer.md; vocabulary file interfaces/simtok-v0.merges
+    chat_template: simtok-v0                # interfaces/tokenizer.md Section 7: prompt_tokens = len(encode_chat(messages))
+    special_tokens: {bos: 1, eos: 2, system: 4, user: 5, assistant: 6, end: 7}   # interfaces/tokenizer.md Section 1
+    max_context: 8192                       # the device writes no position >= max_context
+    kv_bytes_per_token: 524288               # 512 KiB per token
+    device:
+      hbm_gib: 16
+      block_tokens: 16                      # tokens per KV block (GetDeviceInfo block_tokens)
+      kv_block_bytes: 8388608               # block_tokens x kv_bytes_per_token
+      # kv_blocks_total = floor((hbm_bytes - weights bytes) / kv_block_bytes)
+      #                 = floor((16 GiB - 13.5 GiB) / 8388608 bytes); 0 while no model is loaded
+      kv_blocks_total: 320
+      kv_capacity_tokens: 5120               # kv_blocks_total x block_tokens
+    # The context limit of REQ-F2-API-003: a request with prompt_tokens + max_tokens above this value is
+    # answered with 400 context_length_exceeded; min(max_context, kv_capacity_tokens).
+    context_limit_tokens: 5120
+    max_tokens: {default: 256, max: 4096}
+    sampling:                               # interfaces/openai-subset.md Sections 3 and 5
+      temperature: {min: 0, max: 2, default: 0}          # 0 is greedy; binary32 on the device
+      top_p: {min: 0, max: 1, default: 1}                # binary32 on the device
+      seed: {type: int64, default: none}                 # two's complement as uint64 on the device
+      stop: {max_strings: 4, max_bytes: 32}
+      eos_probability: 6.103515625e-05                   # 2^-14 per token, whatever the sampling parameters
+    latency_profile: a100
+    latency_ns:                             # interfaces/simaccel.md Section 4; GetDeviceInfo reports the same values
+      c0: 8680000                          # per Step
+      c1: 57700                            # per prefill input token
+      c2: 4.25                             # per (query, key) pair of a prefill chunk
+      c3: 57700                            # per decode entry
+      c4: 284                              # per context token read

@@ -1,0 +1,431 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
+// Package api serves the client and admin HTTP API of a metadata member.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"tidewater/meta/internal/cluster"
+	"tidewater/meta/internal/placement"
+	"tidewater/meta/internal/state"
+)
+
+const (
+	maxKeyBytes  = 1024
+	maxSize      = uint64(1) << 40
+	maxBodyBytes = 1 << 20
+)
+
+var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var crcPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// errAlreadyDone ends a Mutate build without writing a record.
+var errAlreadyDone = errors.New("already done")
+
+// Handler is the HTTP entry point of tidemeta.
+type Handler struct {
+	core    *cluster.Core
+	wal     func(http.ResponseWriter, *http.Request)
+	migrate func(uint64) error
+}
+
+// New creates the handler.
+func New(core *cluster.Core, walHandler func(http.ResponseWriter, *http.Request), force func(uint64) error) *Handler {
+	return &Handler{core: core, wal: walHandler, migrate: force}
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.EscapedPath()
+	get, post, del := r.Method == http.MethodGet, r.Method == http.MethodPost, r.Method == http.MethodDelete
+	switch {
+	case path == "/healthz" && get:
+		h.healthz(w)
+	case path == "/metrics" && get:
+		h.metrics(w)
+	case path == "/internal/v1/wal" && get:
+		h.wal(w, r)
+	case path == "/internal/v1/heartbeat" && post:
+		h.heartbeat(w, r)
+	case path == "/v1/uploads" && post:
+		h.beginUpload(w, r)
+	case strings.HasPrefix(path, "/v1/uploads/") && strings.HasSuffix(path, "/commit") && post:
+		h.commit(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "/v1/uploads/"), "/commit"))
+	case strings.HasPrefix(path, "/v1/keys/") && (get || del):
+		key, err := url.PathUnescape(strings.TrimPrefix(path, "/v1/keys/"))
+		if err != nil {
+			h.fail(w, invalid("key is not percent-encoded correctly"))
+			return
+		}
+		if get {
+			h.getKey(w, key)
+		} else {
+			h.deleteKey(w, r, key)
+		}
+	case strings.HasPrefix(path, "/v1/objects/") && strings.HasSuffix(path, "/layout") && get:
+		h.objectLayout(w, strings.TrimSuffix(strings.TrimPrefix(path, "/v1/objects/"), "/layout"), false)
+	case path == "/admin/v1/cluster" && get:
+		h.clusterView(w)
+	case path == "/admin/v1/migration" && get:
+		h.migrationStatus(w)
+	case path == "/admin/v1/space" && get:
+		h.space(w)
+	case path == "/admin/v1/layouts" && get:
+		h.layouts(w, r)
+	case strings.HasPrefix(path, "/admin/v1/objects/") && strings.HasSuffix(path, "/layout") && get:
+		h.objectLayout(w, strings.TrimSuffix(strings.TrimPrefix(path, "/admin/v1/objects/"), "/layout"), true)
+	case strings.HasPrefix(path, "/admin/v1/objects/") && strings.HasSuffix(path, "/migrate") && post:
+		h.forceMigrate(w, strings.TrimSuffix(strings.TrimPrefix(path, "/admin/v1/objects/"), "/migrate"))
+	default:
+		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "INVALID_ARGUMENT", Message: "no such endpoint: " + r.Method + " " + path, Definite: true})
+	}
+}
+
+func invalid(msg string) *cluster.APIError {
+	return &cluster.APIError{Status: http.StatusBadRequest, Code: "INVALID_ARGUMENT", Message: msg, Definite: true}
+}
+
+// fail maps internal errors onto the wire format.
+func (h *Handler) fail(w http.ResponseWriter, err error) {
+	var apiErr *cluster.APIError
+	switch {
+	case errors.As(err, &apiErr):
+		cluster.WriteError(w, apiErr)
+	case errors.Is(err, cluster.ErrNotPrimary):
+		h.core.WriteNotPrimary(w)
+	default:
+		log.Printf("internal error: %v", err)
+		cluster.WriteError(w, &cluster.APIError{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: err.Error(), Retryable: true})
+	}
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return invalid("malformed JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func validKey(key string) bool {
+	return key != "" && len(key) <= maxKeyBytes && utf8.ValidString(key) && !strings.ContainsRune(key, 0)
+}
+
+func (h *Handler) healthz(w http.ResponseWriter) {
+	role, _, _ := h.core.Role()
+	cluster.WriteJSON(w, http.StatusOK, map[string]any{"ready": role != "candidate", "role": role})
+}
+
+type heartbeatBody struct {
+	Node       string `json:"node"`
+	UsedBytes  uint64 `json:"used_bytes"`
+	Containers uint64 `json:"containers"`
+}
+
+func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
+	var hb heartbeatBody
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes)).Decode(&hb); err != nil || hb.Node == "" {
+		h.fail(w, invalid("bad heartbeat"))
+		return
+	}
+	h.core.NoteHeartbeat(hb.Node, hb.UsedBytes)
+	_, epoch, primary := h.core.Role()
+	cluster.WriteJSON(w, http.StatusOK, map[string]any{"meta_epoch": u64(epoch), "primary": primary})
+}
+
+type beginRequest struct {
+	Key   string      `json:"key"`
+	Size  json.Number `json:"size"`
+	Token string      `json:"upload_token"`
+}
+
+type chunkPlanView struct {
+	Index    uint32    `json:"index"`
+	Length   uint64    `json:"length"`
+	Replicas []NodeRef `json:"replicas"`
+}
+
+type uploadView struct {
+	UploadID  uint64          `json:"upload_id,string"`
+	ObjectID  uint64          `json:"object_id,string"`
+	Key       string          `json:"key"`
+	Size      uint64          `json:"size,string"`
+	ChunkSize uint64          `json:"chunk_size,string"`
+	Committed bool            `json:"committed"`
+	Version   *string         `json:"version,omitempty"`
+	Chunks    []chunkPlanView `json:"chunks"`
+}
+
+func (h *Handler) uploadReply(up state.Upload) uploadView {
+	v := uploadView{UploadID: up.ID, ObjectID: up.ObjectID, Key: up.Key, Size: up.Size, ChunkSize: state.ChunkSize,
+		Committed: up.Committed, Chunks: []chunkPlanView{}}
+	if up.Committed {
+		s := u64(up.Version)
+		v.Version = &s
+	}
+	for _, p := range up.Plan {
+		cv := chunkPlanView{Index: p.Index, Length: p.Length, Replicas: []NodeRef{}}
+		for _, r := range p.Replicas {
+			cv.Replicas = append(cv.Replicas, h.ref(r))
+		}
+		v.Chunks = append(v.Chunks, cv)
+	}
+	return v
+}
+
+func (h *Handler) beginUpload(w http.ResponseWriter, r *http.Request) {
+	var req beginRequest
+	if err := decode(r, &req); err != nil {
+		h.fail(w, err)
+		return
+	}
+	size, err := strconv.ParseUint(req.Size.String(), 10, 64)
+	switch {
+	case err != nil:
+		h.fail(w, invalid("size must be a decimal u64"))
+		return
+	case !validKey(req.Key):
+		h.fail(w, invalid("invalid key"))
+		return
+	case req.Token == "" || !tokenPattern.MatchString(req.Token):
+		h.fail(w, invalid("invalid upload_token"))
+		return
+	case size > maxSize:
+		h.fail(w, &cluster.APIError{Status: http.StatusRequestEntityTooLarge, Code: "TOO_LARGE", Message: "object too large", Definite: true})
+		return
+	}
+	var reply uploadView
+	_, err = h.core.Mutate(state.RecUploadBegin, func() (any, error) {
+		if up, ok := h.core.State.UploadByToken(req.Token); ok {
+			if up.Key != req.Key || up.Size != size {
+				return nil, &cluster.APIError{Status: http.StatusConflict, Code: "TOKEN_CONFLICT", Message: "upload token reused", Definite: true}
+			}
+			reply = h.uploadReply(up)
+			return nil, errAlreadyDone
+		}
+		uploadID, objectID := h.core.State.NextIDs()
+		plan, err := h.plan(size)
+		if err != nil {
+			return nil, err
+		}
+		body := state.UploadBegin{UploadID: uploadID, ObjectID: objectID, Key: req.Key, Size: size, Token: req.Token, Chunks: plan, AtMS: time.Now().UnixMilli()}
+		reply = h.uploadReply(state.Upload{ID: uploadID, ObjectID: objectID, Key: req.Key, Size: size, Token: req.Token, Plan: plan})
+		return body, nil
+	})
+	if err != nil && !errors.Is(err, errAlreadyDone) {
+		h.fail(w, err)
+		return
+	}
+	cluster.WriteJSON(w, http.StatusOK, reply)
+}
+
+// plan places every chunk on three racks, spreading consecutive chunks by usage.
+func (h *Handler) plan(size uint64) ([]state.ChunkPlan, error) {
+	var plan []state.ChunkPlan
+	for index, offset := uint32(0), uint64(0); offset < size; index, offset = index+1, offset+state.ChunkSize {
+		length := size - offset
+		if length > state.ChunkSize {
+			length = state.ChunkSize
+		}
+		cands := placement.FromInventory(h.core.Inv, h.core.NodeUp, h.core.UsedBytes)
+		nodes, err := placement.Replicas(cands, nil)
+		if err != nil {
+			return nil, &cluster.APIError{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "cannot place replicas on three racks", Retryable: true, Definite: true}
+		}
+		for _, n := range nodes {
+			h.core.PlanBytes(n, length)
+		}
+		plan = append(plan, state.ChunkPlan{Index: index, Length: length, Replicas: nodes})
+	}
+	return plan, nil
+}
+
+type commitRequest struct {
+	Chunks []state.ChunkSum `json:"chunks"`
+}
+
+type commitReply struct {
+	Key      string `json:"key"`
+	ObjectID uint64 `json:"object_id,string"`
+	Version  uint64 `json:"version,string"`
+	Size     uint64 `json:"size,string"`
+}
+
+func (h *Handler) commit(w http.ResponseWriter, r *http.Request, rawID string) {
+	uploadID, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil {
+		h.fail(w, invalid("bad upload id"))
+		return
+	}
+	var req commitRequest
+	if err := decode(r, &req); err != nil {
+		h.fail(w, err)
+		return
+	}
+	var reply commitReply
+	var superseded uint64
+	_, err = h.core.Mutate(state.RecCommit, func() (any, error) {
+		up, ok := h.core.State.Upload(uploadID)
+		if !ok {
+			return nil, &cluster.APIError{Status: http.StatusNotFound, Code: "UPLOAD_NOT_FOUND", Message: "unknown upload", Definite: true}
+		}
+		reply = commitReply{Key: up.Key, ObjectID: up.ObjectID, Version: up.Version, Size: up.Size}
+		if up.Committed {
+			return nil, errAlreadyDone
+		}
+		if len(req.Chunks) != len(up.Plan) {
+			return nil, &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE", Message: "commit must list every chunk", Definite: true}
+		}
+		for i, c := range req.Chunks {
+			if c.Index != up.Plan[i].Index || !crcPattern.MatchString(c.CRC32C) {
+				return nil, &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE", Message: fmt.Sprintf("chunk %d missing or malformed", i), Definite: true}
+			}
+		}
+		version := uint64(1)
+		if entry, ok := h.core.State.Key(up.Key); ok {
+			version = entry.Version + 1
+			if !entry.Deleted {
+				superseded = entry.ObjectID
+			}
+		}
+		reply.Version = version
+		return state.Commit{UploadID: up.ID, ObjectID: up.ObjectID, Key: up.Key, Version: version, Chunks: req.Chunks, AtMS: time.Now().UnixMilli()}, nil
+	})
+	if err != nil && !errors.Is(err, errAlreadyDone) {
+		h.fail(w, err)
+		return
+	}
+	if superseded != 0 {
+		go h.collect(superseded)
+	}
+	cluster.WriteJSON(w, http.StatusOK, reply)
+}
+
+func (h *Handler) getKey(w http.ResponseWriter, key string) {
+	if !validKey(key) {
+		h.fail(w, invalid("invalid key"))
+		return
+	}
+	entry, ok := h.core.State.Key(key)
+	if !ok || entry.Deleted {
+		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such key", Definite: true,
+			Extra: map[string]any{"version": u64(entry.Version)}})
+		return
+	}
+	obj, ok := h.core.State.Object(entry.ObjectID)
+	if !ok {
+		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "object collected", Definite: true,
+			Extra: map[string]any{"version": u64(entry.Version)}})
+		return
+	}
+	h.core.Touch(obj.ID)
+	cluster.WriteJSON(w, http.StatusOK, h.view(obj))
+}
+
+type deleteReply struct {
+	Key     string `json:"key"`
+	Version uint64 `json:"version,string"`
+}
+
+func (h *Handler) deleteKey(w http.ResponseWriter, r *http.Request, key string) {
+	if !validKey(key) {
+		h.fail(w, invalid("invalid key"))
+		return
+	}
+	token := r.Header.Get("x-tide-request-token")
+	var reply deleteReply
+	var superseded uint64
+	_, err := h.core.Mutate(state.RecDelete, func() (any, error) {
+		if token != "" {
+			if d, ok := h.core.State.DeleteByToken(token); ok {
+				reply = deleteReply{Key: d.Key, Version: d.Version}
+				return nil, errAlreadyDone
+			}
+		}
+		version := uint64(1)
+		if entry, ok := h.core.State.Key(key); ok {
+			version = entry.Version + 1
+			if !entry.Deleted {
+				superseded = entry.ObjectID
+			}
+		}
+		reply = deleteReply{Key: key, Version: version}
+		return state.Delete{Key: key, Version: version, Token: token, AtMS: time.Now().UnixMilli()}, nil
+	})
+	if err != nil && !errors.Is(err, errAlreadyDone) {
+		h.fail(w, err)
+		return
+	}
+	if superseded != 0 {
+		go h.collect(superseded)
+	}
+	cluster.WriteJSON(w, http.StatusOK, reply)
+}
+
+// collect removes the replicas of an object that is no longer live and forgets it.
+func (h *Handler) collect(id uint64) {
+	obj, ok := h.core.State.Object(id)
+	if !ok || obj.Live {
+		return
+	}
+	_, epoch, _ := h.core.Role()
+	for _, ch := range obj.Chunks {
+		for _, node := range ch.Replicas {
+			if err := h.core.Chunks.DeleteReplica(node, id, ch.Index, epoch); err != nil {
+				log.Printf("gc %d chunk %d on %s: %v", id, ch.Index, node, err)
+			}
+		}
+	}
+	if _, err := h.core.Mutate(state.RecLayoutSet, func() (any, error) {
+		return state.LayoutSet{ObjectID: id, State: state.Gone, AtMS: time.Now().UnixMilli()}, nil
+	}); err != nil {
+		log.Printf("gc %d: %v", id, err)
+	}
+}
+
+func (h *Handler) objectLayout(w http.ResponseWriter, rawID string, admin bool) {
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil {
+		h.fail(w, invalid("bad object id"))
+		return
+	}
+	obj, ok := h.core.State.Object(id)
+	if !ok {
+		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "OBJECT_GONE", Message: "unknown object", Definite: true})
+		return
+	}
+	if admin {
+		cluster.WriteJSON(w, http.StatusOK, h.adminView(obj))
+		return
+	}
+	cluster.WriteJSON(w, http.StatusOK, h.view(obj))
+}
+
+func (h *Handler) forceMigrate(w http.ResponseWriter, rawID string) {
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil {
+		h.fail(w, invalid("bad object id"))
+		return
+	}
+	if !h.core.IsPrimary() {
+		h.core.WriteNotPrimary(w)
+		return
+	}
+	if err := h.migrate(id); err != nil {
+		h.fail(w, err)
+		return
+	}
+	cluster.WriteJSON(w, http.StatusAccepted, map[string]any{"object_id": u64(id), "state": state.Replicated})
+}

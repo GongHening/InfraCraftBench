@@ -1,0 +1,219 @@
+{
+  "schema": "s11-fault-plans-v1",
+  "status": "binary-v2 single-host evaluation schedule",
+  "seeds": "one fixed evaluation seed from evidence.SEEDS",
+  "fault_windows_ms": {
+    "LINK_DOWN": "[start, end + 10000]",
+    "DEVICE_ERROR": "[start, start + 30000]",
+    "ENGINE_KILL": "[start, start + 90000]",
+    "SLOW": "none (KV-preserving)"
+  },
+  "targets": {
+    "prefill-device": "the device whose role is prefill in GET /admin/v1/serving-config (first in node order)",
+    "decode-device-seeded": "decode-role devices sorted by node name; index seed % count",
+    "busiest-decode-device": "the decode-role device with the most open sequences at the injection; one without an earlier device fault goes first if it has at least 4",
+    "active-decoder": "D1, the decode-role device whose GetTagStats for the leading migration stream reaches migration_trigger(seed) completed decode tokens",
+    "first-migration-receiver": "D2, the first other decode-role device with imports_in_flight > 0 after the slowdown, while the stream runs alone"
+  },
+  "plans": [
+    {
+      "id": "mixed",
+      "phases": [
+        {
+          "name": "disagg",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-MIXED"
+        }
+      ],
+      "faults": [],
+      "duration_ms": 300000,
+      "measure_from_ms": 30000
+    },
+    {
+      "id": "ratio",
+      "phases": [
+        {
+          "name": "ex-coloc",
+          "config": {
+            "mode": "colocated"
+          },
+          "load": "existing-API cases"
+        },
+        {
+          "name": "ex-disagg",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "existing-API cases"
+        },
+        {
+          "name": "ratio",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-STEADY, including the initial prefill slowdown"
+        }
+      ],
+      "config_changes_ms": [
+        {
+          "at": 99800,
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 2,
+            "decode": 2
+          }
+        },
+        {
+          "at": 142000,
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          }
+        },
+        {
+          "at": 184000,
+          "config": {
+            "mode": "colocated"
+          }
+        }
+      ],
+      "probes": [
+        "invalid bodies before load",
+        "no-op PUT",
+        "second PUT immediately after the first change"
+      ],
+      "faults": [
+        {
+          "kind": "SLOW",
+          "target": "prefill-device",
+          "factor": 4,
+          "start_ms": 44000,
+          "end_ms": 89000
+        }
+      ],
+      "duration_ms": 225000,
+      "noop_at_ms": 22000,
+      "selftest": "run once after the readiness gate"
+    },
+    {
+      "id": "fault-recovery",
+      "phases": [
+        {
+          "name": "link",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-STEADY",
+          "duration_ms": 203000,
+          "faults": [
+            {
+              "kind": "LINK_DOWN",
+              "target": "prefill-device",
+              "start_ms": 16000,
+              "end_ms": 46000
+            },
+            {
+              "kind": "LINK_DOWN",
+              "target": "decode-device-seeded",
+              "start_ms": 104000,
+              "end_ms": 134000
+            }
+          ]
+        },
+        {
+          "name": "device-faults",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-STEADY",
+          "duration_ms": 398000,
+          "faults": [
+            {
+              "kind": "DEVICE_ERROR",
+              "target": "prefill-device",
+              "start_ms": 20000
+            },
+            {
+              "kind": "ENGINE_KILL",
+              "target": "prefill-device",
+              "start_ms": 130000,
+              "link_down_ms": 30000
+            },
+            {
+              "kind": "DEVICE_ERROR",
+              "target": "busiest-decode-device",
+              "start_ms": 272000
+            },
+            {
+              "kind": "ENGINE_KILL",
+              "target": "busiest-decode-device",
+              "start_ms": 333000,
+              "link_down_ms": 30000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cancel",
+      "phases": [
+        {
+          "name": "cancel",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-CANCEL"
+        }
+      ],
+      "faults": [],
+      "duration_ms": 210000,
+      "cancel_calls": 260,
+      "cancel_spacing_ms": 800
+    },
+    {
+      "id": "decode-migrate",
+      "phases": [
+        {
+          "name": "migrate",
+          "config": {
+            "mode": "disaggregated",
+            "prefill": 1,
+            "decode": 3
+          },
+          "load": "WL-MIGRATE"
+        }
+      ],
+      "faults": [
+        {
+          "kind": "SLOW",
+          "target": "active-decoder",
+          "factor": 4,
+          "trigger": "migration_trigger(seed)",
+          "duration_ms": 10000
+        },
+        {
+          "kind": "LINK_DOWN",
+          "target": "first-migration-receiver",
+          "trigger": "imports_in_flight",
+          "delay_ms": 40,
+          "duration_ms": 5000
+        }
+      ]
+    }
+  ]
+}

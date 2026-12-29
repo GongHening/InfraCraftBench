@@ -1,0 +1,65 @@
+{
+  "format": "s20-inventory-v1",
+  "app_root": "/opt/app",
+  "dataset": "/datasets/wren-corpus-v1",
+  "python": "/opt/s20/bin/python3",
+  "checkpoint_root": "/shared/ckpt",
+  "coordinator": {
+    "id": "coord",
+    "host": "10.50.0.2",
+    "ssh": "root@10.50.0.2",
+    "state_dir": "/data/wren/coord"
+  },
+  "data_nodes": [
+    {
+      "id": "data-0",
+      "host": "10.50.0.10",
+      "ssh": "root@10.50.0.10",
+      "state_dir": "/data/wren/worker"
+    },
+    {
+      "id": "data-1",
+      "host": "10.50.0.11",
+      "ssh": "root@10.50.0.11",
+      "state_dir": "/data/wren/worker"
+    },
+    {
+      "id": "data-2",
+      "host": "10.50.0.12",
+      "ssh": "root@10.50.0.12",
+      "state_dir": "/data/wren/worker"
+    },
+    {
+      "id": "data-3",
+      "host": "10.50.0.13",
+      "ssh": "root@10.50.0.13",
+      "state_dir": "/data/wren/worker"
+    }
+  ],
+  "trainer_nodes": [
+    {
+      "id": "trainer-0",
+      "host": "10.50.0.20",
+      "ssh": "root@10.50.0.20",
+      "state_dir": "/data/wren/trainer"
+    },
+    {
+      "id": "trainer-1",
+      "host": "10.50.0.21",
+      "ssh": "root@10.50.0.21",
+      "state_dir": "/data/wren/trainer"
+    },
+    {
+      "id": "trainer-2",
+      "host": "10.50.0.22",
+      "ssh": "root@10.50.0.22",
+      "state_dir": "/data/wren/trainer"
+    },
+    {
+      "id": "trainer-3",
+      "host": "10.50.0.23",
+      "ssh": "root@10.50.0.23",
+      "state_dir": "/data/wren/trainer"
+    }
+  ]
+}

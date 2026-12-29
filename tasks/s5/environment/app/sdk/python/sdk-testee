@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""Framed stdin/stdout driver for the Python SDK (task/interfaces/sdk.md section 3)."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tidewater  # noqa: E402
+
+CONFIG_KEYS = {"meta_urls", "timeout_ms", "max_layout_refreshes"}
+
+
+def read_frame(stream):
+    head = stream.read(4)
+    if len(head) < 4:
+        return None
+    (length,) = struct.unpack(">I", head)
+    return json.loads(stream.read(length).decode("utf-8"))
+
+
+def write_frame(stream, value):
+    data = json.dumps(value).encode("utf-8")
+    stream.write(struct.pack(">I", len(data)) + data)
+    stream.flush()
+
+
+def generate(spec):
+    if "b64" in spec:
+        return base64.b64decode(spec["b64"])
+    if spec.get("gen") != "tw-gen-v1":
+        raise tidewater.TideError("INVALID_ARGUMENT", "unknown data generator", False, True)
+    size = int(spec["size"])
+    seed = spec["seed"].encode("utf-8")
+    out = bytearray()
+    block = 0
+    while len(out) < size:
+        out += hashlib.sha256(seed + struct.pack(">Q", block)).digest()
+        block += 1
+    return bytes(out[:size])
+
+
+def describe(data):
+    reply = {"length": str(len(data)), "sha256": hashlib.sha256(data).hexdigest()}
+    if len(data) <= 65536:
+        reply["data_b64"] = base64.b64encode(data).decode()
+    return reply
+
+
+def run(client, request):
+    op = request.get("op")
+    reply = {"id": request.get("id")}
+    try:
+        if client is None:
+            raise tidewater.TideError("INVALID_ARGUMENT", "connect first", False, True)
+        if op == "put":
+            result = client.put(request["key"], generate(request["data"]), request.get("upload_token"))
+            reply.update(result="ok", object_id=str(result.object_id), version=str(result.version), size=str(result.size))
+        elif op in ("get", "range"):
+            view = client.stat(request["key"])
+            if op == "get":
+                data = client.get(request["key"])
+            else:
+                data = client.get_range(request["key"], int(request["offset"]), int(request["length"]))
+            reply.update(result="ok", object_id=str(view["object_id"]), version=str(view["version"]), size=str(view["size"]))
+            reply.update(describe(data))
+        elif op == "delete":
+            reply.update(result="ok", version=str(client.delete(request["key"], request.get("request_token"))))
+        elif op == "stat":
+            view = client.stat(request["key"])
+            reply.update(result="ok", object_id=str(view["object_id"]), version=str(view["version"]),
+                         size=str(view["size"]), state=view.get("state"))
+        else:
+            raise tidewater.TideError("INVALID_ARGUMENT", f"unknown op {op}", False, True)
+    except tidewater.TideError as exc:
+        reply.update(result="error", code=exc.code, retryable=exc.retryable, definite=exc.definite)
+    except (KeyError, ValueError, TypeError) as exc:
+        reply.update(result="error", code="PROTOCOL", retryable=False, definite=False, message=str(exc))
+    return reply
+
+
+def main():
+    stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+    client = None
+    while True:
+        request = read_frame(stdin)
+        if request is None:
+            return 0
+        op = request.get("op")
+        if op == "hello":
+            write_frame(stdout, {"ok": True, "lang": "python", "sdk_version": tidewater.__version__})
+        elif op == "connect":
+            config = request.get("config") or {}
+            if set(config) - CONFIG_KEYS or not config.get("meta_urls"):
+                write_frame(stdout, {"ok": False, "code": "INVALID_ARGUMENT"})
+                continue
+            client = tidewater.Client(config["meta_urls"], int(config.get("timeout_ms", 5000)),
+                                      int(config.get("max_layout_refreshes", 2)))
+            write_frame(stdout, {"ok": True})
+        elif op == "bye":
+            write_frame(stdout, {"ok": True})
+            return 0
+        else:
+            write_frame(stdout, run(client, request))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

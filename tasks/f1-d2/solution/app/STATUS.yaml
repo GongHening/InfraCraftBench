@@ -1,0 +1,164 @@
+task: F1-D2
+variant: p000
+claims:
+- req: REQ-F1-API-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Hello.negotiates_v1
+  - selftest:proto.Hello.grants_intersection
+- req: REQ-F1-API-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Hello.first_frame_must_be_hello
+- req: REQ-F1-API-008
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Hello.no_common_version
+- req: REQ-F1-API-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Framing.pipelined_batch
+- req: REQ-F1-API-006
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Framing.frame_too_large
+- req: REQ-F1-API-009
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-API-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Framing.pipelined_batch
+- req: REQ-F1-API-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Errors.unknown_opcode
+- req: REQ-F1-API-010
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Errors.malformed
+- req: REQ-F1-API-011
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Errors.capability_gating
+- req: REQ-F1-API-012
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:proto.Errors.size_limits
+- req: REQ-F1-SEM-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Concurrency.linearizable
+- req: REQ-F1-SEM-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Versions.sequence
+- req: REQ-F1-SEM-007
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Versions.sequence
+- req: REQ-F1-SEM-008
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Versions.sequence
+- req: REQ-F1-SEM-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Versions.conditional
+- req: REQ-F1-SEM-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Scan.order_and_pages
+- req: REQ-F1-SEM-009
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Scan.order_and_pages
+- req: REQ-F1-SEM-010
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Scan.cursor_other_connection
+- req: REQ-F1-SEM-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Ttl.expires
+- req: REQ-F1-SEM-011
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:sem.Ttl.cleared_by_put
+- req: REQ-F1-RES-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:res.Capacity.no_space_and_recovery
+- req: REQ-F1-RES-002
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-RES-003
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-ROB-001
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-ROB-002
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-ROB-003
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-SLO-001
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-SLO-002
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-OPS-001
+  status: done
+  p_pass: 0.95
+  evidence: []
+- req: REQ-F1-OBS-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:obs.Metrics.required_series
+- req: REQ-F1-OBS-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:obs.Metrics.counters_match
+- req: REQ-F1-OBS-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest:obs.Health.ready
+- req: REQ-F1-DEP-001
+  status: done
+  p_pass: 0.95
+  evidence: []

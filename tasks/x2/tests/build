@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the SDK and OCI context offline. The participant process gets no Docker socket.
+# Each part that builds leaves its products; the exit status is 0 only if every part built.
+set -euo pipefail
+out=$(realpath -m "$1")
+src=$(realpath "$2")
+run_id=$3
+read -r -a engine <<< "${CB_DOCKER:-sudo -n docker}"
+builder=sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340
+mkdir -p "$out"
+log="$out/build.log"
+start=$(date +%s%N)
+uid=$(id -u)
+gid=$(id -g)
+typescript=$CB_X2_TYPESCRIPT_TARBALL
+test "$(sha256sum "$typescript" | cut -d' ' -f1)" = ef67f8d8ad895858024b7339d3e34bf112cae3c5db1f538c3079038b17ae30fa
+ts_dir="$(dirname "$src")/typescript"
+mkdir "$ts_dir"
+tar xzf "$typescript" --strip-components=1 -C "$ts_dir"
+status=0
+"${engine[@]}" run --rm --name "$run_id-builder" --label "org.infracraftbench.run=$run_id" --label org.infracraftbench.role=builder \
+    --network none --cap-drop ALL --security-opt no-new-privileges --user "$uid:$gid" --memory 2g --cpus 4 \
+    -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
+    -v "$src:/submission" -v "$ts_dir:/quarry-ts:ro" -w /submission "$builder" \
+    bash -ec 'export PATH=/quarry-ts/bin:$PATH; node --version; test "$(tsc --version)" = "Version 5.6.3"; tsc --version; go version
+        status=0; for target in sdk context; do bash build.sh --target "$target" || status=1; done; exit "$status"' > "$log" 2>&1 || status=1
+context="$src/.quarry-build/image"
+images="$src/.quarry-build/images"
+dockerfile="$(cd "$(dirname "$0")" && pwd)/../solution/app/platform/Dockerfile"
+# These paths are used outside the build container, where a link would lead into the host.
+for directory in "$context" "$images"; do
+    if [[ ! -d $directory || $(realpath "$directory") != "$directory" ]]; then
+        echo "${directory#"$src/"} is not a directory of the build output" | tee -a "$log" >&2
+        exit 1
+    fi
+done
+for v in 1 2; do
+    tag="infracraft-x2-${run_id,,}:v$v"
+    "${engine[@]}" build --network none --pull=false --build-arg "VERSION=$v" \
+        --label "org.infracraftbench.run=$run_id" --tag "$tag" -f "$dockerfile" "$context" >> "$log" 2>&1
+    rm -rf "$images/quarry-v$v.tar"
+    "${engine[@]}" save "$tag" > "$images/quarry-v$v.tar"
+    "${engine[@]}" image inspect "$tag" --format '{{.Id}}' > "$out/image-v$v.txt"
+done
+[[ ! -f "$src/.quarry-build/manifest.json" || -L "$src/.quarry-build/manifest.json" ]] || cp "$src/.quarry-build/manifest.json" "$out/build-manifest.json"
+echo "$(( $(date +%s%N) - start ))" > "$out/build-duration-ns.txt"
+exit "$status"

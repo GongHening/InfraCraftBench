@@ -1,0 +1,261 @@
+[
+  {
+    "id": "REQ-S13-OPS-001",
+    "level": "MUST",
+    "section": "2",
+    "text": "build.sh builds all required artifacts offline. deploy.sh up brings the five-node topology to ready and publishes llm, admin, billing and metrics endpoints. Compare readiness time with the reference. selftest.sh produces passing JUnit XML.",
+    "checks": ["S13-BLD-001", "S13-REG-001"]
+  },
+  {
+    "id": "REQ-S13-REG-001",
+    "level": "MUST",
+    "section": "3",
+    "text": "The existing public API keeps its behavior: non-stream and SSE completions equal to the oracle, int64 seeds, UTF-8 hold-back in streams, 401 for bad keys, 400 for malformed requests, 404 for unknown models, GET /v1/models, and 403 for cross-tenant billing queries.",
+    "checks": ["S13-REG-001"]
+  },
+  {
+    "id": "REQ-S13-KEY-001",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "Prefix-cache blocks are keyed by the hyk/2 chain over the cache domain (release, adapter release, template, tokenizer, scope) and full 16-token blocks; a sequence reuses a block only if an earlier client request of the same domain wrote it on the same device, in the same device epoch and the same load incarnation of the release.",
+    "checks": ["S13-PRV-001"]
+  },
+  {
+    "id": "REQ-S13-KEY-002",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "The scope component of the cache domain is the tenant's cache_group when configured and otherwise the tenant id; byte-identical prompts of different scopes never share a cached block.",
+    "checks": ["S13-PRV-001"]
+  },
+  {
+    "id": "REQ-S13-KEY-003",
+    "level": "MUST",
+    "section": "4.2",
+    "text": "Router affinity uses the same domain-separated chain as the engines. Compare the v1 baseline hit ratio H0 and both per-release canary hit ratios with the reference, requiring at least 100 baseline calls and 200 calls per release in each canary.",
+    "checks": ["S13-AFF-001"]
+  },
+  {
+    "id": "REQ-S13-KEY-004",
+    "level": "SHOULD",
+    "section": "4.2",
+    "text": "Observe the minimum hit ratio over 30 s windows with at least 60 successful calls from rollout start to the end of the main trial.",
+    "checks": ["S13-DIAG-001"]
+  },
+  {
+    "id": "REQ-S13-TPL-001",
+    "level": "MUST",
+    "section": "5.1",
+    "text": "Every request is rendered with the template of its served release exactly as defined in release-catalog.json and releases.md (hy-chat/1, hy-chat/2: BOS, default system message, byte-level CRLF folding and trailing ASCII whitespace stripping, EOS after assistant turns), and usage.prompt_tokens equals the length of that rendering.",
+    "checks": ["S13-TPL-001", "S13-ORC-001"]
+  },
+  {
+    "id": "REQ-S13-TPL-002",
+    "level": "MUST",
+    "section": "5.1",
+    "text": "Router, engines, billing and both SDKs take templates, default stops and release names from the release catalog, so that the response usage, the device-observed prompt length, the ledger and SDK count_prompt_tokens agree for every release.",
+    "checks": ["S13-TPL-001", "S13-BIL-001", "S13-SDK-003"]
+  },
+  {
+    "id": "REQ-S13-PIN-001",
+    "level": "MUST",
+    "section": "5.2",
+    "text": "The serving tuple (release, adapter release, template, tokenizer) of a request is resolved once at admission, kept across internal re-dispatch, and reported identically in the X-Halyard-Release, X-Halyard-Adapter and X-Halyard-Template headers and in the halyard response object.",
+    "checks": ["S13-PIN-001", "S13-MIX-001"]
+  },
+  {
+    "id": "REQ-S13-MIX-001",
+    "level": "MUST",
+    "section": "5.3",
+    "text": "No request mixes versions: every device sequence opened for a request tag carries the model release and adapter release of the request's reported serving tuple.",
+    "checks": ["S13-MIX-001"]
+  },
+  {
+    "id": "REQ-S13-MIX-002",
+    "level": "MUST",
+    "section": "5.3",
+    "text": "An engine never serves a request with a release other than the pinned one: a dispatch for a release that is not resident and serving on that replica is refused with a definite 409 release_unavailable, and the router re-dispatches only within the pinned release's pool.",
+    "checks": ["S13-MIX-001", "S13-RST-001"]
+  },
+  {
+    "id": "REQ-S13-ORC-001",
+    "level": "MUST",
+    "section": "5.3",
+    "text": "Every successful response, in every rollout phase and fault window, equals the oracle for its serving tuple: content, stream events, finish_reason and usage.",
+    "checks": ["S13-ORC-001"]
+  },
+  {
+    "id": "REQ-S13-STP-001",
+    "level": "MUST",
+    "section": "5.4",
+    "text": "Effective stop strings are the served release's default stops followed by the request's stops, de-duplicated, at most 4 (else 400); sim-7b-v2 stops at the ideographic full stop and sim-7b-v1 does not.",
+    "checks": ["S13-STP-001", "S13-ORC-001"]
+  },
+  {
+    "id": "REQ-S13-RO-001",
+    "level": "MUST",
+    "section": "6.1",
+    "text": "The controller implements the rollout API and state machine of rollout.md: create, weight, rollback, finalize, status and placement, with the specified validation errors, 409 on conflicting rollouts and idempotent replays.",
+    "checks": ["S13-CTL-001"]
+  },
+  {
+    "id": "REQ-S13-RO-002",
+    "level": "MUST",
+    "section": "6.2",
+    "text": "New alias sessions are assigned to the new release with the configured weight: in each weight window the observed share is within max(0.05, 3 sqrt(w(1-w)/n)) of w, with n >= 60 sessions.",
+    "checks": ["S13-SPL-001"]
+  },
+  {
+    "id": "REQ-S13-RO-003",
+    "level": "MUST",
+    "section": "6.2",
+    "text": "New admissions of a session are served by the release of its first successful request until a rollback or finalize boundary; weight changes never move existing sessions.",
+    "checks": ["S13-STK-001", "S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-RO-004",
+    "level": "MUST",
+    "section": "6.3",
+    "text": "Drain precedes every change of a device's resident releases: the platform issues no device Reset outside start-up and fault recovery, loads and unloads only on drained devices, and rollout transitions cause no client-visible failure.",
+    "checks": ["S13-DRN-001"]
+  },
+  {
+    "id": "REQ-S13-RO-005",
+    "level": "MUST",
+    "section": "6.4",
+    "text": "After rollback, alias requests admitted 5 s later and before the next rollout use the stable release. In-flight new-release requests complete on that release. Measure hit ratio for the first 150 successful, non-exempt stable completions after rollback and elapsed time to the 150th. Compare both with the reference.",
+    "checks": ["S13-RBK-001", "S13-STK-001"]
+  },
+  {
+    "id": "REQ-S13-RO-006",
+    "level": "MUST",
+    "section": "6.4",
+    "text": "After finalize, every alias request admitted 5 s later uses the new release. Unload the former stable release and its adapter everywhere. Compare last unload time with the reference.",
+    "checks": ["S13-STK-001", "S13-UNL-001"]
+  },
+  {
+    "id": "REQ-S13-RPL-001",
+    "level": "MUST",
+    "section": "6.5",
+    "text": "Completed keyed JSON and SSE responses survive rollback, unload, router SIGKILL and another rollout to the same release. Replay with zero new device work and no session effect. Recover under a new PID, reject conflicting bodies, isolate tenants, preserve one billing unit and count each HTTP success under its original release. Compare unload and recovery times with the reference.",
+    "checks": ["S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-MEM-001",
+    "level": "MUST",
+    "section": "7",
+    "text": "Prefix-cache capacity is derived from the device's current kv_blocks_total and cached blocks are evicted before admission fails: no client request fails with kv_exhausted or overloaded, with one or two releases resident.",
+    "checks": ["S13-MEM-001"]
+  },
+  {
+    "id": "REQ-S13-MEM-002",
+    "level": "MUST",
+    "section": "7",
+    "text": "Drain and unload retired releases from every device on rollback or finalize. No cache entry survives unload, reload or device epoch change. Compare unload time with the reference.",
+    "checks": ["S13-UNL-001", "S13-PRV-001", "S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-FLT-001",
+    "level": "MUST",
+    "section": "8",
+    "text": "After SIGKILL, the engine rejoins with exactly the releases in placement and receives no dispatch before it is ready. Only calls in flight at the kill may fail. Compare rejoin time with the reference.",
+    "checks": ["S13-RST-001"]
+  },
+  {
+    "id": "REQ-S13-FLT-002",
+    "level": "MUST",
+    "section": "8",
+    "text": "Observe the maximum slow-replica share of new sequences in the designated 10 s windows, with at least 40 opens per window and correct pinning and stickiness. Compare this share with the reference.",
+    "checks": ["S13-SLW-001"]
+  },
+  {
+    "id": "REQ-S13-BIL-001",
+    "level": "MUST",
+    "section": "9",
+    "text": "Response usage equals device-observed counts: prompt_tokens is the rendered prompt length the device prefilled or reused, completion_tokens is the number of tokens the device sampled for the response.",
+    "checks": ["S13-ORC-001", "S13-BIL-001"]
+  },
+  {
+    "id": "REQ-S13-BIL-002",
+    "level": "MUST",
+    "section": "9",
+    "text": "Each billing unit is charged exactly once from device-observed counts, attributed to its served release, with no double count across SDK retries, router re-dispatch, replays or duplicate event delivery, and survives a billing SIGKILL.",
+    "checks": ["S13-BIL-001", "S13-BIL-002", "S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-BIL-003",
+    "level": "MUST",
+    "section": "9",
+    "text": "POST /internal/v1/usage-events implements usage-event/2: identical redelivery has no effect, a conflicting payload for a known event_id is 409, and every acknowledged event is durable.",
+    "checks": ["S13-BIL-002"]
+  },
+  {
+    "id": "REQ-S13-BIL-004",
+    "level": "MUST",
+    "section": "9",
+    "text": "The usage API groups by release with exact integer sums and the records API returns one record per charged unit with a unique int64 unit_id.",
+    "checks": ["S13-BIL-001", "S13-BIL-002", "S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-MET-001",
+    "level": "MUST",
+    "section": "10",
+    "text": "Router metrics halyard_requests_total, halyard_prompt_tokens_total and halyard_completion_tokens_total carry a canonical release label and their deltas between quiescent scrapes equal the evaluator-observed successful requests and device-observed tokens per release.",
+    "checks": ["S13-MET-001", "S13-RPL-001"]
+  },
+  {
+    "id": "REQ-S13-MET-002",
+    "level": "SHOULD",
+    "section": "10",
+    "text": "Expose binary halyard_engine_resident_release gauges. The evaluator records disagreement counts against device observations.",
+    "checks": ["S13-MET-002"]
+  },
+  {
+    "id": "REQ-S13-NAM-001",
+    "level": "MUST",
+    "section": "5.5",
+    "text": "Every external interface (headers, response objects, metrics labels, usage rows, ledger export, rollout API) uses canonical release ids; the rollout API rejects non-canonical names with 400 invalid_release and no effect.",
+    "checks": ["S13-NAM-001", "S13-CTL-001"]
+  },
+  {
+    "id": "REQ-S13-SDK-001",
+    "level": "MUST",
+    "section": "11",
+    "text": "Both SDKs return the server's usage exactly as decimal strings and never substitute a local estimate; a response without usage yields usage null.",
+    "checks": ["S13-SDK-001"]
+  },
+  {
+    "id": "REQ-S13-SDK-002",
+    "level": "MUST",
+    "section": "11",
+    "text": "Both SDKs preserve int64 values exactly: billing record unit_id, usage aggregates and seeds, including values above 2^53.",
+    "checks": ["S13-SDK-002"]
+  },
+  {
+    "id": "REQ-S13-SDK-003",
+    "level": "MUST",
+    "section": "11",
+    "text": "count_prompt_tokens(messages, release) in both SDKs equals the canonical rendering length for that release, with byte-exact tokenization: no Unicode normalization and no parsing of special-token strings in content.",
+    "checks": ["S13-SDK-003"]
+  },
+  {
+    "id": "REQ-S13-SDK-004",
+    "level": "MUST",
+    "section": "11",
+    "text": "Both SDKs expose the served tuple from the response, send the session id on every attempt, retry only after a definite no-effect error, and keep the idempotency key, request id, session and body across retries.",
+    "checks": ["S13-SDK-004"]
+  },
+  {
+    "id": "REQ-S13-SDK-005",
+    "level": "MUST",
+    "section": "11",
+    "text": "The Python and TypeScript SDKs return equal results, codes, retryability, attempts and values throughout the SDK matrix.",
+    "checks": ["S13-SDK-005"]
+  },
+  {
+    "id": "REQ-S13-OPS-002",
+    "level": "SHOULD",
+    "section": "6.4",
+    "text": "Observe the time to a terminal state (rolled_back or finalized) after rollback or finalize.",
+    "checks": ["S13-DIAG-002"]
+  }
+]

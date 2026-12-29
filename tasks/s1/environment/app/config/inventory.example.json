@@ -1,0 +1,15 @@
+{
+  "cluster_id":"s1-development",
+  "alert_url":"http://192.0.2.100:9099/alerts",
+  "nodes":[
+    {"id":"c1","role":"control","url":"http://192.0.2.11:8080","data_dir":"/data/c1","device":"control-c1"},
+    {"id":"c2","role":"control","url":"http://192.0.2.12:8080","data_dir":"/data/c2","device":"control-c2"},
+    {"id":"c3","role":"control","url":"http://192.0.2.13:8080","data_dir":"/data/c3","device":"control-c3"},
+    {"id":"d1","role":"data","url":"http://192.0.2.21:8080","data_dir":"/data/d1","device":"data-d1"},
+    {"id":"d2","role":"data","url":"http://192.0.2.22:8080","data_dir":"/data/d2","device":"data-d2"},
+    {"id":"d3","role":"data","url":"http://192.0.2.23:8080","data_dir":"/data/d3","device":"data-d3"},
+    {"id":"d4","role":"data","url":"http://192.0.2.24:8080","data_dir":"/data/d4","device":"data-d4"},
+    {"id":"d5","role":"data","url":"http://192.0.2.25:8080","data_dir":"/data/d5","device":"data-d5"},
+    {"id":"g1","role":"gateway","url":"http://192.0.2.31:8080","data_dir":"/data/g1","device":"gateway-g1"}
+  ]
+}

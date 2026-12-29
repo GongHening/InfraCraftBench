@@ -1,0 +1,35 @@
+version = "1.0"
+
+[metadata]
+id = "F2-D4"
+title = "INF-3"
+family = "inference"
+kind = "ladder"
+depth = 4
+
+[agent]
+timeout_sec = 28800.0
+token_budget = 80000000
+
+[verifier]
+profile = "single-host-v1.2-paired"
+reference_run = "single-host-f2-d4-4bc2d0b813a44d8c92564f50ffc28726"
+reference_duration_sec = 4742
+reference_inputs_sha256 = "11ba40880df672756be286196b3b0237cca5c731218160b9b130d6a6fd89129f"
+
+[grader]
+image = "docker.io/congraaa/infracraftbench@sha256:81b28d5d5c009b2268da352bf557375e8809b7995e3e4defb5ab512e172d6726"
+python = "3.10.12"
+commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 16                 # instruction.md: vCPUs available to the agent's workloads
+memory = "58G"            # instruction.md: 58 GiB
+
+[verifier.host]
+cpus = 14                 # eight for the nodes n1 to n4, three for the simulated devices, three for the load generators and the checkers (tests/evaluate.py)
+memory = "16G"            # README.md, host conditions
+disk = "5G"               # README.md, host conditions
+# The device core of the simulator is compiled for the x86-64-v3 instruction set (shared/simaccel/daemon/Makefile).
+requires = ["x86-64-v3 CPUs"]

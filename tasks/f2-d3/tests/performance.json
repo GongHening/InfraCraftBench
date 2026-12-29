@@ -1,0 +1,8 @@
+{
+  "slo_001_ttft_max": {"check":"F2-D3-SLO-001","direction":"lower"},
+  "slo_001_tpot_max": {"check":"F2-D3-SLO-001","direction":"lower"},
+  "slo_002_ttft_max": {"check":"F2-D3-SLO-002","direction":"lower"},
+  "slo_002_tpot_max": {"check":"F2-D3-SLO-002","direction":"lower"},
+  "slo_003_ttft_max": {"check":"F2-D3-SLO-003","direction":"lower"},
+  "slo_003_tpot_max": {"check":"F2-D3-SLO-003","direction":"lower"}
+}

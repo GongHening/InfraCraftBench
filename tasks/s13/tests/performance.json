@@ -1,0 +1,46 @@
+{
+  "deploy_ready_ms": {
+    "check": "S13-REG-001",
+    "direction": "lower"
+  },
+  "baseline_hit_ratio": {
+    "check": "S13-AFF-001",
+    "direction": "higher"
+  },
+  "canary_v1_hit_ratio": {
+    "check": "S13-AFF-001",
+    "direction": "higher"
+  },
+  "canary_v2_hit_ratio": {
+    "check": "S13-AFF-001",
+    "direction": "higher"
+  },
+  "rollback_hit_ratio": {
+    "check": "S13-RBK-001",
+    "direction": "higher"
+  },
+  "rollback_150_calls_ms": {
+    "check": "S13-RBK-001",
+    "direction": "lower"
+  },
+  "engine_rejoin_ms": {
+    "check": "S13-RST-001",
+    "direction": "lower"
+  },
+  "slow_replica_max_share": {
+    "check": "S13-SLW-001",
+    "direction": "lower"
+  },
+  "unload_ms": {
+    "check": "S13-UNL-001",
+    "direction": "lower"
+  },
+  "router_ready_ms": {
+    "check": "S13-RPL-001",
+    "direction": "lower"
+  },
+  "replay_unload_ms": {
+    "check": "S13-RPL-001",
+    "direction": "lower"
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "variant": "p000",
+  "task": "F1-D4",
+  "depth": 4,
+  "params": {
+    "variant": "p000",
+    "kvp": {
+      "magic": 19286,
+      "length_includes_itself": false,
+      "opcodes": {
+        "HELLO": 1,
+        "PING": 2,
+        "GET": 16,
+        "PUT": 17,
+        "DELETE": 18,
+        "SCAN": 19,
+        "STATS": 32
+      },
+      "status_codes": {
+        "OK": 0,
+        "NOT_FOUND": 1,
+        "VERSION_MISMATCH": 2,
+        "BAD_REQUEST": 3,
+        "FRAME_TOO_LARGE": 4,
+        "KEY_TOO_LARGE": 5,
+        "VALUE_TOO_LARGE": 6,
+        "UNSUPPORTED": 7,
+        "OVERLOADED": 8,
+        "NO_SPACE": 9,
+        "INTERNAL": 10,
+        "UNAVAILABLE": 11,
+        "NOT_LEADER": 12,
+        "TIMEOUT": 13,
+        "SESSION_EXPIRED": 14
+      }
+    },
+    "observability": {
+      "metric_prefix": "kv_",
+      "label_op": "op",
+      "label_code": "code",
+      "label_peer": "peer"
+    },
+    "admin": {
+      "prefix": "/admin/v1"
+    },
+    "reserved": {
+      "node_agent_port": 7070,
+      "ports": [
+        7070,
+        7071,
+        9464
+      ],
+      "env": [
+        "IDD_NODE",
+        "IDD_NODES_API",
+        "IDD_NODE_TOKEN",
+        "IDD_DATA_DIR",
+        "IDD_APP_DIR",
+        "IDD_TMP_DIR",
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
+      ]
+    }
+  },
+  "calibration": {
+    "capacity_bytes": 1073741824,
+    "max_connections": 1200,
+    "window_s": 600,
+    "sync_default": "always",
+    "rate_A": 4000,
+    "p99_A_ms": 25,
+    "p99_rob_ms": 50,
+    "rate_E": 300,
+    "p99_E_ms": 25,
+    "p99_snp_ms": 75,
+    "w_min_ops": 4000,
+    "p99_W_ms": 250,
+    "rec_live_mib": 1024,
+    "rec_ready_s": 30,
+    "snp_minutes": 10,
+    "snp_rate": 1000,
+    "rate_B": 4000,
+    "p99_B_ms": 15,
+    "t_recover_ms": 10000,
+    "elect_ms": 5000,
+    "obs_leader_ms": 2000,
+    "rate_mem": 1000,
+    "catchup_gap": 1000,
+    "catchup_ms": 300000,
+    "rate_flt": 1000
+  }
+}

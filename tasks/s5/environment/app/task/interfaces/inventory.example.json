@@ -1,0 +1,142 @@
+{
+ "schema": "tidewater-inventory-v1",
+ "cluster_id": "tw-eval",
+ "alert_url": "http://10.20.0.5:9099/alerts",
+ "config": {
+  "cold_after_s": 8,
+  "rollback_hold_s": 1800,
+  "hot_reads_per_60s": 30,
+  "repair_delay_s": 300,
+  "scrub_period_s": 4,
+  "reclaim_deadline_s": 10,
+  "garbage_deadline_s": 30,
+  "encode_stall_s": 30,
+  "node_bg_bytes_per_s": 40000000,
+  "rack_uplink_bg_bytes_per_s": 100000000
+ },
+ "nodes": [
+  {
+   "id": "meta-a",
+   "role": "meta",
+   "rack": "r1",
+   "url": "http://10.20.1.10:7400",
+   "data_dir": "/data",
+   "features": {
+    "ec_migrate": false
+   }
+  },
+  {
+   "id": "meta-b",
+   "role": "meta",
+   "rack": "r2",
+   "url": "http://10.20.2.10:7400",
+   "data_dir": "/data",
+   "features": {
+    "ec_migrate": false
+   }
+  },
+  {
+   "id": "w1",
+   "role": "witness",
+   "rack": "r3",
+   "url": "http://10.20.3.10:7410",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c01",
+   "role": "chunk",
+   "rack": "r1",
+   "url": "http://10.20.1.11:7500",
+   "peer_url": "http://10.20.1.11:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c02",
+   "role": "chunk",
+   "rack": "r1",
+   "url": "http://10.20.1.12:7500",
+   "peer_url": "http://10.20.1.12:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c03",
+   "role": "chunk",
+   "rack": "r1",
+   "url": "http://10.20.1.13:7500",
+   "peer_url": "http://10.20.1.13:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c04",
+   "role": "chunk",
+   "rack": "r1",
+   "url": "http://10.20.1.14:7500",
+   "peer_url": "http://10.20.1.14:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c05",
+   "role": "chunk",
+   "rack": "r2",
+   "url": "http://10.20.2.11:7500",
+   "peer_url": "http://10.20.2.11:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c06",
+   "role": "chunk",
+   "rack": "r2",
+   "url": "http://10.20.2.12:7500",
+   "peer_url": "http://10.20.2.12:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c07",
+   "role": "chunk",
+   "rack": "r2",
+   "url": "http://10.20.2.13:7500",
+   "peer_url": "http://10.20.2.13:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c08",
+   "role": "chunk",
+   "rack": "r2",
+   "url": "http://10.20.2.14:7500",
+   "peer_url": "http://10.20.2.14:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c09",
+   "role": "chunk",
+   "rack": "r3",
+   "url": "http://10.20.3.11:7500",
+   "peer_url": "http://10.20.3.11:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c10",
+   "role": "chunk",
+   "rack": "r3",
+   "url": "http://10.20.3.12:7500",
+   "peer_url": "http://10.20.3.12:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c11",
+   "role": "chunk",
+   "rack": "r3",
+   "url": "http://10.20.3.13:7500",
+   "peer_url": "http://10.20.3.13:7501",
+   "data_dir": "/data"
+  },
+  {
+   "id": "c12",
+   "role": "chunk",
+   "rack": "r3",
+   "url": "http://10.20.3.14:7500",
+   "peer_url": "http://10.20.3.14:7501",
+   "data_dir": "/data"
+  }
+ ]
+}

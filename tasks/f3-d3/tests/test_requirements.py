@@ -1,0 +1,344 @@
+"""Each requirement check accepts a compliant observation and rejects the violation it looks for."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE / "python"), str(HERE / "grading")]
+try:
+    import verify
+    from multinode import multinode_trials as trials
+finally:
+    del sys.path[:2]
+
+S = 10**9
+JOB = {"job_id": "j", "name": "n", "state": "RUNNING", "attempt_id": "a", "current_step": 3,
+       "created_at_ms": 1, "updated_at_ms": 1, "error": None}
+
+
+def failed_command(exit_code, code, *, retryable=False, stdout=""):
+    error = {"code": code, "message": "m", "retryable": retryable}
+    return {"exit_code": exit_code, "stdout": stdout, "stderr": json.dumps({"error": error})}
+
+
+def event(seq, kind, attempt="b", **details):
+    return {"seq": seq, "type": kind, "attempt_id": attempt, "details": details}
+
+
+class CheckCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.capture = {"deployment": {"build_exit_code": 0}, "cases": [], "probe_errors": []}
+        self.evidence = verify.Evidence(self.root, HERE / "grading/contracts", self.root, self.capture)
+
+    def rejects(self, check, *args, message=""):
+        with self.assertRaisesRegex(verify.Failure, message):
+            check(*args)
+
+
+class CommandTests(CheckCase):
+    def test_error_objects(self):
+        check = lambda row: self.evidence.error(row, 4, "INVALID_STATE", "op")
+        check(failed_command(4, "INVALID_STATE"))
+        for row in (failed_command(1, "INVALID_STATE"), failed_command(4, "INTERNAL"),
+                    failed_command(4, "INVALID_STATE", retryable=True), failed_command(4, "INVALID_STATE", stdout="x"),
+                    {"exit_code": 4, "stdout": "", "stderr": "[]"}):
+            with self.subTest(row=row):
+                self.rejects(check, row)
+        self.evidence.error(failed_command(5, "UNAVAILABLE", retryable=True), 5, "UNAVAILABLE", "op")
+        self.rejects(self.evidence.error, failed_command(5, "UNAVAILABLE"), 5, "UNAVAILABLE", "op")
+
+    def test_protocol_probes(self):
+        self.capture.update(
+            protocol_probes=[{**failed_command(row["exit_code"], row["code"]), "id": row["id"], "request": row}
+                             for row in verify.protocol_probes()],
+            http_mutation_probes=[{"method": name, "status": 405} for name in ("POST", "PUT", "DELETE")],
+            http_error_probes=[{"request": {"path": "/x", "status": 404, "code": "NOT_FOUND"}, "status": 404,
+                                "body": json.loads(failed_command(3, "NOT_FOUND")["stderr"])}],
+            unavailable_probe=failed_command(5, "UNAVAILABLE", retryable=True))
+        verify.check_cli(self.evidence)
+        for key, value in (("unavailable_probe", failed_command(1, "INTERNAL")),
+                           ("http_error_probes", [{**self.capture["http_error_probes"][0], "status": 200}])):
+            with self.subTest(key=key), patch.dict(self.capture, {key: value}):
+                self.rejects(verify.check_cli, self.evidence)
+
+    def test_read_bodies_match_the_interface_cards(self):
+        log = {"offset": 1, "attempt_id": "a", "rank": 0, "stream": "stdout", "text": "x"}
+        metric = {"step": 0, "attempt_id": "a", "loss_global": 1.0, "loss_rank": 1.0, "lr": .1}
+        commit = {"step": 9, "attempt_id": "a", "path": "/shared/ckpt/j/9", "manifest_sha256": "0" * 64,
+                  "committed_at_ms": 1}
+        for command, body, broken in (
+                ("status", JOB, {**JOB, "extra": 1}),
+                ("logs", {"items": [log], "next_offset": None}, {"items": [{**log, "extra": 1}], "next_offset": None}),
+                ("metrics", {"items": [metric], "next_step": None}, {"items": [metric]}),
+                ("metrics", {"items": [], "next_step": None}, {"items": [{"step": 0}], "next_step": None}),
+                ("checkpoints", {"items": [commit]}, {"items": [{**commit, "manifest_sha256": "x"}]})):
+            with self.subTest(command=command):
+                verify.check_read_body(self.evidence, command, body)
+                self.rejects(verify.check_read_body, self.evidence, command, broken)
+
+    def test_operations(self):
+        done = {"exit_code": 0, "stderr": "", "request_ns": 5, "settled_ns": 6, "live_worker_pids": []}
+        cancelled = {**done, "stdout": json.dumps({**JOB, "state": "CANCELLED"}), "observed_state": "CANCELLED"}
+        rows = [{"op": op, **cancelled} for op in ("cancel_pending", "cancel_running", "cancel_again")]
+        rows += [{"op": op, **failed_command(4, "INVALID_STATE")} for op in
+                 ("resume_running_rejected", "resume_succeeded_rejected", "cancel_succeeded_rejected")]
+        rows.append({"op": "resume_cancelled", **done, "stdout": json.dumps(JOB), "source_step": 9})
+        case = {"id": "operations-17", "job_id": "j", "operations": rows, "commits": [{"step": 9, "durable_ns": 1}]}
+        self.evidence.all_cases = lambda *kinds: [case]
+        verify.check_operations(self.evidence)
+        for op, changes in (("cancel_succeeded_rejected", {"exit_code": 0}),
+                            ("resume_cancelled", {"stdout": json.dumps({**JOB, "state": "CANCELLED"})}),
+                            ("cancel_running", {"stdout": '{"job_id": "j", "state": "CANCELLED"}'})):
+            changed = [{**row, **changes} if row["op"] == op else row for row in rows]
+            with self.subTest(op=op), patch.dict(case, operations=changed):
+                self.rejects(verify.check_operations, self.evidence)
+        with patch.dict(case, operations=[row for row in rows if row["op"] != "cancel_succeeded_rejected"]):
+            self.rejects(verify.check_operations, self.evidence, message="missing")
+
+
+class DeliverableTests(CheckCase):
+    def test_plan_and_status(self):
+        requirements = json.loads((HERE / "grading/contracts/task/requirements.json").read_text())
+        claims = [{"req": row["id"], "status": "done", "p_pass": .5, "evidence": []} for row in requirements]
+
+        def write(changed, task="F3-D3"):
+            (self.root / "STATUS.yaml").write_text(json.dumps({"task": task, "claims": changed}))
+
+        write(claims)
+        self.rejects(verify.check_deliverables, self.evidence, message="PLAN.yaml is missing")
+        (self.root / "PLAN.yaml").write_text("steps: []\n")
+        verify.check_deliverables(self.evidence)
+        for changed in (claims[1:], claims + claims[:1], [{**claims[0], "status": "finished"}, *claims[1:]],
+                        [{**claims[0], "p_pass": 2}, *claims[1:]], [{**claims[0], "status": "blocked"}, *claims[1:]],
+                        [{**claims[0], "evidence": "x"}, *claims[1:]]):
+            with self.subTest(claim=changed[0]):
+                write(changed)
+                self.rejects(verify.check_deliverables, self.evidence)
+        (self.root / "STATUS.yaml").write_text("a: [")
+        self.rejects(verify.check_deliverables, self.evidence, message="not valid YAML")
+
+    def test_deployment_failure_and_selftest(self):
+        with patch.object(verify, "check_deliverables"):
+            self.capture["deployment"]["failure"] = "worker-0 status exited 1"
+            self.rejects(verify.check_deploy, self.evidence, message="status exited 1")
+            self.capture["deployment"] = {"build_exit_code": 0, "selftest": {"exit_code": 2, "stderr": "broken"}}
+            self.rejects(verify.check_deploy, self.evidence, message="selftest.sh exited 2")
+            self.capture["deployment"]["selftest"]["exit_code"] = 0
+            with self.assertRaisesRegex(verify.MissingEvidence, "readiness"):
+                verify.check_deploy(self.evidence)
+
+    def test_storage_limits(self):
+        names = ("controller", "worker-0", "worker-1", "worker-2", "worker-3")
+        healthy = {"pids": [1], "health_status": 200, "ready_status": 200, "health_body": {"ok": True},
+                   "ready_body": {"ok": True}}
+        resource = {"memory_peak_bytes": 1, "memory_oom_kills": 0, "cpu_max_quota": 1, "cpu_max_period": 1,
+                    "data_peak_bytes": 4 * 1024**3, "tmp_peak_bytes": 1024**3}
+        deployment = {
+            "build_exit_code": 0, "selftest": {"exit_code": 0, "stderr": ""}, "escaped_pids": [], "writes": ["/data/x"],
+            "readiness": [{**healthy, "at_ns": at * S, "node_probes": dict.fromkeys(names, healthy)} for at in range(31)],
+            "resources": {name: dict(resource) for name in names}, "shared_peak_bytes": 2 * 1024**3,
+            "stops": [{"exit_code": 0, "remaining_pids": []}] * 2}
+
+        def check(change=lambda row: None):
+            self.capture["deployment"] = deepcopy(deployment)
+            change(self.capture["deployment"])
+            verify.check_deploy(self.evidence)
+
+        with patch.object(verify, "check_deliverables"):
+            check()
+            self.rejects(check, lambda row: row["resources"]["worker-2"].update(data_peak_bytes=4 * 1024**3 + 1),
+                         message="node storage budget")
+            self.rejects(check, lambda row: row.update(shared_peak_bytes=2 * 1024**3 + 1), message="shared volume budget")
+            for change in (lambda row: row.pop("shared_peak_bytes"), lambda row: row.pop("resources"),
+                           lambda row: row.update(resource_errors=["worker-2: gone"])):
+                with self.assertRaises(verify.MissingEvidence):
+                    check(change)
+
+
+class RecordTests(CheckCase):
+    def test_public_checkpoint_records_name_the_stored_manifest(self):
+        (self.root / "9").mkdir()
+        (self.root / "9/manifest.json").write_text("{}")
+        digest = verify.sha256(self.root / "9/manifest.json")
+        item = {"step": 9, "attempt_id": "b", "path": "/shared/ckpt/j/9", "manifest_sha256": digest}
+        case = {"id": "a", "commits": [{"step": 9, "attempt_id": "b", "sut_path": item["path"], "snapshot": "9"}],
+                "read_pairs": [{"command": "checkpoints", "http_body": {"items": [item]}}],
+                "events": [event(3, "checkpoint_committed", step=9, manifest_sha256=digest)]}
+        verify.check_checkpoint_records(self.evidence, case)
+        for key in ("path", "manifest_sha256"):
+            changed = deepcopy(case)
+            changed["read_pairs"][0]["http_body"]["items"][0][key] = "other"
+            self.rejects(verify.check_checkpoint_records, self.evidence, changed, message="listed path")
+        self.rejects(verify.check_checkpoint_records, self.evidence, {**case, "events": []}, message="event of step 9")
+
+    def test_corruption_events_precede_the_fallback(self):
+        corrupt = event(1, "checkpoint_corrupt", step=19, reason="CHECKSUM_MISMATCH", path="/shared/ckpt/j/19")
+        fallback = event(2, "recovery", from_step=9, next_step=10)
+        verify.check_corruption_events([corrupt, fallback], [19], 9)
+        for rows in ([fallback], [corrupt], [{**corrupt, "seq": 3}, fallback],
+                     [event(1, "checkpoint_corrupt", step=19, reason="CHECKSUM_MISMATCH"), fallback]):
+            with self.subTest(rows=rows):
+                self.rejects(verify.check_corruption_events, rows, [19], 9)
+
+
+    def test_recovery_events(self):
+        case = {"kind": "kill", "faults": [{"attempt_id": "a"}], "recoveries": [
+            {"reason": "worker_killed", "source_step": 9, "first_step": 10, "attempt_id": "b"}]}
+        restart = event(1, "restart", "a", reason="worker_killed", previous_attempt_id="a")
+        recovery, commit = event(2, "recovery", from_step=9, next_step=10), event(3, "checkpoint_committed", step=19)
+        verify.check_recovery_events(case, [restart, recovery, commit])
+        for rows in ([recovery, commit], [restart, commit], [restart, {**recovery, "seq": 4}, commit],
+                     [event(1, "restart", "a", reason="worker_killed", previous_attempt_id="b"), recovery]):
+            with self.subTest(rows=rows):
+                self.rejects(verify.check_recovery_events, case, rows)
+        resumed = {"kind": "operations", "recoveries": []}
+        verify.check_recovery_events(resumed, [event(1, "resumed")])
+        self.rejects(verify.check_recovery_events, resumed, [], message="resumed")
+
+    def test_job_directory_holds_nothing_else(self):
+        case = lambda kind, *names: {"kind": kind, "retention": {"entries": names}}
+        verify.check_job_directory(case("single", "9", "final.safetensors"))
+        verify.check_job_directory(case("corruption", "9", ".quarantine"))
+        self.rejects(verify.check_job_directory, case("single", "9", "registry.json"))
+
+    def test_failed_gang_event_names_the_code(self):
+        plan = next(row for row in verify.cases() if row["id"] == "gang-absent-17")
+        (self.root / "audit.jsonl").write_text("")
+        status = lambda state, at_ns: {"at_ns": at_ns, "live_worker_pids": [],
+                                       "value": {"state": state, "error": {"code": "RENDEZVOUS_TIMEOUT"}}}
+        case = {"id": plan["id"], "config": plan["job"], "status_history": [status("RUNNING", 0), status("FAILED", 59 * S)],
+                "live_workers_after_75s": [], "commits": [], "metrics": [], "error_code": "RENDEZVOUS_TIMEOUT",
+                "audit_path": "audit.jsonl", "events": [event(2, "failed", code="RENDEZVOUS_TIMEOUT")],
+                "faults": [{"kind": "hold_slot", "slot": 3, "mode": "absent", "trace_ref": "t", "running_ns": 0,
+                            "release_ns": 75 * S}]}
+        self.evidence.all_cases = lambda *kinds: [case]
+        verify.check_gang(self.evidence)
+        with patch.dict(case, events=[event(2, "failed")]):
+            self.rejects(verify.check_gang, self.evidence, message="failed event")
+
+    def test_immutable_sources_need_an_observed_job(self):
+        manifest = json.loads((HERE / "grading/contracts/task/immutable.json").read_text())["files"]
+        self.capture["tamper_events"] = []
+        with patch.object(verify, "sha256", side_effect=lambda path: manifest[path.relative_to(self.root).as_posix()]):
+            for name in manifest:
+                (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / name).touch()
+            with self.assertRaisesRegex(verify.MissingEvidence, "no job ran"):
+                verify.check_immutable(self.evidence)
+            self.capture["cases"] = [{"outcome": "collected"}]
+            verify.check_immutable(self.evidence)
+            self.capture["tamper_events"] = [{"pid": 1}]
+            self.rejects(verify.check_immutable, self.evidence, message="tampering")
+
+
+class TrialTests(CheckCase):
+    """World size 2, the cut comes at step 11 and the newest checkpoint is that of step 9."""
+
+    def rows(self, attempt, source, first, completed_ns):
+        return [{"at_ns": completed_ns + rank, "record": {
+            "event": "step_end", "attempt_id": attempt, "rank": rank, "step": first, "resumed_from_step": source,
+            "loss_hex": f"{first}{rank}", "loss_global_hex": "g", "lr_hex": "l", "sample_digest": "s"}} for rank in (0, 1)]
+
+    def setUp(self):
+        super().setUp()
+        config = {"seed": 17, "max_steps": 41, "world_size": 2, "checkpoint": {"interval_steps": 10}}
+        expected = lambda step, rank: {"loss_hex": f"{step}{rank}", "loss_global_hex": "g", "lr_hex": "l", "sample_digest": "s"}
+        self.evidence.references[17, 41, 2] = {"steps": [{"ranks": [expected(step, 0), expected(step, 1)]}
+                                                         for step in range(41)]}
+        self.partition = {
+            "fault": {"at_ns": 100 * S, "observed_trigger_step": 11, "attempt_id": "a"},
+            "old_workers": [{"end_ns": 110 * S}, {"end_ns": 111 * S}],
+            "attempts": [{"attempt_id": "b", "start_ns": 111 * S + rank} for rank in (0, 1)],
+            "rows": self.rows("b", 9, 10, 130 * S),
+            "events": [event(4, "restart", "a", reason="worker_unavailable", previous_attempt_id="a")]}
+        self.reset = {
+            "mutations": [{"step": 9}], "resume": {"exit_code": 0},
+            "attempts": [{"attempt_id": "c", "start_ns": 200 * S + rank} for rank in (0, 1)],
+            "rows": self.rows("c", None, 0, 210 * S),
+            "events": [event(5, "checkpoint_corrupt", "c", step=9, reason="CHECKSUM_MISMATCH", path="p"),
+                       event(6, "recovery", "c", from_step=None, next_step=0)]}
+        self.capture["recovery_trials"] = {"config": config, "partition": self.partition, "reset": self.reset}
+
+    def test_partition(self):
+        check = lambda: verify.check_partition_trial(self.evidence)
+        check()
+        late = [{**row, "start_ns": row["start_ns"] + 20 * S} for row in self.partition["attempts"]]
+        wrong_loss = self.rows("b", 9, 10, 130 * S)
+        wrong_loss[1]["record"]["loss_hex"] = "other"
+        for message, changes in (("no new cohort", {"attempts": []}), ("limit 30s", {"attempts": late}),
+                                 ("outlived", {"old_workers": [{"end_ns": 113 * S}]}),
+                                 ("outlived", {"old_workers": [{}]}),
+                                 ("every rank", {"rows": self.partition["rows"][:1]}),
+                                 ("limit 90s", {"rows": self.rows("b", 9, 10, 191 * S)}),
+                                 ("resumed from None", {"rows": self.rows("b", None, 0, 130 * S)}),
+                                 ("bitwise", {"rows": wrong_loss}), ("restart event", {"events": []})):
+            with self.subTest(message=message), patch.dict(self.partition, changes):
+                self.rejects(check, message=message)
+
+    def test_reset(self):
+        check = lambda: verify.check_reset_trial(self.evidence)
+        check()
+        for message, changes in (("rejected", {"resume": {"exit_code": 4}}),
+                                 ("resumed from 9", {"rows": self.rows("c", 9, 10, 210 * S)}),
+                                 ("no recovery event", {"events": self.reset["events"][:1]}),
+                                 ("checkpoint_corrupt", {"events": self.reset["events"][1:]})):
+            with self.subTest(message=message), patch.dict(self.reset, changes):
+                self.rejects(check, message=message)
+
+    def test_missing_trial_names_its_reason(self):
+        self.capture["recovery_trials"] = {}
+        self.capture["probe_errors"] = [{"id": "recovery", "error": "TimeoutError: no step 11"}]
+        with self.assertRaisesRegex(verify.MissingEvidence, "no step 11"):
+            verify.check_reset_trial(self.evidence)
+
+
+class TrialDriverTests(unittest.TestCase):
+    def test_every_committed_checkpoint_is_changed_before_the_resume(self):
+        config = {"world_size": 1}
+        audit = SimpleNamespace(lock=threading.Lock(), rows=[], attempts={})
+
+        class Cut:
+            failure = None
+
+            def __init__(self, *args):
+                self.thread = SimpleNamespace(join=lambda: None)
+                self.result = {"at_ns": trials.time.monotonic_ns(), "attempt_id": "a"}
+
+            __enter__ = lambda self: self
+            __exit__ = lambda self, *exc: None
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("9", "19", ".staging-29-a"):
+                (root / "ckpt/j" / name).mkdir(parents=True)
+                (root / "ckpt/j" / name / "optim.safetensors").write_bytes(b"abc")
+            calls = []
+
+            def command(*argv, timeout=60):
+                calls.append(argv[1])
+                if argv[1] == "resume":
+                    self.assertEqual((root / "ckpt/j/9/optim.safetensors").read_bytes(), b"acc")
+                return {"at_ns": 1, "end_ns": 2, "exit_code": 0, "stdout": '{"job_id": "j"}', "stderr": ""}
+
+            observed = {}
+            with patch.object(trials, "RecoveryFault", Cut), patch.object(trials, "stage_input"), \
+                    patch.object(trials, "wait_restored"), patch.object(trials, "http_all", return_value=[]):
+                trials.recovery_trials({"controller": SimpleNamespace(command=command)}, audit,
+                                       SimpleNamespace(data=root), None, "http://c", root,
+                                       {"job": config, "fault": {}, "trigger_seconds": 1}, observed)
+            self.assertEqual((root / "ckpt/j/.staging-29-a/optim.safetensors").read_bytes(), b"abc")
+        self.assertEqual(calls, ["submit", "cancel", "resume", "cancel"])
+        self.assertEqual([row["step"] for row in observed["reset"]["mutations"]], [9, 19])
+
+
+if __name__ == "__main__":
+    unittest.main()

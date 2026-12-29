@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s20-job-v1",
+  "title": "S20 trainer job file (semantic rules in order.md and loader.md)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "name",
+    "seed",
+    "max_steps",
+    "checkpoint",
+    "data"
+  ],
+  "properties": {
+    "format": {
+      "const": "s20-job-v1"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "max_steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    },
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interval_steps",
+        "keep_last"
+      ],
+      "properties": {
+        "interval_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "keep_last": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset",
+        "mixture"
+      ],
+      "properties": {
+        "dataset": {
+          "const": "wren-corpus-v1"
+        },
+        "mixture": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from_step",
+              "weights"
+            ],
+            "properties": {
+              "from_step": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "weights": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              }
+            }
+          }
+        },
+        "revision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "from_step",
+            "manifest_sha256"
+          ],
+          "properties": {
+            "from_step": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 99999
+            },
+            "manifest_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

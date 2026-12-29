@@ -1,0 +1,99 @@
+{
+  "ready_ms": {
+    "check": "S11-OPS-001",
+    "direction": "lower"
+  },
+  "export_lifetime_max_ms": {
+    "check": "S11-KV-002",
+    "direction": "lower"
+  },
+  "burst_ttft_max_ms": {
+    "check": "S11-KV-003",
+    "direction": "lower"
+  },
+  "sdk_close_ms": {
+    "check": "S11-SDK-002",
+    "direction": "lower"
+  },
+  "link_ttft_max_ms": {
+    "check": "S11-FLT-001",
+    "direction": "lower"
+  },
+  "decode_resume_max_ms": {
+    "check": "S11-FLT-002",
+    "direction": "lower",
+    "optional": true
+  },
+  "prefill_ttft_max_ms": {
+    "check": "S11-FLT-003",
+    "direction": "lower"
+  },
+  "cancel_work_max_ms": {
+    "check": "S11-CAN-001",
+    "direction": "lower"
+  },
+  "cancel_close_max_ms": {
+    "check": "S11-CAN-001",
+    "direction": "lower"
+  },
+  "cancel_release_max_ms": {
+    "check": "S11-CAN-001",
+    "direction": "lower"
+  },
+  "flush_max_ms": {
+    "check": "S11-LEAK-001",
+    "direction": "lower"
+  },
+  "tpot_p90_ms": {
+    "check": "S11-PERF-001",
+    "direction": "lower"
+  },
+  "gap_p99_ms": {
+    "check": "S11-PERF-001",
+    "direction": "lower"
+  },
+  "ttft_p90_ms": {
+    "check": "S11-PERF-002",
+    "direction": "lower"
+  },
+  "ttft_p50_ms": {
+    "check": "S11-PERF-002",
+    "direction": "lower"
+  },
+  "config_get_max_ms": {
+    "check": "S11-CFG-001",
+    "direction": "lower"
+  },
+  "config_put_max_ms": {
+    "check": "S11-CFG-001",
+    "direction": "lower"
+  },
+  "config_apply_max_ms": {
+    "check": "S11-CFG-001",
+    "direction": "lower"
+  },
+  "migration_trigger_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  },
+  "handoff_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  },
+  "migration_export_lifetime_max_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  },
+  "migration_device_gap_max_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  },
+  "migration_sse_gap_max_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  },
+  "migration_delivery_max_ms": {
+    "check": "S11-MIG-001",
+    "direction": "lower"
+  }
+}

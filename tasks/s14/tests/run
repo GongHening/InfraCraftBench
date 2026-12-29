@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+import sys
+
+# Grading must not write below the task directory: no bytecode cache next to driver.py.
+sys.dont_write_bytecode = True
+from driver import main
+
+raise SystemExit(main())

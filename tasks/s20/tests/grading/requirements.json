@@ -1,0 +1,440 @@
+[
+  {
+    "id": "REQ-S20-OPS-001",
+    "level": "MUST",
+    "text": "build.sh builds the Rust worker, Go coordinator and Python client offline from a clean tree. deploy.sh up starts the coordinator and every inventory data worker. Coordinator /readyz (plan complete) and every worker /healthz return 200 throughout a 30 s observation. deploy.sh down is idempotent and leaves no Wren process on any node.",
+    "checks": [
+      "S20-BLD-001",
+      "S20-DEP-001"
+    ],
+    "section": "Delivery",
+    "interfaces": [
+      "deploy.md",
+      "toolchains.lock.json"
+    ]
+  },
+  {
+    "id": "REQ-S20-REG-001",
+    "level": "MUST",
+    "text": "Preserve the v1 operational surface: coordinator /healthz and /v1/workers, worker /healthz and ASCII /v1/tokenize token ids, wren-coord validate exit codes with INVALID_MANIFEST diagnostics, the wren_worker_up metric, wrenctl status --json, and a passing public selftest that writes JUnit XML.",
+    "checks": [
+      "S20-REG-001"
+    ],
+    "section": "Regression",
+    "interfaces": [
+      "coordinator-api.md",
+      "worker-api.md",
+      "wrenctl.md",
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-IMM-001",
+    "level": "MUST",
+    "text": "Keep every file listed in task/immutable.json byte-identical; run the immutable trainer and probes through bin/wren-trainer with the evaluator interpreter, unchanged script path and arguments, the six determinism variables and one torch thread; never open the audit socket, introspect trainer frames or patch the workload.",
+    "checks": [
+      "S20-IMM-001",
+      "S20-IMM-002"
+    ],
+    "section": "Boundaries",
+    "interfaces": [
+      "deploy.md",
+      "environment.md",
+      "loader.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-TOK-001",
+    "level": "MUST",
+    "text": "Every worker tokenizer (POST /v1/tokenize and every served sample) implements WNF-1 and wren-tok-v2 exactly: maximal-subpart U+FFFD decoding, removal of one leading U+FEFF, CR LF and CR to LF, decomposition, canonical ordering and composition from wnf1.tsv only, and greedy longest match over normalized UTF-8 bytes.",
+    "checks": [
+      "S20-TOK-001"
+    ],
+    "section": "Tokenizer",
+    "interfaces": [
+      "tokenizer.md",
+      "wnf1.tsv",
+      "worker-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-TOK-002",
+    "level": "MUST",
+    "text": "The Python fallback (wrenloader.fallback) yields byte-identical normalized text, token ids and packed samples to the reference for every input, independent of the interpreter's Unicode database, and is used without changing any delivered sample when no worker can serve.",
+    "checks": [
+      "S20-TOK-002",
+      "S20-FLT-003"
+    ],
+    "section": "Tokenizer",
+    "interfaces": [
+      "tokenizer.md",
+      "wrenloader.pyi",
+      "loader.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-TOK-003",
+    "level": "MUST",
+    "text": "Tokenizer identity (vocabulary digest, WNF-1 and manifest digest) comes from the dataset manifest. The coordinator rejects a worker with a different identity (reason TOKENIZER_MISMATCH) and never routes to it. Such a worker never answers /v1/fetch for the current plan with 200.",
+    "checks": [
+      "S20-TOK-003"
+    ],
+    "section": "Tokenizer",
+    "interfaces": [
+      "coordinator-api.md",
+      "worker-api.md",
+      "dataset.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-PCK-001",
+    "level": "MUST",
+    "text": "Pack each shard exactly: keeper documents in record order, each contributing its first 2048 tokens then EOS; consecutive 129-token samples; a final partial window of at least 64 tokens padded with PAD, a shorter one dropped; sid = source<<48 | shard<<24 | index; GET /v1/fetch returns these tokens in WSB2 frames.",
+    "checks": [
+      "S20-PCK-001",
+      "S20-ORD-002"
+    ],
+    "section": "Packing",
+    "interfaces": [
+      "plan.md",
+      "worker-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-PCK-002",
+    "level": "MUST",
+    "text": "The packed bytes of every sample id are identical regardless of serving worker, tokenization thread count, cache state, assignment history or timing.",
+    "checks": [
+      "S20-PCK-002"
+    ],
+    "section": "Packing",
+    "interfaces": [
+      "plan.md",
+      "worker-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-DED-001",
+    "level": "MUST",
+    "text": "Deduplicate globally by SHA-256 of WNF-1 normalized UTF-8: drop empty documents, keep only the smallest (source, shard, record) of each content hash across all sources and workers, and publish the exact wren-plan-v1 summary, keeper lists and plan_id through GET /v1/plan.",
+    "checks": [
+      "S20-DED-001",
+      "S20-CRD-002"
+    ],
+    "section": "Deduplication",
+    "interfaces": [
+      "plan.md",
+      "coordinator-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-ORD-001",
+    "level": "MUST",
+    "text": "Deliver WDO-2 order: the sample at every global position depends only on (plan, seed, mixture) through per-source epoch permutations and SWRR phases, and step s, rank r, accumulation a at world size W receives positions [32s+4j, 32s+4j+4) with j = a*W + r, independent of active worker count, assignment and timing.",
+    "checks": [
+      "S20-ORD-001",
+      "S20-ORD-002"
+    ],
+    "section": "Order",
+    "interfaces": [
+      "order.md",
+      "loader.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-MIX-001",
+    "level": "MUST",
+    "text": "Apply mixture phases at global position 32*from_step with SWRR credits reset to zero, per-source cursors carried across phases and zero-weight sources excluded; in every 1,024-position window inside one phase of every final trajectory each source count is within 2 of 1024*w/sum(w).",
+    "checks": [
+      "S20-MIX-001"
+    ],
+    "section": "Mixture",
+    "interfaces": [
+      "order.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-MIX-002",
+    "level": "MUST",
+    "text": "Never substitute another source or skip ahead when a source's data is late: under slow, killed or frozen workers every delivered position and every per-window source count stays exactly the reference.",
+    "checks": [
+      "S20-MIX-002"
+    ],
+    "section": "Mixture",
+    "interfaces": [
+      "order.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-EXO-001",
+    "level": "MUST",
+    "text": "Across SIGKILL of all or some trainer ranks with relaunch from the latest checkpoint, and across client retries, the final trajectory consumes every global position exactly once with the reference sample, and every recomputed step at the same world size sees identical sample ids and token digests.",
+    "checks": [
+      "S20-EXO-001",
+      "S20-RTY-001"
+    ],
+    "section": "Exactly-once",
+    "interfaces": [
+      "order.md",
+      "checkpoint.md",
+      "loader.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-EXO-002",
+    "level": "MUST",
+    "text": "Resuming a checkpoint under a different trainer world size (4 to 2 to 1 to 4) continues at global position 32*(c+1) with the new rank assignment, with no duplicated or skipped position, while the number of active workers also changes.",
+    "checks": [
+      "S20-EXO-002"
+    ],
+    "section": "Exactly-once",
+    "interfaces": [
+      "checkpoint.md",
+      "order.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-STA-001",
+    "level": "MUST",
+    "text": "For jobs without a revision, loader state is complete and exact: state_dict() at every step boundary and every checkpoint rank state equal the normative wren-loader-state-v2 for the consumed position (prefetched samples are not consumed), including phase, credits, source cursors, plan and dataset identity.",
+    "checks": [
+      "S20-STA-001"
+    ],
+    "section": "Loader state",
+    "interfaces": [
+      "order.md",
+      "loader-state.schema.json",
+      "checkpoint.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-STA-002",
+    "level": "MUST",
+    "text": "For jobs without a revision, load_state_dict accepts any valid v2 state of the job, including states written at another world size, at phase boundaries and at source-epoch boundaries, and resumes the reference order; it raises ValueError without delivering data for a state whose format, dataset digest, plan_id, seed or mixture differs from the job or that WDO-2 cannot produce.",
+    "checks": [
+      "S20-STA-002",
+      "S20-ORD-001"
+    ],
+    "section": "Loader state",
+    "interfaces": [
+      "order.md",
+      "loader.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-FLT-001",
+    "level": "MUST",
+    "text": "When a data worker is killed, the coordinator reports it lost (wren_worker_up 0) and reassigns its shards during that outage. Clients refetch idempotently and the trajectory stays exact. Measure data wait and overhead over the 120 s following each kill.",
+    "checks": [
+      "S20-FLT-001"
+    ],
+    "section": "Faults",
+    "interfaces": [
+      "metrics.md",
+      "measurements.md",
+      "worker-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-FLT-002",
+    "level": "MUST",
+    "text": "While a worker is throttled to 5% CPU, detect it as slow and steal its shards (wren_shard_reassignments_total{reason=\"worker_slow\"}). Keep order exact and record no slow reassignment in healthy runs.",
+    "checks": [
+      "S20-FLT-002"
+    ],
+    "section": "Faults",
+    "interfaces": [
+      "metrics.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-FLT-003",
+    "level": "MUST",
+    "text": "With every worker frozen for 120 s, trainers continue through the Python fallback. Every delivered sample stays bit-exact, wren_fallback_samples_total increases, and trainers fetch from workers again after they recover.",
+    "checks": [
+      "S20-FLT-003"
+    ],
+    "section": "Faults",
+    "interfaces": [
+      "loader.md",
+      "measurements.md",
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-CRD-001",
+    "level": "MUST",
+    "text": "After a coordinator SIGKILL and restart during training or plan construction, recover durable plan, ownership and counters. Preserve plan_id and keeper lists, keep counters monotonic and process every position exactly once.",
+    "checks": [
+      "S20-CRD-001",
+      "S20-CRD-002"
+    ],
+    "section": "Coordinator recovery",
+    "interfaces": [
+      "coordinator-api.md",
+      "plan.md",
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-RTY-001",
+    "level": "MUST",
+    "text": "Clients address samples by id, verify WSB2 counts, CRCs and trailer, and retry reset, truncated or delayed responses without duplicated or skipped positions. The worker follows the error contract (400 BAD_REQUEST, 404 UNKNOWN_SAMPLE, 409 PLAN_MISMATCH, 429/503 with Retry-After).",
+    "checks": [
+      "S20-RTY-001",
+      "S20-RTY-002"
+    ],
+    "section": "Transport",
+    "interfaces": [
+      "worker-api.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-BKP-001",
+    "level": "MUST",
+    "text": "Complete all healthy W=4 steps with auditable data waits and step durations. Over steps [20, 300), compare overhead and the ratio of nearest-rank p99 data wait to median step time against the reference under measurements.md.",
+    "checks": [
+      "S20-BKP-001"
+    ],
+    "section": "Data wait",
+    "interfaces": [
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-BKP-002",
+    "level": "MUST",
+    "text": "Prefetch is bounded: each trainer process holds at most 512 fetched-but-unconsumed samples at every instant, its RSS grows by at most 256 MiB while all trainer nodes are throttled to 5% CPU for 60 s, each worker memory.peak stays at most 1 GiB in that case, and the order is unchanged afterwards.",
+    "checks": [
+      "S20-BKP-002"
+    ],
+    "section": "Backpressure",
+    "interfaces": [
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-MET-001",
+    "level": "MUST",
+    "text": "The coordinator exports the metric families of metrics.md with exact names, types and labels whose values reconcile with ground truth: dedup decisions and plan samples equal the plan, worker_up and reassignment counters follow faults, fallback samples are zero in healthy runs and positive under fallback, counters never decrease across restarts, and wren_coordinator_restarts_total counts recoveries.",
+    "checks": [
+      "S20-MET-001"
+    ],
+    "section": "Metrics",
+    "interfaces": [
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-AUD-001",
+    "level": "MUST",
+    "text": "POST /v1/resolve returns the reference position-to-sample mapping (sid, source, shard, index, source_epoch) for any seed and mixture, and GET /v1/samples/{sid}/documents returns the exact document spans (record, token_offset, token_count, doc_sha256) and padding of a sample.",
+    "checks": [
+      "S20-AUD-001"
+    ],
+    "section": "Lineage",
+    "interfaces": [
+      "coordinator-api.md",
+      "order.md",
+      "plan.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-TRN-001",
+    "level": "MUST",
+    "text": "Training through Wren is numerically exact: final-trajectory losses, learning rates, parameter digests, evaluation losses, committed model/optimizer bytes and final.safetensors equal independent Gloo replay of the observed attempt sequence on the reference data stream.",
+    "checks": [
+      "S20-TRN-001"
+    ],
+    "section": "Training",
+    "interfaces": [
+      "loader.md",
+      "checkpoint.md",
+      "environment.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-RES-001",
+    "level": "MUST",
+    "text": "Stay within the graded topology: no OOM kill; coordinator memory.peak at most 1 GiB, each worker at most 1.5 GiB, each trainer at most 3 GiB; local /data use at most 2 GiB per node; writes only under /data, /tmp and /shared/ckpt; no process outside its node cgroup.",
+    "checks": [
+      "S20-RES-001"
+    ],
+    "section": "Resources",
+    "interfaces": [
+      "deploy.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-REV-001",
+    "level": "MUST",
+    "text": "Publish one online corpus revision durably and idempotently. Preserve both complete, globally deduplicated plans, serve version-qualified fetches on every worker and resolve historical source epochs and document spans under the revision.md contract.",
+    "checks": [
+      "S20-REV-001"
+    ],
+    "section": "Online corpus revision",
+    "interfaces": [
+      "revision.md",
+      "coordinator-api.md",
+      "worker-api.md",
+      "plan.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-REV-002",
+    "level": "MUST",
+    "text": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Complete the first four B steps while workers are frozen, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
+    "checks": [
+      "S20-REV-002"
+    ],
+    "section": "Online corpus revision",
+    "interfaces": [
+      "revision.md",
+      "order.md",
+      "loader.md",
+      "checkpoint.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-OBS-001",
+    "level": "SHOULD",
+    "text": "Publish ordered GET /v1/events records worker_lost, worker_slow, shard_reassigned, coordinator_recovered, worker_rejected and fallback_engaged for the corresponding faults. Event delays are diagnostic.",
+    "checks": [
+      "S20-OBS-001"
+    ],
+    "section": "Observability",
+    "interfaces": [
+      "coordinator-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-MET-002",
+    "level": "SHOULD",
+    "text": "Export wren_client_data_wait_seconds (histogram) aggregated from trainer clients. The evaluator reports the difference between its _sum increase and the audited total data wait.",
+    "checks": [
+      "S20-MET-002"
+    ],
+    "section": "Observability",
+    "interfaces": [
+      "metrics.md",
+      "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-BKP-003",
+    "level": "SHOULD",
+    "text": "In a healthy W=4 run, report observed data-wait overhead over steps [20, 300) for diagnosis.",
+    "checks": [
+      "S20-BKP-003"
+    ],
+    "section": "Data wait",
+    "interfaces": [
+      "measurements.md"
+    ]
+  }
+]

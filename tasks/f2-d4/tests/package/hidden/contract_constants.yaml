@@ -1,0 +1,118 @@
+affinity_idle_s: 30
+affinity_min_hit_pct: 75
+affinity_min_tokens: 1024
+bat_negative_control:
+  note: unlike D3 (16 GiB, +1500 ms) the 24 GiB devices rarely make a request wait
+    for memory, so +1000 ms holds; re-measure with the CPython reference
+  other_points: '1.5 req/s +1500 ms 600 s: ref 1.00, 0.8 a* 1.00, 1.25 a* 0.41 (slowdown
+    check too weak), static 0.00; 1.0 req/s +1500 ms 900 s: 1.25 a* 0.91'
+  point:
+    rate: 2.0
+    ttft_add_ms: 1000
+    window_s: 450
+  ref: 1.0
+  ref_0_8_astar: 1.0
+  ref_1_25_astar:
+  - 0.09
+  - 0.32
+  - 0.04
+  static_batching_round_robin: 0.0
+bat_ttft_add_ms: 1000
+bat_window_s: 24
+c_dev_code: 16.6
+c_ref_code: 11.0
+chk_gap_ms: 250
+chk_short_max_prompt: 4096
+chk_window_s: 32
+code_ttft_add_ms: 20000
+code_window_s: 24
+conv_max_tokens: 1024
+earlystop_clients: 16
+earlystop_ttft_ms: 1000
+earlystop_warmup_s: 2
+earlystop_window_s: 10
+event_lag_ms: 250
+event_lag_pct: 99
+kvview_min_blocks: 256
+kvview_read_s: 60
+kvview_wait_s: 5
+longmix_long_pct: 5
+longmix_long_prompt_tokens: 7680
+node_rss_budget_bytes: 3221225472
+over_complete_ms: 600000
+over_goodput: 5.5
+over_high_rate: 21.5
+over_high_s: 12
+over_low_rate: 5.5
+over_low_s: 12
+pfx_dev_bad:
+  affinity_bounded: 0
+  affinity_only: 359
+  least_outstanding: 0
+  round_robin: 1
+pfx_dev_bin_max: 37
+pfx_dev_bins: 100
+pfx_dev_entries: 1788
+pfx_dev_hit:
+  affinity_bounded: 0.52
+  affinity_only: 0.24
+  least_outstanding: '0.40'
+  round_robin: '0.40'
+  unbounded: 0.63
+pfx_dev_n: 921
+pfx_dev_window_s: 300
+pfx_lo_hit_max: 0.44
+pfx_min_hit: 0.41
+pfx_ref_hit: 0.516
+pfx_rr_hit_p95: 0.43
+pfx_ttft_add_ms: 2000
+pfx_warmup_s: 3
+pfx_window_s: 28
+proc_recover_ms: 15000
+rate_bat: 2.0
+rate_code: 1.0
+rate_conv: 2.2
+rate_longmix: 2.0
+rate_pfx: 1.0
+rtr_back_ms: 30000
+rtr_detect_ms: 3000
+rtr_max_share_pct: 50
+rtr_min_share_pct: 20
+rtr_rate: 2.2
+rtr_window_s: 24
+slo_decision:
+- max_misses: 0
+  min_requests: 20
+slo_drain_s: 120
+slo_window_s: 24
+slow_factor: 4
+slow_hold_s: 18
+slow_max_share_pct: 10
+slow_rate: 5
+slow_react_s: 3
+slow_window_s: 15
+soak_interval_s: 15
+soak_min_pct: 80
+soak_s: 60
+tenants:
+- dev_key: sk-devbench000000000000000000000000
+  id: bench
+  status: active
+- dev_key: sk-devacme0000000000000000000000000
+  id: acme
+  status: active
+- dev_key: sk-devglobex00000000000000000000000
+  id: globex
+  status: active
+- dev_key: sk-devinitech0000000000000000000000
+  id: initech
+  status: active
+- dev_key: sk-devpaused00000000000000000000000
+  id: paused
+  status: suspended
+tpot_add_ms: 5
+tpot_min_tokens: 16
+tpot_mult: 5
+ttft_add_ms: 500
+ttft_mult: 6
+warmup_s: 2

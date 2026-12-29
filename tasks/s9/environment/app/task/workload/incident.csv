@@ -1,0 +1,13 @@
+minute,origin_egress_MBps,origin_bytes_cumulative_GB,nodes_ready,file_restarts_cumulative,controller_reannouncements_cumulative,note
+0,0,0,0,0,0,rollout of 40 GB release started to 24 nodes at once
+1,1190,71,0,96,288,origin NIC saturated; per-file 30 s timeouts begin
+2,1185,142,0,410,576,large files restart from byte 0 on every node
+4,1188,285,0,1032,1152,controller re-announces to every non-ready node every 5 s
+6,1191,428,0,1690,1728,two daemons OOM-killed; restarted
+7,1187,499,2,1702,1960,restarted daemons report ready with partial files
+9,1190,642,2,2311,2592,two engines load garbage weights; error rate rises
+12,1186,855,5,3015,3456,first complete nodes finish
+18,1192,1283,11,3908,4800,eviction deletes previous version mapped by an engine on n14
+25,1180,1770,17,4400,5900,operators cannot abort the rollout
+33,1150,2310,22,4720,6600,
+41,620,2795,24,4796,7104,all nodes report ready; origin served about 7x the release size

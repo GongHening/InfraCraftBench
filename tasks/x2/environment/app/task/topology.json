@@ -1,0 +1,75 @@
+{
+  "task": "X2",
+  "mode": "kind",
+  "namespace": "quarry-sut",
+  "control_plane": {
+    "nodes": 1,
+    "vcpus": 2,
+    "memory_gib": 4,
+    "sut_allowed": false
+  },
+  "workers": {
+    "names": [
+      "w1",
+      "w2",
+      "w3",
+      "w4",
+      "w5",
+      "w6"
+    ],
+    "vcpus_each": 2,
+    "memory_gib_each": 8,
+    "zones": 3,
+    "sut_limit_millicores_each": 1800,
+    "sut_limit_memory_gib_each": 7
+  },
+  "devices": {
+    "workers": [
+      "w5",
+      "w6"
+    ],
+    "per_worker": 1,
+    "simulator": "SimAccel interface 0.3",
+    "hbm_bytes": 25769803776,
+    "socket": "/run/idd/simaccel-0.sock",
+    "weights_dir": "/var/lib/idd/weights",
+    "model_release_graded": "sim-3b-v1"
+  },
+  "storage": {
+    "pvc_class": "quarry-fault",
+    "pvc_scope": "local to one worker",
+    "object_store": "evaluator BlobStore blob-v1, one bucket per run"
+  },
+  "external_services": [
+    "BlobStore (run bucket and read-only models bucket)",
+    "OTLP/HTTP trace collector",
+    "recording ingress proxy in front of the gateways",
+    "fault controller (process kill, network partition and delay, BlobStore and device faults)",
+    "SimAccel daemons on w5 and w6"
+  ],
+  "graded_index": {
+    "shards": 4,
+    "replicas": 2
+  },
+  "tenants": {
+    "alpha": "regular",
+    "beta": "regular",
+    "gamma": "regular",
+    "scale": "large corpus (about 160000 documents, 1.1 million chunks)",
+    "delta": "quota fixtures"
+  },
+  "corpus_documents": {
+    "alpha": 2400,
+    "beta": 2400,
+    "gamma": 2400,
+    "scale": 160000,
+    "delta": 300
+  },
+  "graded_corpus_documents": {
+    "alpha": 60,
+    "beta": 36,
+    "gamma": 36,
+    "scale": 96
+  },
+  "status": "development contract; resource figures are not calibrated"
+}

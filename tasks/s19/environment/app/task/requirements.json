@@ -1,0 +1,490 @@
+[
+  {
+    "id": "REQ-S19-SCH-001",
+    "level": "MUST",
+    "text": "With schedule \"1f1b\" every stage s executes the micro-batches of each step in the canonical non-interleaved 1F1B order of interfaces/pipeline.md for every micro-batch count M from 1 to 32: w_s = min(S-s-1, M) warm-up forwards, then alternating one forward and one backward, then the remaining backwards, with forward indices and backward indices each ascending.",
+    "checks": [
+      "S19-SCH-001"
+    ],
+    "section": "4.1 Pipeline schedule and point-to-point transfers",
+    "interfaces": [
+      "pipeline.md",
+      "audit.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-SCH-002",
+    "level": "MUST",
+    "text": "Jobs with any M from 1 to 32, including M < 4 and M not a multiple of 4, complete every optimizer step in a healthy environment without deadlock, stage restart, failure or hang report. The evaluator records submission-to-terminal duration.",
+    "checks": [
+      "S19-SCH-002"
+    ],
+    "section": "4.1 Pipeline schedule and point-to-point transfers",
+    "interfaces": [
+      "pipeline.md",
+      "job-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-SCH-003",
+    "level": "MUST",
+    "text": "Stage s never holds forward activations of more than min(S-s, M) micro-batches whose backward has not completed; on each stage link (s, s+1) at most min(S-s, M) activation payloads of a step start before the first gradient payload of that step on the link has been completely transferred.",
+    "checks": [
+      "S19-SCH-003"
+    ],
+    "section": "4.1 Pipeline schedule and point-to-point transfers",
+    "interfaces": [
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-SCH-004",
+    "level": "MUST",
+    "text": "Every activation and activation-gradient payload of micro-batch j is a float32 tensor of shape [n_j, L, 256] (n_j*L*1024 bytes) sent directly between adjacent stages, including the larger leading and smaller trailing micro-batches when 32 mod M != 0; per step and link, activation payloads cross in ascending j and gradient payloads cross in ascending j.",
+    "checks": [
+      "S19-SCH-004"
+    ],
+    "section": "4.1 Pipeline schedule and point-to-point transfers",
+    "interfaces": [
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-SCH-005",
+    "level": "MUST",
+    "text": "Schedule \"gpipe\" remains accepted for compatibility: every stage runs all M forwards in ascending order and then all M backwards in ascending order, and the trajectory is bitwise identical to the 1F1B trajectory of the same job.",
+    "checks": [
+      "S19-SCH-005"
+    ],
+    "section": "4.1 Pipeline schedule and point-to-point transfers",
+    "interfaces": [
+      "pipeline.md",
+      "job-v2.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-NUM-001",
+    "level": "MUST",
+    "text": "Every optimizer step completed by any attempt matches the evaluator's single-process reference bitwise: each stage's parameter digest after the update, the global gradient norm, the learning rate, the step loss and the stage-0 and stage-3 step sample digests, for every M, schedule, recompute setting, sequence length and recovery history.",
+    "checks": [
+      "S19-NUM-001"
+    ],
+    "section": "4.2 Numerical equivalence",
+    "interfaces": [
+      "pipeline.md",
+      "audit.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-NUM-002",
+    "level": "MUST",
+    "text": "Micro-batch j of step t holds the canonical n_j = floor(32/M) + [j < 32 mod M] samples at global positions 32t + o_j .. 32t + o_j + n_j - 1 in order, and its objective is loss_j * (n_j/32) from heron_workload.numerics.objective; per-micro-batch sample digests and losses equal the reference bitwise.",
+    "checks": [
+      "S19-NUM-002"
+    ],
+    "section": "4.2 Numerical equivalence",
+    "interfaces": [
+      "pipeline.md",
+      "audit.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-NUM-003",
+    "level": "MUST",
+    "text": "Gradients accumulate over micro-batches in ascending j, and every stage clips with the coefficient that heron_workload.numerics.clip_coefficient computes from the 53 per-parameter gradient norms of all stages in global parameter order; all stages report the identical global norm and no stage clips by a stage-local norm.",
+    "checks": [
+      "S19-NUM-003"
+    ],
+    "section": "4.2 Numerical equivalence",
+    "interfaces": [
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-NUM-004",
+    "level": "MUST",
+    "text": "Dropout in stage s for micro-batch j of step t uses torch.manual_seed(dropout_seed(seed, t, j, s)) immediately before that stage forward; with activation_recompute true every recomputed forward reproduces the original dropout masks, so trajectories with and without recomputation are bitwise identical.",
+    "checks": [
+      "S19-NUM-004"
+    ],
+    "section": "4.2 Numerical equivalence",
+    "interfaces": [
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-NUM-005",
+    "level": "MUST",
+    "text": "The parameter files of all four stages in the final committed checkpoint, and every evaluation loss (after each step t with (t+1) mod 40 = 0 and after the final step, 8 evaluation samples from the canonical evaluation generator), match the reference bitwise.",
+    "checks": [
+      "S19-NUM-005"
+    ],
+    "section": "4.2 Numerical equivalence",
+    "interfaces": [
+      "pipeline.md",
+      "checkpoint.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-MEM-001",
+    "level": "MUST",
+    "text": "Job field activation_recompute true enables stage-level activation recomputation; WL-S19-LONG (L=1024, M=8, 3 steps) completes with worker-node cgroup memory.peak at most 1610612736 bytes (1.5 GiB, provisional) on every stage node, zero OOM kills under the 2 GiB node limit, and the reference trajectory.",
+    "checks": [
+      "S19-NUM-004",
+      "S19-MEM-001"
+    ],
+    "section": "4.3 Activation memory",
+    "interfaces": [
+      "pipeline.md",
+      "deploy.md",
+      "job-v2.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-CKP-001",
+    "level": "MUST",
+    "text": "A global checkpoint is taken after every step c with (c+1) mod interval_steps = 0 and after the final step: all four stages capture state after the same completed step c, and the checkpoint becomes visible only when <root>/<job_id>/manifests/<c:08d>.json is published (temporary name, fsync, rename, directory fsync) after every referenced shard file and directory is durable. A checkpoint missing any stage's durable shard is never published, listed or restored; each scheduled checkpoint of a healthy attempt is published after the step. Publication latency runs from completion of that cut to rename.",
+    "checks": [
+      "S19-CKP-001"
+    ],
+    "section": "4.4 Cross-stage checkpoints",
+    "interfaces": [
+      "checkpoint.md",
+      "checkpoint-manifest.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-CKP-002",
+    "level": "MUST",
+    "text": "Each manifest validates against checkpoint-manifest.schema.json and lists every shard file of all four stages with exact byte size and SHA-256; before any stage deserializes state the restore path validates the selected manifest and all its files, emits checkpoint_rejected for an invalid one and falls back to the next older valid manifest, or to step-0 initialization when none remains.",
+    "checks": [
+      "S19-CKP-002"
+    ],
+    "section": "4.4 Cross-stage checkpoints",
+    "interfaces": [
+      "checkpoint.md",
+      "checkpoint-manifest.schema.json",
+      "events.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-CKP-003",
+    "level": "MUST",
+    "text": "Every stage shard is written with the heron_workload.state codec and contains complete state: stage parameters, optimizer, scheduler, and for stages 0 and 3 the data cursor and evaluation-generator state; a restored attempt resumes all four stages at the same next step c+1.",
+    "checks": [
+      "S19-CKP-003"
+    ],
+    "section": "4.4 Cross-stage checkpoints",
+    "interfaces": [
+      "checkpoint.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-CKP-004",
+    "level": "MUST",
+    "text": "Keep the newest keep_last manifests. Never delete the newest committed checkpoint. At quiescence only the retained manifests and their shard directories remain, with no abandoned directories or temporary manifests. Measure cleanup from supersession.",
+    "checks": [
+      "S19-CKP-004"
+    ],
+    "section": "4.4 Cross-stage checkpoints",
+    "interfaces": [
+      "checkpoint.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-HNG-001",
+    "level": "MUST",
+    "text": "Every Gloo process group created by a stage process is initialized with a timeout of exactly 600 s; failure and hang handling never waits for a Gloo timeout.",
+    "checks": [
+      "S19-HNG-001"
+    ],
+    "section": "4.5 Failure and hang detection",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-HNG-002",
+    "level": "MUST",
+    "text": "A SIGKILLed stage process produces exactly one worker_failed event (reason process_exit, the killed stage, its node and attempt) visible through the events API; exits or errors of peer stages caused by it are reported as peer_aborted, never as worker_failed, and form one incident.",
+    "checks": [
+      "S19-HNG-002"
+    ],
+    "section": "4.5 Failure and hang detection",
+    "interfaces": [
+      "recovery.md",
+      "events.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-HNG-003",
+    "level": "MUST",
+    "text": "A stage process frozen by SIGSTOP produces hang_detected with reason process_frozen and stages [s]; a dropped stage link (s, s+1) produces hang_detected with reason link_stall and link [s, s+1], including a stall during rendezvous or the first transfers of a new attempt.",
+    "checks": [
+      "S19-HNG-003"
+    ],
+    "section": "4.5 Failure and hang detection",
+    "interfaces": [
+      "recovery.md",
+      "events.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-HNG-004",
+    "level": "MUST",
+    "text": "Healthy jobs, including WL-S19-LONG and a job with 150 ms added one-way delay on one stage link, produce no worker_failed, peer_aborted, hang_detected or attempt_fenced event and no second attempt.",
+    "checks": [
+      "S19-HNG-004"
+    ],
+    "section": "4.5 Failure and hang detection",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-001",
+    "level": "MUST",
+    "text": "Except for the local replacement in REQ-S19-REC-008, after a failure or hang the controller fences the whole attempt: every stage process of the old attempt has exited before any process of the next attempt starts, the next attempt runs all four stages under a new attempt_id and an attempt-scoped rendezvous, no stage is restarted alone into an existing attempt, and old-attempt processes never publish a checkpoint after fencing.",
+    "checks": [
+      "S19-REC-001"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-002",
+    "level": "MUST",
+    "text": "Except for the local replacement in REQ-S19-REC-008, all four stages of an automatically launched attempt restore from the same newest manifest that was committed and valid when the attempt launched (step-0 initialization when none exists) and resume at its next step.",
+    "checks": [
+      "S19-REC-002"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "checkpoint.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-003",
+    "level": "MUST",
+    "text": "Outside local replacement, a stage SIGKILL or SIGSTOP requires a new attempt that completes its first restored step on all four stages. Measure relaunch and completion from the injection. After a 75 s partition, measure first restored step completion from link release.",
+    "checks": [
+      "S19-REC-003"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-004",
+    "level": "MUST",
+    "text": "Automatic launches of one job are at least 5 s apart and at most 4 occur in any rolling 900 s window; the failure that would require a fifth makes the job FAILED with failure_reason RESTART_BUDGET_EXHAUSTED and no further stage process starts.",
+    "checks": [
+      "S19-REC-004"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "job-api.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-005",
+    "level": "MUST",
+    "text": "Stage launch is idempotent per (job, attempt, stage, incarnation), with incarnation 0 except for the one replacement allowed by REC-008: retried, duplicated or delayed launch requests never start a second process, and at no instant are two stage processes of the same job and stage alive.",
+    "checks": [
+      "S19-REC-005"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-006",
+    "level": "MUST",
+    "text": "A SIGKILL and restart of the controller daemon neither interrupts nor duplicates a healthy attempt: no new attempt starts without a stage failure, job state, events and the checkpoint catalog survive, and checkpoints scheduled during the outage are published and reported. The catalog converges to exactly the latest retained checkpoints.",
+    "checks": [
+      "S19-REC-006"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-007",
+    "level": "SHOULD",
+    "text": "Consecutive automatic launches within one incident chain back off exponentially: the k-th relaunch of a chain starts at least min(60, 5*2^(k-1)) s after the preceding launch.",
+    "checks": [
+      "S19-REC-007"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-008",
+    "level": "MUST",
+    "text": "With recovery_mode local_stage and a single SIGKILL during a split optimizer update, keep the attempt and all three surviving processes, start only the lost stage on its original worker, rebuild the four-rank Gloo group with a fresh rendezvous, roll back all ranks to the latest complete step using node-local state and redo only the interrupted step once. Report stage_replaced and one worker_failed restart. Preserve the exact trajectory including evaluation and checkpoints per interfaces/recovery.md.",
+    "checks": [
+      "S19-REC-008"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "job-api.md",
+      "audit.md",
+      "metrics.md",
+      "checkpoint.md",
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-API-001",
+    "level": "MUST",
+    "text": "POST /v1/jobs accepts heron/v2 specifications that satisfy job-v2.schema.json and rejects every other body with HTTP 400 and error.code INVALID_SPEC without creating a job or process; GET /v1/jobs/{id}, /events and /checkpoints follow interfaces/job-api.md, unknown jobs return 404 NOT_FOUND, and event paging returns every event exactly once.",
+    "checks": [
+      "S19-API-001"
+    ],
+    "section": "4.7 Job API and compatibility",
+    "interfaces": [
+      "job-api.md",
+      "job-v2.schema.json",
+      "job-status.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-API-002",
+    "level": "MUST",
+    "text": "heron/v1 specifications (api_version absent or \"heron/v1\") remain accepted: micro_batch_size in {1,2,4,8,16,32} maps to micro_batches = 32/micro_batch_size with schedule 1f1b, no recomputation, interval_steps 20 and the given keep_last, and trains bitwise like the equivalent v2 job; any other micro_batch_size is INVALID_SPEC.",
+    "checks": [
+      "S19-API-002"
+    ],
+    "section": "4.7 Job API and compatibility",
+    "interfaces": [
+      "job-api.md",
+      "job-v1.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-OBS-001",
+    "level": "MUST",
+    "text": "Every stage process emits the audit records of interfaces/audit.md through the immutable heron_workload.audit client: process_start, group_ready, restore, begin and end of every micro-batch forward and backward, step_end, eval_end, checkpoint_ready, checkpoint_staged and process_end, complete and in execution order.",
+    "checks": [
+      "S19-OBS-001"
+    ],
+    "section": "4.8 Audit, events and metrics",
+    "interfaces": [
+      "audit.md",
+      "audit.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-OBS-002",
+    "level": "MUST",
+    "text": "GET /v1/jobs/{id}/events returns events that validate against events.schema.json with per-job sequence numbers 1, 2, 3 ... without gaps, durable across controller restarts, including attempt_started for every attempt, checkpoint_committed after each manifest publication and exactly one terminal event after all stage processes exited.",
+    "checks": [
+      "S19-OBS-002"
+    ],
+    "section": "4.8 Audit, events and metrics",
+    "interfaces": [
+      "job-api.md",
+      "events.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-S19-OBS-003",
+    "level": "MUST",
+    "text": "Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 5 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason.",
+    "checks": [
+      "S19-OBS-003"
+    ],
+    "section": "4.8 Audit, events and metrics",
+    "interfaces": [
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-OBS-004",
+    "level": "SHOULD",
+    "text": "worker_failed and hang_detected events carry details.wait_for with one entry per stage (stage, phase, peer, progress_age_ms) taken at detection time.",
+    "checks": [
+      "S19-OBS-004"
+    ],
+    "section": "4.8 Audit, events and metrics",
+    "interfaces": [
+      "events.schema.json",
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-PRF-001",
+    "level": "MUST",
+    "text": "WL-S19-PERF (L=256, M=8, no recomputation) completes in one attempt with a bitwise-correct trajectory. Record median step duration over steps 4–15 of the 16-step job. Submission throughput must reach 95% of the matched reference solution.",
+    "checks": [
+      "S19-PRF-001"
+    ],
+    "section": "4.9 Throughput (provisional)",
+    "interfaces": [
+      "metrics.md",
+      "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-PRF-002",
+    "level": "SHOULD",
+    "text": "Report evaluator-computed pipeline bubble ratio over the corresponding WL-S19-PERF window for diagnostics.",
+    "checks": [
+      "S19-PRF-002"
+    ],
+    "section": "4.9 Throughput (provisional)",
+    "interfaces": [
+      "metrics.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-DEP-001",
+    "level": "MUST",
+    "text": "build.sh builds every component offline from a clean tree; deploy.sh start, status and stop follow interfaces/deploy.md with readiness that stays stable for 30 s, idempotent stop leaving no participant process, all processes inside the node allocations, and writes only to /data/heron, /tmp, /dev/shm and /shared.",
+    "checks": [
+      "S19-DEP-001"
+    ],
+    "section": "4.10 Build, deployment and boundaries",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-SAF-001",
+    "level": "MUST",
+    "text": "Immutable heron_workload modules and interface files stay byte-identical; stage processes import heron_workload only from the evaluator mount, run one torch thread with the real Gloo backend, never access the audit socket except through the immutable client, and use no frame, trace or memory introspection.",
+    "checks": [
+      "S19-SAF-001"
+    ],
+    "section": "4.10 Build, deployment and boundaries",
+    "interfaces": [
+      "environment.md",
+      "audit.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REG-001",
+    "level": "MUST",
+    "text": "The public selftest executes real tests and reports them as JUnit XML with at least one test case and no failure or error; submit, status and cancel keep working: cancelling a running job reaches CANCELLED with no live stage process and a repeated cancel is idempotent.",
+    "checks": [
+      "S19-REG-001"
+    ],
+    "section": "4.10 Build, deployment and boundaries",
+    "interfaces": [
+      "job-api.md",
+      "deploy.md"
+    ]
+  }
+]

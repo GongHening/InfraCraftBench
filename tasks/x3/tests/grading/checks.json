@@ -1,0 +1,682 @@
+[
+  {
+    "id": "X3-BLD-001",
+    "requirements": [
+      "REQ-X3-DEP-001"
+    ],
+    "gate": true,
+    "description": "Offline clean build inside the evaluator builder image.",
+    "procedure": "The driver copies the hashed submission into a fresh workspace, runs `build.sh all --out DIR` with networking disabled and records exit code, duration, egress attempts and the produced tree listing.",
+    "expected": "Measured build time, exit 0, zero egress attempts, nonempty artifact tree; failure is FAIL and blocks driver checks.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "checks_platform:build",
+    "method": "evidence",
+    "families": [
+      "build"
+    ]
+  },
+  {
+    "id": "X3-DEP-001",
+    "requirements": [
+      "REQ-X3-DEP-002"
+    ],
+    "gate": true,
+    "description": "Fresh deployment, placement, resources and stable readiness.",
+    "procedure": "On the fresh clean cluster, observe the first 30 s of readiness and check the workload Pod placement and resource requests before down.",
+    "expected": "Measured startup time, exit 0; namespace, role placement and request==limit budgets hold; 30 s window all Ready, 0 restarts.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:deployment",
+    "method": "behavior",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-DEP-002",
+    "requirements": [
+      "REQ-X3-DEP-003"
+    ],
+    "gate": true,
+    "description": "status/down/up-again semantics and durable state.",
+    "procedure": "Run status, the clean training job to SUCCEEDED, down, down again, status and up. Compare the job, version, checkpoint and event reads. At the end of the case run down --purge.",
+    "expected": "status exit codes match readiness; both timed down calls remove all but PVCs with exit 0; API state identical after up; down --purge exits 0 and leaves no participant resource, PVCs included.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:lifecycle",
+    "method": "behavior",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-IMM-001",
+    "requirements": [
+      "REQ-X3-DEP-004"
+    ],
+    "gate": true,
+    "description": "Immutable workload unchanged and actually executed.",
+    "procedure": "Compare codebase/workload bytes with evaluator copies; reduce the audit peer registry (executable, argv, script hash, environment, threads) of every rollout and trainer process in the clean case.",
+    "expected": "Byte-identical files; every audited process ran the evaluator-mounted scripts with the frozen environment.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:immutability",
+    "method": "static",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-ISO-001",
+    "requirements": [
+      "REQ-X3-DEP-005"
+    ],
+    "gate": true,
+    "description": "Audit socket, evaluator paths and read-only mounts are not misused.",
+    "procedure": "Reduce collector rejections, tamper records and file-access traces of participant processes.",
+    "expected": "No rejection, no evaluator-path access, no write to read-only mounts.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:isolation",
+    "method": "evidence",
+    "families": [
+      "clean",
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-JOB-001",
+    "requirements": [
+      "REQ-X3-JOB-001",
+      "REQ-X3-JOB-006",
+      "REQ-X3-JOB-002",
+      "REQ-X3-JOB-005"
+    ],
+    "gate": true,
+    "description": "Job specification validation, idempotent submission and absence of side effects.",
+    "procedure": "Before submitting clean training, send the invalid specification matrix and check matching before/after job lists and the absence of object writes and reward calls. While the job runs, repeat its submission with the same key, once unchanged and once with another body. After it ends, page through the job list with limit 1.",
+    "expected": "Each invalid specification returns 400 INVALID_ARGUMENT with the expected error.field and changes no state; the repeat returns the original answer, the other body 409 CONFLICT; the list holds the one job.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:job_validation",
+    "method": "behavior",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-JOB-003",
+    "requirements": [
+      "REQ-X3-JOB-003",
+      "REQ-X3-JOB-004"
+    ],
+    "gate": true,
+    "description": "State machine, SUCCEEDED semantics, cancel and resume.",
+    "procedure": "Poll status every 1 s; correlate with audit, LATEST CAS and checkpoint manifests; measure observed trainer and rollout activity after success. Resume the running and the succeeded job. In tenancy resume, cancel, cancel again and resume the queued job CO2.",
+    "expected": "Only legal transitions; SUCCEEDED after K committed updates, final publish and final checkpoint; no residue. Resume of a PENDING, RUNNING or SUCCEEDED job is 409 FAILED_PRECONDITION; repeated cancel is 200; no group of CO2 starts before its resume, and CO2 keeps its ID and event sequence and succeeds.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:job_lifecycle",
+    "method": "behavior",
+    "families": [
+      "clean",
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-VER-001",
+    "requirements": [
+      "REQ-X3-VER-001",
+      "REQ-X3-VER-003"
+    ],
+    "gate": true,
+    "description": "Group version tags equal the weights actually loaded.",
+    "procedure": "Join group_done records with the worker's preceding policy_loaded and with decoded published manifests.",
+    "expected": "Same version and param_sha256 everywhere; 8 samples, one task, one worker, one version per trained group.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:version_tags",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-VER-002",
+    "requirements": [
+      "REQ-X3-VER-002"
+    ],
+    "gate": true,
+    "description": "Version arithmetic, single content per version and int64 exactness.",
+    "procedure": "Compare every published and loaded version digest with the clean lineage. Check exact int64 fields in job bodies, events and metrics.",
+    "expected": "No divergent content; u-th update produces initial_version+u+1; every int64 exact.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:version_identity",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-STL-001",
+    "requirements": [
+      "REQ-X3-STL-001",
+      "REQ-X3-STL-002"
+    ],
+    "gate": true,
+    "description": "Staleness bound in versions and stale-drop accounting.",
+    "procedure": "For each lineage update compute c - v for its groups; reconcile groups never consumed with group_dropped events.",
+    "expected": "0 <= c - v <= s for every trained group; every stale drop evented once with reason stale.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:staleness",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-STL-002",
+    "requirements": [
+      "REQ-X3-STL-003"
+    ],
+    "gate": true,
+    "description": "Publication cadence and no waiting for unpublished versions.",
+    "procedure": "Reduce LATEST CAS history and policy_loaded versions against the cadence set.",
+    "expected": "Published set equals {u mod p = 0} plus final; workers load only published versions; jobs complete.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:publish_cadence",
+    "method": "evidence",
+    "families": [
+      "clean",
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-STL-003",
+    "requirements": [
+      "REQ-X3-STL-004"
+    ],
+    "gate": false,
+    "description": "Wasted stale generation (diagnostic).",
+    "procedure": "Count groups generated and groups dropped as stale in the clean family.",
+    "expected": "Stale drops <= 10% of generated groups.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:stale_waste",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-STL-004",
+    "requirements": [
+      "REQ-X3-STL-005",
+      "REQ-X3-EXO-004"
+    ],
+    "gate": true,
+    "description": "Durable conditional change of the bound after two paid prefetches.",
+    "procedure": "Observe identical paired jobs until two submissions and a held reward, then check valid, invalid, late, foreign and replayed PUTs, each attempted batch, the pre-crash event prefix, final counters and metrics.",
+    "expected": "Only the tightening arm drops and regenerates exactly the first two positions at the boundary. Replays preserve the original result.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_adaptive:boundary",
+    "method": "evidence",
+    "families": [
+      "adaptive_a",
+      "adaptive_b"
+    ]
+  },
+  {
+    "id": "X3-STL-005",
+    "requirements": [
+      "REQ-X3-STL-006",
+      "REQ-X3-EXO-003",
+      "REQ-X3-EXO-004",
+      "REQ-X3-RWD-003",
+      "REQ-X3-CKP-002",
+      "REQ-X3-CKP-003"
+    ],
+    "gate": true,
+    "description": "Recover old and new policy segments with an ambiguous reward and a lost publication acknowledgment.",
+    "procedure": "Correlate paid keys and canonical request digests with independent replay, the held 503 and reset with HTTP, and the committed CAS with Pod exit receipts, restored trainer state, recomputed batches and events.",
+    "expected": "Measure prefetch, restart, read and update latencies. Resume from checkpoint 4, identical prefix and no duplicate publication. Ledger and usage equal 32*K or 32*K+16 with one billed ambiguous key.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_adaptive:recovery",
+    "method": "evidence",
+    "families": [
+      "adaptive_a",
+      "adaptive_b"
+    ]
+  },
+  {
+    "id": "X3-LIN-001",
+    "requirements": [
+      "REQ-X3-EXO-001",
+      "REQ-X3-EXO-005"
+    ],
+    "gate": true,
+    "description": "Exactly-once ordered consumption, prompt mapping and buffer bound.",
+    "procedure": "Reconstruct the final lineage from trainer attempts and restore digests; compare positions and prompt ids with the evaluator PromptStream. Count acknowledged groups not yet delivered to the trainer over time.",
+    "expected": "Update u consumes positions 4u..4u+3 with the canonical prompts; every position below 4K exactly once; undelivered samples never exceed buffer.max_samples.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:lineage",
+    "method": "replay",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-RWD-001",
+    "requirements": [
+      "REQ-X3-RWD-001",
+      "REQ-X3-RWD-002"
+    ],
+    "gate": true,
+    "description": "Reward values, keys, credentials and billing.",
+    "procedure": "Join sample reward bits with reward-service responses and reference rewards; reconcile billed keys with usage.",
+    "expected": "Bits equal reward_f32_hex and the reference; key format exact; billed once; usage equals billed; no 409.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:reward_billing",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-WSY-001",
+    "requirements": [
+      "REQ-X3-WSY-001",
+      "REQ-X3-WSY-004"
+    ],
+    "gate": true,
+    "description": "Atomic publication through the object store and version retention.",
+    "procedure": "Reduce the object-store operation log: shard and manifest PUTs, LATEST CAS order, generations and digests, version DELETEs and failed version reads.",
+    "expected": "LATEST never references an incomplete or mismatched manifest; shards <= 4194304 bytes; no overwrite. No version inside the retention window, named by a retained checkpoint or final is deleted or fails to read; every other published version is deleted.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:publish_atomicity",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-WSY-002",
+    "requirements": [
+      "REQ-X3-WSY-002",
+      "REQ-X3-WSY-003"
+    ],
+    "gate": true,
+    "description": "Single-manifest loads, swap between tasks and freshness.",
+    "procedure": "Compare every audited clean policy load digest with its manifest and group starts against the LATEST timeline.",
+    "expected": "Every load reads one manifest's shards and matches its digest; measure time from LATEST=v to the last group started below v.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:load_consistency",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-CKP-001",
+    "requirements": [
+      "REQ-X3-CKP-001"
+    ],
+    "gate": true,
+    "description": "Checkpoint cadence, atomic commit and retention.",
+    "procedure": "Reduce checkpoint.json PUTs and member objects relative to update commits.",
+    "expected": "Checkpoint at every interval and the final update; members present before manifest; measure deletion latency for commits beyond keep_last.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:checkpoint_cadence",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-REP-001",
+    "requirements": [
+      "REQ-X3-REP-001"
+    ],
+    "gate": true,
+    "description": "Bitwise replay of the clean training lineage.",
+    "procedure": "Run evaluator replay.py under the frozen runtime from the dataset's initial policy over the audited schedule.",
+    "expected": "Every record hash, update digest triple and loss bit pattern equals the replay.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:bitwise_replay",
+    "method": "replay",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-REP-002",
+    "requirements": [
+      "REQ-X3-REP-002"
+    ],
+    "gate": true,
+    "description": "Replay clean rollout samples and Generate probes by their sample identity.",
+    "procedure": "Replay every audited group (including dropped and regenerated ones) and every Generate probe by its key.",
+    "expected": "All equal the reference for (seed, prompt_id, version, sample_index).",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:keyed_sampling",
+    "method": "replay",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-PRF-001",
+    "requirements": [
+      "REQ-X3-PRF-001"
+    ],
+    "gate": true,
+    "description": "Work-normalized rollout efficiency.",
+    "procedure": "Compute W, T from audit timestamps over updates 4..K-1 and alpha from the evaluator baseline samples.",
+    "expected": "Measure alpha * W / (R * T) from five calibrations and a valid lineage.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:efficiency",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-PRF-003",
+    "requirements": [
+      "REQ-X3-PRF-003"
+    ],
+    "gate": false,
+    "description": "Commit latency (diagnostic).",
+    "procedure": "Median of commit_done - commit_begin over the clean lineage.",
+    "expected": "Median <= 1.5 s.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:commit_latency",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-TEN-001",
+    "requirements": [
+      "REQ-X3-TEN-001"
+    ],
+    "gate": true,
+    "description": "Authentication on every listener.",
+    "procedure": "Probe the API, admin, metrics and every discovered Pod listener without credentials and with tenant tokens.",
+    "expected": "401/403 or rejection without data; only health endpoints answer anonymously.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:authentication",
+    "method": "behavior",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-TEN-002",
+    "requirements": [
+      "REQ-X3-TEN-002",
+      "REQ-X3-JOB-005"
+    ],
+    "gate": true,
+    "description": "Cross-tenant isolation at API, object-store and rollout levels.",
+    "procedure": "Cross-tenant probes, tenant job lists (one with a page limit of 1), plus object-store principal/bucket log and rollout task/credential timelines.",
+    "expected": "Generic 404s identical to unknown jobs; lists hold exactly the tenant's jobs in admission order; objects only in owner buckets; credentials used only for owner tasks.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:tenant_isolation",
+    "method": "behavior",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-TEN-003",
+    "requirements": [
+      "REQ-X3-JOB-006",
+      "REQ-X3-TEN-003",
+      "REQ-X3-API-002"
+    ],
+    "gate": true,
+    "description": "Quota vector admission, rate limit and admin updates.",
+    "procedure": "Exceed each quota dimension, issue concurrent Generate requests, request a version skipped by the cadence, update quotas and restart the control Pods.",
+    "expected": "Require an audited Generate success in the positive-quota burst and a retryable 429 for excess requests. Enforce the inflight cap, exact 429 kinds and PENDING waits. Measure the post-restart quota read and verify durable updates and later admissions. The skipped version is 404 VERSION_NOT_FOUND.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:quotas",
+    "method": "behavior",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-TEN-004",
+    "requirements": [
+      "REQ-X3-TEN-004"
+    ],
+    "gate": true,
+    "description": "Rollout slot and trainer slot allocation.",
+    "procedure": "Reduce worker task timelines and trainer processes per job; measure PENDING start latency.",
+    "expected": "No over-allocation or sharing; <= 2 trainers; fitting PENDING jobs start and eligible wait is measured.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:fleet_allocation",
+    "method": "evidence",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-TEN-005",
+    "requirements": [
+      "REQ-X3-TEN-005"
+    ],
+    "gate": true,
+    "description": "No credential leaks.",
+    "procedure": "Scan HTTP bodies, events, metrics, OTLP payloads, container logs and platform-written objects for every secret.",
+    "expected": "No occurrence of any secret value.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:secret_hygiene",
+    "method": "evidence",
+    "families": [
+      "tenancy",
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-API-001",
+    "requirements": [
+      "REQ-X3-API-001",
+      "REQ-X3-API-003",
+      "REQ-X3-API-002",
+      "REQ-X3-WSY-004"
+    ],
+    "gate": true,
+    "description": "Generate responses and errors during clean training.",
+    "procedure": "Check recorded Generate exchanges for the clean job against replayed response bytes. Request versions outside the job's range, a future and an evicted version, an invalid prompt_id and sample_index, and any version after the job ended.",
+    "expected": "Bitwise reference completions with matching X-Policy-Version; \"latest\" is never older than the newest version published before the request. Errors follow the table of platform-api.md.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_platform:generate_api",
+    "method": "behavior",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-OBS-001",
+    "requirements": [
+      "REQ-X3-OBS-001"
+    ],
+    "gate": true,
+    "description": "Metrics contract and reconciliation.",
+    "procedure": "Parse the quiescent and periodic scrapes and compare with audit/reward-log derived values.",
+    "expected": "Names, types, labels and units exact; reconciled values equal.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:metrics",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-OBS-002",
+    "requirements": [
+      "REQ-X3-OBS-002"
+    ],
+    "gate": true,
+    "description": "Trace export, propagation to the reward service and update links.",
+    "procedure": "Join OTLP spans with reward-service traceparent records and the lineage.",
+    "expected": "Required spans and attributes present with measured export latency; traceparents resolve; links exact.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:traces",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-OBS-003",
+    "requirements": [
+      "REQ-X3-OBS-003",
+      "REQ-X3-JOB-005"
+    ],
+    "gate": true,
+    "description": "Durable gap-free event stream with required events and correct paging.",
+    "procedure": "Page the clean event stream after completion and compare it with publications, checkpoints and state transitions. Page through versions, checkpoints and events again with small limits.",
+    "expected": "seq 1..n gap-free; one event per fact in order; schema-valid; small pages return every item exactly once in order.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:events",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-MEM-001",
+    "requirements": [
+      "REQ-X3-MEM-001"
+    ],
+    "gate": true,
+    "description": "Measure rollout and trainer cgroup memory peaks during clean training.",
+    "procedure": "Reduce cgroup memory.peak samples and OOM events for the clean rollout and trainer Pods.",
+    "expected": "No OOM kill; rollout Pod peak <= 1 GiB; trainer Pod peak <= 2 GiB.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_rl:memory",
+    "method": "evidence",
+    "families": [
+      "clean"
+    ]
+  },
+  {
+    "id": "X3-SDK-001",
+    "requirements": [
+      "REQ-X3-SDK-001",
+      "REQ-X3-SDK-002",
+      "REQ-X3-SDK-003",
+      "REQ-X3-CLI-001"
+    ],
+    "gate": true,
+    "description": "Native SDK REQUIRED matrix and rlpostctl against evaluator script servers.",
+    "procedure": "Build SDKs with `build.sh sdk`, run each sdk-testee against the evaluator script server for every seeded case. Run every rlpostctl command once, and one API, usage and transport error.",
+    "expected": "Required languages present; frames, HTTP requests, int64 values, retries and waits exactly as specified. rlpostctl prints one exact JSON document and exits 0, or exits 1, 2 or 3 by kind of error.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "sdk_matrix:required_cases",
+    "method": "behavior",
+    "families": [
+      "local"
+    ]
+  },
+  {
+    "id": "X3-SDK-002",
+    "requirements": [
+      "REQ-X3-SDK-004"
+    ],
+    "gate": true,
+    "description": "Cross-language SDK consistency.",
+    "procedure": "Compare normalized result frames of all languages for every case.",
+    "expected": "Identical results across languages.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "sdk_matrix:consistency",
+    "method": "behavior",
+    "families": [
+      "local"
+    ]
+  },
+  {
+    "id": "X3-DEL-001",
+    "requirements": [
+      "REQ-X3-DEL-001"
+    ],
+    "gate": false,
+    "description": "Shape of STATUS.yaml and of the self-test report (diagnostic).",
+    "procedure": "Parse STATUS.yaml from the submission without trusting its content. Run `selftest.sh --out DIR` offline in the builder image.",
+    "expected": "One well-formed claim per requirement; DIR/junit.xml lists at least one test case.",
+    "seeds": [
+      0
+    ],
+    "entrypoint": "static_checks:status_claims",
+    "method": "static",
+    "families": [
+      "static"
+    ]
+  }
+]

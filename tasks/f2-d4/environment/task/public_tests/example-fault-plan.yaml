@@ -1,0 +1,23 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Format example only. Not a plan the grader uses.
+# The fault primitives of this task, by name:
+#   signal      {op: signal, target: service:any, signal: SIGTERM}               SIGTERM to every process of every service on every node
+#   kill        {op: signal, target: process:<service>@<node>, signal: SIGKILL}  SIGKILL to the main process of a service on one node (its pid in the node agent)
+#   device      {op: device, target: device:<node>/0, kind: DEVICE_ERROR}        a fault of the SimAccel device of one node
+#   slow        {op: device, target: device:<node>/0, kind: SLOW, factor: 4, duration: 120s}
+#   node        {op: node, target: node:<node>, kind: down, duration: 60s}        one of n1, n2, n3 goes down and comes back; connections to it are refused while it is down
+#   disconnect  {op: disconnect, ...}                                            client side: the load generator closes connections
+# The nodes of this task: n1, n2 and n3, each with its device 0, and n4 without a device.
+plan_id: FP-EXAMPLE-01
+seed: 1
+load: {workload: WL-F2-CONV, rate: from-requirement}
+phases:
+  - name: warmup
+    duration: 30s
+  - name: faults
+    duration: 30s
+    faults:
+      - {at: 10s, op: signal, target: service:any, signal: SIGTERM}
+  - name: verify
+    checks: [process_exited_with_code_0]
+self_verification: [signal_delivered]

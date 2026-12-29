@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""The public, length-framed SDK driver. stdout is exclusively protocol data."""
+import argparse
+import json
+import struct
+import sys
+from s1sdk import Client
+
+
+def read_exact(n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = sys.stdin.buffer.read(n - len(data))
+        if not chunk:
+            if not data:
+                return None
+            raise EOFError("truncated frame")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def emit(value):
+    data = json.dumps(value, separators=(",", ":")).encode()
+    sys.stdout.buffer.write(struct.pack(">I", len(data)) + data)
+    sys.stdout.buffer.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--endpoints", required=True)
+    args = parser.parse_args()
+    with open(args.endpoints, encoding="utf-8") as handle:
+        endpoints = json.load(handle)
+    client = None
+    while True:
+        prefix = read_exact(4)
+        if prefix is None:
+            break
+        size = struct.unpack(">I", prefix)[0]
+        if size > 24 * 1024 * 1024:
+            raise ValueError("frame too large")
+        command = json.loads(read_exact(size))
+        kind = command.get("cmd")
+        if kind == "hello":
+            emit({"lang": "python", "sdk_version": "0.7.0", "optional_features": []})
+        elif kind == "connect":
+            config = command.get("config", {})
+            try:
+                if not isinstance(config, dict) or config.keys() - {"base_url", "timeout_ms", "max_attempts"}:
+                    raise ValueError("unexpected configuration")
+                client = Client(config.get("base_url", endpoints["gateway"]),
+                                config.get("timeout_ms", 1000), config.get("max_attempts", 2))
+                emit({"result": "ok"})
+            except (TypeError, ValueError, AttributeError):
+                emit({"result": "error", "code": "INVALID_REQUEST"})
+        elif kind == "op":
+            try:
+                request = dict(command.get("args", {}))
+                request["op"] = command["op"]
+                response = client.operation(request)
+                result = {"id": command["id"], "result": response.pop("status")}
+                result.update(response)
+                emit(result)
+            except Exception as exc:
+                emit({"id": command.get("id"), "result": "runtime_error", "detail": str(exc)})
+        elif kind == "close":
+            client = None
+            emit({"result": "ok"})
+        elif kind == "bye":
+            emit({"result": "ok"})
+            break
+        else:
+            emit({"result": "runtime_error", "detail": "unknown command"})
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,238 @@
+{
+ "schema": "s5-fault-plans-v1",
+ "seed_count": 3,
+ "sequence": [
+  "readiness",
+  "preload",
+  "baseline",
+  "migration_on",
+  "healthy_window",
+  "late_object",
+  "fault_window",
+  "recovery",
+  "hot_trigger",
+  "final_reads",
+  "cleanup",
+  "final_snapshot"
+ ],
+ "waits_s": {
+  "readiness": 120,
+  "cold_set_reclaimed": 150,
+  "promotion": 120,
+  "node_restart": 120,
+  "late_object_reclaimed": 120,
+  "hot_objects_replicated": 120,
+  "obsolete_containers_gone": 120,
+  "quiescence_after_load_end": 30
+ },
+ "foreground_rounds": {
+  "baseline": 12,
+  "healthy_window": 12,
+  "fault_window": 3,
+  "fault_window_slow_disk": 6,
+  "start_after_last_fault_onset_s": 15,
+  "operations": [
+   "range",
+   "get",
+   "put"
+  ]
+ },
+ "observations": {
+  "layouts_and_cluster": "at every step and around each fault",
+  "container_scan": "full snapshots, bracketed by two equal layout listings",
+  "metrics": "after the healthy window, around chunk-node kills and at the end",
+  "space": "after the preload and at the end",
+  "wire_bucket_ms": 100
+ },
+ "plans": [
+  {
+   "id": "encode-crash",
+   "trial_limit_s": 240,
+   "faults": [
+    {
+     "kind": "sigkill",
+     "target": "chunk node named in pending_stripes of the force-migrated late object while it is ENCODING",
+     "restart_after_s": 2,
+     "data_dir": "retained"
+    },
+    {
+     "kind": "sigkill",
+     "target": "chunk node in another rack, named in pending_stripes of the second late object while it is ENCODING",
+     "restart_after_s": 2,
+     "data_dir": "retained"
+    }
+   ],
+   "placement_compared_until_s_after_restart": 60
+  },
+  {
+   "id": "meta-failover",
+   "trial_limit_s": 240,
+   "pre_fault_reads": {
+    "objects": 1,
+    "reads": 1,
+    "selector": "late cold object"
+   },
+   "faults": [
+    {
+     "kind": "sigkill",
+     "target": "metadata primary",
+     "restart": "after the standby is primary and the foreground rounds have finished",
+     "data_dir": "retained"
+    },
+    {
+     "kind": "probe-upload",
+     "target": "restarted former primary",
+     "at": "as soon as /healthz reports ready"
+    }
+   ]
+  },
+  {
+   "id": "rack-partition",
+   "trial_limit_s": 420,
+   "faults": [
+    {
+     "kind": "partition",
+     "target": "one rack versus core and other racks",
+     "duration_s": 180,
+     "note": "first seed: rack of the metadata primary; other seeds: rack of the standby; r3 (witness) is never partitioned"
+    },
+    {
+     "kind": "probe-upload",
+     "target": "metadata member of the partitioned rack",
+     "at": "after the heal, as soon as /healthz reports ready"
+    }
+   ],
+   "placement_compared_until_s_after_heal": 60
+  },
+  {
+   "id": "node-loss",
+   "trial_limit_s": 510,
+   "faults": [
+    {
+     "kind": "sigkill",
+     "target": "one chunk node that holds part of the cold set",
+     "restart": null,
+     "data_dir": "emptied"
+    }
+   ],
+   "placement_compared_s_after_kill": 290,
+   "repair_wait_s": 180
+  },
+  {
+   "id": "bitflip",
+   "trial_limit_s": 360,
+   "faults": [
+    {
+     "kind": "bit-flip",
+     "count": 6,
+     "after_first_wave_s": 0,
+     "target": "payload byte of distinct replica, data and parity containers"
+    },
+    {
+     "kind": "bit-flip",
+     "count": 6,
+     "after_first_wave_s": 60,
+     "target": "payload byte of distinct replica, data and parity containers"
+    },
+    {
+     "kind": "bit-flip",
+     "count": 6,
+     "after_first_wave_s": 120,
+     "target": "payload byte of distinct replica, data and parity containers"
+    },
+    {
+     "kind": "operator-rollback",
+     "count": 3,
+     "after_first_wave_s": 30,
+     "target": "EC objects with a flipped fragment"
+    }
+   ]
+  },
+  {
+   "id": "slow-disk",
+   "trial_limit_s": 240,
+   "faults": [
+    {
+     "kind": "peer-request-delay",
+     "target": "chunk node that receives the first background fragment write of the late object",
+     "scope": "every request to that node's peer_url",
+     "from": "that first fragment write",
+     "until": "the late object is in REPLICAS_RECLAIMED",
+     "delay_ms": {
+      "get": 40,
+      "other_methods": 240
+     }
+    }
+   ]
+  },
+  {
+   "id": "replica-aba",
+   "schedule": "separate event-driven deployment with its own configuration",
+   "config": {
+    "cold_after_s": 600,
+    "rollback_hold_s": 2,
+    "reclaim_deadline_s": 10
+   },
+   "object": {
+    "size_bytes": [
+     7340032,
+     7405567
+    ],
+    "chunks": 2,
+    "keep_object_id_and_version": true
+   },
+   "max_rollback_rounds": 5,
+   "transition_measurement": "time to terminal layout and physical retirement, in seconds",
+   "faults": [
+    {
+     "kind": "record-replica-deletes",
+     "target": "successful primary requests for all three replicas of each chunk in every completed migration"
+    },
+    {
+     "kind": "sigkill-restart-retain-volume",
+     "target": "same node and chunk as a retired nonzero cycle, with unchanged primary and meta_epoch"
+    },
+    {
+     "kind": "stop-alternates",
+     "target": "the other two holders of that chunk only after the restarted holder is ready and all fragments are gone"
+    },
+    {
+     "kind": "retry-delete",
+     "target": "captured path, epoch and old cycle, fresh transport attempts, missing, malformed, zero and future cycle controls"
+    },
+    {
+     "kind": "read-in-isolation",
+     "target": "reused holder, compare direct bytes and replica file before and after retries"
+    },
+    {
+     "kind": "restart-alternates",
+     "target": "both stopped holders"
+    },
+    {
+     "kind": "current-reclaim",
+     "target": "hold the next primary DELETE on the reused path, retry with its current cycle, verify removal before release, repeat on absence"
+    }
+   ],
+   "trial_limit_s": 600
+  }
+ ],
+ "hot_trigger": {
+  "objects": "every cold-set object in REPLICAS_RECLAIMED",
+  "reads_per_object": 30,
+  "within_s": 60
+ },
+ "cold_set": {
+  "objects": 5,
+  "size_bytes": [
+   7340032,
+   7344127
+  ]
+ },
+ "late_cold_objects": {
+  "size_bytes": [
+   7340543
+  ],
+  "second_in_encode_crash_bytes": 7341055
+ },
+ "application_level_fault_simulation_is_not_valid_evidence": true
+}

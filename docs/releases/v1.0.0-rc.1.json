@@ -1,0 +1,207 @@
+{
+  "version": "v1.0.0-rc.1",
+  "platform": "linux/amd64",
+  "repository": "docker.io/congraaa/infracraftbench",
+  "images": [
+    {
+      "task": "F1-D2",
+      "profile": "single-host-v1",
+      "tag": "grader-f1-d2-526a7fdf",
+      "image": "docker.io/congraaa/infracraftbench@sha256:526a7fdf2eb1f0d7d7a008d8fdd47d7e4cd7ec9e3b47b493fb014f145983fec4",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F1-D3",
+      "profile": "single-host-v2",
+      "tag": "grader-f1-d3-613ee20a",
+      "image": "docker.io/congraaa/infracraftbench@sha256:613ee20a6813bbe395c8aa6e550fe84802604297c0e3f3bbb891117d699c9adf",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F1-D4",
+      "profile": "single-host-v2",
+      "tag": "grader-f1-d4-a888d231",
+      "image": "docker.io/congraaa/infracraftbench@sha256:a888d23193f9dc812cd0b42dd7f79e406c7a994a31a462112c7e4aebb6c3f270",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F1-D5",
+      "profile": "single-host-v4-isolated-splits",
+      "tag": "grader-f1-d5-36b3e7ff",
+      "image": "docker.io/congraaa/infracraftbench@sha256:36b3e7ff18b8c8b59d0ec56ca70eae2ff5ab973c4057ef7f8953358616ad590f",
+      "commit": "0764ec0d338fa9113eaf0d0bce204581f4727ecb",
+      "source_tag": "grader-source/0764ec0d"
+    },
+    {
+      "task": "F2-D2",
+      "profile": "single-host-v1",
+      "tag": "grader-f2-d2-e31d1fed",
+      "image": "docker.io/congraaa/infracraftbench@sha256:e31d1fed77cf0271c0d956bf0c78a353e43d234192b5a46141b50e5fd3934d0d",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F2-D3",
+      "profile": "single-host-v2",
+      "tag": "grader-f2-d3-1e6b5c32",
+      "image": "docker.io/congraaa/infracraftbench@sha256:1e6b5c3295a6f2d74224dc55d4daa6bf664f0643ac69c3dfce1b5fd1d214a814",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F2-D4",
+      "profile": "single-host-v1.1",
+      "tag": "grader-f2-d4-2040f8ea",
+      "image": "docker.io/congraaa/infracraftbench@sha256:2040f8ea4e327b8302c393d01c770bfebdb4a0e8618f9728e76a8dd433e944a4",
+      "commit": "1fa475403a5c117ab59dd7f8cf6484f767ac8506",
+      "source_tag": "grader-source/1fa47540"
+    },
+    {
+      "task": "F3-D2",
+      "profile": "single-host-v2",
+      "tag": "grader-f3-d2-4ccddb16",
+      "image": "docker.io/congraaa/infracraftbench@sha256:4ccddb16452db5e5051e58f2ff5feaa3135c92f0c9776d99e72c3c364663ca10",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "F3-D3",
+      "profile": "single-host-v3.1",
+      "tag": "grader-f3-d3-58de4a42",
+      "image": "docker.io/congraaa/infracraftbench@sha256:58de4a42f4ec3938218b4e0964307bc7dc192e3a7be9d5569e3d57654bff2010",
+      "commit": "a6b7bc18fe0e07a8e40b52862dd3367fc4423945",
+      "source_tag": "grader-source/a6b7bc18"
+    },
+    {
+      "task": "S1",
+      "profile": "single-host-v4",
+      "tag": "grader-s1-c0c8eba4",
+      "image": "docker.io/congraaa/infracraftbench@sha256:c0c8eba4e0f05ed249a1d98279a2450f2fae7244026931d33b7c07405b5029d6",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S2",
+      "profile": "single-host-v4",
+      "tag": "grader-s2-c9da6e56",
+      "image": "docker.io/congraaa/infracraftbench@sha256:c9da6e566de15b6c49760b4bc7f6b0a272ea31328be25d908fa9e042d473ea7a",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S3",
+      "profile": "juniper-single-host-v4",
+      "tag": "grader-s3-a57b8dd1",
+      "image": "docker.io/congraaa/infracraftbench@sha256:a57b8dd1d68fd0c93af6e24450d4e56f37234c179dbe1ddee2981abf9aca561e",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S5",
+      "profile": "single-host-v5",
+      "tag": "grader-s5-8d982900",
+      "image": "docker.io/congraaa/infracraftbench@sha256:8d98290010a0a5530284cd982e960e8807792b6470856febd3d01c0d819454f7",
+      "commit": "23e5c437f7da27ea2ef051fc8fc060c62a2e44c7",
+      "source_tag": "grader-source/23e5c437"
+    },
+    {
+      "task": "S8",
+      "profile": "single-host-v1.3",
+      "tag": "grader-s8-00942b19",
+      "image": "docker.io/congraaa/infracraftbench@sha256:00942b19cda3449211242811d67b006a4127424c0163565e219a350effb0e1a1",
+      "commit": "23e5c437f7da27ea2ef051fc8fc060c62a2e44c7",
+      "source_tag": "grader-source/23e5c437"
+    },
+    {
+      "task": "S9",
+      "profile": "single-host-v3",
+      "tag": "grader-s9-8469ecf6",
+      "image": "docker.io/congraaa/infracraftbench@sha256:8469ecf672d49580fb6fce706aa515b1c8a2ed68b20b99cb64d7f369b861f647",
+      "commit": "40ea6714b418418b9126b1c65ed0a81c65b19801",
+      "source_tag": "grader-source/40ea6714"
+    },
+    {
+      "task": "S11",
+      "profile": "single-host-v3",
+      "tag": "grader-s11-2d8eda85",
+      "image": "docker.io/congraaa/infracraftbench@sha256:2d8eda85b1cbef0dab04f1051605862e465d127e22aa0fd7b0b6b76bc3b3b0cd",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S12",
+      "profile": "single-host-v6",
+      "tag": "grader-s12-b8b3c4ef",
+      "image": "docker.io/congraaa/infracraftbench@sha256:b8b3c4efea106a4d3913c8b50d54b68b62d22b4c85b0ab5aad242278ad115782",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S13",
+      "profile": "single-host-v4",
+      "tag": "grader-s13-4c04a16a",
+      "image": "docker.io/congraaa/infracraftbench@sha256:4c04a16ad2c7f92b6adad0d0018e87acc460e4b54f8d225d505c1aebd1a9dd6b",
+      "commit": "23e5c437f7da27ea2ef051fc8fc060c62a2e44c7",
+      "source_tag": "grader-source/23e5c437"
+    },
+    {
+      "task": "S14",
+      "profile": "single-host-v1.3",
+      "tag": "grader-s14-ee14f91e",
+      "image": "docker.io/congraaa/infracraftbench@sha256:ee14f91eced09922f62fa92ef3d84ea4ed9df17e4d0b0ecce707109aa648a4a0",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S18",
+      "profile": "single-host-v2.1",
+      "tag": "grader-s18-817731ce",
+      "image": "docker.io/congraaa/infracraftbench@sha256:817731ceb6d0e872b57e8506390d7e15e62e4bef1afc97808570ee79e99fe66b",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S19",
+      "profile": "single-host-v5",
+      "tag": "grader-s19-61711e96",
+      "image": "docker.io/congraaa/infracraftbench@sha256:61711e96e83efd39a39055c56f864c05286cdc72d63b0f76bb53af00a44847b2",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "S20",
+      "profile": "single-host-v2",
+      "tag": "grader-s20-fdadc085",
+      "image": "docker.io/congraaa/infracraftbench@sha256:fdadc08570bab345005a4d89a1185ac107cb7f63af1be213269d2b1d0a24b2f6",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "X2",
+      "profile": "single-host-v2",
+      "tag": "grader-x2-f5d24ca5",
+      "image": "docker.io/congraaa/infracraftbench@sha256:f5d24ca5b237a2652adbde21f91f775b7bf49f2bd8df26bea324bfbcad21debd",
+      "commit": "23e5c437f7da27ea2ef051fc8fc060c62a2e44c7",
+      "source_tag": "grader-source/23e5c437"
+    },
+    {
+      "task": "X3",
+      "profile": "single-host-v6",
+      "tag": "grader-x3-fbfa570a",
+      "image": "docker.io/congraaa/infracraftbench@sha256:fbfa570a12e4c6f87b0f4ccf03c36e33e698f7809751f0261622475d2c242cf5",
+      "commit": "0956dbf5c00a4bc8ca4d4ad4a3ed1ae132c6d2ff",
+      "source_tag": "grader-source/0956dbf5"
+    },
+    {
+      "task": "X5",
+      "profile": "single-host-v1.7",
+      "tag": "grader-x5-dbe3bed0",
+      "image": "docker.io/congraaa/infracraftbench@sha256:dbe3bed04aadbc1910e5ac34181c4d931f53942796dcd7c72e77f5bddb69e7c7",
+      "commit": "23e5c437f7da27ea2ef051fc8fc060c62a2e44c7",
+      "source_tag": "grader-source/23e5c437"
+    }
+  ]
+}

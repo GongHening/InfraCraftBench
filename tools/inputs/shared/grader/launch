@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Prepare what a task's grading needs on this host and grade its bundled reference or a given submission.
+
+    launch --task ID --out DIR [--submission PATH]
+    launch --task ID --pull-only
+
+The task's release file (tasks/<id>/tests/release.json) names the published images of the task by digest.
+They are pulled and their image IDs compared with the file, the local tags the adapter expects are bound
+to them, and asset images are unpacked next to DIR. Then the supervisor (shared/grader/supervisor) runs the
+task's adapter. The exit status is 0 for a valid PASS, 1 for a valid FAIL and 2 for everything else;
+--pull-only ends with 0 or 2. CB_DOCKER is the command for the local Docker engine (default docker).
+"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent    # <checkout>/shared/grader, the import root of the supervisor
+ROOT = HERE.parents[1]
+
+
+def docker_command():
+    parts = shlex.split(os.environ.get("CB_DOCKER", "docker"))
+    if not parts:
+        raise ValueError("CB_DOCKER is empty")
+    return parts
+
+
+def descendants(pid):
+    """The process IDs below a process, nearest first."""
+    children = {}
+    for entry in os.scandir("/proc"):
+        if entry.name.isdigit():
+            try:
+                with open(os.path.join(entry.path, "stat")) as stream:
+                    parent = int(stream.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            children.setdefault(parent, []).append(int(entry.name))
+    found, queue = [], [pid]
+    while queue:
+        for child in children.get(queue.pop(0), []):
+            found.append(child)
+            queue.append(child)
+    return found
+
+
+def end_client(engine, process):
+    """End an engine client that is still running, also one that sudo started as root."""
+    if process.poll() is not None:
+        return
+    below = descendants(process.pid)
+    try:
+        process.terminate()
+    except (ProcessLookupError, PermissionError):
+        pass
+    # A client behind sudo belongs to root and takes no signal from this account, and sudo does not pass
+    # on a signal that comes from its own process group. The client itself is signalled through sudo.
+    if Path(engine[0]).name == "sudo" and below:
+        prefix = [engine[0]]
+        for word in engine[1:]:
+            if not word.startswith("-"):
+                break
+            prefix.append(word)
+        subprocess.run([*prefix, "kill", "-TERM", *map(str, below)], check=False,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def engine_run(engine, arguments, *, stdout=None, stderr=None, check=True):
+    """Run one engine command to its end. If the launcher is interrupted meanwhile, the client is ended first."""
+    command = [*engine, *arguments]
+    with subprocess.Popen(command, stdout=stdout, stderr=stderr, text=True) as process:
+        try:
+            output, errors = process.communicate()
+        except BaseException:
+            end_client(engine, process)
+            raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, output, errors)
+    return subprocess.CompletedProcess(command, process.returncode, output, errors)
+
+
+def image_id(engine, reference):
+    status = engine_run(engine, ["image", "inspect", "--format", "{{.Id}}", reference],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return status.stdout.strip() if status.returncode == 0 else None
+
+
+def expected_image_id(image):
+    # The published containerd IDs match their manifests unless an explicit ID is recorded.
+    return image.get("image_id", image["manifest"])
+
+
+def pull(engine, repository, platform, image):
+    reference = repository + "@" + image["manifest"]
+    actual = image_id(engine, reference)
+    if actual is None:
+        engine_run(engine, ["pull", "--platform", platform, reference])
+        actual = image_id(engine, reference)
+    if actual != expected_image_id(image):
+        raise ValueError(f"Image ID differs from the release for {reference}")
+    return reference
+
+
+def bind_tags(engine, tags, reference, expected_id):
+    for tag in tags:
+        previous = image_id(engine, tag)
+        if previous is None:
+            engine_run(engine, ["image", "tag", reference, tag])
+        elif previous != expected_id:
+            raise ValueError(f"Local Docker tag {tag} points to a different image")
+
+
+def load_archive(engine, path, archive):
+    tag = archive["tag"]
+    expected = archive["image_id"]
+    actual = image_id(engine, tag)
+    if actual is None:
+        engine_run(engine, ["image", "load", "--input", str(path / archive["file"])])
+        actual = image_id(engine, tag)
+    if actual != expected:
+        raise ValueError(f"Loaded image ID differs from the release for {tag}")
+
+
+def unpack(engine, reference, target, *, verify_manifest=True):
+    target.mkdir()
+    # The container only lends its files. It has a name, so that it can be removed even when the launcher
+    # is interrupted before the engine has answered with its ID.
+    container = f"cb-asset-import-{os.getpid()}-{target.name}"
+    try:
+        engine_run(engine, ["create", "--name", container, "--network", "none", "--label",
+                            "org.infracraftbench.role=release-asset-import", reference, "/unused"],
+                   stdout=subprocess.DEVNULL)
+        with subprocess.Popen(
+            [*engine, "cp", container + ":/infracraftbench-assets/.", "-"],
+            stdout=subprocess.PIPE,
+        ) as copy:
+            try:
+                subprocess.run(
+                    ["tar", "--extract", "--file", "-", "--directory", str(target), "--no-same-owner"],
+                    stdin=copy.stdout, check=True,
+                )
+            except BaseException:
+                end_client(engine, copy)
+                raise
+            finally:
+                copy.stdout.close()
+            if copy.wait():
+                raise ValueError(f"Docker could not export assets from {reference}")
+    finally:
+        engine_run(engine, ["container", "rm", "--force", container],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    archive = target / "assets.tar.gz"
+    if archive.is_file():
+        subprocess.run(
+            ["tar", "--extract", "--gzip", "--file", str(archive), "--directory", str(target), "--no-same-owner"],
+            check=True,
+        )
+        archive.unlink()
+    if verify_manifest and (target / "manifest.sha256").is_file():
+        subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "manifest.sha256"], cwd=target, check=True)
+
+
+def release_environment(release, environ):
+    """The environment of the grading command: the caller's, with the variables the release file fixes.
+
+    A time limit the caller set stands. A release file sets CB_GRADE_TIMEOUT_S only to raise the default
+    for a task whose grading comes close to it; a slower host may need more, a development run less.
+    """
+    env = dict(environ)
+    for key, value in release.get("environment", {}).items():
+        if key != "CB_GRADE_TIMEOUT_S" or not env.get(key, "").strip():
+            env[key] = value
+    return env
+
+
+class Interrupted(Exception):
+    """A termination signal arrived while the launcher itself was working."""
+
+    def __init__(self, signum):
+        super().__init__(f"interrupted by signal {signum}")
+        self.signum = signum
+
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def interrupt(signum, _frame):
+    # One exception unwinds the launcher, so that it removes what it created (the asset directory, an
+    # asset container); further signals must not cut that short.
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+
+def grade(command, env):
+    """Run the grading command and return its exit status: 0 PASS, 1 FAIL, 2 anything else.
+
+    A termination request to this launcher goes on to the command, the supervisor, which removes the run's
+    containers before it ends; the launcher keeps waiting, so the unpacked assets are removed after that.
+    """
+    received = []
+    process = None
+
+    def forward(signum, _frame):
+        received.append(signum)
+        if process is not None:
+            process.send_signal(signal.SIGTERM)
+
+    previous = {sig: signal.signal(sig, forward) for sig in STOP_SIGNALS if signal.getsignal(sig) != signal.SIG_IGN}
+    try:
+        process = subprocess.Popen(command, cwd=ROOT, env=env)
+        if received:
+            process.send_signal(signal.SIGTERM)
+        status = process.wait()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return status if status in (0, 1) and not received else 2
+
+
+def main():
+    # A signal the caller has set to be ignored (nohup) stays ignored.
+    previous = {sig: signal.signal(sig, interrupt) for sig in STOP_SIGNALS if signal.getsignal(sig) != signal.SIG_IGN}
+    try:
+        return launch()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def launch():
+    parser = argparse.ArgumentParser(prog="launch", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--task", required=True, help="task ID")
+    parser.add_argument("--out", type=Path, help="new result directory")
+    parser.add_argument("--submission", type=Path,
+                        help="submission to grade instead of the bundled reference")
+    parser.add_argument("--pull-only", action="store_true", help="pull and verify the image IDs")
+    args = parser.parse_args()
+    if args.pull_only and args.submission is not None:
+        parser.error("--pull-only does not grade; omit --submission")
+    if not args.pull_only and args.out is None:
+        parser.error("--out is required when grading")
+    if args.submission is not None and not args.submission.exists():
+        parser.error(f"--submission {args.submission} does not exist")
+    # Task IDs are upper-case in a profile and in a result; only the directory name is lower-case.
+    task = args.task.upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]*", task):
+        parser.error(f"{args.task} is not a task ID")
+    tests = ROOT / "tasks" / task.lower() / "tests"
+    if not (tests / "release.json").is_file():
+        parser.error(f"{task} has no release file {tests / 'release.json'}")
+    release = json.loads((tests / "release.json").read_bytes())
+    if sha256((tests / "profile.json").read_bytes()).hexdigest() != release["profile_sha256"]:
+        parser.error(f"{tests / 'profile.json'} is not the profile that the release file of {task} records")
+    if args.out is not None and args.out.exists():
+        parser.error("--out must identify a new result directory")
+    engine = docker_command()
+    images = {}
+    for name, image in release["images"].items():
+        images[name] = pull(engine, release["repository"], release["platform"], image)
+    if args.pull_only:
+        return 0
+    for name, aliases in release.get("tags", {}).items():
+        bind_tags(engine, aliases, images[name], expected_image_id(release["images"][name]))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cb-assets-", dir=args.out.parent) as stage:
+        env = release_environment(release, os.environ)
+        for key, name in release.get("image_environment", {}).items():
+            env[key] = images[name]
+        archive_images = release.get("archives", {})
+        for name, archive in archive_images.items():
+            path = Path(stage).resolve() / name
+            unpack(engine, images[name], path)
+            load_archive(engine, path, archive)
+        for name, variables in release.get("assets", {}).items():
+            path = Path(stage).resolve() / name
+            # The F1/F2 kit adapters require the manifest and verify it even on a direct run.
+            kit = variables.get("CB_F1_KIT") == "." or variables.get("CB_F2_KIT") == "."
+            unpack(engine, images[name], path, verify_manifest=not kit)
+            for key, relative in variables.items():
+                location = path / relative
+                if key == "CB_F2_PYTHON":
+                    interpreter = Path("/usr/bin/python3.10")
+                    if not interpreter.is_file():
+                        raise ValueError(f"{task} requires {interpreter} on the host")
+                    location.parent.mkdir()
+                    location.symlink_to(interpreter)
+                env[key] = str(location)
+        # The supervisor is the package next to this file. An import path that the release file set for
+        # the adapter stays behind it.
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(HERE), env.get("PYTHONPATH"))))
+        command = [sys.executable, "-B", "-m", "supervisor", "--task", task, "--out", str(args.out.resolve())]
+        if args.submission is not None:
+            command += ["--submission", str(args.submission.resolve())]
+        status = grade(command, env)
+        # Nothing may cut the removal of the unpacked assets short.
+        for sig in STOP_SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        return status
+
+
+if __name__ == "__main__":
+    # Status 1 is a valid FAIL of the grading command and nothing else: an error of the launcher is 2.
+    try:
+        raise SystemExit(main())
+    except (Interrupted, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"launch: {error}", file=sys.stderr)
+        raise SystemExit(2)

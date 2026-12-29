@@ -1,0 +1,21 @@
+{
+  "listen": "0.0.0.0:8080",
+  "tenants": [
+    {"id": "acme", "api_key": "dev-acme-key", "sdk": "python"},
+    {"id": "globex", "api_key": "dev-globex-key", "sdk": "typescript"},
+    {"id": "hooli", "api_key": "dev-hooli-key", "sdk": "python", "cache_group": "hooli"}
+  ],
+  "replicas": [
+    {"name": "r1", "url": "http://10.13.0.11:8100", "release": "sim-7b/v1"},
+    {"name": "r2", "url": "http://10.13.0.12:8100", "release": "sim-7b/v1"},
+    {"name": "r3", "url": "http://10.13.0.13:8100", "release": "sim-7b/v1"},
+    {"name": "r4", "url": "http://10.13.0.14:8100", "release": "sim-7b/v1"}
+  ],
+  "stable": "sim-7b/v1",
+  "canary": {"release": "", "weight": 0},
+  "billing_url": "http://127.0.0.1:8090",
+  "admin_token": "dev-admin-token",
+  "affinity_blocks": 64,
+  "digest_poll_ms": 1000,
+  "first_byte_timeout_ms": 4000
+}

@@ -1,0 +1,135 @@
+"""Contract checks for transport retries and native case coverage."""
+import http.client
+import json
+from pathlib import Path
+import random
+import socket
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import evaluate
+from native import context, wire
+from native.grade import Grader
+
+
+class DeliveryTests(unittest.TestCase):
+    def wire_response(self, payload):
+        # A local socket pair exercises HTTPResponse.begin without networking.
+        client, server = socket.socketpair()
+        with client, server:
+            conn = http.client.HTTPConnection('unused')
+            conn.sock = client
+            pool = Mock()
+            pool.take.return_value = conn
+            server.sendall(payload)
+            server.shutdown(socket.SHUT_WR)
+            return wire.request('unused', '/', {}, pool=pool)
+
+    def test_only_pre_byte_eof_is_retryable(self):
+        self.assertTrue(self.wire_response(b'').undelivered)
+        self.assertFalse(self.wire_response(b'HTTP/1.1').undelivered)
+        response = self.wire_response(b'HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n')
+        self.assertEqual(response.status, 503)
+        self.assertFalse(response.undelivered)
+
+    def chat(self, first, endpoints=('one', 'two')):
+        ctx = object.__new__(context.InferenceContext)
+        ctx.params = {'headers': {'request_id': 'tag'}}
+        ctx.rng = random.Random(1)
+        ctx.seed = 123
+        ctx.endpoints = {'services': {'llm': endpoints}}
+        ctx._lock = threading.Lock()
+        ctx.records = []
+        ctx.headers = Mock(return_value=[('Auth', 'example')])
+        second = wire.Response(endpoint='two', sent_ns=12, undelivered=True)
+        with patch.object(context, 'wire', wire), patch.object(wire, 'request', side_effect=[first, second]) as send:
+            result = ctx.chat({'messages': []}, address='one', verify=False)
+        self.assertEqual(ctx.records, [result])
+        return send.call_args_list, result
+
+    def test_single_retry_same_tag_body_schedule(self):
+        calls, result = self.chat(wire.Response(endpoint='one', sent_ns=3, undelivered=True))
+        first, second = calls
+        self.assertEqual([first.args[0], second.args[0]], ['one', 'two'])
+        self.assertEqual(first.args[1:], second.args[1:])
+        self.assertEqual(first.kwargs, second.kwargs)
+        self.assertTrue(first.kwargs['tag'])
+        self.assertEqual(result.scheduled_ns, 3)
+        self.assertEqual(result.initial_sent_ns, 3)
+        self.assertEqual(result.sent_ns, 12)
+        self.assertEqual(result.first_attempt['endpoint'], 'one')
+
+    def test_no_retry_for_cancelled_or_delivered_or_single_address(self):
+        for response in (wire.Response(cancelled=True, undelivered=True), wire.Response(status=500),
+                         wire.Response(error='TimeoutError')):
+            self.assertEqual(len(self.chat(response)[0]), 1)
+        self.assertEqual(len(self.chat(wire.Response(undelivered=True), ('one',))[0]), 1)
+
+    def test_orphan_tokens_count_under_same_tag_only_after_completed_send(self):
+        ctx = object.__new__(context.InferenceContext)
+        ctx.depth = 4
+        ctx._get_cluster = Mock(return_value=Mock())
+        ctx.oracle.expected.return_value = ({'tokens': [4], 'completion_tokens': 1, 'prompt_tokens': 3}, [])
+        ctx.oracle.release_ids.return_value = (1, 0)
+        evidence = [dict(position=2, token=4, produced_ns=i, model_release=1, lora_release=0)
+                    for i in [3, 10]]
+        ctx.tokens = Mock(return_value=evidence)
+        reply = wire.Response(status=200, tag='same', body={'model': 'm'}, sent_ns=8, ended_ns=15,
+                              first_attempt={'sent_ns': 1, 'sent_complete_ns': 2})
+        with patch.object(context.wire, 'completion'):
+            ctx.verify(reply)
+            reply.first_attempt['sent_complete_ns'] = 0
+            with self.assertRaisesRegex(context.TestFailure, 'extra sampled'):
+                ctx.verify(reply)
+            reply.first_attempt['sent_complete_ns'] = 2
+            evidence.append(evidence[0])
+            with self.assertRaisesRegex(context.TestFailure, 'extra sampled'):
+                ctx.verify(reply)
+
+
+class SeedTests(unittest.TestCase):
+    def test_fast_plan_covers_one_native_run_for_each_check(self):
+        plan_path = Path(__file__).with_name("package") / "tests" / "tests.yaml"
+        plan = evaluate.yaml.safe_load(plan_path.read_text())
+        grader = object.__new__(Grader)
+        grader.a = SimpleNamespace(quick=False, tests=None)
+        cases = []
+        for check in plan:
+            with self.subTest(check=check["id"]):
+                [(index, seed)] = grader.case_seeds(check)
+                self.assertEqual(index, 0)
+                cases.append(f"{check['id']}:{seed}")
+        self.assertCountEqual(cases, evaluate.PROFILE["coverage"]["case_ids"])
+
+    def test_inconclusive_runs_remaining_seeds_and_retains_status(self):
+        grader = object.__new__(Grader)
+        grader.a = SimpleNamespace(quick=False, tests=None)
+        grader.family = 'F2'
+        grader.shared = True
+        grader.endpoints = {}
+        grader.pkg = grader.schema = grader.hidden = grader.constants = None
+        grader.grader_cpus = grader.tools_bin = None
+        grader.out = Path('.')
+        grader.load_entry = Mock(return_value=Mock(side_effect=[context.Inconclusive('missing'), None, None]))
+        def fixture(**kwargs):
+            return SimpleNamespace(notes={'case_seed': kwargs['seed']})
+        with patch('cbtools.grader.f2.context.InferenceContext', fixture):
+            row = grader.run_test({'id': 'F2-D4-FLT-003', 'entry': 'test', 'method': 'tokens', 'seeds': 3})
+        self.assertEqual(row['status'], 'INCONCLUSIVE')
+        self.assertEqual(row['passes'], 2)
+        self.assertEqual([note['case_seed'] for note in row['notes']], [1992, 2992, 3992])
+
+    def test_plan_is_not_proof_of_seed_execution(self):
+        profile = {'checks': [{'id': 'c', 'gate': True}], 'coverage': {'case_ids': ['c:1', 'c:2']},
+                   'task': 'x', 'profile': 'fixture', 'seeds': [1, 2]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(evaluate, 'PROFILE', profile):
+            out = Path(tmp)
+            (out/'native').mkdir()
+            for seeds, expected in (([1], 2), ([1, 1], 2), ([1, 2], 0)):
+                notes = [{'case_identity': f'c:{i}', 'case_seed': i} for i in seeds]
+                (out/'native/tests.json').write_text(json.dumps(
+                    [{'id': 'c', 'status': 'PASS', 'runs': 2, 'notes': notes}]))
+                self.assertEqual(evaluate.report(out), expected)

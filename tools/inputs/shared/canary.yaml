@@ -1,0 +1,8 @@
+# Public canary of InfraCraftBench: a marker string by which a file of the benchmark can be recognised, so that
+# builders of training corpora can leave such files out. It stands in the instruction.md of every task, in
+# most files of the starting trees (tasks/<id>/environment) and of the reference solutions
+# (tasks/<id>/solution), and in part of the grading sources (tasks/<id>/tests); a file in a format without
+# comments, such as JSON, cannot carry it. It serves the detection of training-data contamination only: no
+# grader compares it. cbtools.paths.repository_root() recognises a checkout by this file and the directory
+# tasks/. The canary of the evaluator-side material is in canary.hidden.yaml.
+public: "INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444"

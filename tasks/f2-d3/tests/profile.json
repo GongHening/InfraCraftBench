@@ -1,0 +1,329 @@
+{
+  "task": "F2-D3",
+  "profile": "single-host-v3-paired",
+  "roles": [
+    "n1",
+    "device",
+    "deployer",
+    "evaluator",
+    "builder"
+  ],
+  "seeds": [
+    1
+  ],
+  "checks": [
+    {
+      "id": "F2-D3-LEAF-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-008",
+      "gate": false
+    },
+    {
+      "id": "F2-D3-LEAF-009",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-LEAF-010",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-008",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-009",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-010",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-011",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-SLO-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-OPS-001",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-012",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-COMP-013",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-004",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-005",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-006",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-008",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-009",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-010",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-011",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-012",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-013",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-SLO-002",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-SLO-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-OPS-003",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-OPS-005",
+      "gate": true
+    }
+  ],
+  "inputs": [
+    "shared/cbtools",
+    "shared/simaccel"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "native/acquisition.jsonl",
+        "matches": {
+          "/acquisition": "complete"
+        },
+        "require": [
+          "/wire_record_count",
+          "/wire_sha256",
+          "/first_sent_ns",
+          "/last_ended_ns",
+          "/http_outcomes",
+          "/native_seed",
+          "/wire_source"
+        ],
+        "minimum": {
+          "/wire_record_count": 1,
+          "/first_sent_ns": 1,
+          "/last_ended_ns": 1,
+          "/native_seed": 1000
+        },
+        "value": "/seed_ordinal"
+      }
+    ],
+    "case_ids": [
+      "F2-D3-LEAF-001/run-1",
+      "F2-D3-LEAF-002/run-1",
+      "F2-D3-LEAF-003/run-1",
+      "F2-D3-LEAF-004/run-1",
+      "F2-D3-LEAF-005/run-1",
+      "F2-D3-LEAF-006/run-1",
+      "F2-D3-LEAF-007/run-1",
+      "F2-D3-LEAF-008/run-1",
+      "F2-D3-LEAF-009/run-1",
+      "F2-D3-LEAF-010/run-1",
+      "F2-D3-COMP-001/run-1",
+      "F2-D3-COMP-002/run-1",
+      "F2-D3-COMP-003/run-1",
+      "F2-D3-COMP-004/run-1",
+      "F2-D3-COMP-005/run-1",
+      "F2-D3-COMP-006/run-1",
+      "F2-D3-COMP-007/run-1",
+      "F2-D3-COMP-008/run-1",
+      "F2-D3-COMP-009/run-1",
+      "F2-D3-COMP-010/run-1",
+      "F2-D3-COMP-011/run-1",
+      "F2-D3-E2E-001/run-1",
+      "F2-D3-E2E-002/run-1",
+      "F2-D3-E2E-003/run-1",
+      "F2-D3-FLT-001/run-1",
+      "F2-D3-FLT-002/run-1",
+      "F2-D3-FLT-003/run-1",
+      "F2-D3-FLT-004/run-1",
+      "F2-D3-FLT-005/run-1",
+      "F2-D3-FLT-006/run-1",
+      "F2-D3-FLT-007/run-1",
+      "F2-D3-SLO-001/run-1",
+      "F2-D3-OPS-001/run-1",
+      "F2-D3-OPS-002/run-1",
+      "F2-D3-COMP-012/run-1",
+      "F2-D3-COMP-013/run-1",
+      "F2-D3-E2E-004/run-1",
+      "F2-D3-E2E-005/run-1",
+      "F2-D3-E2E-006/run-1",
+      "F2-D3-E2E-007/run-1",
+      "F2-D3-FLT-008/run-1",
+      "F2-D3-FLT-009/run-1",
+      "F2-D3-FLT-010/run-1",
+      "F2-D3-FLT-011/run-1",
+      "F2-D3-FLT-012/run-1",
+      "F2-D3-FLT-013/run-1",
+      "F2-D3-SLO-002/run-1",
+      "F2-D3-SLO-003/run-1",
+      "F2-D3-OPS-003/run-1",
+      "F2-D3-OPS-005/run-1"
+    ],
+    "cases": [
+      {
+        "path": "native/acquisition.jsonl",
+        "matches": {
+          "/acquisition": "complete"
+        },
+        "require": [
+          "/wire_record_count",
+          "/wire_sha256",
+          "/first_sent_ns",
+          "/last_ended_ns",
+          "/http_outcomes",
+          "/native_seed",
+          "/wire_source"
+        ],
+        "minimum": {
+          "/wire_record_count": 1,
+          "/first_sent_ns": 1,
+          "/last_ended_ns": 1,
+          "/native_seed": 1000
+        },
+        "value": "/case_id"
+      }
+    ],
+    "docker_roles": {
+      "n1": "n1",
+      "device": "device",
+      "deployer": "deployer",
+      "evaluator": "evaluator",
+      "builder": "builder"
+    }
+  }
+}

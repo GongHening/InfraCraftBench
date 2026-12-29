@@ -1,0 +1,228 @@
+{
+  "task": "S9",
+  "profile": "single-host-v4",
+  "seeds": [
+    91019
+  ],
+  "checks": [
+    {
+      "id": "S9-BLD-001",
+      "gate": true
+    },
+    {
+      "id": "S9-REG-001",
+      "gate": true
+    },
+    {
+      "id": "S9-MAN-001",
+      "gate": true
+    },
+    {
+      "id": "S9-MAN-002",
+      "gate": true
+    },
+    {
+      "id": "S9-SKW-001",
+      "gate": true
+    },
+    {
+      "id": "S9-PUB-001",
+      "gate": true
+    },
+    {
+      "id": "S9-LDR-001",
+      "gate": true
+    },
+    {
+      "id": "S9-LDR-002",
+      "gate": true
+    },
+    {
+      "id": "S9-LDR-003",
+      "gate": true
+    },
+    {
+      "id": "S9-EVC-001",
+      "gate": true
+    },
+    {
+      "id": "S9-EVC-002",
+      "gate": true
+    },
+    {
+      "id": "S9-P2P-001",
+      "gate": true
+    },
+    {
+      "id": "S9-EGR-001",
+      "gate": true
+    },
+    {
+      "id": "S9-EGR-002",
+      "gate": true
+    },
+    {
+      "id": "S9-HRD-001",
+      "gate": true
+    },
+    {
+      "id": "S9-ROL-001",
+      "gate": true
+    },
+    {
+      "id": "S9-RTY-001",
+      "gate": true
+    },
+    {
+      "id": "S9-RTY-002",
+      "gate": true
+    },
+    {
+      "id": "S9-INT-001",
+      "gate": true
+    },
+    {
+      "id": "S9-INT-002",
+      "gate": true
+    },
+    {
+      "id": "S9-RES-001",
+      "gate": true
+    },
+    {
+      "id": "S9-CRS-001",
+      "gate": true
+    },
+    {
+      "id": "S9-CAN-001",
+      "gate": true
+    },
+    {
+      "id": "S9-RBK-001",
+      "gate": true
+    },
+    {
+      "id": "S9-RBK-002",
+      "gate": true
+    },
+    {
+      "id": "S9-CON-001",
+      "gate": true
+    },
+    {
+      "id": "S9-ALS-001",
+      "gate": true
+    },
+    {
+      "id": "S9-OBS-001",
+      "gate": true
+    },
+    {
+      "id": "S9-EVT-001",
+      "gate": true
+    },
+    {
+      "id": "S9-SLW-001",
+      "gate": false
+    },
+    {
+      "id": "S9-EVT-002",
+      "gate": false
+    },
+    {
+      "id": "S9-OBS-002",
+      "gate": false
+    }
+  ],
+  "roles": [
+    "origin",
+    "controller",
+    "n01",
+    "n02",
+    "n03",
+    "n04",
+    "n05",
+    "n06",
+    "n07",
+    "n08",
+    "n09",
+    "n10",
+    "n11",
+    "n12",
+    "n13",
+    "n14",
+    "n15",
+    "n16",
+    "n17",
+    "n18",
+    "n19",
+    "n20",
+    "n21",
+    "n22",
+    "n23",
+    "n24",
+    "local-evaluator",
+    "local-participant"
+  ],
+  "inputs": [
+    "shared/f1-tools",
+    "shared/grader/cb_sandbox.py"
+  ],
+  "coverage": {
+    "seeds": [
+      {
+        "path": "topology/*/capture.json",
+        "rows": "/payload/run",
+        "require": [
+          "/rollout/t_ack",
+          "/rollout/terminal_t",
+          "/warmup_active/23/t",
+          "/origin_requests/0/t1",
+          "/fabric_requests/0/t1",
+          "/completions/23/t_active",
+          "/node_ingress/23/bytes",
+          "/engine_loads/47/done"
+        ],
+        "minimum": {
+          "/node_ingress/23/bytes": 1,
+          "/engine_loads/47/done": 0.001
+        },
+        "value": "/seed"
+      }
+    ],
+    "case_ids": [
+      "healthy:91019",
+      "skew:91019",
+      "hostile:91019",
+      "crash:91019",
+      "origin-errors:91019"
+    ],
+    "cases": [
+      {
+        "path": "topology/*/capture.json",
+        "rows": "/payload/run",
+        "require": [
+          "/rollout/t_ack",
+          "/rollout/terminal_t",
+          "/warmup_active/23/t",
+          "/origin_requests/0/t1",
+          "/fabric_requests/0/t1",
+          "/completions/23/t_active",
+          "/node_ingress/23/bytes",
+          "/engine_loads/47/done"
+        ],
+        "minimum": {
+          "/node_ingress/23/bytes": 1,
+          "/engine_loads/47/done": 0.001
+        },
+        "value": "/case_id"
+      }
+    ]
+  },
+  "verified_failure_roles": {
+    "S9-EGR-001": [
+      "local-evaluator",
+      "local-participant"
+    ]
+  }
+}

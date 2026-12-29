@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:infracraftbench:s8:inventory:v1",
+  "title": "Lattice FS process inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "cluster_id", "params", "processes"],
+  "properties": {
+    "schema": {"const": "lattice-inventory-v1"},
+    "cluster_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "params": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["lease_ms", "lease_grace_ms", "chunk_size", "replication", "shards", "deadline_ms"],
+      "properties": {
+        "lease_ms": {"const": 10000},
+        "lease_grace_ms": {"const": 5000},
+        "chunk_size": {"const": 4194304},
+        "replication": {"const": 3},
+        "shards": {"const": 4},
+        "deadline_ms": {"const": 10000}
+      }
+    },
+    "processes": {
+      "type": "array",
+      "minItems": 20,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["id", "role", "host", "http_port"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^(kv-[0-3]-[0-2]|meta-[1-3]|chunk-[1-4]|gc-1)$"},
+          "role": {"enum": ["kv", "meta", "chunk", "gc"]},
+          "host": {"type": "string", "minLength": 1},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "http_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "data_dir": {"type": "string", "minLength": 1},
+          "volume": {"type": "string", "minLength": 1},
+          "shard": {"type": "integer", "minimum": 0, "maximum": 3},
+          "replica": {"type": "integer", "minimum": 0, "maximum": 2}
+        },
+        "allOf": [
+          {"if": {"properties": {"role": {"const": "kv"}}},
+           "then": {"required": ["port", "data_dir", "shard", "replica"]}},
+          {"if": {"properties": {"role": {"const": "meta"}}},
+           "then": {"required": ["port", "data_dir"]}},
+          {"if": {"properties": {"role": {"const": "chunk"}}},
+           "then": {"required": ["port", "volume"]}},
+          {"if": {"properties": {"role": {"const": "gc"}}},
+           "then": {"required": ["data_dir"]}}
+        ]
+      }
+    }
+  }
+}

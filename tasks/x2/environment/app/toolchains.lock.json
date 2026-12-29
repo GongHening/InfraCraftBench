@@ -1,0 +1,19 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "frozen_builder_image": null,
+  "toolchains": {
+    "python": ">=3.11,<3.14",
+    "node": ">=22,<25",
+    "typescript": "5.6.3, preinstalled tsc, no npm registry access",
+    "go": ">=1.22,<1.26 with GOTOOLCHAIN=local",
+    "cc": "C11 compiler (gcc 12+ or clang 15+) and ar",
+    "make": "GNU make 4",
+    "rust": ">=1.81,<2 (optional, offline, vendored crates only)",
+    "docker": "CLI bound to an offline BuildKit, for the images target only"
+  },
+  "base_images": ["quarry-base/debian-runtime:frozen", "quarry-base/static:frozen"],
+  "runtime": {"kubernetes": "kind, Kubernetes 1.30", "simaccel": "interface 0.3 daemons on w5 and w6", "blobstore": "blob-v1"},
+  "network_during_build": false,
+  "dependency_policy": "Standard libraries only in the provided code. Any third-party dependency you add must be vendored inside the submission (Go vendor/ or a local module cache directory, Cargo vendor, npm packed tarballs, Python wheels) and installed offline by build.sh. Toolchain versions may change only to versions available in the frozen builder image."
+}

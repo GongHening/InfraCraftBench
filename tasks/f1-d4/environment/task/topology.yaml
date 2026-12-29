@@ -1,0 +1,56 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: F1-D4
+deploy_mode: nodes
+sut_total:
+  cpus: 10
+  mem_gb: 20
+initial_members:
+- n1
+- n2
+- n3
+spares:
+- n4
+- n5
+nodes:
+- name: n1
+  cpus: 2
+  mem_mb: 4096
+  zone: z1
+  rack: r1
+  data_volume_gib: 8
+  tmp_gib: 1
+  fault_volume: true
+- name: n2
+  cpus: 2
+  mem_mb: 4096
+  zone: z2
+  rack: r1
+  data_volume_gib: 8
+  tmp_gib: 1
+  fault_volume: true
+- name: n3
+  cpus: 2
+  mem_mb: 4096
+  zone: z1
+  rack: r2
+  data_volume_gib: 8
+  tmp_gib: 1
+  fault_volume: true
+- name: n4
+  cpus: 2
+  mem_mb: 4096
+  zone: z2
+  rack: r2
+  data_volume_gib: 8
+  tmp_gib: 1
+  fault_volume: true
+- name: n5
+  cpus: 2
+  mem_mb: 4096
+  zone: z1
+  rack: r3
+  data_volume_gib: 8
+  tmp_gib: 1
+  fault_volume: true
+devices: []
+blobstore: false

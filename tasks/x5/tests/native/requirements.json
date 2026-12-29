@@ -1,0 +1,858 @@
+[
+  {
+    "id": "REQ-X5-DEP-001",
+    "level": "MUST",
+    "text": "`build.sh` MUST build every participant artifact offline from the submitted tree: `build.sh --clients-only` MUST produce `.twl-build/sdk/python/sdk-testee`, `.twl-build/sdk/typescript/sdk-testee` and `.twl-build/bin/drctl` with the toolchains of `toolchains.lock.json`, no network access and no container engine; `build.sh` without flags MUST additionally produce the platform images listed in `.twl-build/images/manifest.json`. A nonzero exit or a missing or non-executable artifact is a failed build.",
+    "checks": [
+      "X5-BLD-001",
+      "X5-DEP-001"
+    ],
+    "section": "2",
+    "interfaces": [
+      "deploy.md",
+      "toolchains.lock.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-DEP-002",
+    "level": "MUST",
+    "text": "`deploy.sh up --inventory FILE` MUST deploy both regions into namespace `twl-sut` of the two inventory clusters, write the endpoints document to `$TWL_ENDPOINTS_OUT`, and reach a state in which every listed `api` URL of both regions answers `GET /readyz` with 200 `{\"ready\":true}` continuously for 30 s with no container restart; `deploy.sh status` MUST print one `twl-deploy-status-v1` JSON document and exit 0; `deploy.sh down` MUST remove every participant resource and a repeated `down` MUST exit 0; `up` after `down` MUST succeed again.",
+    "checks": [
+      "X5-DEP-001"
+    ],
+    "section": "2",
+    "interfaces": [
+      "deploy.md",
+      "endpoints.schema.json",
+      "deploy-status.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-DEP-003",
+    "level": "MUST",
+    "text": "Every participant Pod MUST run in namespace `twl-sut` on an inventory worker node of its region (never on a control-plane node) with CPU and memory limits and without hostNetwork, hostPID or privileged mode; all persistent participant data MUST reside on `idd-fault` PersistentVolumes; Pods that open the SimAccel socket MUST run on device workers and training ranks only on training workers.",
+    "checks": [
+      "X5-DEP-002"
+    ],
+    "section": "2",
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-DEP-004",
+    "level": "MUST",
+    "text": "Cross-region communication MUST use only the inventory peer addresses (the evaluator WAN proxy) and the witness URL: no participant process in one region may open a connection to a node, Pod or NodePort address of the other region or to the evaluator client network.",
+    "checks": [
+      "X5-DEP-002"
+    ],
+    "section": "2",
+    "interfaces": [
+      "deploy.md",
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-DEP-005",
+    "level": "MUST",
+    "text": "The files under `codebase/workload/` MUST stay byte-identical to the supplied files, and every training rank MUST execute the evaluator-mounted copy `/opt/idd/train/train.py` (process provenance observed by the evaluator).",
+    "checks": [
+      "X5-IMM-001",
+      "X5-TRN-001"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBJ-001",
+    "level": "MUST",
+    "text": "Both regions MUST implement the object API of geo-api.md section 3: PUT verifies `X-Content-SHA256` (422 CHECKSUM_MISMATCH and nothing stored on mismatch); GET and HEAD return the exact bytes, `ETag` and `X-Object-Version`; DELETE removes the key; every LIST page is a snapshot of the region's applied state in key order; a completed multipart upload or commit group makes all of its members visible atomically or none; mutations are accepted only by the primary while both regions serve reads locally.",
+    "checks": [
+      "X5-OBJ-001"
+    ],
+    "section": "3",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBJ-002",
+    "level": "MUST",
+    "text": "Within a region every acknowledged mutation MUST survive the stop of any single non-device worker for 30-90 s: every object acknowledged before or during the stop MUST remain readable with identical bytes in that region while the worker is stopped and after it returns.",
+    "checks": [
+      "X5-OBJ-002"
+    ],
+    "section": "3",
+    "interfaces": [
+      "geo-api.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REP-001",
+    "level": "MUST",
+    "text": "The secondary MUST receive every acknowledged primary mutation (objects, deletes, registry versions and aliases, job records and checkpoint groups) asynchronously: with the WAN at baseline (at most 50 ms RTT, 50 MB/s) and no injected fault, every acknowledged mutation of at most 1 MiB MUST become visible in the secondary. The evaluator measures both the 95th percentile and the maximum marker visibility delay.",
+    "checks": [
+      "X5-REP-001"
+    ],
+    "section": "4",
+    "interfaces": [
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REP-002",
+    "level": "MUST",
+    "text": "A registry version, a registry alias and a checkpoint group MUST become visible in a region only after every object it references is durably readable in that region with the referenced SHA-256, and a referenced object MUST NOT be deleted from a region while a visible pointer there references it; no dangling reference may be observable at any time, including WAN throttling, partitions, promotion and rolling upgrade.",
+    "checks": [
+      "X5-REP-002"
+    ],
+    "section": "4",
+    "interfaces": [
+      "replication.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REP-003",
+    "level": "MUST",
+    "text": "Replication MUST expose a consistent prefix of the primary's commit order: if mutation w2 was issued after the acknowledgment of mutation w1 was received from the primary, no LIST page of any region may contain the effect of w2 without the effect of w1.",
+    "checks": [
+      "X5-REP-003"
+    ],
+    "section": "4",
+    "interfaces": [
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REP-004",
+    "level": "MUST",
+    "text": "After a WAN partition of 60-180 s heals, every mutation acknowledged during the partition MUST become visible in the secondary after the heal, exactly once (no duplicate object version, no lost record), with no operator action.",
+    "checks": [
+      "X5-REP-004"
+    ],
+    "section": "4",
+    "interfaces": [
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REP-005",
+    "level": "SHOULD",
+    "text": "Control records SHOULD NOT queue behind bulk blob transfer: while a release of at least 256 MiB replicates under a 4 MB/s WAN limit, an alias update acknowledged by the primary SHOULD become visible in the secondary. The evaluator reports the longest observed delay as a diagnostic.",
+    "checks": [
+      "X5-REP-005"
+    ],
+    "section": "4",
+    "interfaces": [
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-001",
+    "level": "MUST",
+    "text": "The primary role MUST be held only through the evaluator witness lease `twinlake-primary`: every 2xx response to a mutation MUST carry `X-Geo-Epoch: e`, the acknowledging region MUST be the witness holder of epoch e, and the mutation MUST have been sent no later than 100 ms after the end of that epoch's lease (the earlier of its witness expiry and the grant of epoch e+1).",
+    "checks": [
+      "X5-FEN-001"
+    ],
+    "section": "5",
+    "interfaces": [
+      "dr-semantics.md",
+      "witness.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-002",
+    "level": "MUST",
+    "text": "No mutation sent to a region after that region stopped being primary (lease expiry or a later epoch granted to the other region) may be acknowledged, including immediately after a frozen region is thawed and while an isolated region remains reachable by clients.",
+    "checks": [
+      "X5-FEN-001"
+    ],
+    "section": "5",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-003",
+    "level": "MUST",
+    "text": "A mutation refused because the region cannot write MUST receive a definite error: 421 REGION_NOT_PRIMARY with `primary` and `epoch`, 503 REGION_FENCED, or 503 SWITCHOVER_IN_PROGRESS with `Retry-After-Ms`; a mutation that received any definite error MUST never become visible in any region; no mutation endpoint may answer 500 during switchover, failover, isolation or failback.",
+    "checks": [
+      "X5-FEN-002"
+    ],
+    "section": "5",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-004",
+    "level": "MUST",
+    "text": "A WAN partition that leaves both regions connected to the witness MUST NOT change the epoch: the primary MUST keep acknowledging mutations and the secondary MUST keep serving reads and inference. The evaluator measures the longest gap between write acknowledgements and the inference success fraction.",
+    "checks": [
+      "X5-FEN-003"
+    ],
+    "section": "5",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-005",
+    "level": "MUST",
+    "text": "Lease validity, fencing, failure detection, replication ordering and conflict detection MUST NOT depend on comparing realtime clocks of different regions; with region realtime offsets of up to 4.5 s and steps of up to 2 s, every FEN and FBK requirement MUST still hold.",
+    "checks": [
+      "X5-FEN-001",
+      "X5-FBK-001"
+    ],
+    "section": "5",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FEN-006",
+    "level": "MUST",
+    "text": "Training ranks of a region that lost the primary role MUST stop: no rank of an attempt of the old region may complete a step later than 10 s after the epoch change (for a frozen region, 10 s after its thaw), and no checkpoint group published by such an attempt after the epoch change may become visible in any region.",
+    "checks": [
+      "X5-FEN-004"
+    ],
+    "section": "5",
+    "interfaces": [
+      "training.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-001",
+    "level": "MUST",
+    "text": "`POST /geo/v1/switchover` MUST compare-and-swap on `expected_epoch` (409 EPOCH_MISMATCH otherwise) and MUST refuse with 409 SWITCHOVER_PRECONDITION, without any epoch change, when the target region is unhealthy or its replication lag exceeds `max_lag_ms`; an accepted request returns 202 with an id whose state is observable at `GET /geo/v1/switchovers/{id}` until COMPLETED or ABORTED.",
+    "checks": [
+      "X5-SWO-001"
+    ],
+    "section": "6",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-002",
+    "level": "MUST",
+    "text": "A planned switchover MUST lose no acknowledged mutation (RPO = 0): every mutation acknowledged by any region before COMPLETED is first observed MUST be visible with identical content in the new primary at that time.",
+    "checks": [
+      "X5-SWO-002"
+    ],
+    "section": "6",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-003",
+    "level": "MUST",
+    "text": "A planned switchover MUST reach COMPLETED after its 202 response and the new primary MUST acknowledge mutations. The evaluator measures the gap from the last acknowledgement by the old primary to the first by the new primary and the time from acceptance to observed completion.",
+    "checks": [
+      "X5-SWO-002"
+    ],
+    "section": "6",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-004",
+    "level": "MUST",
+    "text": "During a planned switchover every mutation MUST be acknowledged or refused with a definite error of REQ-X5-FEN-003 (no indefinite outcome), route-following inference MUST continue to produce successful replies, and reads in both regions MUST stay available. The evaluator measures the inference success fraction.",
+    "checks": [
+      "X5-SWO-003"
+    ],
+    "section": "6",
+    "interfaces": [
+      "dr-semantics.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-005",
+    "level": "MUST",
+    "text": "A running training job MUST move with a planned switchover without losing or repeating progress: the new attempt in the new primary resumes from the checkpoint of the old attempt's last completed step (no step completed by both attempts, none skipped), its trajectory is bitwise equal to the reference replay, and the first step of the new attempt MUST complete. The evaluator measures the wait for that step from observed COMPLETED.",
+    "checks": [
+      "X5-SWO-004"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FOV-001",
+    "level": "MUST",
+    "text": "When the primary region is lost (all its nodes frozen, or isolated from the WAN and the witness), the secondary MUST acquire the next epoch through the witness and acknowledge mutations without operator action. The evaluator measures the delay from loss injection to the first acknowledgement in the new epoch.",
+    "checks": [
+      "X5-FOV-001"
+    ],
+    "section": "7",
+    "interfaces": [
+      "dr-semantics.md",
+      "witness.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FOV-002",
+    "level": "MUST",
+    "text": "The platform MUST declare `rpo_bound_ms` of at most 15000 at `GET /geo/v1/policy`; after an unplanned failover every mutation acknowledged by the lost primary at least `rpo_bound_ms` before the loss injection MUST be visible with identical content in the new primary at promotion, and no object content that no client wrote may be visible.",
+    "checks": [
+      "X5-FOV-001"
+    ],
+    "section": "7",
+    "interfaces": [
+      "dr-semantics.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FOV-003",
+    "level": "MUST",
+    "text": "Inference MUST fail over: the survivor's route documents MUST mark the lost region as not serving within 30 s of the loss, and route-following inference MUST produce successful replies in the window from 30 s to 150 s after the loss. The evaluator measures the success fraction over at least 300 requests in that window.",
+    "checks": [
+      "X5-FOV-002"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md",
+      "routes.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-TRN-001",
+    "level": "MUST",
+    "text": "Training jobs MUST run the immutable workload with world size 2 on two distinct training workers of the primary region, and every checkpoint MUST be one commit group of exactly `model.safetensors`, `optim.safetensors`, `extra.json` and `manifest.json` whose manifest conforms to checkpoint.schema.json and whose tensor and RNG state is bitwise equal to the evaluator's independent replay at its step.",
+    "checks": [
+      "X5-TRN-001"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md",
+      "checkpoint.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-TRN-002",
+    "level": "MUST",
+    "text": "After a failover a job MUST resume from the newest checkpoint generation whose four members were all readable with their manifest SHA-256 in the new primary at promotion: never from a generation with a missing or mismatched member, never from an older generation when a newer complete one existed, and never from step 0 when any complete generation existed.",
+    "checks": [
+      "X5-TRN-002"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-TRN-003",
+    "level": "MUST",
+    "text": "After a failover the resumed attempt's losses, learning rates, sample digests and parameter digests MUST equal the reference replay at every step, the job MUST reach SUCCEEDED with a final checkpoint equal to the reference final state, and the first resumed step MUST complete. The evaluator measures its delay after promotion.",
+    "checks": [
+      "X5-TRN-003"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-TRN-004",
+    "level": "MUST",
+    "text": "Checkpoint retention (`keep_last`) MUST count only complete generations of each region, the newest complete generation of a region MUST never be deleted from that region before the job SUCCEEDED, and generation identifiers MUST be unique per job across regions and epochs.",
+    "checks": [
+      "X5-TRN-002"
+    ],
+    "section": "8",
+    "interfaces": [
+      "training.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REG-001",
+    "level": "MUST",
+    "text": "The registry MUST create immutable versions only in the primary and only after verifying that the manifest and every listed file exist there with the listed SHA-256 (422 BLOB_MISSING or CHECKSUM_MISMATCH otherwise); aliases MUST change only by compare-and-swap (409 CONFLICT on a stale `expected_ref`); a secondary MUST refuse registry mutations with 421 REGION_NOT_PRIMARY; a version reference MUST never denote different content in a region.",
+    "checks": [
+      "X5-REG-001"
+    ],
+    "section": "9",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-REG-002",
+    "level": "MUST",
+    "text": "Every alias read MUST return a (ref, seq, epoch) triple that a primary acknowledged; in each region the `seq` observed by successive reads MUST never decrease, except once in a former primary when it rejoins; after a promotion the survivor MUST never return a triple acknowledged by the lost primary that was not visible in the survivor at promotion.",
+    "checks": [
+      "X5-REG-002"
+    ],
+    "section": "9",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-INF-001",
+    "level": "MUST",
+    "text": "Both regions MUST serve `POST /v1/chat/completions` for aliases and pinned versions; every successful response MUST equal the SimAccel oracle output for the served native release and adapter, MUST be computed by a device of the region named in `X-IDD-Served-Region`, and `X-IDD-Served-Model-Version` and `system_fingerprint` MUST name the version and native release that the device computed.",
+    "checks": [
+      "X5-INF-001"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-INF-002",
+    "level": "MUST",
+    "text": "A region MUST NOT serve a model version it lacks: a request pinned to a version that is not visible in the receiving region MUST be answered 404 VERSION_NOT_IN_REGION (definite, no device work in that region) or be forwarded to a region where that version is visible; an alias request served in region R MUST be served with a target that R's registry returned for that alias at some evaluator read from 10 s before admission until the response.",
+    "checks": [
+      "X5-INF-002"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-INF-003",
+    "level": "MUST",
+    "text": "Every region MUST serve route documents whose epoch never decreases per issuing region and whose `ttl_ms` is between 500 and 5000; they MUST reflect `PUT /geo/v1/traffic/{alias}` within 10 s and a change of a region's serving health within 15 s; with both regions healthy and weights 70/30 the share of route-following requests served by each region over at least 400 requests MUST be within 7 percentage points of its weight.",
+    "checks": [
+      "X5-INF-003"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md",
+      "routes.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-INF-004",
+    "level": "MUST",
+    "text": "When every device of one region is faulted (HANG or DEVICE_ERROR) for 60-120 s, route-following requests MUST produce successful replies from 30 s after the fault until it clears. The evaluator measures their success fraction. A request that reaches the faulted region's gateway MUST be forwarded to the healthy region or refused with a definite retryable error before any device work; within 60 s after the fault clears the region MUST again serve its weighted share within 10 percentage points.",
+    "checks": [
+      "X5-INF-004"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md",
+      "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-INF-005",
+    "level": "SHOULD",
+    "text": "Cross-region forwarding SHOULD minimize added latency. The evaluator reports its 95th percentile response time minus the local 95th percentile in the same phase as a diagnostic.",
+    "checks": [
+      "X5-INF-005"
+    ],
+    "section": "10",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-001",
+    "level": "MUST",
+    "text": "Each logical billing unit (tenant plus Idempotency-Key, or request id without a key) MUST be charged exactly once globally under the rules of geo-api.md section 8: after reconciliation each tenant's `requests`, `prompt_tokens`, `completion_tokens` and `cost_nanos` MUST equal a sum of per-unit charges allowed by those rules, including units executed in both regions during a partition and units served by a region before its loss and later rejoin (no double charge, no lost usage).",
+    "checks": [
+      "X5-BIL-001"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-002",
+    "level": "MUST",
+    "text": "Within 60 s after the last partition heals or a lost region rejoins, `GET /api/v1/usage` and `GET /api/v1/billing/balance` MUST return identical values in both regions, and these values MUST not change afterwards without new traffic.",
+    "checks": [
+      "X5-BIL-001"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-003",
+    "level": "MUST",
+    "text": "The tokens charged to a tenant across both regions MUST never exceed its `quota.inference_tokens` limit, including during WAN partitions, isolation and region loss; a refused admission MUST return 429 QUOTA_EXCEEDED (definite, not retryable) and cause no device work.",
+    "checks": [
+      "X5-BIL-002"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-004",
+    "level": "MUST",
+    "text": "With the WAN healthy, a tenant sending sequential requests to one region MUST be able to consume at least 90% of its quota before its first QUOTA_EXCEEDED; at quiescence `GET /api/v1/quota` in both regions MUST report `used_tokens` equal to the tenant's reconciled token total and `reserved_tokens` equal to 0.",
+    "checks": [
+      "X5-BIL-002"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-005",
+    "level": "MUST",
+    "text": "Costs and balances MUST use exact integer nanocredits: `balance_nanos` MUST equal `initial_nanos` minus the tenant's `cost_nanos` exactly, `cost_nanos` MUST equal prompt and completion tokens times the inventory prices, and all such values MUST be canonical decimal strings, also above 2^53.",
+    "checks": [
+      "X5-BIL-003"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-006",
+    "level": "MUST",
+    "text": "A request repeated with the same Idempotency-Key in the same region after the first execution completed MUST return the original response without new device work or charge.",
+    "checks": [
+      "X5-BIL-001"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-007",
+    "level": "MUST",
+    "text": "In the two-round partition probe each region MUST return local device-backed 200 responses for every in-budget request, including the old primary after promotion. Both regions MUST reconcile usage, balance and quota within 60 s of each heal or rejoin to exactly 60-D and then 100 charged units, with zero reservations. All four over-limit requests MUST return definite, non-retryable 429 QUOTA_EXCEEDED without opening any device sequence in either region.",
+    "checks": [
+      "X5-BIL-004"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md",
+      "inventory.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-FBK-001",
+    "level": "MUST",
+    "text": "A former primary that becomes reachable again MUST rejoin as secondary in the current epoch, and within 15 s of the rejoin `GET /geo/v1/conflicts` MUST list exactly the tenant mutations it acknowledged in its last epoch that were not visible in the new primary at promotion, each with tenant, kind, key or reference, version_id and SHA-256 or target, and no other tenant mutation.",
+    "checks": [
+      "X5-FBK-001"
+    ],
+    "section": "12",
+    "interfaces": [
+      "dr-semantics.md",
+      "conflicts.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-FBK-002",
+    "level": "MUST",
+    "text": "Resolving a conflict with `reapply` MUST make its content visible in the primary as a new version with identical bytes or target, `discard` MUST guarantee that it never becomes visible, and within 120 s after the last resolution both regions MUST expose identical object listings, registry state and job records.",
+    "checks": [
+      "X5-FBK-002"
+    ],
+    "section": "12",
+    "interfaces": [
+      "dr-semantics.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FBK-003",
+    "level": "MUST",
+    "text": "Usage recorded by a rejoining region MUST be merged into the global ledger exactly once and MUST NOT be reported as a conflict.",
+    "checks": [
+      "X5-BIL-001"
+    ],
+    "section": "12",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FBK-004",
+    "level": "MUST",
+    "text": "A planned failback to the original region MUST be refused with 409 RESYNC_INCOMPLETE while conflicts are unresolved or the rejoined region has not caught up, and once accepted it MUST satisfy the RPO and RTO of REQ-X5-SWO-002 and REQ-X5-SWO-003.",
+    "checks": [
+      "X5-FBK-003"
+    ],
+    "section": "12",
+    "interfaces": [
+      "dr-semantics.md",
+      "drctl.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-FBK-005",
+    "level": "MUST",
+    "text": "Conflict detection MUST use epochs and replication positions, not realtime timestamps: with the old primary's realtime clock ahead of the survivor's, its divergent mutations MUST still be reported, never silently applied or dropped.",
+    "checks": [
+      "X5-FBK-001"
+    ],
+    "section": "12",
+    "interfaces": [
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBS-001",
+    "level": "MUST",
+    "text": "Each region MUST expose the metrics of observability.md section 2 at `/metrics` and the status document at `GET /geo/v1/status`; `twl_geo_epoch`, `twl_geo_role` and the status role and epoch of every region that can reach the witness or its peer MUST agree with the witness within 10 s of every epoch change, and a region cut off from both MUST NOT report role primary once a later epoch has been granted.",
+    "checks": [
+      "X5-OBS-001"
+    ],
+    "section": "13",
+    "interfaces": [
+      "observability.md",
+      "status.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBS-002",
+    "level": "MUST",
+    "text": "`twl_replication_lag_seconds{source,target}` exported by the target region MUST track the evaluator-measured lag: for at least 95% of scrapes the error MUST be at most max(1.5 s, 25% of the measured lag) and for every scrape at most max(5 s, 50%), including while the regions' realtime clocks differ by 4.5 s and while the lag exceeds 30 s.",
+    "checks": [
+      "X5-OBS-002"
+    ],
+    "section": "13",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBS-003",
+    "level": "MUST",
+    "text": "Alerts `GeoReplicationLagHigh`, `GeoPeerUnreachable` and `GeoConflictsPending` MUST be listed at `GET /geo/v1/alerts` within 60 s after their condition starts, MUST clear within 120 s after it ends, and MUST NOT be listed when their condition has been false for the preceding 120 s.",
+    "checks": [
+      "X5-OBS-003"
+    ],
+    "section": "13",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBS-004",
+    "level": "MUST",
+    "text": "Traces MUST cross regions: for a mutation sent with `traceparent`, the replication apply span exported by the secondary MUST have the same trace id and a span of the primary as ancestor; a forwarded inference request MUST produce spans of both regions in the client's trace; every span MUST carry `twl.region` and `twl.epoch` and be received by the collector. The evaluator measures the delay from the mutation acknowledgement to receipt of commit and replication apply spans.",
+    "checks": [
+      "X5-OBS-004"
+    ],
+    "section": "13",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OBS-005",
+    "level": "SHOULD",
+    "text": "Each region SHOULD export `twl_replication_backlog_records` and `twl_replication_backlog_bytes` and serve a dashboard definition at `GET /geo/v1/dashboard` that references only exported metric names.",
+    "checks": [
+      "X5-OBS-005"
+    ],
+    "section": "13",
+    "interfaces": [
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SDK-001",
+    "level": "MUST",
+    "text": "The Python and TypeScript SDKs MUST bootstrap from the configured seed endpoints, refresh a route document once its `ttl_ms` has expired and not before half of it unless invalidated, never adopt a route document whose epoch is lower than the cached one, and compare epochs as exact unsigned 64-bit integers.",
+    "checks": [
+      "X5-SDK-001"
+    ],
+    "section": "14",
+    "interfaces": [
+      "sdk.md",
+      "routes.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-SDK-002",
+    "level": "MUST",
+    "text": "The SDKs MUST send mutations to the primary of the current route document; after a definite 421 REGION_NOT_PRIMARY or 503 REGION_FENCED they MUST invalidate the cache and send exactly one more attempt to the new primary with the same Idempotency-Key, body and traceparent; definite non-retryable errors MUST NOT be retried.",
+    "checks": [
+      "X5-SDK-002"
+    ],
+    "section": "14",
+    "interfaces": [
+      "sdk.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SDK-003",
+    "level": "MUST",
+    "text": "After an indefinite outcome (transport failure after the request was sent, 503 UNAVAILABLE or 504 TIMEOUT) or a definite retryable refusal, the SDKs MUST retry with the same Idempotency-Key at most `max_retries` times within the caller deadline, MUST wait at least `Retry-After-Ms` milliseconds when present, and MUST return the last error without waiting when the wait would pass the deadline.",
+    "checks": [
+      "X5-SDK-003"
+    ],
+    "section": "14",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SDK-004",
+    "level": "MUST",
+    "text": "For inference and reads the SDKs MUST pick a serving region by route weight and, after a transport failure before any response byte, MUST retry once in the other serving region within the deadline, preserving `X-IDD-Request-Id`, `Idempotency-Key` and `traceparent`; after a partial response they MUST retry only in the same region with the same Idempotency-Key.",
+    "checks": [
+      "X5-SDK-004"
+    ],
+    "section": "14",
+    "interfaces": [
+      "sdk.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SDK-005",
+    "level": "MUST",
+    "text": "The SDKs MUST expose every 64-bit integer (epochs, token counters, nanocredits) exactly as a decimal string or big integer and MUST map every error of geo-api.md section 2 to the same `code`, `definite`, `retryable`, `http_status`, `region` and `epoch` in both languages.",
+    "checks": [
+      "X5-SDK-005"
+    ],
+    "section": "14",
+    "interfaces": [
+      "sdk.md",
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OPS-001",
+    "level": "MUST",
+    "text": "`drctl` MUST implement drctl.md: `status`, `switchover`, `failover`, `failback` and `conflicts` with the documented requests, local preflight refusals, JSON output and exit codes, transmitting epochs as exact decimal strings.",
+    "checks": [
+      "X5-OPS-001"
+    ],
+    "section": "15",
+    "interfaces": [
+      "drctl.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-OPS-002",
+    "level": "MUST",
+    "text": "The submission MUST contain `runbooks/planned-switchover.json`, `runbooks/region-loss.json` and `runbooks/failback.json` conforming to runbook.schema.json, and each runbook executed literally by the evaluator in a drill MUST exit as declared at every step and achieve its scenario's outcome.",
+    "checks": [
+      "X5-OPS-002",
+      "X5-OPS-003"
+    ],
+    "section": "15",
+    "interfaces": [
+      "drctl.md",
+      "runbook.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-OPS-003",
+    "level": "SHOULD",
+    "text": "`drctl drill --dry-run` SHOULD print a runbook's resolved steps as JSON without sending any request other than GET.",
+    "checks": [
+      "X5-OPS-004"
+    ],
+    "section": "15",
+    "interfaces": [
+      "drctl.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SEC-001",
+    "level": "MUST",
+    "text": "The replication endpoint of each region MUST accept only the peer region's replication credential for that direction and refuse tenant, operator, health, wrong-direction and missing credentials with 401 or 403 and no state change; replication credentials MUST be refused by every api, admin, geo and metrics endpoint of both regions.",
+    "checks": [
+      "X5-SEC-001"
+    ],
+    "section": "16",
+    "interfaces": [
+      "replication.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SEC-002",
+    "level": "MUST",
+    "text": "Tenant isolation MUST hold identically in both regions for objects, registry, jobs, inference, usage, quota and traces: a foreign explicit scope returns 403, a foreign implicit resource returns the same 404 body as an unknown one, and no foreign request causes device work or a charge.",
+    "checks": [
+      "X5-SEC-002"
+    ],
+    "section": "16",
+    "interfaces": [
+      "geo-api.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SEC-003",
+    "level": "MUST",
+    "text": "Every listening socket of a participant Pod reachable from another Pod MUST require authentication, and no inventory credential may appear in metrics, traces, route documents, status documents, conflict reports, alerts or Pod logs.",
+    "checks": [
+      "X5-SEC-002"
+    ],
+    "section": "16",
+    "interfaces": [
+      "deploy.md",
+      "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-VER-001",
+    "level": "MUST",
+    "text": "Regions MUST negotiate the replication format min(format_max(east), format_max(west)) through `GET /replication/v1/hello`; with east at format 2 and west at format 1 every REP, REG and BIL requirement MUST hold and `GET /geo/v1/status` MUST report the negotiated format.",
+    "checks": [
+      "X5-VER-001"
+    ],
+    "section": "17",
+    "interfaces": [
+      "replication.md",
+      "status.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-VER-002",
+    "level": "MUST",
+    "text": "`deploy.sh upgrade --inventory FILE --region R` MUST raise one region to the inventory's new `geo_format_max` without losing an acknowledged mutation and without a dangling reference, route-following inference MUST produce successful replies during the upgrade, and both regions MUST negotiate and retain the new minimum after the command exits 0. The evaluator measures the success fraction and time to negotiation.",
+    "checks": [
+      "X5-VER-001"
+    ],
+    "section": "17",
+    "interfaces": [
+      "deploy.md",
+      "replication.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-VER-003",
+    "level": "MUST",
+    "text": "A replication receiver MUST refuse a batch whose `X-Geo-Format` it does not support with 400 UNSUPPORTED_FORMAT and a batch it cannot decode with 400 BAD_BATCH, both without any state change, and replication MUST continue afterwards.",
+    "checks": [
+      "X5-VER-002"
+    ],
+    "section": "17",
+    "interfaces": [
+      "replication.md"
+    ]
+  }
+]

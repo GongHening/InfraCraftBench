@@ -1,0 +1,1126 @@
+# Sources of the retained runtime, frozen model constants, vocabulary and task workloads.
+# Hashes and credits are preserved from the original source ledger. Raw source data is
+# external; acquisition, fitting and training tools are no longer part of this repository.
+# Historical tool paths identify how frozen artefacts were produced, not runnable entry points.
+# Required third-party notices are in LICENSE, Part D.
+schema_version: 1
+updated: 2026-12-08
+
+licence_refs:
+  LicenseRef-PD-US-Gutenberg:
+    name: "Public domain in the USA, as cleared by Project Gutenberg"
+    text: >-
+      Each text carries Project Gutenberg's statement that no one owns a United States copyright in it
+      ("Creating the works from print editions not protected by U.S. copyright law means that no one owns a
+      United States copyright in these works") and licence clause 1.C ("Nearly all the individual works in the
+      collection are in the public domain in the United States. If an individual work is unprotected by
+      copyright law in the United States and you are located in the United States, we do not claim a right to
+      prevent you from copying, distributing, performing, displaying or creating derivative works based on the
+      work as long as all references to Project Gutenberg are removed."). Clause 1.D adds that the law of the
+      place where the user is located also applies. The InfraCraftBench selection therefore also requires that
+      every contributor of the catalogue record has a death year and that it is 1955 or earlier (see the
+      corpus entry).
+    reference: https://www.gutenberg.org/policy/license.html
+  LicenseRef-PD-Gutenberg-Catalog:
+    name: "Project Gutenberg catalogue data, dedicated to the public domain"
+    text: >-
+      "The catalog data are granted to the public domain." (https://www.gutenberg.org/policy/robot_access.html,
+      section "How to Get Catalog Data", read 2026-10-16).
+    reference: https://www.gutenberg.org/policy/robot_access.html
+
+artefacts:
+
+  - id: vidur-profiling-abae7f6
+    kind: profiling-data
+    name: 'Vidur public profiling data: MLP and attention per model and GPU, all-reduce and send/recv per node type'
+    source_url: https://github.com/microsoft/vidur/tree/abae7f63aa857300f5cdc6f5e0d27860cd24721b/data/profiling
+    version: 'git abae7f63aa857300f5cdc6f5e0d27860cd24721b (main, committed 2026-08-24T18:16:50+05:30: Pin GitHub
+      Actions to full-length commit SHAs (#82))'
+    commit: abae7f63aa857300f5cdc6f5e0d27860cd24721b
+    licence: MIT
+    licence_name: MIT License
+    copyright: Copyright (c) Microsoft Corporation.
+    licence_file:
+      path: LICENSE
+      sha256: c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383
+    retrieved: 2026-10-16
+    download_gate: none
+    local_path: $SIMACCEL_DATA/vidur/abae7f63aa857300f5cdc6f5e0d27860cd24721b/
+    sha256: 85adeb9c8ec51115f9fea60991b5c65ccab88299e113341121dc86c9f0e69952
+    sha256_of: the sorted 'sha256  path' listing of the 18 files below (SHA256SUMS format)
+    used_for: Fit the constants C0..C5 of SimAccel's step-time model T_step (latency model) for the sim-7b
+      tier (Llama-2-7b-hf; KV 512 KiB/token matches) and the sim-3b tier (phi-2; KV 320 KiB/token matches) on A100
+      and H100 (single device, tensor_parallel = 1 rows); for the sim-1b tier (KV 128 KiB/token) the attention class
+      is fitted on Meta-Llama-3-8B (A100 only, the same KV size) and the dense class is scaled from the three A100
+      models, so the sim-1b constants are marked extrapolated. The frozen fit records its accuracy against reconstructed
+      Vidur predictions. The network CSVs are only a reference when checking the cross-node transfer parameters.
+    redistributed: false
+    modifications: none (files are byte-identical to upstream; checked against the git blob ids)
+    notes:
+    - Derived constants are retained in shared/simaccel/data/model-constants.yaml and the device core. The profiling
+      CSVs, fit tools and figures are not distributed. LICENSE Part D retains the MIT notice for these derived values.
+    - Upstream carries one repository-level LICENSE (MIT) and no separate data licence or per-file notice. The MIT
+      text speaks of 'software and associated documentation files'; the profiling CSVs are treated as part of the
+      repository. This is the only licence doubt for the entry; the risk is low because only fitted constants are
+      shipped.
+    - 'Hardware as described in upstream docs/profiling.md: a100 = A100 80GB (DGX and Azure NC96ads_A100_v4 4xA100
+      pairwise NVLink), h100 = H100 (DGX; the 4-GPU pairwise node is an Azure internal VM with H100 NVL). Compute
+      data are per SKU, network data per node type.'
+    - 'time_stats.* columns are milliseconds (vidur/entities/execution_time.py multiplies by 1e-3). MLP rows: tensor-parallel
+      1,2,4,8 for Llama-2-7b-hf (1,044 rows), 1 only for phi-2 (261 rows). Attention rows: 58,632 per file of these
+      two models (17,672 prefill, 40,960 decode), batch 1..128, prefill chunk 64..4096, KV size 0..4032, block size
+      16, FlashAttention backend.'
+    - 'Upstream anomalies: data/profiling/network/h100_pairwise_nvlink/send_recv.csv is byte-identical to the a100_pairwise_nvlink
+      one; docs/profiling.md names the collective file allreduce.csv but the files are all_reduce.csv; data/profiling/network/a40_pairwise_nvlink/
+      holds a mis-named attention.csv (not downloaded). Vidur ships no CPU-overhead CSVs, and its predictor config
+      defaults to skip_cpu_overhead_modeling = true.'
+    - 'Upstream inventory at this commit - compute: a100 = Llama-2-7b-hf, Llama-2-70b-hf, Meta-Llama-3-8B, Meta-Llama-3-70B,
+      CodeLlama-34b-Instruct-hf, internlm-20b, Qwen-72B, phi-2; h100 and a40 = Llama-2-7b-hf, Llama-2-70b-hf, CodeLlama-34b-Instruct-hf,
+      internlm-20b, Qwen-72B, phi-2. Network: a100_dgx, a100_pairwise_nvlink, h100_dgx, h100_pairwise_nvlink (all_reduce.csv
+      and send_recv.csv), a40_pairwise_nvlink (send_recv.csv and the mis-named attention.csv).'
+    - 'The two Meta-Llama-3-8B files (a100 attention.csv and mlp.csv) were added on 2026-10-16, after the other 16
+      data files, for the sim-1b anchor of the fit; their hashes are retained in this ledger. Fetched from the pinned
+      raw.githubusercontent.com URL with a generic User-Agent; size and git blob id agree with git ls-tree of the
+      commit. Meta-Llama-3-8B has 32 layers and 8 KV heads of 128 (128 KiB of KV per token) and was profiled with
+      the FlashInfer backend: mlp.csv has 1,824 rows (tensor-parallel 1, 2, 4, 8 with 456 each; num_tokens 1..32768),
+      attention.csv 42,587 rows (5,296 prefill, 37,291 decode; tensor-parallel 1 and 4; batch 1..512, prefill chunk
+      32..16384, KV size 0..16320).'
+    - 'Not downloaded: the other models (Meta-Llama-3-8B only for A100), the A40 data, and data/processed_traces/
+      (request-length traces derived from other data sets with their own terms).'
+    files:
+    - path: data/profiling/compute/a100/meta-llama/Llama-2-7b-hf/attention.csv
+      bytes: 10680357
+      sha256: 4e3ddcf049d5fcc3b86732523a126d7f49a07d12b17b489bf2a560d6dd9ecbf3
+    - path: data/profiling/compute/a100/meta-llama/Llama-2-7b-hf/mlp.csv
+      bytes: 706614
+      sha256: 2cfacca979f32e83257753cf6fd815a71af8ba9a7a9d0643b18d9f54e8a37688
+    - path: data/profiling/compute/a100/meta-llama/Meta-Llama-3-8B/attention.csv
+      bytes: 9155341
+      sha256: 9d57142a293156a15e14fdf69a597fdaa7ff2b478baf4c431b20a9491a19a87a
+    - path: data/profiling/compute/a100/meta-llama/Meta-Llama-3-8B/mlp.csv
+      bytes: 1204856
+      sha256: 98c26488298e324e89db7349e213f75c856ae83dc6b17548a68636d2cb5efff0
+    - path: data/profiling/compute/a100/microsoft/phi-2/attention.csv
+      bytes: 10659485
+      sha256: 7f6e35daaef993a0b710fe7ae751c6e5044a65aff6af3c6db580e08969b1c407
+    - path: data/profiling/compute/a100/microsoft/phi-2/mlp.csv
+      bytes: 162477
+      sha256: 98a16c552786c8dd3d935d1d8c06434d0ae7c628b9c23ac26fbde551b272bde6
+    - path: data/profiling/compute/h100/meta-llama/Llama-2-7b-hf/attention.csv
+      bytes: 10792177
+      sha256: 6b44955921aab09b2f367dce876a503df934b11bfde667e6847b1d437a0969d0
+    - path: data/profiling/compute/h100/meta-llama/Llama-2-7b-hf/mlp.csv
+      bytes: 715469
+      sha256: b1a2def08857d10e5f66c3b5b2d046b6e8caed5c30b2bc920a0462598e3b2a59
+    - path: data/profiling/compute/h100/microsoft/phi-2/attention.csv
+      bytes: 10682106
+      sha256: c0e1609d9ff0d3526c64693eeeb5011dbefc8e05072859c7f7713e90d19b2294
+    - path: data/profiling/compute/h100/microsoft/phi-2/mlp.csv
+      bytes: 159147
+      sha256: dfbf4965acfdd01a5f32f8326873df299a226e95bdd496dac99e766f952430fc
+    - path: data/profiling/network/a100_dgx/all_reduce.csv
+      bytes: 645190
+      sha256: 5ea3f3c229fee1ef70ea308881fff420d60ab6f30e86edda1ed6146b12eb28ef
+    - path: data/profiling/network/a100_dgx/send_recv.csv
+      bytes: 176791
+      sha256: 7e5968cf616af8208a1420816c4ffba9ee857cd989148ae54ebf46239e477a72
+    - path: data/profiling/network/a100_pairwise_nvlink/all_reduce.csv
+      bytes: 420449
+      sha256: 27428d884ae095800e81366c7517af93fd7476633cfe5e55bdd155e004485dab
+    - path: data/profiling/network/a100_pairwise_nvlink/send_recv.csv
+      bytes: 180604
+      sha256: b962137cf047ab0bb80d11f45ea2a008b9684d0749805995b44b112ae302fff4
+    - path: data/profiling/network/h100_dgx/all_reduce.csv
+      bytes: 274142
+      sha256: 7bc107da2ca2790ab5aa6585eba71603bf7359dd7e7cba1b586f885cae8bcb81
+    - path: data/profiling/network/h100_dgx/send_recv.csv
+      bytes: 177070
+      sha256: 605b758cd4791cbbd1fab8d5d990463b237346e9365823d768299368fc50c4c9
+    - path: data/profiling/network/h100_pairwise_nvlink/all_reduce.csv
+      bytes: 179908
+      sha256: 8d68ee6979682726cd7c1d06b8a3656dea5bf53d074d62b3e080ed306b03c155
+    - path: data/profiling/network/h100_pairwise_nvlink/send_recv.csv
+      bytes: 180604
+      sha256: b962137cf047ab0bb80d11f45ea2a008b9684d0749805995b44b112ae302fff4
+
+  - id: trace-length-statistics-f2-fit
+    kind: statistics
+    name: 'Published length statistics of three LLM-serving trace families (Azure LLM inference trace 2023 conversation
+      and code, BurstGPT, Mooncake toolagent): median and 99th percentile of the input and of the output tokens'
+    source_note: computed on 2026-09-29 by the project from the files that the traces' own repositories publish (the
+      sources below; each source's `statistics` gives its numbers); no trace file is kept in this repository
+    version: Azure LLM inference trace 2023 (AzureLLMInferenceTrace_conv.csv, AzureLLMInferenceTrace_code.csv); BurstGPT
+      release v2.0 (data/BurstGPT_1.csv); Mooncake FAST25-release (toolagent_trace.jsonl)
+    licence: CC-BY-4.0 AND Apache-2.0 (per source below)
+    copyright: none claimed for the numbers (a median and a 99th percentile of each length distribution are facts
+      about the data, not a copy of a record); the credit that the licences ask for is given in the sources below
+    retrieved: 2026-09-29
+    download_gate: none
+    local_path: shared/simaccel/data/model-constants.yaml
+    sources:
+    - name: Azure LLM inference trace 2023, conversation
+      url: https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md
+      licence: CC-BY-4.0
+      licence_url: https://github.com/Azure/AzurePublicDataset/blob/master/LICENSE
+      rows: 19366
+      statistics: input tokens median 1020, p99 4142; output tokens median 129, p99 601
+      credit: Microsoft's Azure Public Dataset; the 2023 traces belong to the Splitwise paper (ISCA'24)
+    - name: Azure LLM inference trace 2023, code
+      url: https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md
+      licence: CC-BY-4.0
+      licence_url: https://github.com/Azure/AzurePublicDataset/blob/master/LICENSE
+      rows: 8819
+      statistics: input tokens median 1469, p99 7436; output tokens median 13, p99 252
+      credit: as above
+    - name: BurstGPT
+      url: https://github.com/HPMLL/BurstGPT
+      licence: CC-BY-4.0
+      licence_url: https://github.com/HPMLL/BurstGPT/blob/main/LICENSE
+      rows: 1429737
+      statistics: input (request) tokens median 262, p99 3389; output (response) tokens median 36, p99 1505, over
+        the requests that did not fail (BurstGPT_1.csv, 61 days)
+      credit: the BurstGPT paper (KDD'25, https://arxiv.org/html/2401.17644)
+    - name: Mooncake toolagent trace
+      url: https://github.com/kvcache-ai/Mooncake/blob/main/FAST25-release/README.md
+      licence: Apache-2.0
+      licence_url: https://github.com/kvcache-ai/Mooncake/blob/main/LICENSE-APACHE
+      rows: 23608
+      statistics: input tokens median 6346, p99 61661; output tokens median 30, p99 898; ceiling of the prefix-block
+        hit rate with an unbounded cache 55.3 % of the blocks (57.1 % of the tokens)
+      credit: the Mooncake paper (FAST'25, https://arxiv.org/html/2407.00079)
+    used_for: 'Shape the request-length distributions of the recorded workloads (conv, code, burst, prefix) that the
+      fit of SimAccel''s step-time constants blends (the method.workloads section of the frozen constants): lognormal
+      lengths with the median and the 99th percentile above, truncated to the profiled context range (the Mooncake
+      input scaled by 0.35 to it; the hit-rate ceiling above is the reference for the prefix-sharing share of that
+      workload). The workloads are shaped after these statistics; they are not the traces, and no record of a trace
+      is used.'
+    redistributed: false
+    redistributed_note: The statistics are quoted in the frozen model constants; no raw trace is included in this
+      repository. The sources below and LICENSE Part D retain the credits. F2 task-package trace windows are described in
+      the separate trace entries.
+    modifications: none (each number is a median, a 99th percentile or a rate computed from the published file as
+      it is; the lengths of the workloads are drawn from distributions fitted to two of the numbers, which is the
+      fit's own work)
+    notes:
+    - 'The licences of the traces were read on 2026-10-13: Azure LLM inference trace 2023 and 2024, CC BY 4.0, redistributable; BurstGPT, CC BY 4.0, redistributable,
+      with the upstream limits of its Azure OpenAI origin not stated; Mooncake, Apache-2.0, redistributable. A redistributable trace keeps its own licence and is registered in this ledger.'
+    - The Azure repository states 'The data is made available and licensed under a CC-BY Attribution License' and
+      its LICENSE file is Creative Commons Attribution 4.0 International; the BurstGPT repository licence is CC BY
+      4.0; Mooncake's LICENSE-APACHE is the Apache License 2.0.
+    - Only these numbers are used by the fit; the entries that follow register the trace files whose entries the F2
+      workloads replay. The 2024 Azure traces, the conversation and synthetic traces of Mooncake and the Qwen-Bailian
+      trace are not used.
+
+  - id: azure-llm-inference-2023-conv
+    kind: trace
+    name: "Azure LLM inference trace 2023, conversation: arrival time, context tokens and generated tokens of 19,366 requests"
+    source_url: https://github.com/Azure/AzurePublicDataset/blob/215becdacba1ce682c7368642ce97d5a332de7a6/data/AzureLLMInferenceTrace_conv.csv
+    download_url: https://raw.githubusercontent.com/Azure/AzurePublicDataset/215becdacba1ce682c7368642ce97d5a332de7a6/data/AzureLLMInferenceTrace_conv.csv
+    version: "git 215becdacba1ce682c7368642ce97d5a332de7a6 of Azure/AzurePublicDataset; file AzureLLMInferenceTrace_conv.csv"
+    commit: 215becdacba1ce682c7368642ce97d5a332de7a6
+    licence: CC-BY-4.0
+    licence_name: "Creative Commons Attribution 4.0 International"
+    copyright: "as stated by the upstream repository; the credit that CC BY asks for is in the credit field"
+    credit: "Microsoft Azure Public Dataset; Splitwise (ISCA 2024)"
+    licence_file: {path: LICENSE, bytes: 18653, sha256: 9bbc1ea9fe5c96df01b311a2ac864d5b18fc87b9948bfd14770e4b44db755ee9}
+    retrieved: 2026-10-20
+    download_gate: none
+    local_path: $SIMACCEL_DATA/traces/azure-llm-2023/AzureLLMInferenceTrace_conv.csv
+    bytes: 719188
+    sha256: 2f1e5b666d4e3055fdbba98598ce2ec307767b9064e03e2fa46676dbcc7d0bf8
+    rows: 19366
+    columns_used: [TIMESTAMP, ContextTokens, GeneratedTokens]
+    used_for: >-
+      Arrival times and token counts of the F2 workloads WL-F2-CONV, WL-F2-LONGMIX, WL-F2-CANARY and the interactive
+      component of WL-F2-PRIORITY (and, through WL-F2-CONV, the sim-7b-v1 component of WL-F2-TIDE and WL-F2-SURGE), and the Azure
+      component of WL-F2-TRACE: consecutive entries are replayed open-loop, scaled by count to the stated rate.
+      Only the three columns above are used; the trace has no text.
+    redistributed: true
+    redistributed_note: "The dev windows named by the workload cards (for WL-F2-CONV and WL-F2-LONGMIX the 191 entries of trace seconds [0, 60); for WL-F2-TRACE the entries 2000 to 3599; for WL-F2-CANARY the first 2000 entries) ship with idload in the task package, with the licence and the credit; the file as a whole stays outside the repository."
+    modifications: "none to the file; the dev windows are verbatim row ranges of it. Scaling, filtering and spreading are done by idload at replay time and change no stored byte."
+    notes:
+      - "Upstream carries one repository-level LICENSE, the Creative Commons Attribution 4.0 International text; its sha256 is that of the licence_file field, taken from the same commit."
+      - "Statistics of the file are in the entry trace-length-statistics-f2-fit; the arrival statistics used by the workload cards (inter-arrival coefficient of variation 1.09, 5.53 requests per second) were recomputed from this file on 2026-10-20."
+      - "LICENSE Part D must carry the credit before the first release that ships a dev window."
+
+  - id: azure-llm-inference-2023-code
+    kind: trace
+    name: "Azure LLM inference trace 2023, code: arrival time, context tokens and generated tokens of 8,819 requests"
+    source_url: https://github.com/Azure/AzurePublicDataset/blob/215becdacba1ce682c7368642ce97d5a332de7a6/data/AzureLLMInferenceTrace_code.csv
+    download_url: https://raw.githubusercontent.com/Azure/AzurePublicDataset/215becdacba1ce682c7368642ce97d5a332de7a6/data/AzureLLMInferenceTrace_code.csv
+    version: "git 215becdacba1ce682c7368642ce97d5a332de7a6 of Azure/AzurePublicDataset; file AzureLLMInferenceTrace_code.csv"
+    commit: 215becdacba1ce682c7368642ce97d5a332de7a6
+    licence: CC-BY-4.0
+    licence_name: "Creative Commons Attribution 4.0 International"
+    copyright: "as stated by the upstream repository; the credit that CC BY asks for is in the credit field"
+    credit: "Microsoft Azure Public Dataset; Splitwise (ISCA 2024)"
+    licence_file: {path: LICENSE, bytes: 18653, sha256: 9bbc1ea9fe5c96df01b311a2ac864d5b18fc87b9948bfd14770e4b44db755ee9}
+    retrieved: 2026-10-20
+    download_gate: none
+    local_path: $SIMACCEL_DATA/traces/azure-llm-2023/AzureLLMInferenceTrace_code.csv
+    bytes: 320117
+    sha256: 54e9a6d2a4bd06ba1e060304b900abbc74cbea53de96506e60fe5bb4f2277fb6
+    rows: 8819
+    columns_used: [TIMESTAMP, ContextTokens, GeneratedTokens]
+    used_for: >-
+      Arrival times and token counts of the F2 workloads WL-F2-CODE and WL-F2-OVER: consecutive entries are
+      replayed open-loop, scaled by count to the stated rate, or with Poisson arrivals and the lengths of the entries.
+      Only the three columns above are used; the trace has no text.
+    redistributed: true
+    redistributed_note: "The dev window of WL-F2-CODE and WL-F2-OVER, the 63 entries of trace seconds [0, 60), ships with idload in the task package, with the licence and the credit; the file as a whole stays outside the repository."
+    modifications: "none to the file; the dev window is a verbatim row range of it. Scaling, filtering and spreading are done by idload at replay time and change no stored byte."
+    notes:
+      - "Same upstream commit, licence file and credit as the entry azure-llm-inference-2023-conv."
+      - "Arrival statistics used by the workload cards (inter-arrival coefficient of variation 13.15, 2.57 requests per second) were recomputed from this file on 2026-10-20."
+      - "LICENSE Part D must carry the credit before the first release that ships a dev window."
+
+  - id: mooncake-fast25-toolagent
+    kind: trace
+    name: "Mooncake FAST'25 release, tool&agent trace: arrival time, input and output lengths and 512-token block identifiers of 23,608 requests"
+    source_url: https://github.com/kvcache-ai/Mooncake/blob/d855a6aed9c8d1343af008b2cd9b9f4257d62a9b/FAST25-release/traces/toolagent_trace.jsonl
+    download_url: https://raw.githubusercontent.com/kvcache-ai/Mooncake/d855a6aed9c8d1343af008b2cd9b9f4257d62a9b/FAST25-release/traces/toolagent_trace.jsonl
+    version: "git d855a6aed9c8d1343af008b2cd9b9f4257d62a9b of kvcache-ai/Mooncake; file FAST25-release/traces/toolagent_trace.jsonl"
+    commit: d855a6aed9c8d1343af008b2cd9b9f4257d62a9b
+    licence: Apache-2.0
+    licence_name: "Apache License 2.0"
+    copyright: "as stated by the upstream repository (LICENSE-APACHE); the credit is in the credit field"
+    credit: "Mooncake (kvcache-ai), FAST'25 release; the traces published with the Mooncake paper (FAST'25, https://arxiv.org/html/2407.00079)"
+    licence_file: {path: LICENSE-APACHE, bytes: 11357, sha256: 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd}
+    retrieved: 2026-10-20
+    download_gate: none
+    local_path: $SIMACCEL_DATA/traces/mooncake-fast25/toolagent_trace.jsonl
+    bytes: 4415857
+    sha256: 48a2db1a13d3bc05e6330140c64f604ba366df20d3c9e128b5c35a01c1fa5f71
+    rows: 23608
+    columns_used: [timestamp, input_length, output_length, hash_ids]
+    used_for: >-
+      Arrival times, prompt and output lengths and the shared-prefix structure (the block identifiers) of the F2 workload
+      WL-F2-PREFIX, and the Mooncake component of WL-F2-TRACE: consecutive entries are replayed open-loop, with
+      the entries of a 3 s timestamp bin spread over the bin, and scaled by count to the stated rate. Only the four fields
+      above are used; the trace has no text. The conversation trace of the same release was fetched for comparison and is not used.
+    redistributed: true
+    redistributed_note: "The dev windows of WL-F2-PREFIX (the 1788 entries of trace seconds [0, 300)) and of the Mooncake component of WL-F2-TRACE (the 1970 entries of trace seconds [600, 900)) ship with idload in the task package, with the licence and the credit; the file as a whole stays outside the repository."
+    modifications: "none to the file; the dev windows are verbatim row ranges of it. Prompts are built from the block identifiers and truncated to 7168 tokens, the spreading and the scaling are done by idload at replay time, and none of that changes a stored byte."
+    notes:
+      - "The sha256 and the size agree with the values recorded when the file was fetched on 2026-10-20."
+      - "Statistics of the file are in the entry trace-length-statistics-f2-fit; its 99th percentile of the input tokens is 61661 there."
+      - "LICENSE Part D must carry the credit, and the Apache-2.0 notice if one is required, before the first release that ships a dev window."
+
+  - id: burstgpt-v2.0-file-3
+    kind: trace
+    name: "BurstGPT release v2.0, BurstGPT_3.csv: arrival time, model, log type and token counts of 5,344,021 requests over 110 days (with Session ID and Elapsed time columns)"
+    source_url: https://github.com/HPMLL/BurstGPT/releases/tag/v2.0
+    download_url: https://github.com/HPMLL/BurstGPT/releases/download/v2.0/BurstGPT_3.csv
+    version: "release v2.0 (published 2026-01-15; tag object 7eb2c4f8350f8a6985272386f5c14af1f678b299); the licence file is that of repository commit d895a53bb7b8ec137d0d2fe203b335835a78c10a"
+    tag: v2.0
+    tag_object: 7eb2c4f8350f8a6985272386f5c14af1f678b299
+    licence_commit: d895a53bb7b8ec137d0d2fe203b335835a78c10a
+    licence: CC-BY-4.0
+    licence_name: "Creative Commons Attribution 4.0 International"
+    copyright: "as stated by the upstream repository; the credit that CC BY asks for is in the credit field"
+    credit: "the BurstGPT project (HPMLL) and the BurstGPT paper (KDD'25, https://arxiv.org/html/2401.17644)"
+    licence_file: {path: LICENSE, bytes: 18656, sha256: 9e5f1b3c610b9c2da5c313bf81d577a7d1acec686bdb0384edefa6df0f90cd94}
+    retrieved: 2026-10-20
+    download_gate: none
+    local_path: $SIMACCEL_DATA/traces/burstgpt/release-v2.0-BurstGPT_3.csv
+    bytes: 231682327
+    sha256: 2299986a07388aa303ec2c41d1131e756db650a39ed6ef9dfe7cc3d7f9a43b8f
+    rows: 5344021
+    columns_used: [Timestamp, Model, Request tokens, Response tokens, Log Type]
+    used_for: >-
+      Arrival times (whole seconds, spread within the second) of consecutive entries, and the pools of request and response
+      lengths by model and log type, of the F2 workload WL-F2-MULTI (F2-D5 on), and through it the pools of WL-F2-TIDE and
+      WL-F2-SURGE: the model, tenant, adapter and lengths of every request are drawn from the run's seed by the recipe of the
+      workload card. Total tokens, Session ID and Elapsed time are not used; the trace has no text.
+    redistributed: true
+    redistributed_note: "The dev window of WL-F2-MULTI, the 8160 entries from entry 1000 up to and including entry 9159 of the file, and the length records of the strata that idload draws from (Model, Log Type, Request tokens and Response tokens only) ship with idload in the task package, with the licence and the credit; the file as a whole stays outside the repository."
+    modifications: "none to the file; the shipped subset keeps only the columns named above."
+    notes:
+      - "The file holds the 110 days that follow the 61 days of BurstGPT_1.csv and the 60 days of BurstGPT_2.csv, with a gap before it; it is the only file of the release with the columns Session ID (conversation rows only) and Elapsed time. 7.3% of its rows are failed requests (Response tokens 0); they supply their arrival time and no lengths."
+      - "The upstream repository states no limit beyond CC BY 4.0. The limits that come from the origin of the logs (the Azure OpenAI service) are not stated. The entry trace-length-statistics-f2-fit registers the statistics of BurstGPT_1.csv."
+      - "LICENSE Part D must carry the credit before the first release that ships the dev window."
+
+  - id: gutenberg-catalog-2026-10-11
+    kind: metadata
+    name: "Project Gutenberg catalogue (pg_catalog.csv)"
+    source_url: https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv
+    version: "Last-Modified: Sun, 11 Oct 2026 21:34:59 GMT"
+    licence: LicenseRef-PD-Gutenberg-Catalog
+    copyright: none claimed (catalogue data dedicated to the public domain by Project Gutenberg)
+    retrieved: 2026-10-16
+    download_gate: none
+    local_path: $SIMACCEL_DATA/corpus/_meta/pg_catalog.csv
+    bytes: 21253758
+    sha256: 3c60f0ad5181881587553d8e13925b3f862693b71854ea34261bf8a6cf3d4c1d
+    used_for: "Choose the corpus texts (title, authors with life dates, language code) and check them against each file's own header."
+    redistributed: false
+    modifications: none
+    notes:
+      - "Fetched once from www.gutenberg.org, which is one of the four exceptions its robot policy allows ('How to Get Catalog Data'). It is not needed to re-download the corpus."
+      - "Snapshot hashes of the policy pages read on the same day: robots.txt 1f9a3a7eb83eff1ebbd9b11c01a440ec80e91c484fc9d1a63d8f5d00087f4973, robot_access.html 693a2e867094b0612cd9630a5b1b5e840732a1d939671a98779e2660949c3c51, MIRRORS.ALL 7b95f4425d801cac620aa046a1bc1e739c5b76cba6d764d02729deaf1f275f0e."
+
+  - id: simtok-corpus-v1
+    kind: text-corpus
+    name: "simtok training corpus: 47 public-domain Project Gutenberg texts in 7 languages"
+    source_url: https://gutenberg.pglaf.org/cache/epub/<ebook>/pg<ebook>.txt
+    source_note: "official Project Gutenberg mirror (listed in https://www.gutenberg.org/MIRRORS.ALL); the per-text url is in the list below"
+    version: "snapshot 2026-10-16; per-text mirror Last-Modified and release dates in the manifest"
+    licence: LicenseRef-PD-US-Gutenberg
+    copyright: >-
+      None claimed for the works (public domain in the USA as cleared by Project Gutenberg, whose catalogue record
+      of each text says "Public domain in the USA."; every contributor listed in the record, illustrators and
+      engravers aside, has a death year of 1955 or earlier, without exception). "Project Gutenberg" is a registered trademark of the Project Gutenberg Literary Archive
+      Foundation; the header and footer that carry it are stripped before use.
+    retrieved: 2026-10-16
+    download_gate: none
+    local_path: $SIMACCEL_DATA/corpus/
+    layout: "raw/<lang>/pg<N>.txt (as downloaded), stripped/<lang>/pg<N>.txt (work only), MANIFEST.json, SHA256SUMS, _meta/rdf/pg<N>.rdf (catalogue records), excluded/ (texts removed from the set, kept), archive/ (the stripped texts as a reproducible tar.xz)"
+    manifest: shared/simaccel/data/manifest/simtok-corpus.json
+    manifest_sha256: ca4311ed816122bbb6fad2c4e6824386403f1d0f61d88082663e833eb9091fbf
+    training_input_sha256: 072cb83ce1c32669df9c4ad14b860fe80d287d0b55ac094dc4c251f4a2a71fc6
+    training_input_note: "sha256 of the lines '<ebook number> <stripped sha256>' of the 47 texts sorted by number (summary.training_input_sha256 of the manifest): what the vocabulary is a function of. The manifest's metadata and build note do not enter this value, the corpus id or the vocabulary; a change to them changes manifest_sha256 alone."
+    archive: {file: archive/simtok-corpus-v1-stripped.tar.xz, bytes: 15484176, sha256: 1d49aa7a2914d4db87b5c7f656899d9855f6504fd45e0d8b357d138e05fa7710, made_by: "fetch_data.py archive (deterministic: sorted members, mtime 0, xz preset 9)", redistributed: false}
+    used_for: "Train the 32k byte-level BPE vocabulary of simtok on the stripped texts. No other use."
+    redistributed: false
+    redistributed_note: "The texts are not redistributed (nor is the archive of them). The trained vocabulary (merges file, listing) and the test vectors contain no Project Gutenberg text, header, footer, licence text or trademark. The corpus manifest, which ships with them, is a bibliographic record: it names the source (mirror URLs, ebook numbers, hashes, catalogue data) and quotes the three rights sentences of Project Gutenberg once (rights_statements.R1), as provenance."
+    modifications: "strip_pg: header (through the START line) and footer (from the END line, which starts the licence text) removed, line ends normalised to LF, surrounding blank lines trimmed. No other edit. Known residue: in two older files (pg18005, pg24042) the footer's first line, \"End of Project Gutenberg's <title>, by <author>\", stands before the END line and stays in the stripped text; no token of the vocabulary contains it (it is for a v2 of the corpus, since removing it changes the pinned hashes)."
+    summary:
+      texts: 47
+      raw_bytes: 57342875
+      stripped_bytes: 55362159
+      by_language:
+        en: {language: English, texts: 21, stripped_bytes: 31339535, stripped_chars: 30923011}
+        fr: {language: French, texts: 5, stripped_bytes: 5766202, stripped_chars: 5545620}
+        de: {language: German, texts: 5, stripped_bytes: 5107511, stripped_chars: 5001936}
+        es: {language: Spanish, texts: 5, stripped_bytes: 4699587, stripped_chars: 4573845}
+        it: {language: Italian, texts: 4, stripped_bytes: 4083659, stripped_chars: 4020227}
+        zh: {language: Chinese, texts: 5, stripped_bytes: 4000216, stripped_chars: 1388092}
+        ja: {language: Japanese, texts: 2, stripped_bytes: 365449, stripped_chars: 123311}
+    selection: >-
+      Catalogue Type Text with a single language code; the file's own header must name the same language and the
+      same ebook number. Rights: the header must hold Project Gutenberg's free-use sentence, the footer its "no
+      one owns a United States copyright" sentence and clause 1.C, and the header must name no copyright holder
+      and no Creative Commons licence; the catalogue record (RDF) of the text must say "Public domain in the
+      USA." and agree with the manifest on ebook number, type, language and the latest death year; anything
+      else was skipped. Age: every contributor of the catalogue record (author, translator, editor, any other role except
+      illustrators and engravers) has a death year and it is 1955 or earlier, so the text is public domain under
+      life+70 almost everywhere; there is no exception, and a contributor without a death year excludes the text
+      unless the manifest names him in undated_contributors_allowed (none does; fetch_data.py rights enforces this).
+      A translator or editor named in the text's header must be such a contributor of the record; one credited in
+      the body of the text counts the same way, which no tool can check (a judgment: pg2592 was left out on it).
+      No erotica.
+    notes:
+      - "Project Gutenberg's robot policy (https://www.gutenberg.org/policy/robot_access.html) says the website is for human users only, with four exceptions (private mirror, the robot/harvest page, mirroring, catalogue data). The texts and the catalogue records were therefore taken from an official mirror, one file per request, one request at a time, with a generic User-Agent: the texts at least 2.5 s apart, the records and the one extra candidate at least 3 s apart. corpus/_meta/gutenberg-requests.jsonl in the data directory lists every request (time, URL, status, size, sha256) - 104 in all: 55 for the first build (the policy pages and the catalogue included; one of them, to aleph.gutenberg.org, was aborted at the TLS handshake because the certificate does not match the host name) and 49 on 2026-10-16 for the check (47 records of corpus texts, the record and the text of pg2592). Those 104 lines have the start time to the second and no end time: the smallest start-to-start interval in them is 3 s (checked), the end-to-start rule cannot be audited from them. From revision 2 of fetch_data.py (2026-10-16) the log has t_start_utc, t_end_utc to the millisecond, the duration and the User-Agent, and the tool waits out the gap against the last logged end across runs. The robots.txt of the mirror host (gutenberg.pglaf.org) has not been read; that of www.gutenberg.org was."
+      - "The per-work statement 'public domain in the USA' is a field of the catalogue's RDF record (dcterms:rights). It was checked per book on 2026-10-16 (decision Q21): the record of each of the 47 texts was read from the mirror (https://gutenberg.pglaf.org/cache/epub/<N>/pg<N>.rdf, one request per text, at least 3 s apart, no redirect followed; tool: fetch_data.py rights) and says 'Public domain in the USA.'; ebook number, type, language and the latest death year of the contributors agree with the manifest (the 'rdf' object of each text records the result, with the sha256 of the record). What the text files carry is the header free-use sentence, the footer sentence and clause 1.C; R1 below is the only variant found, and every text names it in the manifest (rights_variant)."
+      - "Removal (decision Q21, 2026-10-16): the three Japanese works by Jun'ichiro Tanizaki (pg31617, pg36459, pg37605; he died in 1965; public domain in the USA and in Japan but not under a life+70 rule) were removed from the training set, so that every dated contributor died in 1955 or earlier. The local files were moved to excluded/ in the data directory, not deleted; their hashes are in the manifest ('excluded'). The manifest and this entry keep the id simtok-corpus-v1 because no vocabulary had been trained or published before the removal."
+      - "Japanese candidates after the removal: the catalogue has 22 single-language Japanese items (21 of type Text). The only one that is not in the corpus and whose catalogue contributors all died in 1955 or earlier is pg2592 (Luther's Small Catechism), but its body credits a living translator who has no dates in the catalogue; it was not added (fetched, 2 requests, kept unused under excluded/not-added/; see 'not_added' in the manifest). Four translations by Kiyotoshi Hayashi (pg32978, pg34158, pg35018, pg39287) fall under the rule that skips a translator without dates. Japanese is now 2 texts, 0.37 MB."
+      - "Project Gutenberg corrects and rebuilds ebooks (the cache/ formats monthly). A later download may differ from the recorded hash; fetch_data.py then keeps the old file, saves the new one as .mismatch and exits with status 2."
+      - "Clause 1.D: outside the USA the law of the user's country also applies. The life+70 selection rule is the mitigation."
+      - "English (31.3 of 42 MB) and Japanese were stopped short of their targets: during the first run the download was stopped when the free disk space of the build machine fell below the operator's limit (not because of this data, which is under 200 MB). French, German, Spanish, Italian and Chinese had reached their targets. After the removal Japanese is 0.37 MB, which is below its original target of 2 MB and is not made up (no text in the catalogue fits the rules)."
+    rights_statements:
+      R1:
+        header: "This eBook is for the use of anyone anywhere in the United States and most other parts of the world at no cost and with almost no restrictions whatsoever. You may copy it, give it away or re-use it under the terms of the Project Gutenberg License included with this eBook or online at www.gutenberg.org. If you are not located in the United States, you will have to check the laws of the country where you are located before using this eBook."
+        footer: "Creating the works from print editions not protected by U.S. copyright law means that no one owns a United States copyright in these works, so the Foundation (and you!) can copy and distribute it in the United States without permission and without paying copyright royalties."
+        license_clause: "Nearly all the individual works in the collection are in the public domain in the United States."
+    pd_bases:
+      A: "us-gutenberg; all contributors died <= 1955"
+    texts:
+      - id: 76
+        lang: en
+        title: "Adventures of Huckleberry Finn"
+        author: "Mark Twain"
+        url: https://gutenberg.pglaf.org/cache/epub/76/pg76.txt
+        rights: R1
+        pd_basis: A
+        sha256: d617a37aa7ae1e1a93dcde2634db2bccb86824e31e29a55230bdbf77d6872d59
+        sha256_stripped: 8c3f8b1b64e9d4390411b5df69b26246560a3c42a7d264deb8f1f91929b7fd4c
+        bytes_stripped: 590657
+      - id: 84
+        lang: en
+        title: "Frankenstein; or, the modern prometheus"
+        author: "Mary Wollstonecraft Shelley"
+        url: https://gutenberg.pglaf.org/cache/epub/84/pg84.txt
+        rights: R1
+        pd_basis: A
+        sha256: 7810cd483cffcf2cc8a1d8f0d5807931e69d4f48cd14149b8c76f88af82fead3
+        sha256_stripped: bde72e6909fb0caebf375b81f7a63140d2b6ffab49a473c670a498dee96934a8
+        bytes_stripped: 421536
+      - id: 120
+        lang: en
+        title: "Treasure Island"
+        author: "Robert Louis Stevenson"
+        url: https://gutenberg.pglaf.org/cache/epub/120/pg120.txt
+        rights: R1
+        pd_basis: A
+        sha256: 5bc08275eacea8640b1aa185c645283bb8c564d7b23df6b03437d229b4fc6ebd
+        sha256_stripped: ef67b01f998cbd2c75650bd8aad781ddedb50dccc9d4725eefb93efa68a72f71
+        bytes_stripped: 372620
+      - id: 135
+        lang: en
+        title: "Les Misérables"
+        author: "Victor Hugo"
+        translator: "Isabel Florence Hapgood"
+        url: https://gutenberg.pglaf.org/cache/epub/135/pg135.txt
+        rights: R1
+        pd_basis: A
+        sha256: 6cf3b9d6fc5e6f733737425267d3af296d7f99f9b9fd1d255a3ab7689a6346ab
+        sha256_stripped: 3790b506959d4d8e91083ade2d91092cf56e93ca9027418e6bedbe8b34386ed7
+        bytes_stripped: 3276195
+      - id: 145
+        lang: en
+        title: "Middlemarch"
+        author: "George Eliot"
+        url: https://gutenberg.pglaf.org/cache/epub/145/pg145.txt
+        rights: R1
+        pd_basis: A
+        sha256: dc2e0107e6ae07e8e33da934b2ec4e8e600826a2e0cd48df265119cd02e5fb50
+        sha256_stripped: db33091e5dfb388041d13c5037409b0b08833628d3b06c24ab7fd9f522249923
+        bytes_stripped: 1812691
+      - id: 345
+        lang: en
+        title: "Dracula"
+        author: "Bram Stoker"
+        url: https://gutenberg.pglaf.org/cache/epub/345/pg345.txt
+        rights: R1
+        pd_basis: A
+        sha256: 96cd16eacdbfebae8fdda5591f66e0cc8ee76be18e0cd1aca02bc00615782d28
+        sha256_stripped: 2635b9382f91c01395b822cce6ba622389b2882855c6029f9cb4eb19b5a421db
+        bytes_stripped: 855106
+      - id: 541
+        lang: en
+        title: "The Age of Innocence"
+        author: "Edith Wharton"
+        url: https://gutenberg.pglaf.org/cache/epub/541/pg541.txt
+        rights: R1
+        pd_basis: A
+        sha256: aae279f1a60ac64be53f63357e708a2fdaabdb334a1c92f81fc1c3b5c848a092
+        sha256_stripped: f63756accf65880830dfbed5d7b903a98da42958ebbcf15a5e363e1d01dcad08
+        bytes_stripped: 578476
+      - id: 599
+        lang: en
+        title: "Vanity Fair"
+        author: "William Makepeace Thackeray"
+        url: https://gutenberg.pglaf.org/cache/epub/599/pg599.txt
+        rights: R1
+        pd_basis: A
+        sha256: 36c7db9809ec4e833125f9ccc81ee66583ea6d698114b2907d2220599126fddd
+        sha256_stripped: b1e6377580d58d01c697dc9be5a39d5999102ba846a643f11ebb877cc3d28b3b
+        bytes_stripped: 1716055
+      - id: 766
+        lang: en
+        title: "David Copperfield"
+        author: "Charles Dickens"
+        url: https://gutenberg.pglaf.org/cache/epub/766/pg766.txt
+        rights: R1
+        pd_basis: A
+        sha256: 51650d348820a64ca4d4233da035f804819d2231801b59373db4e1279a1985e0
+        sha256_stripped: 58d9656b4201ae294770edfe654c5abc81d096cf02cecc8469361aed0b0ce366
+        bytes_stripped: 1975229
+      - id: 996
+        lang: en
+        title: "Don Quixote"
+        author: "Miguel de Cervantes Saavedra"
+        translator: "John Ormsby"
+        url: https://gutenberg.pglaf.org/cache/epub/996/pg996.txt
+        rights: R1
+        pd_basis: A
+        sha256: 2864143e9addf498c1c5fd585db4a1ff3e06651c344cddf0931342f1a0ce24d4
+        sha256_stripped: a7448c4d9cad4012b277854a603096e088d8fb5640b56d54d5c9fe1be343f32c
+        bytes_stripped: 2328990
+      - id: 1184
+        lang: en
+        title: "The Count of Monte Cristo"
+        author: "Alexandre Dumas Auguste Maquet"
+        url: https://gutenberg.pglaf.org/cache/epub/1184/pg1184.txt
+        rights: R1
+        pd_basis: A
+        sha256: 64f8d5cfa51fcecb904abf7312d395d512a71817e7359b91288beb50517c3836
+        sha256_stripped: a3176714cd94d01778f5022f3e2678b07a881e0149096bdeac6903f37a883389
+        bytes_stripped: 2705948
+      - id: 1228
+        lang: en
+        title: "On the Origin of Species By Means of Natural Selection"
+        author: "Charles Darwin"
+        url: https://gutenberg.pglaf.org/cache/epub/1228/pg1228.txt
+        rights: R1
+        pd_basis: A
+        sha256: 362142cb7c6f90850477520cfe2a62fe423ae92ea8eb6d9cd8b30ddb39de60b9
+        sha256_stripped: b8aa5011c387e9bbb73fc43c6e141ced0282fbe2cbe57f3da3bcb060fd1c6c69
+        bytes_stripped: 934492
+      - id: 1342
+        lang: en
+        title: "Pride and Prejudice"
+        author: "Jane Austen"
+        url: https://gutenberg.pglaf.org/cache/epub/1342/pg1342.txt
+        rights: R1
+        pd_basis: A
+        sha256: 3f6bb9d6f78e0293b56acd4714dd68cb7d6d1d293402031ce9d5a216bcaf9d75
+        sha256_stripped: ae66f497be35928af1685835eccba07945594b16b872efa176580c25b37e57a7
+        bytes_stripped: 737942
+      - id: 1497
+        lang: en
+        title: "The Republic"
+        author: "Plato"
+        translator: "Benjamin Jowett"
+        url: https://gutenberg.pglaf.org/cache/epub/1497/pg1497.txt
+        rights: R1
+        pd_basis: A
+        sha256: 3d2e397122881d7737a48fb80e71cddf4c78cda54ceac7e0905fe945dfab48fd
+        sha256_stripped: 30e5b674ac9f72c4906cfb5cf5d3f1e0df3b8459a1211d3a36879b6abad6515f
+        bytes_stripped: 1199840
+      - id: 2554
+        lang: en
+        title: "Crime and Punishment"
+        author: "Fyodor Dostoyevsky"
+        translator: "Constance Garnett"
+        url: https://gutenberg.pglaf.org/cache/epub/2554/pg2554.txt
+        rights: R1
+        pd_basis: A
+        sha256: d139120965c81f10e3f747d891a49babdb49d986b25f7ab25299b1bbf4731146
+        sha256_stripped: c4d63bce8518705e6538faf9662e4dc47e4006636dfc5d932acefc34370e0a6c
+        bytes_stripped: 1159819
+      - id: 2600
+        lang: en
+        title: "War and Peace"
+        author: "graf Leo Tolstoy"
+        translator: "Aylmer Maude Louise Maude"
+        url: https://gutenberg.pglaf.org/cache/epub/2600/pg2600.txt
+        rights: R1
+        pd_basis: A
+        sha256: 2d5bb2ad5f422765e714617e21fa31bbaf8958aa79682c86fca6660fcc5d1b2b
+        sha256_stripped: c7156148ecaa12b6416cf816540d8dede2014982554a835e61076f0dd8bf0c2d
+        bytes_stripped: 3274124
+      - id: 2701
+        lang: en
+        title: "Moby Dick; Or, The Whale"
+        author: "Herman Melville"
+        url: https://gutenberg.pglaf.org/cache/epub/2701/pg2701.txt
+        rights: R1
+        pd_basis: A
+        sha256: b5e88b71a1cda068e9ab1d94344c9d932338ba6da1a66def97a1aecd9cfcc87d
+        sha256_stripped: b8d4a465cfb1eb0c7c8a3bd597f0af7666d00caa5d3a40aa52f7af9819e31d7b
+        bytes_stripped: 1234542
+      - id: 3300
+        lang: en
+        title: "An Inquiry into the Nature and Causes of the Wealth of Nations"
+        author: "Adam Smith"
+        url: https://gutenberg.pglaf.org/cache/epub/3300/pg3300.txt
+        rights: R1
+        pd_basis: A
+        sha256: e91d52dca43fd0fd69baf7776b00a5d8e74b69675b6b608ca8a0378aaf3ae58d
+        sha256_stripped: e452e5762908c46b9fde1fa07f74112d341bad5259b848d1e87e6cd3e1ba365f
+        bytes_stripped: 2414440
+      - id: 4280
+        lang: en
+        title: "The Critique of Pure Reason"
+        author: "Immanuel Kant"
+        translator: "J. M. D. Meiklejohn"
+        url: https://gutenberg.pglaf.org/cache/epub/4280/pg4280.txt
+        rights: R1
+        pd_basis: A
+        sha256: 9e44b1bc6042da4aeb669d4f3f585037a5488a2908e7ec225f9431c43f6720fc
+        sha256_stripped: f3d78b4ba78dbc10887f53fa3f78c3e557a8209b915b98d287b5972f9037586e
+        bytes_stripped: 1274642
+      - id: 6593
+        lang: en
+        title: "History of Tom Jones, a Foundling"
+        author: "Henry Fielding"
+        url: https://gutenberg.pglaf.org/cache/epub/6593/pg6593.txt
+        rights: R1
+        pd_basis: A
+        sha256: 7cfe88bd437e85a46407d85a5ccc4e62db030878270eedaaa0580cd91d3da9e1
+        sha256_stripped: 4cd300efb6604397436205bf972fcff9dd9fcec80a3786a581f8f49033377b22
+        bytes_stripped: 1978515
+      - id: 25344
+        lang: en
+        title: "The Scarlet Letter"
+        author: "Nathaniel Hawthorne"
+        url: https://gutenberg.pglaf.org/cache/epub/25344/pg25344.txt
+        rights: R1
+        pd_basis: A
+        sha256: 82836a0a74a55163187b1d62e0ee6e6500a9ae2714711dcef28f66780ce5650c
+        sha256_stripped: 0506ec301b857f7cca4f9474493431b12eb72216ecba55fc841d1c9a61b50afa
+        bytes_stripped: 497676
+      - id: 798
+        lang: fr
+        title: "Le rouge et le noir: chronique du XIXe siècle"
+        author: "Stendhal"
+        url: https://gutenberg.pglaf.org/cache/epub/798/pg798.txt
+        rights: R1
+        pd_basis: A
+        sha256: b6f04cb3eddb53d7e35889b8910e7f83d8ab6f4c0d83e47c18d827f6b83e53f8
+        sha256_stripped: 59a9b2c87b337628692a43654a1e65efe379f908b636174899959e86c4dcfb3c
+        bytes_stripped: 1035702
+      - id: 2650
+        lang: fr
+        title: "Du côté de chez Swann"
+        author: "Marcel Proust"
+        url: https://gutenberg.pglaf.org/cache/epub/2650/pg2650.txt
+        rights: R1
+        pd_basis: A
+        sha256: 9ebdb837f733f41d6a822e010d1ccbf14b4ddafad0131482461edb72b55b0936
+        sha256_stripped: 042caf4cdc421733c522be7a29df3fdd4e3cbefd25aff5540dab24fdffb836fb
+        bytes_stripped: 1048516
+      - id: 5711
+        lang: fr
+        title: "Germinal"
+        author: "Émile Zola"
+        url: https://gutenberg.pglaf.org/cache/epub/5711/pg5711.txt
+        rights: R1
+        pd_basis: A
+        sha256: 7bbd0d116a119b0626b88d7f8e7e5196831e348395249df6d0ec61abc30e583b
+        sha256_stripped: 7b397fed90a3ac60a13c9a3e0f47ea1774f34788867c7a2829f332f9616ec710
+        bytes_stripped: 1037513
+      - id: 13951
+        lang: fr
+        title: "Les trois mousquetaires"
+        author: "Alexandre Dumas Auguste Maquet"
+        url: https://gutenberg.pglaf.org/cache/epub/13951/pg13951.txt
+        rights: R1
+        pd_basis: A
+        sha256: 46c01913219e6ff165256b8cbcaec7034b004f785a147341911b3caee70ccfcc
+        sha256_stripped: c56ed5a9870c0ad9a317edcea4da7397b37183e36fe21a9b12b5491666378f31
+        bytes_stripped: 1398457
+      - id: 14287
+        lang: fr
+        title: "L'île mystérieuse"
+        author: "Jules Verne"
+        url: https://gutenberg.pglaf.org/cache/epub/14287/pg14287.txt
+        rights: R1
+        pd_basis: A
+        sha256: ae5b2c092ee1a1bdeada9a3f27f28f67b5f6247a8ffae0784292a943cc8cc1ef
+        sha256_stripped: 95bebe539b3ef8f6511b76d592f663c4cfd9014c77b546193e0efca52fbc3dc3
+        bytes_stripped: 1246014
+      - id: 5323
+        lang: de
+        title: "Effi Briest"
+        author: "Theodor Fontane"
+        url: https://gutenberg.pglaf.org/cache/epub/5323/pg5323.txt
+        rights: R1
+        pd_basis: A
+        sha256: 15a93db448403b07093042b6aa251ab22474ad9c05918e69f7ead5c62c0b2e8e
+        sha256_stripped: 016bbddaa2edaf0f816a11a1d564ccbae04e624eddceffe052c053c9a8a05f63
+        bytes_stripped: 602430
+      - id: 6342
+        lang: de
+        title: "Kritik der reinen Vernunft"
+        author: "Immanuel Kant"
+        url: https://gutenberg.pglaf.org/cache/epub/6342/pg6342.txt
+        rights: R1
+        pd_basis: A
+        sha256: 06f5eabded1db9add2628aa20166a621547188f08aa9814c9f3804c4f6c91204
+        sha256_stripped: afb8be42f780302bbd1ef5c2c6b9b51af578ce9c58e0c7804b4dec0f20c25d49
+        bytes_stripped: 1238146
+      - id: 29336
+        lang: de
+        title: "Durch Wüste und Harem"
+        author: "Karl May"
+        url: https://gutenberg.pglaf.org/cache/epub/29336/pg29336.txt
+        rights: R1
+        pd_basis: A
+        sha256: 71726f5365d71f3ee91221be6217fd88bd754a2452eebb2b97b9ee80e8b5faca
+        sha256_stripped: 28b209334358423b0097e0b0208df64e3199e7868c36de0c31f5afc20455380b
+        bytes_stripped: 953456
+      - id: 40739
+        lang: de
+        title: "Die Traumdeutung"
+        author: "Sigmund Freud"
+        url: https://gutenberg.pglaf.org/cache/epub/40739/pg40739.txt
+        rights: R1
+        pd_basis: A
+        sha256: 38a7f34118232db1b749fd0e6995cdb7fa1f11af88cd80b463159a5fcc608e80
+        sha256_stripped: 6890c1b5c2692963ffabc57d2e516d7d15d98559bbd24140bb0ef36a2e106fb5
+        bytes_stripped: 1497632
+      - id: 53628
+        lang: de
+        title: "Der Stechlin: Roman"
+        author: "Theodor Fontane"
+        url: https://gutenberg.pglaf.org/cache/epub/53628/pg53628.txt
+        rights: R1
+        pd_basis: A
+        sha256: b0e15bfc13235c35444591d897aed20579c036f38412394c9bec1219886068ca
+        sha256_stripped: b115caa06e6a1148347279d7f7f951172505a711898d25a064d7b84a67bf8f3a
+        bytes_stripped: 815847
+      - id: 2000
+        lang: es
+        title: "Don Quijote"
+        author: "Miguel de Cervantes Saavedra"
+        url: https://gutenberg.pglaf.org/cache/epub/2000/pg2000.txt
+        rights: R1
+        pd_basis: A
+        sha256: 534f41d59f7142163fa0964076ac6351845c006ea6433778be637fac6d5b04d7
+        sha256_stripped: b23f7e93e3641ed041e59ed21da93c0d5610e991c9a2688e034c4345829b76b3
+        bytes_stripped: 2168310
+      - id: 14944
+        lang: es
+        title: "La Barraca"
+        author: "Vicente Blasco Ibáñez"
+        url: https://gutenberg.pglaf.org/cache/epub/14944/pg14944.txt
+        rights: R1
+        pd_basis: A
+        sha256: 406950699bdf5ddf7cbb71faf67ff341af444da22d24cbb7436912b73c70fa4f
+        sha256_stripped: 6176616fd745ec08cd445f255beaf8d26e7f3a87d1c289afc0f81a5e96a9538f
+        bytes_stripped: 345709
+      - id: 18005
+        lang: es
+        title: "Los pazos de Ulloa"
+        author: "condesa de Emilia Pardo Bazán"
+        url: https://gutenberg.pglaf.org/cache/epub/18005/pg18005.txt
+        rights: R1
+        pd_basis: A
+        sha256: c42f30054c6389bcbb4a3a77de391571837f882ab198d77735551da726150450
+        sha256_stripped: 5a9d67e1551dd1bb77bdc4fd12d11efe268b8d9c09a449dee7cd00ce7344a36e
+        bytes_stripped: 506220
+      - id: 24536
+        lang: es
+        title: "Los cuatro jinetes del apocalipsis"
+        author: "Vicente Blasco Ibáñez"
+        url: https://gutenberg.pglaf.org/cache/epub/24536/pg24536.txt
+        rights: R1
+        pd_basis: A
+        sha256: db2e7fc7f506a5e6fc1d7f924ee7a57c877c9f4d43650c0fdc51da4fd9d63ead
+        sha256_stripped: 963fb0e4c4d45513c69fe8683f54e319ad2dcb0e1785735bc455e8ba496a5242
+        bytes_stripped: 822826
+      - id: 47584
+        lang: es
+        title: "Noli me tángere"
+        author: "José Rizal"
+        url: https://gutenberg.pglaf.org/cache/epub/47584/pg47584.txt
+        rights: R1
+        pd_basis: A
+        sha256: a1e437097e5c6b86baa0db08c3d091b76d46f347db5f1e1dd14bdfb1d3f84f8e
+        sha256_stripped: bbb5e7dc366b7df8acecf72de31afd9c21c60981eafbb3ae593eaae3c18c3ad4
+        bytes_stripped: 856522
+      - id: 1000
+        lang: it
+        title: "La Divina Commedia di Dante: Complete"
+        author: "Dante Alighieri"
+        url: https://gutenberg.pglaf.org/cache/epub/1000/pg1000.txt
+        rights: R1
+        pd_basis: A
+        sha256: 4669dcc00ee61ceffe92d871e61ea430cec87b35cbab24f19a4c0b1c7da521b2
+        sha256_stripped: 807d223287131588e7bff0d5da1554efb957ed3a121cfef5c1d9a6dcbd867f37
+        bytes_stripped: 558211
+      - id: 3747
+        lang: it
+        title: "Orlando Furioso"
+        author: "Lodovico Ariosto"
+        url: https://gutenberg.pglaf.org/cache/epub/3747/pg3747.txt
+        rights: R1
+        pd_basis: A
+        sha256: d87954ab7bdd5286104d0097476b0a8de589062afde02a0962fb61e121de359a
+        sha256_stripped: 28cac6e7ab170868a6e72c2759509bbdc0e926a251b7d619328e8cf642210aff
+        bytes_stripped: 1587225
+      - id: 42316
+        lang: it
+        title: "La conquista di Roma"
+        author: "Matilde Serao"
+        url: https://gutenberg.pglaf.org/cache/epub/42316/pg42316.txt
+        rights: R1
+        pd_basis: A
+        sha256: 43a95171e1ddf9c5eab6f623b1bb183497d5fe55d04532adbedea80a1ab9401b
+        sha256_stripped: cf6b472d4b32eb0a5ed14a943197d0e009a877c339a1a852d05b5c2aacc90c85
+        bytes_stripped: 511061
+      - id: 45334
+        lang: it
+        title: "I promessi sposi."
+        author: "Alessandro Manzoni"
+        url: https://gutenberg.pglaf.org/cache/epub/45334/pg45334.txt
+        rights: R1
+        pd_basis: A
+        sha256: 4cdd962f1910a49091b945eff4233798b8c13f74b011cee75a8cccc7467d3612
+        sha256_stripped: e1c163aa987b318af28f7dc896f9b3e49b7d16cc715cbe9813c8ede5d7c4bc1b
+        bytes_stripped: 1427162
+      - id: 24032
+        lang: zh
+        title: "儒林外史"
+        author: "Jingzi Wu"
+        url: https://gutenberg.pglaf.org/cache/epub/24032/pg24032.txt
+        rights: R1
+        pd_basis: A
+        sha256: 98a08c88b154cfef2e6a4436f124b1e29254839c04cf0bc4538ce1fc87610393
+        sha256_stripped: f94175e8f04cde49d770ddea8f232d7fa2317e4784ee8a37ee0d4023fa36ca0c
+        bytes_stripped: 831860
+      - id: 24042
+        lang: zh
+        title: "徬徨"
+        author: "Xun Lu"
+        url: https://gutenberg.pglaf.org/cache/epub/24042/pg24042.txt
+        rights: R1
+        pd_basis: A
+        sha256: 5a3bbbf817fa6d1a901dd468d1fa5db523e47c4e3174af44bf4d7107399476cd
+        sha256_stripped: d299430501f59bcb81b89b488fa7cd3e8ee6a60b8e487833f69d224b4e7d5b91
+        bytes_stripped: 188501
+      - id: 24264
+        lang: zh
+        title: "紅樓夢"
+        author: "Xueqin Cao"
+        url: https://gutenberg.pglaf.org/cache/epub/24264/pg24264.txt
+        rights: R1
+        pd_basis: A
+        sha256: ff1526996bf4b81807651921a85e5c1c0f1d1d123c9fa4553057ba6a3ec72011
+        sha256_stripped: efbdcbfda9a0e225c049765ea379d62ec238670659bc3b93b94c33a6934b1b9d
+        bytes_stripped: 2615302
+      - id: 25271
+        lang: zh
+        title: "朝花夕拾"
+        author: "Xun Lu"
+        url: https://gutenberg.pglaf.org/cache/epub/25271/pg25271.txt
+        rights: R1
+        pd_basis: A
+        sha256: 25ddb5c8ae34764e9e4995c3eee783d08a576ae5ed569030969593180057bcb4
+        sha256_stripped: e6adf8498ff7d20cf58cdd003878b0a755cc52b511e772773c4c1621a2aad3bc
+        bytes_stripped: 109012
+      - id: 27166
+        lang: zh
+        title: "吶喊"
+        author: "Xun Lu"
+        url: https://gutenberg.pglaf.org/cache/epub/27166/pg27166.txt
+        rights: R1
+        pd_basis: A
+        sha256: ddf28d52eff750e9b62b53e065a16d666d27f7d468fd038a44bc887c4a429732
+        sha256_stripped: c1261d3877c06fad263bb0009f4c4713d6c54f2b3938f174d95e906c9c16d605
+        bytes_stripped: 255541
+      - id: 1982
+        lang: ja
+        title: "羅生門"
+        author: "Ryūnosuke Akutagawa"
+        url: https://gutenberg.pglaf.org/cache/epub/1982/pg1982.txt
+        rights: R1
+        pd_basis: A
+        sha256: 7585b90b3c25951420ddf4857a53964a3b4b892c8aab5a0200c3633b53bb2a1e
+        sha256_stripped: 1cfd99072c3f7eed40b71f851acd43b7f59212bff4a36c8cec540670bd09b4f1
+        bytes_stripped: 18501
+      - id: 34013
+        lang: ja
+        title: "血笑記"
+        author: "Leonid Andreyev"
+        translator: "Shimei Futabatei"
+        url: https://gutenberg.pglaf.org/cache/epub/34013/pg34013.txt
+        rights: R1
+        pd_basis: A
+        sha256: c33e13e6bcc3e044ff52d843feec0cac9d231f5e71d994beb9d3f62ede2d37f1
+        sha256_stripped: 9d516e11234a3e470bf02dc8c867ba1c875f49c4c996cf2219163f33fd4ff975
+        bytes_stripped: 346948
+
+  - id: simtok-vocab-v0
+    kind: vocabulary
+    name: 'simtok v0 vocabulary: the merges file of the 32768-entry byte-level BPE (16 special, 256 byte and 32496
+      merge tokens)'
+    source_note: Produced by the historical simtok trainer on 2026-10-16; the frozen merges file is retained, the
+      trainer is not distributed.
+    version: simtok v0 (interface card 0.1); trained 2026-10-16
+    derived_from:
+    - simtok-corpus-v1
+    licence: Apache-2.0
+    copyright: InfraCraftBench authors. The merges file is a table of integer pairs; it contains no corpus text, header,
+      footer, licence text or trademark.
+    produced: 2026-10-16
+    download_gate: none
+    local_path: shared/simaccel/simtok/vocab/
+    files:
+    - path: simtok-v0.merges
+      bytes: 289137
+      sha256: 0824da34472789feadd744dae2347a151ab460135c7ca3082e57243f0b12146c
+      role: the definition (tokenizer.md section 2); released with its sha256 as merges_sha256
+    vocab_fingerprint: 819c0d4ed7d64999
+    corpus_manifest_sha256: ca4311ed816122bbb6fad2c4e6824386403f1d0f61d88082663e833eb9091fbf
+    training_input_sha256: 072cb83ce1c32669df9c4ad14b860fe80d287d0b55ac094dc4c251f4a2a71fc6
+    used_for: 'The tokenizer of the F2 family: libsimtok, the device core''s vocabulary (sac_vocab_desc),
+      the oracle and the test vectors.'
+    redistributed: true
+    redistributed_note: The merges file ships in the task documents of F2-D2, F2-D3 and F2-D4
+      (tasks/f2-d2/environment/task/interfaces/simtok-v0.merges, the same file in tasks/f2-d3 and tasks/f2-d4) with
+      the corpus manifest and the test vectors.
+    modifications: none (the file is the trainer's output byte for byte)
+    notes:
+    - 'Reproducible bit for bit: the same stripped texts give the same file (two runs, and a run built with -O0 on
+      the files in reverse order, gave the same sha256; after the review of 2026-10-16 a run from the archive of the
+      stripped texts, with the revised manifest and train.py, gave it again). The trainer has no random number, no
+      thread and no dependence on hash order.'
+    - 'Pair frequencies count adjacent positions: ''aaa'' contains the pair (a, a) twice. This is specified by shared/simaccel/docs/tokenizer.md
+      section 11 and determines the frozen file, fingerprint and vectors.'
+    - The texts are not part of this entry's files; the corpus entry says where they came from and that they are not
+      redistributed.
+    historical_trainer:
+      source: simtok_train.c
+      source_sha256: 73870cc5530f04a711016a9cc61b2d0e64c70d23c1416648b0f0aa662cc1d2e3
+      driver: train.py
+      driver_sha256: 38a7dc6aa2acf0f9fee22a07ca184a1c9159507886ce64246c0afc857f68ee45
+      flags: cc -std=c11 -O2 -Wall -Wextra -pedantic -Werror
+
+  - id: go-modules-simaccel-daemon
+    kind: library-dependencies
+    name: 'Go modules linked into simaccel-daemon: gRPC-Go, Protocol Buffers for Go, the generated Google RPC types
+      and three golang.org/x libraries'
+    source_note: resolved by the Go toolchain from the module graph of shared/simaccel/daemon/go.mod and go.sum
+      (versions and h1 hashes below); shared/simaccel/daemon has no vendor directory. Source files of these modules
+      are in two places. tasks/s11/tests/vendor holds three files of x/net/netutil and protobuf/types/dynamicpb with
+      the LICENSE and PATENTS files of the two modules. The asset image docker.io/congraaa/infracraftbench:f2-vendor-30596c1c,
+      published 2026-12-08, holds the tree that `go mod vendor` wrote for the F2 reference (740 files of the six
+      modules, their LICENSE files included)
+    version: 'go.mod of shared/simaccel/daemon (built with Go 1.27.2; the Go runtime and standard library of that
+      toolchain are linked in as well: BSD-3-Clause, ''Copyright 2009 The Go Authors'', the text of LICENSE Part D section
+      3(c))'
+    licence: Apache-2.0 AND BSD-3-Clause (per module below)
+    copyright: 'the authors named in each module''s LICENSE: gRPC authors (grpc, NOTICE.txt ''Copyright 2014 gRPC
+      authors''), The Go Authors (protobuf 2018; x/net, x/sys, x/text, and the Go runtime and standard library of
+      the toolchain, 2009)'
+    download_gate: none
+    local_path: shared/simaccel/daemon/go.mod
+    modules:
+    - path: google.golang.org/grpc
+      version: v1.84.0
+      licence: Apache-2.0
+      h1: h1:soMyaPJ8pAak5PIQ0DGBUir0XRo2fRoMqhNWMLlLxO0=
+      licence_file_sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+      notice_file_sha256: 693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f
+    - path: google.golang.org/genproto/googleapis/rpc
+      version: v0.0.0-20260706201446-f0a921348800
+      licence: Apache-2.0
+      h1: h1:qEHAMpSaUhtD0p3NbEEI83HwNGFxEwaSJ1G9PLnCBZE=
+      licence_file_sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+    - path: google.golang.org/protobuf
+      version: v1.36.12
+      licence: BSD-3-Clause
+      h1: h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=
+      licence_file_sha256: 4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20
+    - path: golang.org/x/net
+      version: v0.57.0
+      licence: BSD-3-Clause
+      h1: h1:K5+3DljvIuDG9/Jv9rvyMywYNFCQ9RSUY6OOTTkT+tE=
+      licence_file_sha256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+    - path: golang.org/x/sys
+      version: v0.47.0
+      licence: BSD-3-Clause
+      h1: h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
+      licence_file_sha256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+    - path: golang.org/x/text
+      version: v0.40.0
+      licence: BSD-3-Clause
+      h1: h1:Ub2Z6/xjgF1WrYQz2nuITOEegKFtiIy+rieRJ5lHZKs=
+      licence_file_sha256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+    used_for: 'The SimAccel daemon (shared/simaccel/daemon): the SUT-facing gRPC service and the grader''s
+      admin service are served with gRPC-Go; the messages are Protocol Buffers; x/net/netutil caps the connections,
+      x/sys/unix wraps the system calls (timer slack, clocks, sockets), x/text is a dependency of x/net. `go version
+      -m` of the daemon binary lists exactly these six modules.'
+    redistributed: true
+    redistributed_note: Linked statically into the daemon binary, which ships with the agent environment (shared/simaccel/docs/simaccel.md
+      section 15); for the module sources see source_note. LICENSE Part D section 3 carries the notices and
+      licence texts that the licences require, and names the Go runtime and standard library with the x/ libraries
+      in 3(c).
+    modifications: none
+    notes:
+    - The binary also contains the Go runtime and standard library of the toolchain that built it (Go 1.27.2; `go
+      version -m` shows the toolchain as go1.27.2). Their licence is the BSD-3-Clause text of the Go distribution
+      (its LICENSE, 'Copyright 2009 The Go Authors.'), which is word for word the text that LICENSE Part D section 3(c) reproduces
+      for x/net, x/sys and x/text (compared 2026-10-16); LICENSE Part D section 3(c) names the runtime and the standard library as
+      covered by it.
+    - go.sum also lists github.com/golang/protobuf, github.com/google/go-cmp and gonum.org/v1/gonum for the resolution
+      of the module graph; none of them is linked into the daemon binary.
+    - The Go stubs in shared/simaccel/daemon/internal/pb are generated from shared/simaccel/interfaces/simaccel.proto and
+      shared/simaccel/interfaces/simaccel_admin.proto
+      (project files, Apache-2.0) by protoc-gen-go 1.36.12 and protoc-gen-go-grpc 1.6.2 (build tools, not redistributed)
+      and import the libraries above; they are covered by the licence of the project as the protos they come from.
+    - 'The licence texts were read from the local module cache (no network): the LICENSE of grpc and of genproto is
+      the Apache-2.0 text in LICENSE Part B (one leading blank line more); the BSD-3-Clause texts of protobuf
+      and of the three x/ modules are reproduced in LICENSE Part D. Each of the four modules that has a PATENTS file (protobuf,
+      x/net, x/sys, x/text) ships the same Go project grant (sha256 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc);
+      the grant is not a condition of redistribution.'
+
+  - id: rfc7541-hpack-tables
+    kind: specification-tables
+    name: 'RFC 7541 (HPACK: Header Compression for HTTP/2): the static table of Appendix A and the Huffman code of
+      Appendix B, as constant tables of the C client library'
+    source_url: https://www.rfc-editor.org/rfc/rfc7541.txt
+    version: RFC 7541, May 2015, Standards Track (R. Peon, H. Ruellan); the text file is 117,827 bytes
+    licence: BSD-2-Clause
+    licence_name: 'Simplified BSD License (IETF Trust Legal Provisions, section 4.e: Code Components extracted from
+      an RFC)'
+    copyright: Copyright (c) 2015 IETF Trust and the persons identified as the document authors. All rights reserved.
+    licence_file:
+      copy: LICENSE
+      section: Part D, section 5 (BSD-2-Clause)
+    retrieved: 2026-10-23
+    download_gate: none
+    sha256: 2239d7f8fb839b69ae2e928e685559b11376888269f131512197a0e3bacf7f7a
+    sha256_of: the text file of the RFC as the RFC Editor publishes it (rfc7541.txt); the text itself is not in the
+      repository
+    local_path: shared/simaccel/client/tools/rfc7541_tables.json
+    files:
+    - path: shared/simaccel/client/tools/rfc7541_tables.json
+      bytes: 6646
+      sha256: e0d29185ed9e40ba6779ec785a3f1b21aadccbdc4f8166052dd9ba6252a8bbf7
+      role: The two tables parsed from the RFC (61 static entries and 257 Huffman codes); source of the generated
+        C constants.
+    - path: shared/simaccel/client/src/sa_hpack_tables.c
+      bytes: 60653
+      sha256: dac43d452424e0a8f0b5368b8ecbe60f1dfd29e80ad5268ed7aaccfdb9177292
+      role: 'generated: the static table, and the Huffman code as a finite-state decoder, as C constants'
+    used_for: libsimaccel.so (shared/simaccel/client), the C library with which an agent calls the SimAccel daemon,
+      reads the HTTP/2 replies of the daemon; their header blocks are HPACK-compressed (the client announces a dynamic
+      table of size 0, so only the static table and the Huffman code are needed).
+    redistributed: true
+    redistributed_note: The two files above are part of the repository. libsimaccel.so contains the static table and
+      Huffman decoder tables. LICENSE Part D section 5 carries the notice and licence text. The rest of the RFC is not copied.
+    modifications: 'Parsed from the RFC into JSON, then into C constants: the static table and a finite-state Huffman
+      decoder that reads four bits at a time. The extraction tools are not distributed. Only the C header comment
+      was updated to point to the consolidated LICENSE; the table data is unchanged.'
+    notes:
+    - The JSON has 61 static entries and 257 codes of 5 to 30 bits that fill the code space exactly; EOS is 30 ones.
+    - Whether the tables of Appendix A and B are Code Components in the sense of the Trust Legal Provisions is a legal
+      question. They are registered as carefully as possible (BSD-2-Clause with the Trust's copyright line, LICENSE Part A
+      scope rules, LICENSE Part D section 5).
+    - The RFC text was fetched on 2026-10-23; its SHA-256 is retained above as the extraction source.
+
+  - id: f3-corpus-v1-dev-2026-11-28
+    kind: text-corpus
+    name: "F3 development corpus (corpus-v1 layout): 455 public-domain English Project Gutenberg texts, byte-level BPE tokens"
+    status: >-
+      Development asset. It lets the F3-D2 closed loop run on a real corpus; it is not the reviewed corpus that
+      tasks/f3-d2/environment/app/task/interfaces/environment.md requires for an official result. The per-text rights review recorded for
+      simtok-corpus-v1 (file header and footer statements, the RDF "Public domain in the USA." field, contributors
+      named only in the body) was not repeated for these texts.
+    source_url: https://gutenberg.pglaf.org/cache/epub/<ebook>/pg<ebook>.txt
+    source_note: >-
+      Official Project Gutenberg mirror, as for simtok-corpus-v1. Most files were fetched in batches through the
+      project's rsync service (aleph.gutenberg.org::gutenberg-epub, the same files), the bulk method its robot
+      policy asks for; at most five connections at a time.
+    version: "snapshot 2026-11-28; ebook numbers 1001 to 1717 in ascending order"
+    licence: LicenseRef-PD-US-Gutenberg
+    copyright: >-
+      None claimed for the works. Selected from the catalogue only: Type Text, language code en, and every person
+      listed as author of the record has a death year of 1955 or earlier; a file that calls itself a copyrighted
+      Project Gutenberg edition is skipped. "Project Gutenberg" is a registered trademark of the Project Gutenberg
+      Literary Archive Foundation; the header and footer that carry it are stripped before use.
+    retrieved: 2026-11-28
+    download_gate: none
+    catalogue: {url: "https://gutenberg.pglaf.org/cache/epub/feeds/pg_catalog.csv", bytes: 21290329, sha256: 8c06ec1c46751dc184b640b8a8ed5842c873ae3b621d575f8e76837f12f33eb6}
+    local_path: local-data/f3/corpus-v1/
+    layout: "manifest.json, train.bin, eval.bin (unsigned 16-bit little-endian token ids), tokenizer.json; raw texts in local-data/f3/cache/raw/pg<N>.txt; per-text record in local-data/f3/corpus-v1.provenance.json"
+    manifest_sha256: d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7
+    record_sha256: 77a060cc9c5e74df39fd554dc741db6ff4e53812e4248b244e1fce4c6fd8b09f
+    training_input_sha256: 55f7d0a436409877f80f0039a2a85002933029044657f01983970e797357ed3b
+    training_input_note: "sha256 of the lines '<ebook number> <stripped sha256>' of the 455 texts sorted by number"
+    files:
+      train.bin: {bytes: 112493570, sha256: d9ec65993da44cb08033a8534ec92ef5cb8afd2ae483e5bd9ccf39665e97683a, tokens: 56246785}
+      eval.bin: {bytes: 4464864, sha256: 97a13101dea0ce69a48a6da67f38bd122b94f6f0f9816dcb3ef6340c7f381f39, tokens: 2232432}
+      tokenizer.json: {bytes: 260165, sha256: 8d1594889532a459c42604107de8a6c6dee991527dabae34070568a5f25676e1}
+    summary: {texts: 455, train_texts: 437, eval_texts: 18, raw_bytes: 203032233, stripped_bytes: 190065947}
+    made_by: "cbtools.runtime.f3.corpus (shared/cbtools/runtime/f3/corpus.py; invoked through the original CLI, which is no longer available; the module's own entry point is `PYTHONPATH=shared python3 -m cbtools.runtime.f3.corpus --out DIR --cache DIR`, not run since the restructure), tokenizers 0.23.3: byte-level BPE, 4096 entries, trained on the train split only; every 25th selected text is held out as the evaluation stream"
+    used_for: "Training and evaluation token streams of the F3-D2 grading (tasks/f3-d2) and of the grading of F3-D3, S3, S19 and X5 (tasks/f3-d3, tasks/s3, tasks/s19, tasks/x5); the dataset of X3 (tasks/x3/tests/image/dataset-manifest.json) was generated from its evaluation split. No other use."
+    redistributed: true
+    redistributed_note: >-
+      The texts and token files are not in the repository; local-data/ is not tracked. Since 2026-12-03 the token
+      files, tokenizer.json, manifest.json, the per-text record (corpus-v1.provenance.json, record_sha256 above) and
+      the F3 runtime lock that pins this manifest are published as the public, anonymously pullable asset image
+      docker.io/congraaa/infracraftbench:f3-corpus-v1-d63b07ca-6734fa63
+      (sha256:6734fa63f2263e0cec1ac57a91af03fd4939384e60774a3b207bd58bbdc97f6f; files under /infracraftbench-assets/,
+      checked by its manifest.sha256). The token ids decode to the stripped texts with tokenizer.json, so this is a
+      redistribution of the texts. It was published without the per-text rights review in the note below; the image
+      carries a README.txt saying so. Anyone can still rebuild the corpus with the module named in made_by, or from
+      the pinned list of texts with shared/corpus/build.py; the result of the former depends on the mirror's
+      current files.
+    modifications: "Project Gutenberg header (through the START line) and footer (from the END line) removed, line ends normalised to LF. Texts of fewer than 100,000 or more than 3,000,000 bytes after stripping are left out."
+    notes:
+      - "Before any official use: repeat the per-text rights review of simtok-corpus-v1 on these 455 texts, or replace the corpus with a reviewed one, and freeze the token files instead of rebuilding them."

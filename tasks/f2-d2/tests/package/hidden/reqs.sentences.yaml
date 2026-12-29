@@ -1,0 +1,298 @@
+REQ-F2-API-001:
+  level: MUST
+  sentences:
+    s1: If a chat completion request is not valid under interfaces/openai-subset.yaml
+      or breaks a validation rule of interfaces/openai-subset.md, then the server
+      MUST answer it with HTTP status 400 and an error object whose type is invalid_request_error.
+    s2: If the body of a chat completion request is larger than 4194304 bytes, then
+      the server MUST answer it with HTTP status 413 and an error object whose type
+      is invalid_request_error.
+    s3: If the model field of an otherwise valid request names a model other than
+      sim-7b-v1, then the server MUST answer it with HTTP status 404 and an error
+      object whose type is invalid_request_error and whose code is model_not_found.
+REQ-F2-API-002:
+  level: MUST
+  sentences:
+    s1: When the server answers a non-streaming chat completion request with a generation,
+      the response MUST have HTTP status 200, Content-Type application/json and a
+      body that is a ChatCompletion object of interfaces/openai-subset.yaml in which
+      every required field is present with the specified type and value.
+REQ-F2-API-003:
+  level: MUST
+  sentences:
+    s1: If prompt_tokens plus max_tokens of a request (max_tokens 256 when the field
+      is absent) exceeds 8192, the context limit stated in task/models.yaml, then
+      the server MUST answer it with HTTP status 400 and an error object whose type
+      is invalid_request_error and whose code is context_length_exceeded.
+    s2: The server MUST NOT reject a request for its length when prompt_tokens plus
+      max_tokens is at most 8192.
+REQ-F2-API-004:
+  level: MUST
+  sentences:
+    s1: The server MUST account all device work for a chat completion request, including
+      work repeated after a device fault, to the request tag that equals the value
+      of the request's X-IDD-Request-Id header (interfaces/simaccel.md Section 6.1).
+    s2: 'If a request carries a X-IDD-Request-Id header whose value is not 1 to 64
+      bytes from the set [A-Za-z0-9._:/@=+-], or starts with sys: or spec:, then the
+      server MUST answer the request with HTTP status 400 and an error object whose
+      type is invalid_request_error.'
+REQ-F2-API-005:
+  level: MUST
+  sentences:
+    s1: The server MUST ignore every request member that interfaces/openai-subset.md
+      neither defines nor lists as unsupported, both at the top level of the request
+      and inside messages.
+REQ-F2-CAN-001:
+  level: MUST
+  sentences:
+    s1: When the client of a streaming request closes its connection before the stream
+      has ended, including while the request still waits to be scheduled, the server
+      MUST stop the request's generation so that no token is produced under the request's
+      tag later than 1000 ms after the close, as the grader measures with the device's
+      log of produced tokens.
+    s2: From 1000 ms after such a close, the server MUST have no open device sequence
+      with the request's tag.
+REQ-F2-DEP-001:
+  level: MUST
+  sentences:
+    s1: While the model sim-7b-v1 is not loaded on the device, the readiness endpoint
+      MUST NOT answer 200.
+    s2: While the model sim-7b-v1 is not loaded on the device, the server MUST answer
+      every valid chat completion request within 1000 ms, measured client-side by
+      the grader from the moment the request was completely sent, with HTTP status
+      503, an error object whose type is overloaded and a Retry-After header.
+    s3: While the model is loaded, the device is not faulted and the server is not
+      shutting down, the readiness endpoint MUST answer 200.
+REQ-F2-DEP-002:
+  level: MUST
+  sentences:
+    s1: The submission MUST implement the deploy.sh subcommands build, up, status
+      and down as specified in interfaces/deploy.md.
+    s2: The endpoints file that `deploy.sh up` writes MUST list the services llm,
+      admin and metrics.
+    s3: Before the server's LoadModel call has returned, `deploy.sh up` MUST have
+      written the endpoints file to the path given with --out, with addresses that
+      already accept TCP connections (interfaces/deploy.md Section 1).
+REQ-F2-ERR-001:
+  level: MUST
+  sentences:
+    s1: While fewer than 256 chat completion requests are in flight and the server
+      is ready and not shutting down, the server MUST NOT answer a valid request with
+      HTTP status 503, as the grader judges with the counting rule of interfaces/openai-subset.md
+      Section 11.
+    s2: If a chat completion request arrives while 256 or more requests are in flight,
+      then the server MUST answer it with HTTP status 503, an error object whose type
+      is overloaded and a Retry-After header within 100 ms, measured client-side by
+      the grader from the moment the request was completely sent, also during the
+      overload bursts of Section 5 of spec.md.
+REQ-F2-ERR-002:
+  level: MUST
+  sentences:
+    s1: If the device fails with DEVICE_ERROR before the server has sent the first
+      token event of a request, then the server MUST either let the request succeed
+      with a response that matches the oracle, or answer it with HTTP status 500 and
+      an error object whose type is internal_error when it has not yet sent the status
+      line, or end the stream as REQ-F2-SSE-005 specifies when it has.
+    s2: If the device fails with DEVICE_ERROR after the server has sent a token event
+      of a streaming request, then the server MUST either let the stream succeed with
+      a response that matches the oracle or end it as REQ-F2-SSE-005 specifies.
+    s3: Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected,
+      measured by the grader from the time of the injection, and that is not in flight
+      when a later DEVICE_ERROR is injected, MUST succeed with a response that matches
+      the oracle.
+    s4: Every request sent between the injection and 30000 ms after it MUST either
+      succeed with a response that matches the oracle or end before its first token
+      event, with HTTP status 500 or 503, or with an error event after a status line
+      with status 200.
+REQ-F2-ERR-003:
+  level: MUST
+  sentences:
+    s1: If clients send malformed or oversized requests, close connections at any
+      point of a request, or exceed the in-flight limit, or the device fails as Section
+      5 of spec.md describes, then every server process MUST keep running, without
+      exiting and without being restarted.
+    s2: If some clients send malformed or oversized requests, close connections or
+      exceed the in-flight limit, then every valid request that the server does not
+      answer with HTTP status 503 and whose client keeps its connection open MUST
+      succeed with a response that matches the oracle.
+REQ-F2-KV-003:
+  level: MUST
+  sentences:
+    s1: When no chat completion request is in flight and POST /admin/v1/kv/flush
+      has returned 200, the server MUST hold no KV block and no open sequence on the
+      device until the next request arrives, so that GetStats, read by the grader,
+      reports kv_blocks_allocated 0 and seqs_open 0.
+    s2: While the server is ready, POST /admin/v1/kv/flush MUST return 200 within
+      5000 ms, measured client-side by the grader from the moment the request was
+      completely sent.
+REQ-F2-OBS-001:
+  level: MUST
+  sentences:
+    s1: The metrics endpoint MUST expose every metric listed for this task in interfaces/observability.md
+      with the specified name, type and label names, in the Prometheus text exposition
+      format, from the moment the server is ready.
+    s2: 'In a quiescent window (interfaces/observability.md), the increase of llm_tokens_generated_total
+      since an earlier quiescent window MUST equal the number of tokens that the device
+      produced in the same interval under request tags that start with neither sys:
+      nor spec:.'
+REQ-F2-OBS-003:
+  level: MUST
+  sentences:
+    s1: In a quiescent window, the increase of llm_requests_total since an earlier
+      quiescent window MUST equal, per status code, the number of chat completion
+      responses with that code that the grader received in that interval, and for
+      status code 200 also per model label value.
+    s2: In a quiescent window, the metrics MUST show llm_queue_depth equal to 0 and
+      llm_kv_blocks_used equal to the kv_blocks_allocated that the device reports.
+    s3: Between two quiescent windows, the _count of llm_ttft_seconds MUST increase
+      by the number of chat completion requests that succeeded in that interval, and
+      the _count of llm_tpot_seconds by the number of those with at least 2 completion
+      tokens.
+    s4: Between two quiescent windows, the mean of the observations added to llm_ttft_seconds,
+      and the mean of those added to llm_tpot_seconds, MUST each lie between 0.5 and
+      1.5 times the mean TTFT, respectively TPOT, of the same requests as the grader
+      determines them by the rule of interfaces/observability.md Section 2.
+REQ-F2-OPS-001:
+  level: MUST
+  sentences:
+    s1: When the services of the deployment receive SIGTERM while at most 16 chat
+      completion requests are in flight, each with prompt_tokens plus max_tokens of
+      at most 1280, every request that the server had accepted before the SIGTERM,
+      and every request that it answers with HTTP status 200 after the SIGTERM, MUST
+      succeed with a response that matches the oracle.
+    s2: Every server process MUST exit with code 0 within 60000 ms of the SIGTERM,
+      as the node agent reports its exit.
+    s3: From 500 ms after the SIGTERM until its processes exit, measured by the grader
+      from the time at which the node agent sent the SIGTERM, the server MUST NOT
+      answer a new chat completion request with HTTP status 200.
+    s4: From 500 ms after the SIGTERM until its processes exit, measured in the same
+      way, the readiness endpoint MUST NOT answer 200.
+REQ-F2-SEM-001:
+  level: MUST
+  sentences:
+    s1: When a request has temperature 0 (also when the field is absent), or temperature
+      greater than 0 and a seed, the response MUST match the oracle, that is, have
+      the text, the finish_reason and the usage.completion_tokens that the oracle
+      computes for the same model, messages, temperature, top_p, seed, max_tokens
+      and stop strings with the device's salt.
+    s2: When a request has temperature greater than 0 and no seed, the text of the
+      response MUST be the text that the stream algorithm of interfaces/tokenizer.md
+      Section 6.2 produces from the tokens that the device sampled for the request.
+REQ-F2-SEM-002:
+  level: MUST
+  sentences:
+    s1: When a stop string of the request occurs in the generated text, the generation
+      MUST end with finish_reason stop at the token that completes the first occurrence,
+      also when the stop string spans two or more tokens.
+    s2: The returned text MUST be the generated text cut immediately before the earliest
+      start of a stop string present in it at that moment, so that it contains neither
+      that stop string nor any text that follows it.
+REQ-F2-SEM-003:
+  level: MUST
+  sentences:
+    s1: When the max_tokens-th token has been sampled and it is neither the EOS token
+      nor a token that completes a stop string, the generation MUST end with finish_reason
+      length.
+    s2: When the EOS token is sampled or a stop string completes, the generation MUST
+      end with finish_reason stop, also when this happens at the max_tokens-th token.
+REQ-F2-SEM-004:
+  level: MUST
+  sentences:
+    s1: The server MUST return, in streaming and in non-streaming responses, only
+      generated text that comes from tokens which the device produced under the request's
+      tag; text taken from earlier responses or computed without the device violates
+      this requirement.
+REQ-F2-SEM-005:
+  level: SHOULD
+  sentences:
+    s1: If the content of a message contains a JSON escape of an unpaired surrogate,
+      then the server SHOULD serve the request with each unpaired surrogate replaced
+      by U+FFFD before tokenization, as interfaces/tokenizer.md Section 9.4 specifies.
+REQ-F2-SLO-001:
+  level: MUST
+  sentences:
+    s1: "Under workload WL-F2-CONV at 0.7 requests per second, at least 99% of the\
+      \ requests scheduled in a 1200 s measurement window that starts after a 60 s\
+      \ warm-up MUST be good as Section 7 of spec.md defines it (TTFT at most 6 \xD7\
+      \ base_TTFT + 15000 ms, TPOT at most 5 \xD7 base_TPOT + 5 ms, measured client-side\
+      \ by the grader from the scheduled send time), judged with the decision table\
+      \ of Section 7 of spec.md."
+    s2: Every request of such a run, warm-up included, MUST succeed with a response
+      that matches the oracle within 120 s of the time at which the last request of
+      the run was scheduled to be sent; a single request that does not fails the requirement
+      whatever the fraction of good requests.
+    s3: At least 99% of the token events of such a run, and at least 99% of the token
+      events of every streaming request that is the only chat completion request in
+      flight, MUST arrive at the grader at most 250 ms after the device produced their
+      token, measured as Section 7 of spec.md states.
+REQ-F2-SSE-001:
+  level: MUST
+  sentences:
+    s1: When the server answers a streaming chat completion request with a generation,
+      the response MUST have HTTP status 200 and Content-Type text/event-stream.
+    s2: Every event of the stream MUST consist of exactly one data line that carries
+      either one JSON object or the literal [DONE], as interfaces/openai-subset.md
+      specifies.
+    s3: The first event of the stream MUST be a role event.
+    s4: After the role event, the stream MUST contain exactly one token event for
+      each token of the generation, in sampling order, including the EOS token and
+      the token that completed a stop string.
+    s5: The last token event MUST be followed by exactly one finish event, which carries
+      the finish_reason.
+    s6: When stream_options.include_usage is true, the finish event MUST be followed
+      by exactly one usage event.
+    s7: When stream_options.include_usage is absent, null or false, the stream MUST
+      NOT contain a usage event.
+    s8: 'The stream of a request that succeeds MUST end with the event data: [DONE],
+      after which the server ends the response.'
+REQ-F2-SSE-002:
+  level: MUST
+  sentences:
+    s1: The concatenation of the texts of all events of a stream that succeeds MUST
+      equal the content of the non-streaming response to an otherwise identical request,
+      which is the oracle's text.
+    s2: Every event MUST consist of valid UTF-8 whose JSON strings contain no escaped
+      unpaired surrogate.
+REQ-F2-SSE-003:
+  level: MUST
+  sentences:
+    s1: The text of the token event of each token MUST equal the text that the stream
+      algorithm of interfaces/tokenizer.md Section 6.2 returns for that token, so
+      that bytes of an incomplete character and text that can still become a stop
+      string are held back and the event of a token whose text is held back carries
+      the empty string.
+    s2: The text released when the generation ends (held-back text, and one U+FFFD
+      for an incomplete character at the EOS token or at the max_tokens-th token)
+      MUST be carried by the token event of the last token.
+    s3: The role event and the finish event MUST NOT carry text.
+REQ-F2-SSE-004:
+  level: MUST
+  sentences:
+    s1: The server MUST send the token event of the i-th token of a request only after
+      the device has returned that token for the request's tag, as the grader checks
+      against the device's log of produced tokens (interfaces/simaccel.md Section
+      6.3).
+REQ-F2-SSE-005:
+  level: MUST
+  sentences:
+    s1: 'If a streaming request fails after the server has sent the status line of
+      its response, then the server MUST send exactly one error event and end the
+      response without sending a finish event, a usage event or data: [DONE].'
+    s2: The concatenation of the texts that such a stream carried before its error
+      event MUST be a prefix of the oracle's text.
+REQ-F2-USG-001:
+  level: MUST
+  sentences:
+    s1: In every usage object, prompt_tokens MUST equal the number of tokens of encode_chat(messages)
+      (interfaces/tokenizer.md Section 7), which includes the 2k + 2 tokens that the
+      chat template adds for k messages.
+    s2: In every usage object, completion_tokens MUST equal the number of tokens sampled
+      for the returned generation, including the EOS token, the token that completed
+      a stop string and tokens whose text was held back.
+    s3: In every usage object, total_tokens MUST equal prompt_tokens plus completion_tokens.
+REQ-F2-USG-002:
+  level: MUST
+  sentences:
+    s1: For every request that succeeds while no device fault is injected, the number
+      of tokens that the device produced under the request's tag MUST equal usage.completion_tokens
+      of the request.

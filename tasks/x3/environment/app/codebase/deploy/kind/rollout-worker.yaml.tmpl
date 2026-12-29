@@ -1,0 +1,44 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# SKELETON, NOT A WORKING MANIFEST. Shows only the fixed mount/command contract of a rollout slot.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rollout
+  namespace: rlpost-sut
+spec:
+  serviceName: rollout
+  replicas: 4
+  selector:
+    matchLabels: {app: rlpost-rollout}
+  template:
+    metadata:
+      labels: {app: rlpost-rollout}
+    spec:
+      nodeSelector: {rlpost.infracraftbench.dev/role: rollout}
+      # TODO(platform): anti-affinity so each rollout node hosts exactly one slot.
+      containers:
+        - name: rollout
+          image: ${RUNTIME_IMAGE}
+          imagePullPolicy: Never
+          command: ["python3", "/opt/rlpost/workload/rollout_worker.py"]
+          env:
+            - {name: OMP_NUM_THREADS, value: "1"}
+            - {name: MKL_NUM_THREADS, value: "1"}
+            - {name: MKL_CBWR, value: "AVX2"}
+            - {name: ATEN_CPU_CAPABILITY, value: "avx2"}
+            - {name: ONEDNN_MAX_CPU_ISA, value: "AVX2"}
+            - {name: PYTHONHASHSEED, value: "0"}
+            - {name: PYTHONPATH, value: "${RLRT_PYTHONPATH}"}
+          # TODO(platform): resources (requests == limits), credentials, supervision, readiness.
+          volumeMounts:
+            - {name: app, mountPath: /opt/rlpost/app, readOnly: true}
+            - {name: workload, mountPath: /opt/rlpost/workload, readOnly: true}
+            - {name: dataset, mountPath: /datasets/rlprompts-v1, readOnly: true}
+            - {name: lock, mountPath: /opt/rlpost/runtime-lock.json, readOnly: true}
+            - {name: audit, mountPath: /run/rlpost}
+      volumes:
+        - {name: app, hostPath: {path: /opt/rlpost/app, type: Directory}}
+        - {name: workload, hostPath: {path: /opt/rlpost/workload, type: Directory}}
+        - {name: dataset, hostPath: {path: /datasets/rlprompts-v1, type: Directory}}
+        - {name: lock, hostPath: {path: /opt/rlpost/runtime-lock.json, type: File}}
+        - {name: audit, hostPath: {path: /run/rlpost, type: Directory}}

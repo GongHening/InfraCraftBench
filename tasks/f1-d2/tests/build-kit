@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Build the trusted grading kit in a container on a grading host.
+#   build-kit CHECKOUT NEW_KIT           the F1 kit: idnode, idload, idcheck, idfs and the pinned Python libraries
+#   build-kit CHECKOUT NEW_KIT TRACES    the F2 kit, with the simulator runtime and the pinned trace
+# The sources are copied to NEW_KIT/work in the layout of the checkout and built in its shared directory.
+set -euo pipefail
+repo=$(realpath "${1:?checkout path}")
+kit=$(realpath -m "${2:?new kit path}")
+traces=${3:-}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+mkdir "$kit"
+mkdir -p "$kit/work/shared" "$kit/bin" "$kit/python"
+cp -a "$repo/shared/f1-tools" "$repo/shared/cbtools" "$repo/shared/Makefile" "$kit/work/shared/"
+cp  "$here/requirements.txt" "$kit/work/"
+args=()
+if [[ -n $traces ]]; then
+    traces=$(realpath "$traces")
+    mkdir -p "$kit/oracle"
+    cp -a "$repo/shared/simaccel" "$kit/work/shared/"
+    cp "$repo/tasks/f2-d2/tests/trace-pins.json" "$kit/work/"
+    args+=(-v "$traces:/traces:ro")
+fi
+read -r -a engine <<< "${CB_DOCKER:-docker}"
+"${engine[@]}" run --rm --init --cpus 8 --memory 8g --pids-limit 1024 \
+    --label "org.infracraftbench.run=${CB_SINGLE_HOST_RUN:-trusted-kit-$(basename "$kit")-$$}" \
+    --label org.infracraftbench.role=runtime-builder --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-modules \
+    -v "$kit:/kit" "${args[@]}" -w /kit/work/shared "${CB_BUILD_IMAGE:-infracraftbench-build:dev}" bash -euc '
+        python3 -m pip install --disable-pip-version-check --target /kit/python -r ../requirements.txt
+        if [[ ! -d /traces ]]; then make build-tools; fi
+        if [[ -d /traces ]]; then
+            export PYTHONPATH=/kit/python:/kit/work/shared CB_REPO_ROOT=/kit/work
+            python3 -m cbtools runtime --build --out /kit/runtime
+            mkdir -p /kit/runtime/traces
+            cp /traces/AzureLLMInferenceTrace_conv.csv /kit/runtime/traces/
+            cp ../trace-pins.json /kit/runtime/traces/manifest.json
+            sim=simaccel
+            install -m 755 "$sim"/daemon/bin/{simaccel-daemon,simaccel-control} /kit/bin/
+            install -m 644 "$sim"/oracle/build/lib*.so /kit/oracle/
+        fi
+        install -m 755 build/bin/* /kit/bin/
+    ' > "$kit/build.log" 2>&1
+(cd "$kit" && find bin python -type f -print0 | sort -z | xargs -0 sha256sum) > "$kit/manifest.sha256"
+if [[ -n $traces ]]; then
+    (cd "$kit" && find oracle runtime -type f -print0 | sort -z | xargs -0 sha256sum) >> "$kit/manifest.sha256"
+fi
+if [[ -n $traces ]]; then
+    python3 - "$kit/runtime/traces" <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+files = json.loads((root / "manifest.json").read_text())["files"]
+if any(hashlib.sha256((root / name).read_bytes()).hexdigest() != digest
+       for name, digest in files.items()):
+    raise SystemExit("F2 conversation trace differs from its pinned digest")
+PYTHON
+fi

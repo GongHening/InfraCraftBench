@@ -1,0 +1,66 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# WL-F2-CONV: a chat conversation trace replayed open-loop. The offered rate is not part of this file;
+# it is stated by the requirement that uses the workload (REQ-F2-SLO-001). Field meanings: README.md.
+name: WL-F2-CONV
+since: 2
+description: >-
+  The conversation trace of the Azure LLM inference dataset 2023, replayed open-loop. A run replays
+  consecutive entries of the trace from a chosen start entry, with their time axis scaled to the
+  stated rate; every request carries one user message and asks for a stream.
+source:
+  dataset: "Azure LLM inference trace 2023 (conversation)"
+  file: AzureLLMInferenceTrace_conv.csv
+  url: "https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md"
+  licence: CC-BY-4.0
+  credit: "Microsoft Azure Public Dataset; the traces published with the Splitwise paper (ISCA 2024)"
+  columns: [TIMESTAMP, ContextTokens, GeneratedTokens]
+  use_of_columns: "TIMESTAMP gives the arrival time, ContextTokens the prompt length, GeneratedTokens the output length; no text of the trace is used"
+statistics:
+  trace: {requests: 19366, duration_s: 3600}
+  arrivals: {mean_rate_rps: 5.53, interarrival_cv: 1.09}
+  input_tokens: {median: 1020, p99: 4142, max: 14050}
+  output_tokens: {median: 129, p99: 601, max: 1000, note: "GeneratedTokens of the trace, before the max_tokens cap of request.max_tokens"}
+window:
+  choice: "the fixed seed of the check determines the trace entry at which its one run starts; the start entry is not published"
+  dev_window: "for local runs: the 191 entries of trace seconds [0, 60), none of which the filter skips; start again at the first entry when a run needs more entries"
+loop: open
+arrival: trace
+honour_trace_timestamps: true     # scheduled send times follow the scaled trace; they do not depend on responses
+time_scale: >-
+  A run uses consecutive trace entries in trace order from its start entry, leaving out the entries
+  that the filter skips. Let N be the number of requests of the run, R the rate in requests per second
+  that the requirement states, and t_1 and t_N the trace times of the first and of the N-th entry used.
+  The entry at trace time t is scheduled at (t - t_1) x r / R seconds after the start of the run, with
+  r = (N - 1) / (t_N - t_1). The offered mean rate is therefore R and the burstiness of the trace is
+  kept. The seconds of the schedule are device time (task/spec.md Section 7).
+filter: >-
+  A trace entry is skipped when ContextTokens + min(GeneratedTokens, 1024)
+  is larger than 5120.
+request:
+  messages: >-
+    One message with role user. Its content encodes to max(1, ContextTokens - 4) tokens, so that
+    prompt_tokens (which includes the 4 tokens that the chat template adds to a one-message
+    conversation, tokenizer.md) equals max(5, ContextTokens).
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8; a character may be split over two or more tokens.
+  max_tokens: "min(GeneratedTokens, 1024), at least 1; in the run of REQ-F2-SLO-001 at most 32 (task/spec.md Section 7)"
+  model: "sim-7b-v1"
+  stream: true
+  include_usage: 0.5              # fraction of requests that carry stream_options {include_usage: true}
+sampling:
+  - {share: 0.5,  temperature: 0}
+  - {share: 0.25, temperature: 0.7, top_p: 1.0, seed: uniform-int64}
+  - {share: 0.25, temperature: 0.7, top_p: 0.9, seed: uniform-int64}
+stop:
+  share: 0.2                      # fraction of requests that carry the member stop
+  strings: ["\n\n", "。", " the", "END"]
+  per_request: "1 or 2 distinct strings of this list, as an array"
+connections: >-
+  HTTP/1.1, one connection per request, at most 24 at a time; a request whose send time comes while 24
+  are open waits in the client, and this wait counts in its TTFT. The client closes
+  no connection while a response is outstanding.
+cancellation: none                # this workload never disconnects a client
+warmup_s: 0
+requests: 459                     # the length of the run of REQ-F2-SLO-001
+seed: per-run                     # the fixed seed of the check

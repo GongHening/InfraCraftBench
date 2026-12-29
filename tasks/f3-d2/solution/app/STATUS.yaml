@@ -1,0 +1,76 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: F3-D2
+variant: p000
+claims:
+- req: REQ-F3-JOB-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-JOB-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-CLI-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-CKP-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-REC-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-REC-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-CKP-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-MET-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-DEP-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-OBS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-OPS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh
+- req: REQ-F3-DEP-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
+  - selftest.sh

@@ -1,0 +1,14 @@
+{
+  "schema": "s14-workload-v1",
+  "provenance": "original synthetic; random English words; no production trace",
+  "development_seeds": [7, 11, 13],
+  "evaluator_seeds": "three fixed seeds published with the grader",
+  "workloads": {
+    "WL-REUSE": {"tenants": 6, "system_prompts_per_tenant": 2, "system_prompt_words": 380, "duration_s": 300,
+                 "arrival": "poisson", "rate_per_tenant_per_s": 1.0, "question_words": [15, 150], "max_tokens": 16},
+    "latency-pairs": {"pairs_per_tenant": 20, "system_prompt_words": 760, "gap_ms": 1000, "between_pairs_ms": 300},
+    "tenant-policy-snapshot": {"tenants": 2, "gateways": 3, "published_prompts": 4, "patches": 2,
+                               "held_dispatches": 2, "completion_order": ["Z", "Y", "X"], "requests": 6}
+  },
+  "status": "WL-REUSE and latency-pairs are development shapes for local load tests; the single-host grader runs the workload of spec section 5.12"
+}

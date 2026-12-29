@@ -1,0 +1,30 @@
+{
+  "schema": "infracraftbench-toolchains-v1",
+  "status": "declared-unpinned",
+  "network_during_build": false,
+  "task": "S19",
+  "languages": {
+    "go": {
+      "version": "1.22",
+      "module": "codebase/controller/go.mod",
+      "dependencies": "standard library only (no go.sum entries)",
+      "environment": {"GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "CGO_ENABLED": "0"},
+      "outputs": ["build/bin/heron-controller", "build/bin/heron-agent", "build/bin/heronctl"]
+    },
+    "cpp": {
+      "compiler": "g++ 12 (GNU C++17)",
+      "standard": "c++17",
+      "flags": ["-std=c++17", "-O2", "-Wall", "-Wextra", "-pthread"],
+      "dependencies": "glibc and libstdc++ only",
+      "outputs": ["build/bin/heron-watchdog", "build/bin/watchdog-test"]
+    },
+    "python": {
+      "tooling": "CPython 3.11 or newer, standard library only (build checks, selftest runner, deploy helpers)",
+      "stage_runtime": "evaluator-provided frozen interpreter /opt/infracraftbench/torch-venv/bin/python described by the f3-runtime-v1 runtime lock (CPU torch with Gloo, numpy, safetensors)",
+      "dependencies": "no third-party packages beyond the frozen runtime"
+    },
+    "bash": {"version": "5.x", "utilities": ["coreutils", "util-linux setsid", "procps pkill"]}
+  },
+  "offline_policy": "Builds and deployments run without network access. Nothing may be downloaded, vendored from the network, or fetched by go, pip or any other tool; all dependencies above are preinstalled in the evaluator image pinned by digest.",
+  "pinning": "Exact toolchain builds are fixed by the evaluator image digest recorded with the runtime lock; versions here are minimums for local development."
+}
