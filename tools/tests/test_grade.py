@@ -55,9 +55,9 @@ class GraderImageTests(unittest.TestCase):
         self.addCleanup(area.cleanup)
         self.root = Path(area.name)
         self.calls = self.root / "calls"
+        self.omit = ()
         grader = self.root / "grader"
         grader.mkdir()
-        shutil.copy(GRADER / "rubric-v1.csv", grader)
         shutil.copy(GRADER / "grade", grader)
         engine = self.root / "docker"
         engine.write_text(ENGINE)
@@ -73,8 +73,9 @@ class GraderImageTests(unittest.TestCase):
         (tests.parent / "task.toml").write_text(toml)
         if profile is None:
             profile = tomllib.loads(toml).get("verifier", {}).get("profile", "")
-        if (source / "performance.json").exists():
-            shutil.copy(source / "performance.json", tests)
+        for name in ("performance.json", "rubric.json"):
+            if name not in self.omit and (source / name).exists():
+                shutil.copy(source / name, tests)
         wrapper = source / "test.sh"
         if wrapper.exists():
             script = shutil.copy(wrapper, tests)
@@ -173,7 +174,7 @@ class GraderImageTests(unittest.TestCase):
     def test_unlisted_task_cannot_run_historical_image(self):
         result = self.grade("F1-D20", toml=f'[grader]\nimage = "{PIN}"\n')
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("has no entry", result.stderr)
+        self.assertIn("missing or empty rubric", result.stderr)
         self.assertEqual(self.log, "")
 
     def test_failures_do_not_fall_back_to_an_old_image(self):
@@ -189,7 +190,7 @@ class GraderImageTests(unittest.TestCase):
                     self.assertIn("\nimage rm localhost/infracraftbench-grader:x3-full-base-", self.log)
 
     def test_missing_rubric_cannot_fall_back_to_historical_image(self):
-        (self.root / "grader/rubric-v1.csv").unlink()
+        self.omit = ("rubric.json",)
         result = self.grade("F1-D2")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self.log, "")

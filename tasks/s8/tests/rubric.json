@@ -1,0 +1,74 @@
+{
+  "groups": [
+    {
+      "name": "Deployment, clients and observability",
+      "points": 8,
+      "checks": [
+        "S8-BLD-001",
+        "S8-REG-001",
+        "S8-SDK-001",
+        "S8-SDK-002",
+        "S8-SDK-003",
+        "S8-OBS-001",
+        "S8-OBS-002"
+      ]
+    },
+    {
+      "name": "Restarts, node faults and topology",
+      "points": 10,
+      "checks": [
+        "S8-OPS-001",
+        "S8-CHK-001",
+        "S8-TOP-001"
+      ]
+    },
+    {
+      "name": "Namespace and cross-shard transactions",
+      "points": 18,
+      "checks": [
+        "S8-NS-001",
+        "S8-NS-002",
+        "S8-NS-003",
+        "S8-NS-004",
+        "S8-NS-005",
+        "S8-TXN-001",
+        "S8-TXN-002",
+        "S8-TXN-003"
+      ]
+    },
+    {
+      "name": "Reads, writes, leases and reclamation",
+      "points": 14,
+      "checks": [
+        "S8-IO-001",
+        "S8-OUL-001",
+        "S8-OUL-002",
+        "S8-GC-001",
+        "S8-GC-003",
+        "S8-OUL-003"
+      ]
+    },
+    {
+      "name": "Atomic publication and incremental cloning",
+      "points": 22,
+      "checks": [
+        "S8-PUB-001",
+        "S8-PUB-002",
+        "S8-PUB-003",
+        "S8-CLONE-001",
+        "S8-CLONE-002",
+        "S8-PUB-004"
+      ]
+    },
+    {
+      "name": "Consistency scrubbing and workload verification",
+      "points": 8,
+      "checks": [
+        "S8-FSCK-001",
+        "S8-FSCK-002",
+        "S8-PERF-001",
+        "S8-PERF-002"
+      ]
+    }
+  ]
+}

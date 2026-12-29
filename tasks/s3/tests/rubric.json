@@ -1,0 +1,57 @@
+{
+  "groups": [
+    {
+      "name": "Asynchronous saves and final drain",
+      "points": 10,
+      "checks": [
+        "S3-PAUSE",
+        "S3-DRAIN"
+      ]
+    },
+    {
+      "name": "Snapshots, atomic publication and acknowledgment",
+      "points": 22,
+      "checks": [
+        "S3-SNAPSHOT",
+        "S3-PUBLISH",
+        "S3-ACK"
+      ]
+    },
+    {
+      "name": "Recovery, faults and numerical replay",
+      "points": 22,
+      "checks": [
+        "S3-RESTORE",
+        "S3-FAULTS",
+        "S3-REPLAY",
+        "S3-IOERROR"
+      ]
+    },
+    {
+      "name": "Cleanup and retention",
+      "points": 8,
+      "checks": [
+        "S3-CLEANUP",
+        "S3-RETENTION"
+      ]
+    },
+    {
+      "name": "Memory, quotas and paired runs",
+      "points": 10,
+      "checks": [
+        "S3-MEMORY",
+        "S3-QUOTA",
+        "S3-ETTR"
+      ]
+    },
+    {
+      "name": "Execution authenticity and interfaces",
+      "points": 8,
+      "checks": [
+        "S3-WORKLOAD",
+        "S3-API",
+        "S3-DEPLOY"
+      ]
+    }
+  ]
+}

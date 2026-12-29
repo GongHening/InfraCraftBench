@@ -6,7 +6,7 @@ import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2] / "grader"))
+sys.path.insert(0, str(HERE.parents[2] / "tools"))
 try:
     import f3_throughput as trial
 finally:

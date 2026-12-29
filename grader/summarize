@@ -7,422 +7,20 @@ A partial set reports provisional means only. Matching a receipt detects inconsi
 files but does not authenticate an untrusted party who can replace both files.
 """
 import argparse
-import csv
-from fractions import Fraction
 from hashlib import sha256
-import io
 import json
 import math
 from pathlib import Path
-import re
-import runpy
-from types import SimpleNamespace
+import sys
 
 GRADER = Path(__file__).resolve().parent
-RUBRIC_PATH = GRADER / "rubric-v1.csv"
-RUBRIC_VERSION = "binary-v3"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(GRADER))
+from scoring.ranking import load_weights, weighted_score  # noqa: E402
+from scoring.replay import TASKS_DIR, read_run  # noqa: E402
+from scoring.rubric import RUBRIC_VERSION, TASKS, parse_rubric  # noqa: E402
+
 WEIGHTED_RANKING = "weighted-v2"
-PERFORMANCE_POINTS = 20
-paired = SimpleNamespace(**runpy.run_path(str(GRADER / "paired_scoring.py")))
-score_submission = runpy.run_path(str(GRADER / "binary_scoring.py"))["score_submission"]
-RECEIPT = ".bench/receipt.json"
-validate_failure = runpy.run_path(str(GRADER / "verified_failure.py"))["validate_failure"]
-
-
-def rubric_rows(raw):
-    try:
-        return list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig")), strict=True))
-    except csv.Error as error:
-        raise ValueError(f"invalid rubric: {error}") from error
-
-
-def rubric_tasks(raw):
-    """Use the full rubric, even when only a subset of tasks has a result."""
-    try:
-        tasks = {row["题号"] for row in rubric_rows(raw)}
-    except KeyError as error:
-        raise ValueError(f"invalid rubric: {error}") from error
-    if tasks != paired.STRATEGIES.keys():
-        raise ValueError("expected 25 task IDs in the current rubric")
-    return sorted(tasks, key=lambda task: (task[0], task[1:].zfill(3)))
-
-
-def unique_keys(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        obj[key] = value
-    return obj
-
-
-def checked_profile(task, result, receipt):
-    directory = GRADER.parent / "tasks" / task.lower() / "tests"
-    raw = (directory / "profile.json").read_bytes()
-    mode = None
-    if task == "X3":
-        # Reuse the checkout's own build-time expansion. Never import code from a run.
-        matrix = runpy.run_path(str(directory / "grading/matrix_config.py"))
-        mode = "standard"
-        if result["profile"] == matrix["FULL"]:
-            mode = "full"
-            raw, _, _ = matrix["full_config"](
-                raw, json.loads((directory / "grading/checks.json").read_bytes()),
-                json.loads((directory / "release.json").read_bytes()))
-    profile = json.loads(raw)
-    if task == "X3":
-        matrix["seeds_for"](profile)
-    if (profile["task"] != task or result["profile"] != profile["profile"]
-            or result["seeds"] != profile["seeds"] or any(type(s) is not int for s in result["seeds"])
-            or result["profile_sha256"] != receipt["profile_sha256"]
-            or result["profile_sha256"] != sha256(raw).hexdigest()):
-        raise ValueError("unexpected profile, seeds or profile digest")
-    # The rubric names the checks. A separate digest binds the performance rules.
-    policy = result["performance_policy_sha256"]
-    expected = None
-    rules = {}
-    if paired.strategy(task) != "none":
-        raw_policy = (directory / "performance.json").read_bytes()
-        expected = sha256(raw_policy).hexdigest()
-        rules = json.loads(raw_policy, object_pairs_hook=unique_keys)
-        if not isinstance(rules, dict) or not rules:
-            raise ValueError("empty performance policy")
-    if policy != expected or receipt["performance_policy_sha256"] != expected:
-        raise ValueError("performance policy digest mismatch")
-    return profile, mode, rules
-
-
-def functional_weights(rows, profile, policy):
-    gates = {check["id"]: check["gate"] for check in profile["checks"]}
-    weights = {}
-    groups = {}
-    seen = set()
-    separate = paired.strategy(profile["task"]) == "separate"
-    for row in rows:
-        if row["题号"] != profile["task"]:
-            continue
-        check, name = row["检查项 ID"], row["能力组"]
-        if check not in gates or check in seen or row["类型"] != ("必过" if gates[check] else "诊断"):
-            raise ValueError("rubric checks differ from profile")
-        seen.add(check)
-        rules = {key: rule for key, rule in policy.items() if rule["check"] == check}
-        if int(row["性能指标数"]) != len(rules):
-            raise ValueError("incorrect metric count in rubric")
-        for column, predicate in (("越低越好", lambda r: r["direction"] == "lower"),
-                                  ("越高越好", lambda r: r["direction"] == "higher"),
-                                  ("参考确认无事件才免比", lambda r: r.get("optional"))):
-            listed = row[column].split(" | ") if row[column] else []
-            if sorted(listed) != sorted(key for key, rule in rules.items() if predicate(rule)):
-                raise ValueError("rubric metrics differ from policy")
-        if gates[check]:
-            points, count = int(row["组分值（百分制）"]), int(row["组内必过项数"])
-            group = groups.setdefault(name, [points, count, []])
-            if min(points, count) <= 0 or group[:2] != [points, count]:
-                raise ValueError("invalid rubric group weight")
-            group[2].append(check)
-            weights[check] = Fraction(points, count)
-    if (seen != gates.keys() or any(count != len(ids) for _, count, ids in groups.values())
-            or sum(points for points, _, _ in groups.values()) != 100 - (PERFORMANCE_POINTS if separate else 0)):
-        raise ValueError("rubric checks or group budgets differ from profile")
-    return weights, [SimpleNamespace(name=name, points=points, checks=ids)
-                     for name, (points, _, ids) in groups.items()]
-
-
-def functional_statuses(checks, profile):
-    expected = {row["id"]: row["gate"] for row in profile["checks"]}
-    statuses = {}
-    for row in checks:
-        gate = expected.pop(row["id"], None)
-        if gate is None or row["gate"] is not gate or row["status"] not in ("PASS", "FAIL"):
-            raise ValueError("invalid, duplicate or unknown check")
-        if "observation_status" in row and (row["observation_status"], row["status"]) != ("INCONCLUSIVE", "FAIL"):
-            raise ValueError("invalid verdict for an unobserved check")
-        if gate:
-            statuses[row["id"]] = row["status"]
-    if expected:
-        raise ValueError("incomplete checks")
-    return statuses
-
-
-def number(value):
-    return type(value) is int or (type(value) is float and math.isfinite(value))
-
-
-def _same(a, b):
-    """Preserve the distinction between true, 1 and 1.0 in replayed JSON."""
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
-
-
-def _read_bound(root, name, digest):
-    """Only fixed paths below the run, with no symlink in any component."""
-    path = root / name
-    if path.resolve() != path or not path.is_file():
-        raise ValueError(f"missing or unsafe paired evidence: {name}")
-    raw = path.read_bytes()
-    if sha256(raw).hexdigest() != digest:
-        raise ValueError(f"paired evidence digest mismatch: {name}")
-    return json.loads(raw, object_pairs_hook=unique_keys)
-
-
-def _native(root, result, receipt, profile):
-    native = _read_bound(root, ".bench/native-result.json", receipt["native_result_sha256"])
-    if (not isinstance(native, dict) or any(not _same(native[k], profile[k]) for k in ("task", "profile", "seeds"))
-            or result["source_inputs_sha256"] != receipt["source_inputs_sha256"]
-            or not re.fullmatch("[0-9a-f]{64}", result["source_inputs_sha256"])):
-        raise ValueError("paired native result has inconsistent inputs")
-    for key in ("performance_metrics", "performance_workloads", "performance_windows", "performance_exemptions"):
-        if (key in result) != (key in native) or not _same(result.get(key), native.get(key)):
-            raise ValueError(f"normalized {key} differs from the adapter result")
-    # The only permitted changes to hard statuses are unobserved cases
-    # and the translation of INCONCLUSIVE to FAIL on a graded submission.
-    gates = {row["id"]: row["gate"] for row in profile["checks"]}
-    missing = set(profile["coverage"].get("case_ids", [])) - set(receipt["coverage"]["cases"])
-    uncovered = {re.split("[/#:]", str(key), maxsplit=1)[0] for key in missing}
-    states = {}
-    for row in native["checks"]:
-        key = row["id"]
-        if (key not in gates or row["gate"] is not gates.pop(key)
-                or row["status"] not in ("PASS", "FAIL", "INCONCLUSIVE")):
-            raise ValueError("invalid paired native observations")
-        if row["gate"]:
-            states[key] = "PASS" if row["status"] == "PASS" and key not in uncovered else "FAIL"
-    actual = {row["id"]: row["status"] for row in result["checks"] if row["gate"]}
-    if gates or states != actual:
-        raise ValueError("hard checks differ from the adapter result")
-    return native
-
-
-def _attempts(root, report, task):
-    attempts = report["attempts"]
-    if not isinstance(attempts, list) or len(attempts) not in (1, 2):
-        raise ValueError("missing or invalid reference attempts")
-    for i, row in enumerate(attempts, 1):
-        last = i == len(attempts)
-        if (type(row["attempt"]) is not int or row["attempt"] != i
-                or row["status"] != ("PASS" if last else "FAIL")):
-            raise ValueError("invalid reference attempt order")
-        if last:
-            if "reason" in row:
-                raise ValueError("successful reference attempt must not report a failure")
-            for key in ("reference_result", "reference_run_id", "reference_result_sha256"):
-                if report[key] != row[key]:
-                    raise ValueError("reference attempt differs from the selected run")
-        elif not isinstance(row.get("reason"), str) or not row["reason"].strip():
-            raise ValueError("reference retry without a reason")
-        name = ".bench/reference/result.json" if last else ".bench/reference-first/result.json"
-        if not last and not row.get("reference_result"):
-            # An early failure may have no result or run ID.
-            if row.get("reference_result_sha256") or (root / name).exists():
-                raise ValueError("missing reference attempt identity")
-            continue
-        if row["reference_result"] != name:
-            raise ValueError("invalid reference result path")
-        data = _read_bound(root, name, row["reference_result_sha256"])
-        if (data["run_id"] != row["reference_run_id"] or data["task"] != task
-                or not re.fullmatch(rf"single-host-{task.lower()}-[a-f0-9]{{32}}", data["run_id"])):
-            raise ValueError("inconsistent reference attempt identity")
-        if last:
-            return data
-
-
-def _reference(root, receipt, profile, report):
-    ref = _attempts(root, report, profile["task"])
-    folder = root / ".bench/reference"
-    other = _read_bound(folder, RECEIPT, ref["receipt_sha256"])
-    if (ref["receipt"] != RECEIPT or ref["run_id"] != other["run_id"] or ref["run_id"] == receipt["run_id"]
-            or other["source"] != "bundled-reference" or other["errors"] or other["strict_status"] != "PASS"
-            or ref["status"] != "PASS" or not all(ref[k] is True for k in
-                                                  ("coverage_attested", "complete", "score_valid", "success"))
-            or other["coverage"]["attested"] is not True or other["coverage"]["issues"]
-            or any(data["score"] is not None or data["partial_score"] is not None or data["tests"] != []
-                   or data["performance_score_status"] != "REFERENCE_ONLY" for data in (ref, other))
-            or other["performance"]["mode"] != "reference-correctness"
-            or not _same(ref["performance"], other["performance"])
-            or any(not _same(ref[k], profile[k]) for k in ("task", "profile", "seeds"))):
-        raise ValueError("paired reference is not an attested correctness PASS")
-    for key in ("profile_sha256", "performance_policy_sha256", "rubric_version", "rubric_sha256"):
-        if receipt[key] != other[key] or ref[key] != other[key]:
-            raise ValueError(f"paired reference differs in {key}")
-    for key in ("host", "engine", "pair_environment"):
-        if not isinstance(receipt[key], dict) or not receipt[key] or not _same(receipt[key], other[key]):
-            raise ValueError(f"paired reference differs in {key}")
-    if not all(re.fullmatch("[0-9a-f]{64}", receipt["pair_environment"][k])
-               for k in ("seed_sha256", "resources_sha256")):
-        raise ValueError("invalid pair environment")
-    times = [receipt["started"], other["started"], other["finished"], receipt["finished"]]
-    if (not all(isinstance(t, str) and re.fullmatch(r"[0-9]{1,16}\.[0-9]{9}", t) for t in times)
-            or list(map(Fraction, times)) != sorted(map(Fraction, times))):
-        raise ValueError("reference outside the submission run")
-    native = _native(folder, ref, other, profile)
-    if (native["status"] != "PASS" or native.get("success") != 1
-            or native.get("complete") is not True or native.get("score_valid") is not True
-            or not _same(native["checks"], ref["checks"])
-            or any(c["gate"] and c["status"] != "PASS" for c in native["checks"])):
-        raise ValueError("reference hard checks must pass")
-    return native
-
-
-def performance_statuses(directory, result, receipt, profile, policy):
-    report = result.get("performance")
-    if not _same(report, receipt.get("performance")):
-        raise ValueError("performance report differs from receipt")
-    if not policy:
-        if report is not None:
-            raise ValueError("unexpected performance report")
-        return {}
-    task, checks = profile["task"], result["checks"]
-    candidate = reference = None
-    if paired.eligible(task, policy, checks):
-        root = directory.resolve()
-        candidate = _native(root, result, receipt, profile)
-        reference = _reference(root, receipt, profile, report)
-    elif any(report.get(k) for k in ("attempts", "reference_result", "reference_result_sha256", "reference_run_id")):
-        raise ValueError("reference supplied without eligible checks")
-    replay = paired.compare(task, policy, checks, candidate, reference)
-    allowed = set(replay) | {"attempts", "reference_result", "reference_run_id", "reference_result_sha256"}
-    if set(report) - allowed or any(not _same(report.get(k), v) for k, v in replay.items()):
-        raise ValueError("performance metric verdict or evidence differs from replay")
-    if replay["strategy"] == "separate" and not replay["eligible"]:
-        return {rule["check"]: "FAIL" for rule in policy.values()}
-    return replay["owners"]
-
-
-def checked_tests(tests, weights):
-    if not isinstance(tests, list):
-        raise ValueError("tests must be an array")
-    observations = {}
-    for row in tests:
-        test = row["id"]
-        if (test not in weights or test in observations or row["status"] not in ("PASS", "FAIL")
-                or not number(row["weight"]) or row["weight"] != float(weights[test])
-                or set(row) != {"id", "status", "weight"}):
-            raise ValueError(f"invalid, duplicate or misweighted test: {test}")
-        observations[test] = row["status"]
-    if observations.keys() != weights.keys():
-        raise ValueError("incomplete tests")
-    return observations
-
-
-def verify_verdict(directory, result, receipt, profile, policy, rubric):
-    status = result["status"]
-    errors = receipt["errors"]
-    if receipt["strict_status"] != status:
-        raise ValueError("strict verdict differs from receipt")
-    for key in ("partial_score", "score"):
-        if type(result[key]) is not type(receipt[key]) or result[key] != receipt[key]:
-            raise ValueError(f"{key} differs from receipt")
-    if "strict_only" in result or "strict_only" in receipt:
-        raise ValueError("strict-only results use a previous scoring format")
-    if (status not in ("PASS", "FAIL") or result["success"] is not (status == "PASS")
-            or result["score_valid"] is not True or result["complete"] is not True
-            or not isinstance(errors, list) or result.get("errors", []) != errors
-            or result.get("warnings", []) != receipt["warnings"]):
-        raise ValueError("inconsistent verdict or errors")
-
-    functional = functional_statuses(result["checks"], profile)
-    if errors and "PASS" in functional.values():
-        raise ValueError("a run without a verified result cannot earn credit")
-    # The coverage record is missing only when the run ended before it was made.
-    coverage = receipt.get("coverage", {} if errors else None)
-    if coverage:
-        attested = coverage["attested"]
-        if (type(attested) is not bool or not isinstance(coverage["issues"], list)
-                or attested is not (not coverage["issues"])):
-            raise ValueError("inconsistent coverage")
-        # A case names its check before the first / # or :. Without its cases a check is not observed.
-        missing = set(profile["coverage"].get("case_ids", [])) - set(coverage["cases"])
-        if any(functional.get(re.split("[/#:]", str(case), maxsplit=1)[0]) == "PASS" for case in missing):
-            raise ValueError("a passing check lacks coverage")
-    if result["coverage_attested"] is not (coverage or {}).get("attested", False):
-        raise ValueError("inconsistent coverage")
-    weights, groups = functional_weights(rubric, profile, policy)
-    performance = performance_statuses(directory, result, receipt, profile, policy)
-    expected = dict(functional)
-    if paired.strategy(profile["task"]) == "inline":
-        expected.update(performance)
-    else:
-        for owner, state in performance.items():
-            test = f"perf:{owner}"
-            weights[test] = Fraction(PERFORMANCE_POINTS, len(performance))
-            expected[test] = state
-    if checked_tests(result["tests"], weights) != expected or checked_tests(receipt["tests"], weights) != expected:
-        raise ValueError("test verdict differs from functional or performance observations")
-    passed = "FAIL" not in expected.values()
-    earned = sum(weights[test] for test, state in expected.items() if state == "PASS")
-    partial = Fraction(earned, sum(weights.values()))
-    if (passed != (status == "PASS") or not number(result["partial_score"]) or not number(result["score"])
-            or result["partial_score"] != float(partial) or result["score"] != float(100 * partial)):
-        raise ValueError("score or verdict differs from weighted tests")
-
-    fields = score_submission(groups, result["checks"], policy, result.get("performance"))
-    for key in ("group_scores", "base_points", "performance_points", "performance_score",
-                "performance_score_status", "performance_by_check"):
-        if any(not _same(data[key], fields[key]) for data in (result, receipt)):
-            raise ValueError(f"{key} differs from the verified test outcomes")
-
-    if "verified_failure" in result or "verified_failure" in receipt:
-        if (status != "FAIL" or errors or receipt["driver_exit"] != 2
-                or result["verified_failure"] != receipt["verified_failure"]):
-            raise ValueError("inconsistent verified failure evidence")
-        validate_failure(profile, result["checks"], result["verified_failure"], coverage,
-                         receipt["raw_evidence_sha256"], result["evidence"], receipt["containers"])
-    return expected
-
-
-def check_proof_files(directory, receipt):
-    """Recheck locally retained evidence. A compact export may omit the raw files."""
-    root = directory.resolve()
-    files = {name: receipt["raw_evidence_sha256"][name] for name in receipt["verified_failure"]["evidence"]}
-    files[".bench/native-result.json"] = receipt["native_result_sha256"]
-    for name, digest in files.items():
-        path = root / name
-        if path.resolve() != path or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError(f"invalid proof path or digest: {name}")
-        if not path.exists():
-            continue
-        if not path.is_file():
-            raise ValueError(f"expected regular proof file: {name}")
-        actual = sha256()
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                actual.update(block)
-        if actual.hexdigest() != digest:
-            raise ValueError(f"proof digest mismatch: {name}")
-
-
-def read_run(path, digest, tasks, rubric, *, ranker=None):
-    file = path / "result.json" if path.is_dir() else path
-    if file.name != "result.json" or file.is_symlink() or not file.is_file():
-        raise ValueError("expected a directory or its regular result.json")
-    result = json.loads(file.read_bytes(), object_pairs_hook=unique_keys)
-    task = result["task"]
-    if task not in tasks:
-        raise ValueError(f"unknown task {task!r}")
-    sidecar = file.parent / RECEIPT
-    if (result["receipt"] != RECEIPT or sidecar.parent.is_symlink()
-            or sidecar.is_symlink() or not sidecar.is_file()):
-        raise ValueError(f"expected a regular {RECEIPT}")
-    raw = sidecar.read_bytes()
-    if result["receipt_sha256"] != sha256(raw).hexdigest():
-        raise ValueError("receipt digest mismatch")
-    receipt = json.loads(raw, object_pairs_hook=unique_keys)
-    if receipt["source"] != "submission":
-        raise ValueError("only submissions can be summarized")
-    if (result["run_id"] != receipt["run_id"]
-            or not re.fullmatch(rf"single-host-{task.lower()}-[a-f0-9]{{32}}", result["run_id"])):
-        raise ValueError("run identity mismatch")
-    for data in (result, receipt):
-        if data["rubric_version"] != RUBRIC_VERSION or data["rubric_sha256"] != digest:
-            raise ValueError("run does not use the current rubric")
-    profile, mode, policy = checked_profile(task, result, receipt)
-    outcomes = verify_verdict(file.parent, result, receipt, profile, policy, rubric)
-    run = {k: result[k] for k in ("profile", "run_id", "status", "partial_score")}
-    if ranker is not None:
-        run.update(ranker(task, outcomes))
-    if "verified_failure" in result:
-        check_proof_files(file.parent, receipt)
-        run["verified_failure"] = result["verified_failure"]
-    return task, run, mode
 
 
 def stats(ids, runs, *, ranked=False):
@@ -451,24 +49,19 @@ def stats(ids, runs, *, ranked=False):
 def summarize(paths, *, ranking=None):
     if ranking not in (None, WEIGHTED_RANKING):
         raise ValueError(f"unknown ranking rule: {ranking}")
-    rubric = RUBRIC_PATH.read_bytes()
-    digest = sha256(rubric).hexdigest()
-    order = rubric_tasks(rubric)
-    rows = rubric_rows(rubric)
-    ranker = None
+    weights = None
     if ranking == WEIGHTED_RANKING:
-        module = runpy.run_path(str(GRADER / "weighted_scoring.py"))
-        raw_weights = (GRADER / "weights-v1.csv").read_bytes()
-        weights = module["load_weights"](raw_weights, rows)
-
-        def ranker(task, outcomes):
-            return module["weighted_score"](weights[task], task, outcomes)
+        raw_weights = (GRADER / "ranking.json").read_bytes()
+        weights = load_weights(raw_weights, {
+            task: parse_rubric((TASKS_DIR / task.lower() / "tests/rubric.json").read_bytes()) for task in TASKS})
 
     runs = {}
     x3_mode = None
     for path in paths:
         try:
-            task, run, mode = read_run(path, digest, order, rows, ranker=ranker)
+            task, outcomes, run, mode = read_run(path)
+            if weights is not None:
+                run.update(weighted_score(weights[task], task, outcomes))
         except (ValueError, KeyError, TypeError, RecursionError, OSError, OverflowError, AttributeError) as error:
             raise ValueError(f"{path}: {error}") from error
         if task in runs:
@@ -476,18 +69,18 @@ def summarize(paths, *, ranking=None):
         runs[task] = run
         if task == "X3":
             x3_mode = mode
-    overall = stats(order, runs, ranked=ranker is not None)
-    if ranker is not None:
+    overall = stats(TASKS, runs, ranked=weights is not None)
+    if weights is not None:
         overall["ranking_rule"] = ranking
         overall["ranking_weights_sha256"] = sha256(raw_weights).hexdigest()
     return {
         **overall, "ranking_eligible": overall["complete"],
-        "rubric_version": RUBRIC_VERSION, "rubric_sha256": digest, "x3_mode": x3_mode,
-        "missing_tasks": [t for t in order if t not in runs],
+        "rubric_version": RUBRIC_VERSION, "x3_mode": x3_mode,
+        "missing_tasks": [t for t in TASKS if t not in runs],
         "strict_only_tasks": [],
-        "groups": {g: stats([t for t in order if t[0] == g], runs, ranked=ranker is not None)
+        "groups": {g: stats([t for t in TASKS if t[0] == g], runs, ranked=weights is not None)
                    for g in "FSX"},
-        "tasks": {t: runs[t] for t in order if t in runs},
+        "tasks": {t: runs[t] for t in TASKS if t in runs},
     }
 
 

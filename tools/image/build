@@ -76,12 +76,13 @@ for task in tasks:
 if dependencies:
     tracked.update(files("--cached", "--", *(":(literal)" + name for name in dependencies)) & dependencies)
 # Include only these known unstaged build inputs outside the selected tasks.
-common = {"grader/paired_scoring.py", "grader/binary_scoring.py", "grader/verified_failure.py", "tools/image/patches/f1-d4.patch",
-          "tools/image/patches/f3-d2.patch", "tools/image/patches/supervisor.patch"}
+common = {"tools/image/patches/f1-d4.patch", "tools/image/patches/f3-d2.patch", "tools/image/patches/supervisor.patch"}
+common.update("grader/scoring/" + name + ".py" for name in
+              ("__init__", "checks", "comparison", "rubric", "verified_failure"))
 common.update("tools/image/patches/" + name + ".patch" for name in
               ("paired-supervisor", "paired-f1-common", "paired-f1-deep",
                "paired-idload", "paired-f2", "paired-inference"))
-common.update(task + "/tests/performance.json" for task in tasks)
+common.update(task + "/tests/" + name for task in tasks for name in ("performance.json", "rubric.json"))
 # Export the S11 evaluator's pinned schedule, never arbitrary untracked JSON.
 if "tasks/s11" in tasks:
     common.add("tasks/s11/tests/grading/oracle/fast-plans.json")

@@ -1,0 +1,79 @@
+{
+  "groups": [
+    {
+      "name": "Deployment and SDKs",
+      "points": 8,
+      "checks": [
+        "S12-BLD-001",
+        "S12-REG-001",
+        "S12-SDK-001",
+        "S12-SDK-002",
+        "S12-SDK-003",
+        "S12-SDK-004",
+        "S12-SDK-005"
+      ]
+    },
+    {
+      "name": "Catalog, versions and aliases",
+      "points": 14,
+      "checks": [
+        "S12-NAM-001",
+        "S12-ADM-001",
+        "S12-VER-001",
+        "S12-ALI-001",
+        "S12-DEL-001"
+      ]
+    },
+    {
+      "name": "On-demand loading and preemption",
+      "points": 18,
+      "checks": [
+        "S12-LOD-001",
+        "S12-LOD-002",
+        "S12-LOD-003",
+        "S12-EVI-001",
+        "S12-EVI-002",
+        "S12-EVI-003",
+        "S12-EVI-004"
+      ]
+    },
+    {
+      "name": "Batching and routing",
+      "points": 10,
+      "checks": [
+        "S12-BAT-001",
+        "S12-BAT-002",
+        "S12-RTE-001",
+        "S12-RTE-002"
+      ]
+    },
+    {
+      "name": "Recovery and weight integrity",
+      "points": 14,
+      "checks": [
+        "S12-REC-001",
+        "S12-REC-002",
+        "S12-REC-003",
+        "S12-REC-004",
+        "S12-INT-001",
+        "S12-INT-002",
+        "S12-INT-003"
+      ]
+    },
+    {
+      "name": "Metering and device metrics",
+      "points": 6,
+      "checks": [
+        "S12-USE-001",
+        "S12-MET-001"
+      ]
+    },
+    {
+      "name": "Tenant isolation",
+      "points": 10,
+      "checks": [
+        "S12-ISO-001"
+      ]
+    }
+  ]
+}

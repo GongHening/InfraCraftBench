@@ -1,5 +1,4 @@
 """Cross-check published task materials with the inputs used by the single-host grader."""
-import csv
 import hashlib
 import json
 import re
@@ -65,11 +64,9 @@ class MaterialTests(unittest.TestCase):
                 self.assertIn(f"| {hours:g} 小时 |", row)
 
     def test_rubric_covers_every_task(self):
-        with (ROOT / "grader/rubric-v1.csv").open(encoding="utf-8-sig", newline="") as source:
-            rows = csv.reader(source)
-            next(rows)
-            tasks = {row[0] for row in rows}
-        self.assertEqual(tasks, {p.parent.name.upper() for p in TASKS.glob("*/task.toml")})
+        tasks = {p.parent for p in TASKS.glob("*/task.toml")}
+        self.assertEqual({p.parents[1] for p in TASKS.glob("*/tests/rubric.json")}, tasks)
+        self.assertEqual(json.loads((ROOT / "grader/ranking.json").read_bytes()).keys(), {p.name.upper() for p in tasks})
 
     def test_documented_plan_sizes(self):
         rows = (ROOT / "docs/scoring.md").read_text().splitlines()

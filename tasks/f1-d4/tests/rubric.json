@@ -1,0 +1,182 @@
+{
+  "groups": [
+    {
+      "name": "Inherited: interfaces",
+      "points": 4,
+      "checks": [
+        "F1-D4-LEAF-001",
+        "F1-D4-LEAF-002",
+        "F1-D4-LEAF-003",
+        "F1-D4-LEAF-004",
+        "F1-D4-LEAF-005",
+        "F1-D4-LEAF-006",
+        "F1-D4-LEAF-007",
+        "F1-D4-LEAF-008",
+        "F1-D4-LEAF-009",
+        "F1-D4-LEAF-010",
+        "F1-D4-B-LEAF-001",
+        "F1-D4-B-LEAF-002",
+        "F1-D4-B-LEAF-003",
+        "F1-D4-B-LEAF-004",
+        "F1-D4-B-LEAF-005",
+        "F1-D4-B-LEAF-006",
+        "F1-D4-B-LEAF-007",
+        "F1-D4-B-LEAF-008",
+        "F1-D4-B-LEAF-009",
+        "F1-D4-B-LEAF-010",
+        "F1-D4-LEAF-011",
+        "F1-D4-B-LEAF-011",
+        "F1-D4-B-LEAF-012"
+      ]
+    },
+    {
+      "name": "Inherited: component semantics",
+      "points": 9,
+      "checks": [
+        "F1-D4-COMP-001",
+        "F1-D4-COMP-002",
+        "F1-D4-COMP-004",
+        "F1-D4-COMP-005",
+        "F1-D4-COMP-006",
+        "F1-D4-COMP-007",
+        "F1-D4-COMP-008",
+        "F1-D4-COMP-009",
+        "F1-D4-COMP-010",
+        "F1-D4-COMP-011",
+        "F1-D4-COMP-012",
+        "F1-D4-COMP-013",
+        "F1-D4-B-COMP-001",
+        "F1-D4-B-COMP-002",
+        "F1-D4-B-COMP-003",
+        "F1-D4-B-COMP-004",
+        "F1-D4-B-COMP-005",
+        "F1-D4-B-COMP-006",
+        "F1-D4-B-COMP-007",
+        "F1-D4-B-COMP-008",
+        "F1-D4-B-COMP-009",
+        "F1-D4-B-COMP-010",
+        "F1-D4-B-COMP-011",
+        "F1-D4-B-COMP-012",
+        "F1-D4-B-COMP-013",
+        "F1-D4-B-COMP-014",
+        "F1-D4-COMP-014",
+        "F1-D4-COMP-015",
+        "F1-D4-B-COMP-015",
+        "F1-D4-B-COMP-016",
+        "F1-D4-B-COMP-017",
+        "F1-D4-B-COMP-018"
+      ]
+    },
+    {
+      "name": "Inherited: end to end",
+      "points": 7,
+      "checks": [
+        "F1-D4-E2E-002",
+        "F1-D4-E2E-003",
+        "F1-D4-B-E2E-003",
+        "F1-D4-B-E2E-004"
+      ]
+    },
+    {
+      "name": "Inherited: operations",
+      "points": 3,
+      "checks": [
+        "F1-D4-OPS-001",
+        "F1-D4-OPS-002",
+        "F1-D4-B-OPS-001",
+        "F1-D4-B-OPS-002",
+        "F1-D4-B-OPS-003",
+        "F1-D4-B-OPS-004"
+      ]
+    },
+    {
+      "name": "Inherited: faults",
+      "points": 9,
+      "checks": [
+        "F1-D4-B-FLT-001",
+        "F1-D4-B-FLT-002",
+        "F1-D4-B-FLT-003",
+        "F1-D4-B-FLT-004",
+        "F1-D4-B-FLT-005",
+        "F1-D4-FLT-008",
+        "F1-D4-FLT-014",
+        "F1-D4-B-FLT-006",
+        "F1-D4-B-FLT-007",
+        "F1-D4-B-FLT-008",
+        "F1-D4-B-FLT-009",
+        "F1-D4-B-FLT-011",
+        "F1-D4-B-FLT-012",
+        "F1-D4-B-FLT-013",
+        "F1-D4-B-FLT-014",
+        "F1-D4-B-FLT-015",
+        "F1-D4-B-FLT-016"
+      ]
+    },
+    {
+      "name": "Inherited: performance",
+      "points": 3,
+      "checks": [
+        "F1-D4-B-SLO-001",
+        "F1-D4-B-SLO-003",
+        "F1-D4-B-SLO-004",
+        "F1-D4-B-SLO-006"
+      ]
+    },
+    {
+      "name": "New: leader election, membership and sessions",
+      "points": 20,
+      "checks": [
+        "F1-D4-SUB-001",
+        "F1-D4-SUB-002",
+        "F1-D4-SUB-003",
+        "F1-D4-SUB-004",
+        "F1-D4-SUB-005",
+        "F1-D4-SUB-006",
+        "F1-D4-SUB-007",
+        "F1-D4-E2E-005",
+        "F1-D4-SUB-008",
+        "F1-D4-RULE-REP-004-S2",
+        "F1-D4-RULE-MEM-004-S2",
+        "F1-D4-RULE-MEM-005-S2"
+      ]
+    },
+    {
+      "name": "New: quorum safety and compound faults",
+      "points": 30,
+      "checks": [
+        "F1-D4-FLT-015",
+        "F1-D4-FLT-017",
+        "F1-D4-FLT-019",
+        "F1-D4-FLT-021",
+        "F1-D4-FLT-026",
+        "F1-D4-FLT-027",
+        "F1-D4-FLT-028",
+        "F1-D4-FLT-029",
+        "F1-D4-FLT-031",
+        "F1-D4-FLT-032",
+        "F1-D4-FLT-033",
+        "F1-D4-FLT-034",
+        "F1-D4-FLT-035",
+        "F1-D4-RULE-DUR-003-S3"
+      ]
+    },
+    {
+      "name": "New: membership changes and catch-up",
+      "points": 10,
+      "checks": [
+        "F1-D4-OPS-006",
+        "F1-D4-OPS-007",
+        "F1-D4-OPS-008",
+        "F1-D4-OPS-009",
+        "F1-D4-OPS-010"
+      ]
+    },
+    {
+      "name": "New: leader latency",
+      "points": 5,
+      "checks": [
+        "F1-D4-SLO-005"
+      ]
+    }
+  ]
+}

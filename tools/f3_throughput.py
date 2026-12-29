@@ -220,9 +220,9 @@ def prepare(stage, task):
     """Use the project's pinned shared sources and release-image loader in an isolated export."""
     repo = stage / "repo"
     tests = Path("tasks") / task.lower() / "tests"
+    # The F3 graders, whose digests are locked, import this module from grader/.
     (repo / "grader").mkdir(parents=True)
-    for name in ("rubric-v1.csv", "f3_throughput.py"):
-        shutil.copyfile(ROOT / "grader" / name, repo / "grader" / name)
+    shutil.copyfile(__file__, repo / "grader/f3_throughput.py")
     for name in ("tests", "solution", "environment/app"):
         rel = tests.parent / name
         shutil.copytree(ROOT / rel, repo / rel, ignore=shutil.ignore_patterns("__pycache__"))

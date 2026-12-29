@@ -1,0 +1,111 @@
+{
+  "groups": [
+    {
+      "name": "Protocol and input validation",
+      "points": 15,
+      "checks": [
+        "F1-D2-B-LEAF-001",
+        "F1-D2-B-LEAF-002",
+        "F1-D2-B-LEAF-003",
+        "F1-D2-B-LEAF-004",
+        "F1-D2-B-LEAF-005",
+        "F1-D2-B-LEAF-006",
+        "F1-D2-B-LEAF-007",
+        "F1-D2-B-LEAF-008",
+        "F1-D2-B-LEAF-009",
+        "F1-D2-B-LEAF-010",
+        "F1-D2-LEAF-001",
+        "F1-D2-LEAF-002",
+        "F1-D2-LEAF-003",
+        "F1-D2-LEAF-004",
+        "F1-D2-LEAF-005",
+        "F1-D2-LEAF-006",
+        "F1-D2-LEAF-007",
+        "F1-D2-LEAF-008",
+        "F1-D2-LEAF-009",
+        "F1-D2-LEAF-010"
+      ]
+    },
+    {
+      "name": "Key-value semantics and resources",
+      "points": 25,
+      "checks": [
+        "F1-D2-B-COMP-001",
+        "F1-D2-B-COMP-002",
+        "F1-D2-B-COMP-003",
+        "F1-D2-B-COMP-004",
+        "F1-D2-B-COMP-005",
+        "F1-D2-B-COMP-006",
+        "F1-D2-B-COMP-007",
+        "F1-D2-B-COMP-008",
+        "F1-D2-B-COMP-009",
+        "F1-D2-B-COMP-010",
+        "F1-D2-B-COMP-011",
+        "F1-D2-B-COMP-012",
+        "F1-D2-B-COMP-013",
+        "F1-D2-B-COMP-014",
+        "F1-D2-COMP-001",
+        "F1-D2-COMP-002",
+        "F1-D2-COMP-003",
+        "F1-D2-COMP-004",
+        "F1-D2-COMP-005",
+        "F1-D2-COMP-006",
+        "F1-D2-COMP-007",
+        "F1-D2-COMP-008",
+        "F1-D2-COMP-009",
+        "F1-D2-COMP-010",
+        "F1-D2-COMP-011",
+        "F1-D2-COMP-012",
+        "F1-D2-COMP-013"
+      ]
+    },
+    {
+      "name": "Concurrency and linearizability",
+      "points": 25,
+      "checks": [
+        "F1-D2-B-E2E-001",
+        "F1-D2-B-E2E-002",
+        "F1-D2-B-E2E-003",
+        "F1-D2-E2E-001",
+        "F1-D2-E2E-002",
+        "F1-D2-E2E-003"
+      ]
+    },
+    {
+      "name": "Faults and isolation",
+      "points": 15,
+      "checks": [
+        "F1-D2-B-FLT-001",
+        "F1-D2-B-FLT-002",
+        "F1-D2-B-FLT-003",
+        "F1-D2-B-FLT-004",
+        "F1-D2-B-FLT-005",
+        "F1-D2-FLT-001",
+        "F1-D2-FLT-002",
+        "F1-D2-FLT-003",
+        "F1-D2-FLT-004",
+        "F1-D2-FLT-005"
+      ]
+    },
+    {
+      "name": "Original performance thresholds",
+      "points": 10,
+      "checks": [
+        "F1-D2-B-SLO-001",
+        "F1-D2-B-SLO-003"
+      ]
+    },
+    {
+      "name": "Deployment and draining",
+      "points": 10,
+      "checks": [
+        "F1-D2-B-OPS-001",
+        "F1-D2-B-OPS-002",
+        "F1-D2-B-OPS-003",
+        "F1-D2-OPS-001",
+        "F1-D2-OPS-002",
+        "F1-D2-OPS-003"
+      ]
+    }
+  ]
+}

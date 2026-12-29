@@ -3,8 +3,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 stage=${1:?expected a staging directory}
-[[ -f $stage/grader/rubric-v1.csv && ! -e $stage/shared && ! -L $stage/shared ]] || {
-    echo "expected a fresh staging directory containing grader/rubric-v1.csv" >&2
+[[ -d $stage/tasks && ! -e $stage/shared && ! -L $stage/shared ]] || {
+    echo "expected a fresh staging directory containing tasks/" >&2
     exit 2
 }
 
@@ -23,7 +23,6 @@ expected=$(cat "$root/tools/inputs/shared.sha256")
     exit 2
 }
 tar -xpf "$archive" --no-same-owner -C "$stage"
-install -m 0644 "$stage/grader/rubric-v1.csv" "$stage/shared/grader/supervisor/rubric-v1.csv"
 
 # Apply the reviewed changes to the immutable common inputs in both offline
 # tests and image builds. Reject a patch if its context has drifted.
@@ -31,6 +30,8 @@ for change in f1-d4 f3-d2 supervisor \
         paired-supervisor paired-f1-common paired-f1-deep paired-idload paired-f2 paired-inference; do
     (cd "$stage" && git apply --no-index "$root/tools/image/patches/$change.patch")
 done
-install -m 0644 "$root/grader/verified_failure.py" "$stage/shared/grader/supervisor/verified_failure.py"
-install -m 0644 "$root/grader/binary_scoring.py" "$stage/shared/grader/supervisor/binary_scoring.py"
-install -m 0644 "$root/grader/paired_scoring.py" "$stage/shared/grader/supervisor/paired_scoring.py"
+# The supervisor scores with the modules that grader/summarize uses. Its host-only modules stay outside.
+mkdir "$stage/shared/grader/supervisor/scoring"
+for module in __init__ checks comparison rubric verified_failure; do
+    install -m 0644 "$root/grader/scoring/$module.py" "$stage/shared/grader/supervisor/scoring/$module.py"
+done

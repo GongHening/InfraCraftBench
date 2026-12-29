@@ -1,4 +1,4 @@
-"""Shared binary-v3 comparison rules, used by the supervisor and local verifier.
+"""Same-host comparison paired-v2 of a submission with the reference, used by the supervisor and summarize.
 
 The inputs are trusted adapter observations. A bad observation from a submission
 loses its test. A missing reference or a mismatched paired workload cannot score

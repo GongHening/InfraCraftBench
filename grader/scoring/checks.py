@@ -1,9 +1,11 @@
-"""Binary-v3 scoring: every test of a submission is PASS or FAIL, and only PASS earns its weight.
+"""Scoring rule binary-v3: every test of a submission is PASS or FAIL, and only PASS earns its weight.
 
 Only this boundary translates the adapter's internal three-state protocol. The
 supervisor passes one row per declared check, also when a run left no usable result.
 """
 from fractions import Fraction
+
+from .rubric import PERFORMANCE_POINTS
 
 
 def binary_checks(checks):
@@ -76,7 +78,7 @@ def _weighted(groups, checks, policy, report):
             yield check, states[check], Fraction(group.points, len(group.checks))
     if report and report["strategy"] == "separate":
         for owner in sorted(outcomes):
-            yield "perf:" + owner, outcomes[owner], Fraction(20, len(outcomes))
+            yield "perf:" + owner, outcomes[owner], Fraction(PERFORMANCE_POINTS, len(outcomes))
 
 
 def score_submission(groups, checks, policy, report):
@@ -104,7 +106,12 @@ def score_submission(groups, checks, policy, report):
         status = "INLINE" if owners else "NOT_RUN"
     return dict(score=float(100 * ratio), partial_score=float(ratio),
                 tests=[dict(id=key, status=state, weight=float(weight)) for key, state, weight in rows],
-                base_points=float(earned - 20 * performance), group_scores=details,
-                performance_points=float(20 * performance), performance_by_check=owners,
+                base_points=float(earned - PERFORMANCE_POINTS * performance), group_scores=details,
+                performance_points=float(PERFORMANCE_POINTS * performance), performance_by_check=owners,
                 performance_score=float(performance) if measured else None,
                 performance_score_status=status)
+
+
+def unscored(reason):
+    return dict(tests=[], score=None, partial_score=None, base_points=None, group_scores=[], performance_score=None,
+                performance_points=None, performance_by_check={}, performance_score_status=reason)

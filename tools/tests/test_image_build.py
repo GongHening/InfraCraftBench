@@ -19,10 +19,9 @@ class ImageBuildTests(unittest.TestCase):
         self.build = image / "build"
         shutil.copy(Path(__file__).resolve().parents[1] / "image/build", self.build)
         stage = image / "stage-inputs"
-        stage.write_text('#!/bin/sh\ntest -f "$1/grader/rubric-v1.csv"\n')
+        stage.write_text('#!/bin/sh\ntest -d "$1/tasks"\n')
         stage.chmod(0o755)
-        (self.root / "grader").mkdir()
-        (self.root / "grader/rubric-v1.csv").touch()
+        (self.root / "grader/scoring").mkdir(parents=True)
         self.tests = self.root / "tasks/x3/tests"
         self.tests.mkdir(parents=True)
         (self.tests.parent / "task.toml").write_text('[verifier]\nprofile = "example"\n')
@@ -66,18 +65,20 @@ class ImageBuildTests(unittest.TestCase):
     def test_untracked_build_inputs(self):
         patches = self.root / "tools/image/patches"
         patches.mkdir()
-        for name in ("binary_scoring.py", "paired_scoring.py", "verified_failure.py"):
-            (self.root / "grader" / name).touch()
-        (self.root / "grader/other.py").touch()
+        modules = ("__init__.py", "checks.py", "comparison.py", "rubric.py", "verified_failure.py")
+        for name in (*modules, "ranking.py", "replay.py"):
+            (self.root / "grader/scoring" / name).touch()
+        (self.tests / "rubric.json").touch()
         for name in ("f1-d4", "f3-d2", "supervisor", "paired-supervisor", "paired-f1-deep", "paired-idload", "paired-f1-common", "paired-f2", "paired-inference", "unrelated"):
             (patches / (name + ".patch")).touch()
         result = self.invoke("--worktree", "X3")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("binary_scoring.py", "paired_scoring.py", "verified_failure.py"):
-            self.assertIn(f"./grader/{name}", result.stdout.splitlines())
+        for name in modules:
+            self.assertIn(f"./grader/scoring/{name}", result.stdout.splitlines())
+        self.assertIn("./tasks/x3/tests/rubric.json", result.stdout.splitlines())
         for name in ("f1-d4", "f3-d2", "supervisor", "paired-supervisor", "paired-f1-deep", "paired-idload", "paired-f1-common", "paired-f2", "paired-inference"):
             self.assertIn(f"./tools/image/patches/{name}.patch", result.stdout.splitlines())
-        self.assertNotRegex(result.stdout, r"other.py|unrelated.patch")
+        self.assertNotRegex(result.stdout, r"ranking.py|replay.py|unrelated.patch")
 
     def test_s11_schedule_is_scoped_to_s11(self):
         home = self.root / "tasks/s11"

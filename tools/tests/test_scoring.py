@@ -9,8 +9,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from supervisor import paired_scoring as paired, performance, scoring, single_host
+from supervisor import performance, single_host
 from supervisor.config import checkout_root
+from supervisor.scoring import checks as scoring, comparison, rubric
 
 ROOT = checkout_root()
 
@@ -20,6 +21,14 @@ def config(task):
     profile = single_host._profile(directory, task)
     policy = performance.policy_for(directory, profile)
     return profile, policy
+
+
+def rubric_file(task):
+    return ROOT / "tasks" / task.lower() / "tests/rubric.json"
+
+
+def groups_for(task):
+    return rubric.rubric_for(*config(task), rubric_file(task).read_bytes())
 
 
 def observation(profile, failed):
@@ -33,7 +42,7 @@ def observation(profile, failed):
 
 def observations_for_pair(task, policy):
     native = {"performance_metrics": dict.fromkeys(policy, 100)}
-    if paired.strategy(task) == "inline":
+    if comparison.strategy(task) == "inline":
         native["performance_workloads"] = {v["check"]: "a" * 64 for v in policy.values()}
     if task == "F1-D5":
         native["performance_windows"] = [dict(errors=0, w_put_ops_s=100, w_put_p99_ms=100) for _ in range(3)]
@@ -44,18 +53,17 @@ def scored(groups, profile, policy, failed):
     native = observation(profile, failed)
     task = profile["task"]
     values = observations_for_pair(task, policy)
-    report = paired.compare(task, policy, native["checks"], values, values) if policy else None
+    report = comparison.compare(task, policy, native["checks"], values, values) if policy else None
     return scoring.score_submission(groups, native["checks"], policy, report)
 
 
 class RubricTests(unittest.TestCase):
     def test_all_weights_and_every_single_gate_failure(self):
-        data = scoring.RUBRIC_PATH.read_bytes()
         totals = [0] * 5
-        for task in sorted(scoring.TASKS):
+        for task in sorted(rubric.TASKS):
             with self.subTest(task=task):
                 profile, policy = config(task)
-                groups = scoring.rubric_for(profile, policy, data)
+                groups = groups_for(task)
                 gates = [check for group in groups for check in group.checks]
                 counts = (len(profile["checks"]), len(gates), len(policy),
                           len({r["check"] for r in policy.values()}), sum(r.get("optional", False) for r in policy.values()))
@@ -63,33 +71,33 @@ class RubricTests(unittest.TestCase):
                 for group in groups:
                     for check in group.checks:
                         score = scored(groups, profile, policy, {check})
-                        maximum = 80 if paired.strategy(task) == "separate" else 100
+                        maximum = 80 if comparison.strategy(task) == "separate" else 100
                         self.assertAlmostEqual(score["partial_score"], (maximum - group.points / len(group.checks)) / 100)
                         self.assertIsNone(score["performance_score"])
                         self.assertEqual(score["performance_points"], 0)
                         self.assertEqual([c for g in score["group_scores"] for c in g["failed_checks"]], [check])
                 self.assertEqual(scored(groups, profile, policy, gates)["partial_score"], 0)
-        self.assertEqual(len(scoring.TASKS), 25)
+        self.assertEqual(len(rubric.TASKS), 25)
         self.assertEqual(totals, [1063, 1012, 433, 196, 8])
-        self.assertEqual(set(scoring.TASKS), set(paired.STRATEGIES))
+        self.assertEqual(set(rubric.TASKS), set(comparison.STRATEGIES))
 
     def test_each_metric_can_only_deny_its_one_declared_test(self):
         audited = {"inline": 0, "separate": 0}
-        for task in sorted(scoring.TASKS):
+        for task in sorted(rubric.TASKS):
             profile, policy = config(task)
-            groups = scoring.rubric_for(profile, policy, scoring.RUBRIC_PATH.read_bytes())
+            groups = groups_for(task)
             checks = observation(profile, ())["checks"]
             reference = observations_for_pair(task, policy)
-            mode = paired.strategy(task)
+            mode = comparison.strategy(task)
             for metric, rule in policy.items():
                 with self.subTest(task=task, metric=metric):
                     candidate = observations_for_pair(task, policy)
                     slower = 90 if rule["direction"] == "higher" else 110
                     candidate["performance_metrics"][metric] = slower
-                    if task == "F1-D5" and metric in paired.W_METRICS:
+                    if task == "F1-D5" and metric in comparison.W_METRICS:
                         for window in candidate["performance_windows"]:
                             window[metric] = slower
-                    report = paired.compare(task, policy, checks, candidate, reference)
+                    report = comparison.compare(task, policy, checks, candidate, reference)
                     result = scoring.score_submission(groups, checks, policy, report)
                     failed = [r for r in result["tests"] if r["status"] == "FAIL"]
                     prefix = "perf:" if mode == "separate" else ""
@@ -102,7 +110,7 @@ class RubricTests(unittest.TestCase):
 
     def test_optional_performance_tests_redistribute_weight(self):
         omitted = 0
-        for task in sorted(scoring.TASKS):
+        for task in sorted(rubric.TASKS):
             profile, policy = config(task)
             required = {key: rule for key, rule in policy.items() if not rule.get("optional")}
             if len(required) == len(policy):
@@ -110,13 +118,13 @@ class RubricTests(unittest.TestCase):
             owners = {rule["check"] for rule in required.values()}
             omitted += len({rule["check"] for rule in policy.values()} - owners)
             values = dict.fromkeys(required, 100)
-            groups = scoring.rubric_for(profile, policy, scoring.RUBRIC_PATH.read_bytes())
+            groups = groups_for(task)
             candidate = dict(values)
             name = next(iter(required))
             candidate[name] = 90 if required[name]["direction"] == "higher" else 110
             checks = observation(profile, ())["checks"]
             exemptions = {key: "event absent" for key in policy.keys() - required.keys()}
-            report = paired.compare(task, policy, checks, dict(performance_metrics=candidate),
+            report = comparison.compare(task, policy, checks, dict(performance_metrics=candidate),
                                     dict(performance_metrics=values, performance_exemptions=exemptions))
             result = scoring.score_submission(groups, checks, policy, report)
             self.assertEqual(set(result["performance_by_check"]), owners)
@@ -126,21 +134,35 @@ class RubricTests(unittest.TestCase):
 
     def test_reject_drift(self):
         profile, policy = config("S2")
-        data = scoring.RUBRIC_PATH.read_bytes()
+        raw = rubric_file("S2").read_bytes()
+        rubric.rubric_for(profile, policy, raw)
+        diagnostic = next(row["id"] for row in config("F1-D2")[0]["checks"] if not row["gate"])
+
+        def edit(change, task="S2"):
+            data = json.loads(rubric_file(task).read_bytes())
+            change(data["groups"])
+            return json.dumps(data).encode()
+
+        for changed in (
+            edit(lambda g: g.pop()), edit(lambda g: g.append(g[0])), edit(lambda g: g[0]["checks"].pop()),
+            edit(lambda g: g[0]["checks"].append(g[1]["checks"][0])), edit(lambda g: g[0]["checks"].append("S2-UNKNOWN")),
+            edit(lambda g: g[0].update(points=g[0]["points"] + 1)), edit(lambda g: g[0].update(points=0)),
+            edit(lambda g: g[0].update(points=True)), edit(lambda g: g[0].update(points=float(g[0]["points"]))),
+            edit(lambda g: g[1].update(name=g[0]["name"])), edit(lambda g: g[0].update(name=" ")),
+            edit(lambda g: g[0].update(weight=1)), raw.replace(b'"groups"', b'"group"'),
+            raw.replace(b'"points"', b'"points": 1, "points"', 1), b"[]", b"",
+        ):
+            with self.subTest(changed=changed[:80]), self.assertRaises(ValueError):
+                rubric.rubric_for(profile, policy, changed)
         with self.assertRaises(ValueError):
-            scoring.rubric_for(*config("F1-D2"), data + data.splitlines(keepends=True)[1])
-        for changed in (data.replace(b"S2-BIL-001", b"S2-REG-001"), data.replace(b"S2-GP-001", b"S2-UNKNOWN"),
-                        data.replace(b"admitted_useful_ratio", b"wrong_metric"), data.replace(b",14,3,", b",14,4,")):
-            with self.assertRaises(ValueError):
-                scoring.rubric_for(profile, policy, changed)
-        for changed in ({}, {**policy, "unexpected": next(iter(policy.values()))}):
-            with self.assertRaises(ValueError):
-                scoring.rubric_for(profile, changed, data)
+            rubric.rubric_for(*config("F1-D2"), edit(lambda g: g[0]["checks"].append(diagnostic), "F1-D2"))
+        with self.assertRaises(ValueError):
+            rubric.rubric_for(profile, {}, raw)
 
     def test_inherited_and_new_checks(self):
         profile, policy = config("F1-D4")
-        groups = scoring.rubric_for(profile, policy, scoring.RUBRIC_PATH.read_bytes())
-        new = [check for g in groups if g.name.startswith("新增") for check in g.checks]
+        groups = groups_for("F1-D4")
+        new = [check for g in groups if g.name.startswith("New: ") for check in g.checks]
         self.assertEqual(len(new), 32)
         for failed, expected in [(new, .35), (["F1-D4-FLT-015"], 1 - .30 / 14), (["F1-D4-SLO-005"], .95)]:
             score = scored(groups, profile, policy, failed)
@@ -202,7 +224,7 @@ class SupervisorTests(unittest.TestCase):
                     metrics[metric] = 95 * 10**24 - 1 if submission else 100 * 10**24
             if task == "F1-D5":
                 for row in data["performance_windows"]:
-                    row.update({k: metrics[k] for k in paired.W_METRICS})
+                    row.update({k: metrics[k] for k in comparison.W_METRICS})
             if invalid == "pair" and not submission:
                 metrics.pop(next(iter(metrics)))
             if invalid == "missing_workload" and submission:
@@ -260,17 +282,17 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(result["status"], receipt["strict_status"])
         for key in (*scoring.unscored(""), "rubric_version", "rubric_sha256", "performance_policy_sha256"):
             self.assertEqual(result[key], receipt[key])
-        self.assertEqual(result["rubric_sha256"], single_host._digest(scoring.RUBRIC_PATH))
+        self.assertEqual(result["rubric_sha256"], single_host._digest(rubric_file(task)))
         return out, result
 
     def test_all_tasks_and_summary(self):
         outputs = []
-        for task in sorted(scoring.TASKS):
+        for task in sorted(rubric.TASKS):
             with self.subTest(task=task):
                 out, result = self.grade(task)
                 self.assertTrue(result["success"], result.get("errors"))
                 self.assertEqual(result["partial_score"], 1)
-                mode = paired.strategy(task)
+                mode = comparison.strategy(task)
                 self.assertEqual(result["base_points"], 80 if mode == "separate" else 100)
                 self.assertEqual(result["performance_points"], 20 if mode == "separate" else 0)
                 self.assertEqual(self.calls, [True, False] if mode != "none" else [True])

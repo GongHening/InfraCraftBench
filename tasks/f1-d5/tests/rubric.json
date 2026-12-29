@@ -1,0 +1,66 @@
+{
+  "groups": [
+    {
+      "name": "Deployment and read/write semantics",
+      "points": 20,
+      "checks": [
+        "F1-D5-DEP-001",
+        "F1-D5-API-001",
+        "F1-D5-SEM-001",
+        "F1-D5-SEM-002",
+        "F1-D5-SEM-003",
+        "F1-D5-E2E-001"
+      ]
+    },
+    {
+      "name": "Replication, sharding, membership and SDKs",
+      "points": 25,
+      "checks": [
+        "F1-D5-REP-001",
+        "F1-D5-SHD-001",
+        "F1-D5-SHD-002",
+        "F1-D5-MEM-001",
+        "F1-D5-SDK-001"
+      ]
+    },
+    {
+      "name": "Operations, resources and observability",
+      "points": 15,
+      "checks": [
+        "F1-D5-OBS-001",
+        "F1-D5-OPS-001",
+        "F1-D5-OPS-002",
+        "F1-D5-RES-001",
+        "F1-D5-ROB-001",
+        "F1-D5-OPS-003",
+        "F1-D5-OBS-002"
+      ]
+    },
+    {
+      "name": "Recovery from durability faults",
+      "points": 15,
+      "checks": [
+        "F1-D5-FLT-001",
+        "F1-D5-FLT-002",
+        "F1-D5-FLT-003",
+        "F1-D5-FLT-004"
+      ]
+    },
+    {
+      "name": "Replication and migration faults",
+      "points": 20,
+      "checks": [
+        "F1-D5-FLT-005",
+        "F1-D5-FLT-006",
+        "F1-D5-FLT-007"
+      ]
+    },
+    {
+      "name": "Original performance thresholds",
+      "points": 5,
+      "checks": [
+        "F1-D5-SLO-001"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "groups": [
+    {
+      "name": "Inherited: interfaces",
+      "points": 4,
+      "checks": [
+        "F1-D3-B-LEAF-001",
+        "F1-D3-B-LEAF-002",
+        "F1-D3-B-LEAF-003",
+        "F1-D3-B-LEAF-004",
+        "F1-D3-B-LEAF-005",
+        "F1-D3-B-LEAF-006",
+        "F1-D3-B-LEAF-007",
+        "F1-D3-B-LEAF-008",
+        "F1-D3-B-LEAF-009",
+        "F1-D3-B-LEAF-010",
+        "F1-D3-LEAF-001",
+        "F1-D3-LEAF-002",
+        "F1-D3-LEAF-003",
+        "F1-D3-LEAF-004",
+        "F1-D3-LEAF-005",
+        "F1-D3-LEAF-006",
+        "F1-D3-LEAF-007",
+        "F1-D3-LEAF-008",
+        "F1-D3-LEAF-009",
+        "F1-D3-LEAF-010"
+      ]
+    },
+    {
+      "name": "New: durability and snapshot semantics",
+      "points": 15,
+      "checks": [
+        "F1-D3-B-LEAF-011",
+        "F1-D3-B-LEAF-012",
+        "F1-D3-LEAF-011",
+        "F1-D3-B-COMP-015",
+        "F1-D3-B-COMP-016",
+        "F1-D3-B-COMP-017",
+        "F1-D3-B-COMP-018",
+        "F1-D3-COMP-014",
+        "F1-D3-COMP-015"
+      ]
+    },
+    {
+      "name": "Inherited: component semantics",
+      "points": 9,
+      "checks": [
+        "F1-D3-B-COMP-001",
+        "F1-D3-B-COMP-002",
+        "F1-D3-B-COMP-003",
+        "F1-D3-B-COMP-004",
+        "F1-D3-B-COMP-005",
+        "F1-D3-B-COMP-006",
+        "F1-D3-B-COMP-007",
+        "F1-D3-B-COMP-008",
+        "F1-D3-B-COMP-009",
+        "F1-D3-B-COMP-010",
+        "F1-D3-B-COMP-011",
+        "F1-D3-B-COMP-012",
+        "F1-D3-B-COMP-013",
+        "F1-D3-B-COMP-014",
+        "F1-D3-COMP-001",
+        "F1-D3-COMP-002",
+        "F1-D3-COMP-003",
+        "F1-D3-COMP-004",
+        "F1-D3-COMP-005",
+        "F1-D3-COMP-006",
+        "F1-D3-COMP-007",
+        "F1-D3-COMP-008",
+        "F1-D3-COMP-009",
+        "F1-D3-COMP-010",
+        "F1-D3-COMP-011",
+        "F1-D3-COMP-012",
+        "F1-D3-COMP-013"
+      ]
+    },
+    {
+      "name": "Inherited: end to end",
+      "points": 7,
+      "checks": [
+        "F1-D3-B-E2E-001",
+        "F1-D3-B-E2E-002",
+        "F1-D3-B-E2E-003",
+        "F1-D3-E2E-001",
+        "F1-D3-E2E-002",
+        "F1-D3-E2E-003"
+      ]
+    },
+    {
+      "name": "New: consistency across crashes",
+      "points": 10,
+      "checks": [
+        "F1-D3-B-E2E-004",
+        "F1-D3-E2E-004"
+      ]
+    },
+    {
+      "name": "Inherited: faults",
+      "points": 9,
+      "checks": [
+        "F1-D3-B-FLT-001",
+        "F1-D3-B-FLT-002",
+        "F1-D3-B-FLT-003",
+        "F1-D3-B-FLT-004",
+        "F1-D3-B-FLT-005",
+        "F1-D3-FLT-001",
+        "F1-D3-FLT-002",
+        "F1-D3-FLT-003",
+        "F1-D3-FLT-004",
+        "F1-D3-FLT-005"
+      ]
+    },
+    {
+      "name": "New: power loss, corruption and disk faults",
+      "points": 25,
+      "checks": [
+        "F1-D3-B-FLT-006",
+        "F1-D3-B-FLT-007",
+        "F1-D3-B-FLT-008",
+        "F1-D3-B-FLT-009",
+        "F1-D3-B-FLT-011",
+        "F1-D3-B-FLT-012",
+        "F1-D3-B-FLT-013",
+        "F1-D3-B-FLT-014",
+        "F1-D3-B-FLT-015",
+        "F1-D3-B-FLT-016",
+        "F1-D3-FLT-007",
+        "F1-D3-FLT-008",
+        "F1-D3-FLT-009",
+        "F1-D3-FLT-011",
+        "F1-D3-FLT-012",
+        "F1-D3-FLT-013",
+        "F1-D3-FLT-014"
+      ]
+    },
+    {
+      "name": "Inherited: performance",
+      "points": 3,
+      "checks": [
+        "F1-D3-B-SLO-001",
+        "F1-D3-B-SLO-003"
+      ]
+    },
+    {
+      "name": "New: write and snapshot performance",
+      "points": 10,
+      "checks": [
+        "F1-D3-B-SLO-004",
+        "F1-D3-B-SLO-006"
+      ]
+    },
+    {
+      "name": "Inherited: operations",
+      "points": 3,
+      "checks": [
+        "F1-D3-B-OPS-001",
+        "F1-D3-B-OPS-002",
+        "F1-D3-B-OPS-003",
+        "F1-D3-OPS-001",
+        "F1-D3-OPS-002",
+        "F1-D3-OPS-003"
+      ]
+    },
+    {
+      "name": "New: recovery and capacity",
+      "points": 5,
+      "checks": [
+        "F1-D3-B-OPS-004",
+        "F1-D3-B-OPS-005"
+      ]
+    }
+  ]
+}

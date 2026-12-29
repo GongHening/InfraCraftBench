@@ -55,15 +55,9 @@ task=${task^^}
 root=$(cd "$here/.." && pwd -P) || die "cannot find the checkout above $here"
 task_dir=$root/tasks/${task,,}
 policy=$task_dir/tests/performance.json
-rubric=$here/rubric-v1.csv
-# The first CSV column is a task ID (plain or quoted). Later columns may contain commas.
-[[ -s $rubric ]] || die "missing or empty rubric: $rubric"
-awk -F, -v task="$task" '
-    NR > 1 && ($1 == task || $1 == "\"" task "\"") { found = 1; exit }
-    END { exit !found }
-' "$rubric" || die "$task has no entry in $rubric"
 toml=$task_dir/task.toml
 [[ -f $toml ]] || die "$task is not a task of this checkout: $toml does not exist"
+[[ -s $task_dir/tests/rubric.json ]] || die "missing or empty rubric: $task_dir/tests/rubric.json"
 expected_profile=$(awk '
     /^\[/ { inside = ($1 == "[verifier]"); next }
     inside && /^[ \t]*profile[ \t]*=/ {

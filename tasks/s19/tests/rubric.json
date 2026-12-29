@@ -1,0 +1,75 @@
+{
+  "groups": [
+    {
+      "name": "Integrity, deployment and API",
+      "points": 8,
+      "checks": [
+        "S19-SAF-001",
+        "S19-DEP-001",
+        "S19-REG-001",
+        "S19-API-001",
+        "S19-API-002"
+      ]
+    },
+    {
+      "name": "Pipeline scheduling and activation memory",
+      "points": 16,
+      "checks": [
+        "S19-SCH-001",
+        "S19-SCH-002",
+        "S19-SCH-003",
+        "S19-SCH-004",
+        "S19-SCH-005",
+        "S19-MEM-001"
+      ]
+    },
+    {
+      "name": "Numerical and trajectory equivalence",
+      "points": 16,
+      "checks": [
+        "S19-NUM-001",
+        "S19-NUM-002",
+        "S19-NUM-003",
+        "S19-NUM-004",
+        "S19-NUM-005"
+      ]
+    },
+    {
+      "name": "Checkpoint commit and retention",
+      "points": 10,
+      "checks": [
+        "S19-CKP-001",
+        "S19-CKP-002",
+        "S19-CKP-003",
+        "S19-CKP-004"
+      ]
+    },
+    {
+      "name": "Hang detection and recovery",
+      "points": 22,
+      "checks": [
+        "S19-HNG-001",
+        "S19-HNG-002",
+        "S19-HNG-003",
+        "S19-HNG-004",
+        "S19-REC-001",
+        "S19-REC-002",
+        "S19-REC-003",
+        "S19-REC-004",
+        "S19-REC-005",
+        "S19-REC-006",
+        "S19-REC-008"
+      ]
+    },
+    {
+      "name": "Observability and paired runs",
+      "points": 8,
+      "checks": [
+        "S19-OBS-001",
+        "S19-OBS-002",
+        "S19-OBS-003",
+        "S19-PRF-001"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "groups": [
+    {
+      "name": "Workload integrity and deployment",
+      "points": 10,
+      "checks": [
+        "F3D2-IMMUTABLE",
+        "F3D2-DEPLOY"
+      ]
+    },
+    {
+      "name": "Job lifecycle and control",
+      "points": 15,
+      "checks": [
+        "F3D2-SCHEMA",
+        "F3D2-LIFECYCLE",
+        "F3D2-CLI",
+        "F3D2-OPERATIONS"
+      ]
+    },
+    {
+      "name": "Checkpoint publication",
+      "points": 15,
+      "checks": [
+        "F3D2-CHECKPOINT"
+      ]
+    },
+    {
+      "name": "Training trajectory",
+      "points": 20,
+      "checks": [
+        "F3D2-TRAJECTORY"
+      ]
+    },
+    {
+      "name": "Termination, corruption and disk exhaustion",
+      "points": 30,
+      "checks": [
+        "F3D2-KILLS",
+        "F3D2-CORRUPTION",
+        "F3D2-ENOSPC-RETRY",
+        "F3D2-ENOSPC-FAIL"
+      ]
+    },
+    {
+      "name": "Metrics and observability",
+      "points": 10,
+      "checks": [
+        "F3D2-METRICS",
+        "F3D2-OBSERVABILITY"
+      ]
+    }
+  ]
+}

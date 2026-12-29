@@ -1,0 +1,104 @@
+{
+  "groups": [
+    {
+      "name": "Deployment, clients and operations drills",
+      "points": 8,
+      "checks": [
+        "X5-BLD-001",
+        "X5-IMM-001",
+        "X5-SDK-001",
+        "X5-SDK-002",
+        "X5-SDK-003",
+        "X5-SDK-004",
+        "X5-SDK-005",
+        "X5-OPS-001",
+        "X5-OPS-002",
+        "X5-DEP-001",
+        "X5-DEP-002",
+        "X5-OPS-003"
+      ]
+    },
+    {
+      "name": "Object durability and cross-region replication",
+      "points": 12,
+      "checks": [
+        "X5-OBJ-001",
+        "X5-OBJ-002",
+        "X5-REP-001",
+        "X5-REP-002",
+        "X5-REP-003",
+        "X5-REP-004"
+      ]
+    },
+    {
+      "name": "Write fencing and ownership transfer",
+      "points": 12,
+      "checks": [
+        "X5-FEN-001",
+        "X5-FEN-002",
+        "X5-FEN-003",
+        "X5-FEN-004"
+      ]
+    },
+    {
+      "name": "Planned switchover, takeover and failback",
+      "points": 16,
+      "checks": [
+        "X5-SWO-001",
+        "X5-SWO-002",
+        "X5-SWO-003",
+        "X5-SWO-004",
+        "X5-FOV-001",
+        "X5-FOV-002",
+        "X5-FBK-001",
+        "X5-FBK-002",
+        "X5-FBK-003"
+      ]
+    },
+    {
+      "name": "Training continuity",
+      "points": 8,
+      "checks": [
+        "X5-TRN-001",
+        "X5-TRN-002",
+        "X5-TRN-003"
+      ]
+    },
+    {
+      "name": "Registry, routing and inference",
+      "points": 10,
+      "checks": [
+        "X5-REG-001",
+        "X5-REG-002",
+        "X5-INF-001",
+        "X5-INF-002",
+        "X5-INF-003",
+        "X5-INF-004"
+      ]
+    },
+    {
+      "name": "Billing, quotas and security",
+      "points": 10,
+      "checks": [
+        "X5-BIL-001",
+        "X5-BIL-002",
+        "X5-BIL-003",
+        "X5-BIL-004",
+        "X5-SEC-001",
+        "X5-SEC-002"
+      ]
+    },
+    {
+      "name": "Observability and format upgrades",
+      "points": 4,
+      "checks": [
+        "X5-OBS-001",
+        "X5-OBS-002",
+        "X5-OBS-003",
+        "X5-OBS-004",
+        "X5-VER-001",
+        "X5-VER-002"
+      ]
+    }
+  ]
+}

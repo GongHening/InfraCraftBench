@@ -1,0 +1,69 @@
+{
+  "groups": [
+    {
+      "name": "Build, deployment and control plane",
+      "points": 8,
+      "checks": [
+        "S9-BLD-001",
+        "S9-REG-001",
+        "S9-CON-001"
+      ]
+    },
+    {
+      "name": "Manifest pinning, publication and loading",
+      "points": 16,
+      "checks": [
+        "S9-MAN-001",
+        "S9-MAN-002",
+        "S9-SKW-001",
+        "S9-PUB-001",
+        "S9-LDR-001",
+        "S9-LDR-002",
+        "S9-LDR-003"
+      ]
+    },
+    {
+      "name": "Eviction, observability and notifications",
+      "points": 10,
+      "checks": [
+        "S9-EVC-001",
+        "S9-EVC-002",
+        "S9-OBS-001",
+        "S9-EVT-001"
+      ]
+    },
+    {
+      "name": "Distribution, egress budget and congestion avoidance",
+      "points": 14,
+      "checks": [
+        "S9-P2P-001",
+        "S9-EGR-001",
+        "S9-EGR-002",
+        "S9-HRD-001",
+        "S9-ROL-001"
+      ]
+    },
+    {
+      "name": "Corruption detection, retries and resumed transfers",
+      "points": 14,
+      "checks": [
+        "S9-RTY-001",
+        "S9-RTY-002",
+        "S9-INT-001",
+        "S9-INT-002",
+        "S9-RES-001",
+        "S9-CRS-001"
+      ]
+    },
+    {
+      "name": "Canary releases, authorization and rollback",
+      "points": 18,
+      "checks": [
+        "S9-CAN-001",
+        "S9-RBK-001",
+        "S9-RBK-002",
+        "S9-ALS-001"
+      ]
+    }
+  ]
+}

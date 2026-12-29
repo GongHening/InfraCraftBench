@@ -1,0 +1,85 @@
+{
+  "groups": [
+    {
+      "name": "Deployment, isolation and execution authenticity",
+      "points": 6,
+      "checks": [
+        "X3-BLD-001",
+        "X3-DEP-001",
+        "X3-DEP-002",
+        "X3-IMM-001",
+        "X3-ISO-001"
+      ]
+    },
+    {
+      "name": "Job control and clients",
+      "points": 8,
+      "checks": [
+        "X3-JOB-001",
+        "X3-JOB-003",
+        "X3-API-001",
+        "X3-SDK-001",
+        "X3-SDK-002"
+      ]
+    },
+    {
+      "name": "Versions, staleness and weight publication",
+      "points": 16,
+      "checks": [
+        "X3-VER-001",
+        "X3-VER-002",
+        "X3-STL-001",
+        "X3-STL-002",
+        "X3-STL-004",
+        "X3-STL-005",
+        "X3-WSY-001",
+        "X3-WSY-002"
+      ]
+    },
+    {
+      "name": "Lineage, exactly-once delivery and replay",
+      "points": 18,
+      "checks": [
+        "X3-LIN-001",
+        "X3-REP-001",
+        "X3-REP-002"
+      ]
+    },
+    {
+      "name": "Rewards and billing",
+      "points": 8,
+      "checks": [
+        "X3-RWD-001"
+      ]
+    },
+    {
+      "name": "Checkpoints and fault recovery",
+      "points": 10,
+      "checks": [
+        "X3-CKP-001"
+      ]
+    },
+    {
+      "name": "Resources, observability and scale verification",
+      "points": 6,
+      "checks": [
+        "X3-PRF-001",
+        "X3-OBS-001",
+        "X3-OBS-002",
+        "X3-OBS-003",
+        "X3-MEM-001"
+      ]
+    },
+    {
+      "name": "Tenants, permissions and quotas",
+      "points": 8,
+      "checks": [
+        "X3-TEN-001",
+        "X3-TEN-002",
+        "X3-TEN-003",
+        "X3-TEN-004",
+        "X3-TEN-005"
+      ]
+    }
+  ]
+}

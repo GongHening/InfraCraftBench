@@ -1,0 +1,119 @@
+{
+  "groups": [
+    {
+      "name": "Inherited: interfaces",
+      "points": 4,
+      "checks": [
+        "F2-D3-LEAF-001",
+        "F2-D3-LEAF-002",
+        "F2-D3-LEAF-003",
+        "F2-D3-LEAF-004",
+        "F2-D3-LEAF-005",
+        "F2-D3-LEAF-006",
+        "F2-D3-LEAF-007",
+        "F2-D3-LEAF-009",
+        "F2-D3-LEAF-010"
+      ]
+    },
+    {
+      "name": "Inherited: component semantics",
+      "points": 9,
+      "checks": [
+        "F2-D3-COMP-001",
+        "F2-D3-COMP-002",
+        "F2-D3-COMP-003",
+        "F2-D3-COMP-004",
+        "F2-D3-COMP-005",
+        "F2-D3-COMP-006",
+        "F2-D3-COMP-007",
+        "F2-D3-COMP-008",
+        "F2-D3-COMP-009",
+        "F2-D3-COMP-010",
+        "F2-D3-COMP-011"
+      ]
+    },
+    {
+      "name": "Inherited: end to end",
+      "points": 7,
+      "checks": [
+        "F2-D3-E2E-001",
+        "F2-D3-E2E-002",
+        "F2-D3-E2E-003"
+      ]
+    },
+    {
+      "name": "Inherited: faults",
+      "points": 9,
+      "checks": [
+        "F2-D3-FLT-001",
+        "F2-D3-FLT-002",
+        "F2-D3-FLT-003",
+        "F2-D3-FLT-004",
+        "F2-D3-FLT-005",
+        "F2-D3-FLT-006",
+        "F2-D3-FLT-007"
+      ]
+    },
+    {
+      "name": "Inherited: performance",
+      "points": 3,
+      "checks": [
+        "F2-D3-SLO-001"
+      ]
+    },
+    {
+      "name": "Inherited: operations",
+      "points": 3,
+      "checks": [
+        "F2-D3-OPS-001",
+        "F2-D3-OPS-002"
+      ]
+    },
+    {
+      "name": "New: output consistency after preemption",
+      "points": 15,
+      "checks": [
+        "F2-D3-COMP-012",
+        "F2-D3-COMP-013"
+      ]
+    },
+    {
+      "name": "New: preemption and long-context concurrency",
+      "points": 15,
+      "checks": [
+        "F2-D3-E2E-004",
+        "F2-D3-E2E-005",
+        "F2-D3-E2E-006",
+        "F2-D3-E2E-007"
+      ]
+    },
+    {
+      "name": "New: disconnects, cancellation and device errors",
+      "points": 20,
+      "checks": [
+        "F2-D3-FLT-008",
+        "F2-D3-FLT-009",
+        "F2-D3-FLT-010",
+        "F2-D3-FLT-011",
+        "F2-D3-FLT-012",
+        "F2-D3-FLT-013"
+      ]
+    },
+    {
+      "name": "New: batching performance",
+      "points": 7,
+      "checks": [
+        "F2-D3-SLO-002",
+        "F2-D3-SLO-003"
+      ]
+    },
+    {
+      "name": "New: overload recovery and long runs",
+      "points": 8,
+      "checks": [
+        "F2-D3-OPS-003",
+        "F2-D3-OPS-005"
+      ]
+    }
+  ]
+}

@@ -5,8 +5,8 @@ import json
 from types import SimpleNamespace
 import unittest
 
-from supervisor import paired_scoring as paired
-from supervisor.binary_scoring import score_submission
+from supervisor.scoring import comparison
+from supervisor.scoring.checks import score_submission
 
 
 def gates(**states):
@@ -22,7 +22,7 @@ class ComparisonTests(unittest.TestCase):
     policy = {"duration": dict(check="a", direction="lower"), "rate": dict(check="b", direction="higher")}
 
     def compare(self, candidate, reference):
-        return paired.compare("S1", self.policy, self.checks, candidate, reference)
+        return comparison.compare("S1", self.policy, self.checks, candidate, reference)
 
     def test_exact_inclusive_comparison_and_legal_zeros(self):
         for c, r, lower, higher in ((20, 19, "PASS", "PASS"), (19, 20, "PASS", "PASS"),
@@ -44,10 +44,10 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 sub = measured(rate=100, duration=bad)
                 self.assertEqual(self.compare(sub, ok)["owners"], {"a": "FAIL", "b": "PASS"})
-                with self.assertRaises(paired.ReferenceError):
+                with self.assertRaises(comparison.ReferenceError):
                     self.compare(ok, sub)
         for ref in (None, {}, {"performance_metrics": []}, measured(rate=100)):
-            with self.assertRaises(paired.ReferenceError):
+            with self.assertRaises(comparison.ReferenceError):
                 self.compare(ok, ref)
 
     def test_positive_throughput_is_not_a_zero_target(self):
@@ -56,56 +56,56 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(task=task):
                 policy = {key: dict(check="a", direction="higher")}
                 empty, good = measured(**{key: 0}), measured(**{key: 1})
-                with self.assertRaises(paired.ReferenceError):
-                    paired.compare(task, policy, self.checks, good, empty)
-                self.assertEqual(paired.compare(task, policy, self.checks, empty, good)["status"], "FAIL")
+                with self.assertRaises(comparison.ReferenceError):
+                    comparison.compare(task, policy, self.checks, good, empty)
+                self.assertEqual(comparison.compare(task, policy, self.checks, empty, good)["status"], "FAIL")
         # A complete observation of a low-traffic recovery window can be zero.
         policy = {"short_rps": dict(check="a", direction="higher")}
         zero = measured(short_rps=0)
-        self.assertEqual(paired.compare("S2", policy, self.checks, zero, zero)["status"], "PASS")
+        self.assertEqual(comparison.compare("S2", policy, self.checks, zero, zero)["status"], "PASS")
 
     def test_only_a_confirmed_absent_reference_event_is_exempt(self):
         policy = dict(self.policy, optional=dict(check="a", direction="lower", optional=True))
         valid = measured(rate=100, duration=10, optional=0)
         absent = measured(rate=100, duration=10)
         for missing in ({}, {"optional": ""}, {"optional": True}, {"rate": "absent"}, {"optional": "  "}):
-            with self.assertRaises(paired.ReferenceError):
-                paired.compare("S2", policy, self.checks, valid, dict(absent, performance_exemptions=missing))
+            with self.assertRaises(comparison.ReferenceError):
+                comparison.compare("S2", policy, self.checks, valid, dict(absent, performance_exemptions=missing))
         declared = {"optional": "no requests rejected"}
-        with self.assertRaises(paired.ReferenceError):
-            paired.compare("S2", policy, self.checks, valid, dict(valid, performance_exemptions=declared))
+        with self.assertRaises(comparison.ReferenceError):
+            comparison.compare("S2", policy, self.checks, valid, dict(valid, performance_exemptions=declared))
         for candidate in (valid, absent):
-            report = paired.compare("S2", policy, self.checks, candidate, dict(absent, performance_exemptions=declared))
+            report = comparison.compare("S2", policy, self.checks, candidate, dict(absent, performance_exemptions=declared))
             self.assertEqual(report["metrics"]["optional"]["status"], "NOT_APPLICABLE")
             self.assertEqual(report["metrics"]["optional"]["reason"], declared["optional"])
-        report = paired.compare("S2", policy, self.checks, dict(absent, performance_exemptions=declared), valid)
+        report = comparison.compare("S2", policy, self.checks, dict(absent, performance_exemptions=declared), valid)
         self.assertEqual(report["owners"], {"a": "FAIL", "b": "PASS"})
 
     def test_workload_comparison_only_for_qualified_inline_tests(self):
         data = dict(measured(duration=10), performance_workloads={"a": "a"*64})
         checks = gates(a="PASS", b="FAIL", unrelated="FAIL")
-        report = paired.compare("F2-D2", self.policy, checks, data, data)
+        report = comparison.compare("F2-D2", self.policy, checks, data, data)
         self.assertEqual(report["eligible"], ["a"])
         self.assertEqual(report["owners"], {"a": "PASS"})
         self.assertEqual(list(report["metrics"]), ["duration"])
-        self.assertEqual(paired.compare("S1", self.policy, checks, data, None)["status"], "NOT_RUN")
+        self.assertEqual(comparison.compare("S1", self.policy, checks, data, None)["status"], "NOT_RUN")
         for bad in ({}, {"a": None}, {"a": "short"}, {"a": "A"*64}):
             invalid = dict(data, performance_workloads=bad)
-            self.assertEqual(paired.compare("F2-D2", self.policy, checks, invalid, data)["owners"], {"a": "FAIL"})
-            with self.assertRaises(paired.ReferenceError):
-                paired.compare("F2-D2", self.policy, checks, data, invalid)
-        with self.assertRaisesRegex(paired.ReferenceError, "workloads differ"):
-            paired.compare("F2-D2", self.policy, checks, data, dict(data, performance_workloads={"a": "b"*64}))
+            self.assertEqual(comparison.compare("F2-D2", self.policy, checks, invalid, data)["owners"], {"a": "FAIL"})
+            with self.assertRaises(comparison.ReferenceError):
+                comparison.compare("F2-D2", self.policy, checks, data, invalid)
+        with self.assertRaisesRegex(comparison.ReferenceError, "workloads differ"):
+            comparison.compare("F2-D2", self.policy, checks, data, dict(data, performance_workloads={"a": "b"*64}))
 
     def test_manifest_never_infers_pairing_from_a_prefix(self):
         for task, policy in (("F1-D1", {}), ("S99", self.policy), ("F3-D2", self.policy), ("X2", {})):
             with self.subTest(task=task), self.assertRaises(ValueError):
-                paired.eligible(task, policy, self.checks)
-        self.assertEqual(paired.eligible("F3-D2", {}, self.checks), [])
+                comparison.eligible(task, policy, self.checks)
+        self.assertEqual(comparison.eligible("F3-D2", {}, self.checks), [])
 
     def test_score_rejects_forged_owners_or_strategies(self):
         data = dict(measured(duration=10, rate=100), performance_workloads={"a": "a"*64, "b": "b"*64})
-        report = paired.compare("F1-D2", self.policy, self.checks, data, data)
+        report = comparison.compare("F1-D2", self.policy, self.checks, data, data)
         groups = [SimpleNamespace(name="g", checks=("a", "b"), points=100)]
         self.assertEqual(score_submission(groups, self.checks, self.policy, report)["score"], 100)
         for patch in (dict(eligible=["a"]), dict(status="FAIL"), dict(owners={"a": "PASS"}),
@@ -127,7 +127,7 @@ class WindowTests(unittest.TestCase):
                     performance_workloads={self.owner: "d"*64})
 
     def compare(self, sub, ref):
-        return paired.compare("F1-D5", self.policy, self.checks, sub, ref)
+        return comparison.compare("F1-D5", self.policy, self.checks, sub, ref)
 
     def test_joint_same_index_even_when_independent_medians_pass(self):
         ref = self.run_data([(100, 95, 0)]*3)
@@ -151,7 +151,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.compare(sub, ref)["status"], "FAIL")
         broken = self.run_data([(100, 95, 0), (100, 95, 1), (100, 95, 2)])
         self.assertEqual(self.compare(broken, ref)["status"], "FAIL")
-        with self.assertRaises(paired.ReferenceError):
+        with self.assertRaises(comparison.ReferenceError):
             self.compare(sub, broken)
 
     def test_missing_window_invalid_types_and_median_mismatch(self):
@@ -164,5 +164,5 @@ class WindowTests(unittest.TestCase):
             broken = copy.deepcopy(ref)
             mutate(broken)
             self.assertEqual(self.compare(broken, ref)["status"], "FAIL")
-            with self.assertRaises(paired.ReferenceError):
+            with self.assertRaises(comparison.ReferenceError):
                 self.compare(ref, broken)

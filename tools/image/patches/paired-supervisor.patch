@@ -1,6 +1,6 @@
 --- a/shared/grader/supervisor/single_host.py
 +++ b/shared/grader/supervisor/single_host.py
-@@ -8,17 +8,19 @@
+@@ -8,22 +8,27 @@
  from pathlib import Path
  import platform
  import re
@@ -15,13 +15,22 @@
  import time
  import traceback
  from uuid import uuid4
-
+ 
 -from . import performance, scoring
-+from . import paired_scoring as paired, performance, scoring
++from . import performance
  from .config import engine_command
  from .docker import DockerError, Engine, LABEL
++from .scoring import comparison
++from .scoring.checks import binary_checks, score_submission, unscored
++from .scoring.rubric import RUBRIC_VERSION, TASKS, rubric_for
++from .scoring.verified_failure import validate_failure
  from .single_host_coverage import verify_coverage
-@@ -41,7 +43,8 @@
+ from .single_host_images import ImageObservations
+-from .verified_failure import validate_failure
+ 
+ ROLE = "org.infracraftbench.role"
+ VERDICTS = {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}
+@@ -41,7 +46,8 @@
      """The environment of the adapter and of the engine commands: the caller's, without the model
      credentials, which grading does not use, and without the PYTHONPATH entry that made this package
      importable. An adapter sets the import paths it needs itself."""
@@ -31,10 +40,10 @@
      entries = environment.get("PYTHONPATH")
      if entries is not None:
          own = os.path.realpath(Path(__file__).resolve().parents[1])
-@@ -539,12 +542,37 @@
+@@ -539,12 +545,37 @@
      return None
-
-
+ 
+ 
 +def _pair_environment(pair, out):
 +    """Record stable host limits for both adapters without disclosing the private stimulus."""
 +    resources = {
@@ -62,7 +71,7 @@
 +
  def run_reference(root, task, out, *, submission=None, docker_command=None, timeout=None):
      """Run a single-host profile and return 0 for PASS or 1 for FAIL.
-
+ 
 -    A submission that was run always gets one of the two and a score. 2 means that there is no result:
 +    A valid submission result has a score. 2 means that grading was inconclusive:
      grading could not start or was interrupted, or the bundled reference was graded and the grader's
@@ -71,11 +80,11 @@
      """
      interrupted = []
      handlers = {}
-@@ -556,13 +584,17 @@
+@@ -556,13 +587,17 @@
          for sig in (signal.SIGINT, signal.SIGTERM):
              handlers[sig] = signal.signal(sig, stop)
      try:
-+        if submission is not None and task in scoring.TASKS and paired.strategy(task) != "none":
++        if submission is not None and task in TASKS and comparison.strategy(task) != "none":
 +            with TemporaryDirectory(prefix="icb-pair-", dir="/tmp") as directory:
 +                pair = dict(ICB_PAIR_SEED=secrets.token_hex(32), ICB_PAIR_DIR=directory)
 +                return _run_reference(root, task, out, submission, docker_command, timeout, interrupted, pair)
@@ -83,14 +92,14 @@
      finally:
          for sig, original in handlers.items():
              signal.signal(sig, original)
-
-
+ 
+ 
 -def _paired_reference(root, task, profile, audit, receipt, docker_command, timeout, interrupted):
 +def _paired_reference(root, task, profile, audit, receipt, docker_command, timeout, interrupted, pair=None):
      """Run the trusted answer in the same grader, outside the submission's Docker monitor."""
      # Use a short sibling path during the run (some adapters create Unix sockets).
      work = audit.parent / (".ref-" + uuid4().hex[:12])
-@@ -570,7 +602,7 @@
+@@ -570,7 +605,7 @@
      if folder.exists():
          folder.rename(audit / "reference-first")
      try:
@@ -99,7 +108,7 @@
      finally:
          if work.is_dir():
              work.rename(folder)
-@@ -585,13 +617,51 @@
+@@ -585,13 +620,51 @@
              or ref["receipt_sha256"] != _digest(folder / ".bench/receipt.json")):
          raise ValueError("paired reference did not produce an attested correctness PASS")
      for key in ("host", "engine", "profile_sha256", "performance_policy_sha256",
@@ -123,8 +132,8 @@
 +                  pair, policy, checks, native):
 +    """Retry the trusted half once, including when a required measurement is absent."""
 +    report = receipt["performance"]
-+    if not paired.eligible(task, policy, checks):
-+        report.update(paired.compare(task, policy, checks, native, None))
++    if not comparison.eligible(task, policy, checks):
++        report.update(comparison.compare(task, policy, checks, native, None))
 +        return
 +    attempts = report["attempts"] = []
 +    links = ("reference_result", "reference_run_id", "reference_result_sha256")
@@ -140,7 +149,7 @@
 +        try:
 +            ref = _paired_reference(root, task, profile, audit, receipt, docker_command,
 +                                    timeout, interrupted, pair)
-+            report.update(paired.compare(task, policy, checks, native, ref))
++            report.update(comparison.compare(task, policy, checks, native, ref))
 +            attempt["status"] = "PASS"
 +            return
 +        except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -149,11 +158,11 @@
 +        finally:
 +            attempt.update({k: report[k] for k in links if k in report})
 +    report["status"] = "INCONCLUSIVE"
-+    raise paired.ReferenceError("no valid paired reference, rerun the full pair")
-
-
++    raise comparison.ReferenceError("no valid paired reference, rerun the full pair")
+ 
+ 
  def _reference_metrics(*arguments):
-@@ -600,7 +670,7 @@
+@@ -600,7 +673,7 @@
      problems = []
      for _ in range(2):
          try:
@@ -162,16 +171,48 @@
              if not isinstance(metrics, dict):
                  raise ValueError("no performance_metrics")
              return metrics, problems
-@@ -628,7 +698,7 @@
+@@ -628,7 +701,7 @@
              if row["id"] in missing and row["status"] == "PASS" else row for row in native["checks"]]
-
-
+ 
+ 
 -def _run_reference(root, task, out, submission, docker_command, timeout, interrupted):
 +def _run_reference(root, task, out, submission, docker_command, timeout, interrupted, pair=None):
      root = Path(root).resolve(strict=True)
      if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", task):
          raise ValueError(f"invalid task id: {task}")
-@@ -699,6 +769,9 @@
+@@ -670,9 +743,9 @@
+     anomalies = warnings if graded else errors
+     # From here on the submission gets a score. Before, only the host or the grader can be at fault.
+     begun = False
+-    dual = task in scoring.TASKS
++    dual = task in TASKS
+     if dual:
+-        receipt.update(rubric_version=scoring.RUBRIC_VERSION, rubric_sha256=None, performance_policy_sha256=None)
++        receipt.update(rubric_version=RUBRIC_VERSION, rubric_sha256=None, performance_policy_sha256=None)
+     try:
+         for path in (Path("/etc/machine-id"), Path("/proc/sys/kernel/random/boot_id")):
+             if path.is_file():
+@@ -681,9 +754,10 @@
+         receipt["profile_sha256"] = _digest(profile_path)
+         known = {profile_path: receipt["profile_sha256"]}
+         if dual:
+-            data = scoring.RUBRIC_PATH.read_bytes()
+-            receipt["rubric_sha256"] = hashlib.sha256(data).hexdigest()
+-            known[scoring.RUBRIC_PATH] = receipt["rubric_sha256"]
++            rubric_path = directory / "rubric.json"
++            rubric = rubric_path.read_bytes()
++            receipt["rubric_sha256"] = hashlib.sha256(rubric).hexdigest()
++            known[rubric_path] = receipt["rubric_sha256"]
+         policy = performance.policy_for(directory, profile)
+         if policy:
+             policy_path = directory / "performance.json"
+@@ -694,11 +768,14 @@
+                 {"mode": "paired", "minimum_percent": performance.PERCENT, "status": "NOT_RUN"}
+             )
+         if dual:
+-            groups = scoring.rubric_for(profile, policy, data)
++            groups = rubric_for(profile, policy, rubric)
+         command = docker_command if docker_command is not None else engine_command()
          engine, receipt["engine"] = _local_engine(command, environment)
          environment = {**engine.env, "DOCKER_HOST": receipt["engine"]["endpoint"],
                         "CB_DOCKER": shlex.join(engine.command), "CB_SINGLE_HOST_RUN": run_id}
@@ -181,7 +222,7 @@
          before = _foreign_state(engine, run_id)
          receipt["foreign_before"] = before
          if graded:
-@@ -790,7 +863,16 @@
+@@ -790,7 +867,16 @@
                  validate_failure(profile, native["checks"], native["verified_failure"],
                                   coverage, evidence, native["evidence"], containers, out=out)
                  failure = native["verified_failure"]
@@ -189,7 +230,7 @@
 +        if dual and policy and graded and not errors and not interrupted:
 +            # A reference or host error must leave the pair pending, never zero the submission.
 +            begun = False
-+            checks = scoring.binary_checks(_graded_checks(profile, native, coverage, errors))
++            checks = binary_checks(_graded_checks(profile, native, coverage, errors))
 +            _compare_pair(root, task, profile, audit, receipt, docker_command, timeout, interrupted,
 +                          pair, policy, checks, native)
 +            if _inventory(paths, root, submission)["sha256"] != inventory["sha256"]:
@@ -199,68 +240,30 @@
                  and all(row["status"] == "PASS" for row in _graded_checks(profile, native, coverage, errors)
                          if row["gate"])):
              report = receipt["performance"]
-@@ -832,7 +914,10 @@
+@@ -832,19 +918,22 @@
              result.pop(key, None)
          for key in ("task", "profile", "seeds"):
              result[key] = profile[key]
 -        if errors and "performance" in receipt and graded:
 +        if errors and dual and scored and "performance" in receipt:
-+            failed_checks = scoring.binary_checks(_graded_checks(profile, native, {}, errors))
-+            receipt["performance"] = paired.compare(task, policy, failed_checks, {}, None)
++            failed_checks = binary_checks(_graded_checks(profile, native, {}, errors))
++            receipt["performance"] = comparison.compare(task, policy, failed_checks, {}, None)
 +        elif errors and not dual and "performance" in receipt and graded:
              for key in ("metrics", "status"):
                  receipt["performance"].pop(key, None)
              receipt["performance"]["status"] = "NOT_RUN"
---- a/shared/grader/supervisor/scoring.py
-+++ b/shared/grader/supervisor/scoring.py
-@@ -1,4 +1,4 @@
--"""Binary-v2 rubric loading and validation."""
-+"""Binary-v3 rubric loading and validation."""
- from __future__ import annotations
-
- import csv
-@@ -7,9 +7,10 @@
- import io
- from pathlib import Path
-
-+from . import paired_scoring as paired
- from .binary_scoring import binary_checks, score_submission
-
--RUBRIC_VERSION = "binary-v2"
-+RUBRIC_VERSION = "binary-v3"
- RUBRIC_PATH = Path(__file__).with_name("rubric-v1.csv")
- TASKS = frozenset("""
-     F1-D2 F1-D3 F1-D4 F1-D5 F2-D2 F2-D3 F2-D4 F3-D2 F3-D3
-@@ -37,8 +38,8 @@
-     task = profile["task"]
-     gates = {row["id"]: row["gate"] for row in profile["checks"]}
-     owners = {rule["check"] for rule in policy.values()}
--    paired = task.startswith(("S", "X"))
--    if paired != bool(policy):
-+    separate = paired.strategy(task) == "separate"
-+    if (paired.strategy(task) != "none") != bool(policy):
-         raise ValueError(f"{task} performance policy disagrees with rubric")
-     groups = {}
-     budgets = {}
-@@ -66,11 +67,11 @@
-             if (int(row["性能指标数"]) != len(rules)
-                     or _names(row["越高越好"]) != {m for m, r in rules.items() if r["direction"] == "higher"}
-                     or _names(row["越低越好"]) != {m for m, r in rules.items() if r["direction"] == "lower"}
--                    or _names(row["双方均不适用时才免比"]) != {m for m, r in rules.items() if r.get("optional")}):
-+                    or _names(row["参考确认无事件才免比"]) != {m for m, r in rules.items() if r.get("optional")}):
-                 raise ValueError(f"performance policy disagrees with rubric: {check}")
-             # The two per-check columns are rounded for readers, never added up for scoring.
-             base = Fraction(points, count) if gates[check] else 0
--            cap = Fraction(PERFORMANCE_POINTS, len(owners)) if rules else 0
-+            cap = Fraction(PERFORMANCE_POINTS, len(owners)) if rules and separate else 0
-             if (abs(Fraction(row["本项基础满分"]) - base) > Fraction(1, 10**9)
-                     or abs(Fraction(row["本项性能满分（全部适用时）"]) - cap) > Fraction(1, 10**9)):
-                 raise ValueError(f"inconsistent per-check weight: {check}")
-@@ -80,6 +81,6 @@
-         raise ValueError(f"incomplete rubric for {task}")
-     if any(len(checks) != budgets[name][1] for name, checks in groups.items()):
-         raise ValueError(f"wrong rubric group size for {task}")
--    if sum(p for p, _ in budgets.values()) != 100 - (PERFORMANCE_POINTS if paired else 0):
-+    if sum(p for p, _ in budgets.values()) != 100 - (PERFORMANCE_POINTS if separate else 0):
-         raise ValueError(f"wrong rubric budget for {task}")
-     return [Group(name, budgets[name][0], tuple(ids)) for name, ids in groups.items()]
+         if "performance" in receipt:
+             result["performance"] = receipt["performance"]
+         if dual:
+-            fields = scoring.unscored("INCONCLUSIVE" if graded or errors else "REFERENCE_ONLY")
++            fields = unscored("INCONCLUSIVE" if graded or errors else "REFERENCE_ONLY")
+         if scored:
+-            checks = scoring.binary_checks(_graded_checks(profile, native, receipt.get("coverage", {}), errors))
++            checks = binary_checks(_graded_checks(profile, native, receipt.get("coverage", {}), errors))
+             result["checks"] = checks
+             if dual:
+-                fields = scoring.score_submission(groups, checks, policy, receipt.get("performance"))
++                fields = score_submission(groups, checks, policy, receipt.get("performance"))
+                 passed = all(row["status"] == "PASS" for row in fields["tests"])
+             else:
+                 report = receipt.get("performance", {})

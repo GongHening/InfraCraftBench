@@ -1,0 +1,72 @@
+{
+  "groups": [
+    {
+      "name": "Deployment, original API and SDKs",
+      "points": 8,
+      "checks": [
+        "S11-BLD-001",
+        "S11-OPS-001",
+        "S11-API-001",
+        "S11-SDK-001",
+        "S11-SDK-002",
+        "S11-SDK-003"
+      ]
+    },
+    {
+      "name": "Output equivalence and device attribution",
+      "points": 16,
+      "checks": [
+        "S11-EQ-001",
+        "S11-EQ-002",
+        "S11-EQ-003",
+        "S11-DUP-001"
+      ]
+    },
+    {
+      "name": "Role pairing and KV transfer",
+      "points": 16,
+      "checks": [
+        "S11-PAIR-001",
+        "S11-PAIR-002",
+        "S11-PAIR-003",
+        "S11-KV-001",
+        "S11-KV-002",
+        "S11-KV-003"
+      ]
+    },
+    {
+      "name": "Stream resumption after faults, cancellation and migration",
+      "points": 20,
+      "checks": [
+        "S11-FLT-001",
+        "S11-FLT-002",
+        "S11-FLT-003",
+        "S11-FLT-004",
+        "S11-CAN-001",
+        "S11-LEAK-001",
+        "S11-MIG-001"
+      ]
+    },
+    {
+      "name": "Billing, observability and performance load",
+      "points": 10,
+      "checks": [
+        "S11-PERF-001",
+        "S11-PERF-002",
+        "S11-BIL-001",
+        "S11-OBS-001",
+        "S11-OBS-002"
+      ]
+    },
+    {
+      "name": "Online configuration switching",
+      "points": 10,
+      "checks": [
+        "S11-CFG-001",
+        "S11-CFG-002",
+        "S11-CFG-003",
+        "S11-CFG-004"
+      ]
+    }
+  ]
+}

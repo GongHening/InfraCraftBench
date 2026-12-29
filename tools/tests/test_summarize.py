@@ -11,13 +11,20 @@ import unittest
 from uuid import uuid4
 
 from supervisor.config import checkout_root
-from supervisor import paired_scoring as paired
-from supervisor.scoring import RUBRIC_PATH, RUBRIC_VERSION, TASKS, rubric_for, score_submission
+from supervisor.scoring import comparison
+from supervisor.scoring.checks import score_submission
+from supervisor.scoring.rubric import RUBRIC_VERSION, TASKS, rubric_for
 
 
 CLI = Path(__file__).resolve().parents[2] / "grader/summarize"
-host = runpy.run_path(str(CLI))
+host = runpy.run_path(str(CLI))  # also makes the host package scoring importable
 summarize = host["summarize"]
+from scoring import ranking, replay, rubric as host_rubric  # noqa: E402
+
+
+def rubrics():
+    return {task: host_rubric.parse_rubric((checkout_root() / "tasks" / task.lower() / "tests/rubric.json").read_bytes())
+            for task in TASKS}
 
 
 class SummaryTests(unittest.TestCase):
@@ -26,18 +33,43 @@ class SummaryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
 
-    def test_host_rubric_matches_the_image(self):
-        data = (CLI.parent / "rubric-v1.csv").read_bytes()
-        self.assertEqual(data, RUBRIC_PATH.read_bytes())
-        self.assertEqual(host["RUBRIC_VERSION"], RUBRIC_VERSION)
-        self.assertCountEqual(host["rubric_tasks"](data), TASKS)
+    def test_host_rules_match_the_image(self):
+        image = Path(comparison.__file__).parent
+        modules = {path.name for path in image.glob("*.py")}
+        self.assertEqual(modules, {"__init__.py", "checks.py", "comparison.py", "rubric.py", "verified_failure.py"})
+        for name in modules:
+            self.assertEqual((image / name).read_bytes(), (CLI.parent / "scoring" / name).read_bytes())
 
-    def test_incomplete_or_invalid_table_cannot_define_a_smaller_suite(self):
-        data = RUBRIC_PATH.read_bytes()
-        for raw in (b"", data.splitlines()[0], data.replace(b'"S1",', b'"S2",'),
-                    data.replace(b'"S1",', b'"../S1",')):
-            with self.subTest(size=len(raw)), self.assertRaises(ValueError):
-                host["rubric_tasks"](raw)
+    def test_results_of_images_with_the_combined_rubric(self):
+        """These images name the groups in Chinese, but award the same points to the same checks."""
+        old = {"rubric_sha256": replay.COMBINED_RUBRIC_SHA256}
+        for task, status in (("S2", "PASS"), ("S2", "FAIL"), ("F1-D5", "FAIL"), ("F3-D2", "ERROR")):
+            with self.subTest(task=task, status=status):
+                expected = summarize([self.fixture(task, status)], ranking="weighted-v2")["tasks"][task]
+
+                def rename(data):
+                    for i, row in enumerate(data["group_scores"]):
+                        row["name"] = f"能力组{i}"
+                run = self.fixture(task, status, result_patch=old, receipt_patch=old)
+                if comparison.strategy(task) != "none" and (run / ".bench/reference").exists():
+                    self.modify_reference(run, change_result=lambda r: r.update(old), change_receipt=lambda r: r.update(old))
+                self.update(run, result=rename, receipt=rename)
+                info = summarize([run], ranking="weighted-v2")["tasks"][task]
+                self.assertEqual(info.pop("rubric_sha256"), replay.COMBINED_RUBRIC_SHA256)
+                for data in (info, expected):
+                    data.pop("run_id")
+                expected.pop("rubric_sha256")
+                self.assertEqual(info, expected)
+
+                def inflate(data):
+                    data["group_scores"][0]["points"] += 1
+                self.update(run, result=inflate, receipt=inflate)
+                with self.assertRaisesRegex(ValueError, "group_scores"):
+                    summarize([run])
+        run = self.fixture("S2")
+        self.update(run, result=rename, receipt=rename)
+        with self.assertRaisesRegex(ValueError, "group_scores"):
+            summarize([run])
 
     def fixture(self, task, status="PASS", *, full=False, attested=True, slow=None,
                 omitted=(), unmeasured=(), failed_gate=None, result_patch=None, receipt_patch=None):
@@ -63,8 +95,8 @@ class SummaryTests(unittest.TestCase):
             for check in checks:
                 if not check["gate"]:
                     check["status"] = "FAIL"
-        rubric = RUBRIC_PATH.read_bytes()
-        raw_policy = (directory / "performance.json").read_bytes() if paired.strategy(task) != "none" else None
+        rubric = (directory / "rubric.json").read_bytes()
+        raw_policy = (directory / "performance.json").read_bytes() if comparison.strategy(task) != "none" else None
         rules = json.loads(raw_policy) if raw_policy else {}
         groups = rubric_for(profile, rules, rubric)
         run_id = f"single-host-{task.lower()}-{uuid4().hex}"
@@ -89,7 +121,7 @@ class SummaryTests(unittest.TestCase):
             path.write_bytes(blob)
             return sha256(blob).hexdigest()
 
-        if rules and paired.eligible(task, rules, checks):
+        if rules and comparison.eligible(task, rules, checks):
             environment = dict(host={"hostname": "host"}, engine={"ID": "eng"},
                                pair_environment=dict(seed_sha256="1"*64, resources_sha256="2"*64))
             ref_id = f"single-host-{task.lower()}-{uuid4().hex}"
@@ -108,12 +140,12 @@ class SummaryTests(unittest.TestCase):
             for name in unmeasured:
                 candidate["performance_metrics"].pop(name)
             for native in (candidate, reference):
-                if paired.strategy(task) == "inline":
+                if comparison.strategy(task) == "inline":
                     native["performance_workloads"] = {r["check"]: "f" * 64 for r in rules.values()}
                 if task == "F1-D5":
                     native["performance_windows"] = [dict(errors=0, **{
-                        k: native["performance_metrics"][k] for k in paired.W_METRICS}) for _ in range(3)]
-            report = paired.compare(task, rules, checks, candidate, reference)
+                        k: native["performance_metrics"][k] for k in comparison.W_METRICS}) for _ in range(3)]
+            report = comparison.compare(task, rules, checks, candidate, reference)
             receipt.update(environment, started="100.000000000", finished="200.000000000",
                            source_inputs_sha256="a"*64,
                            native_result_sha256=write(folder / ".bench/native-result.json", candidate))
@@ -132,7 +164,7 @@ class SummaryTests(unittest.TestCase):
                           reference_result_sha256=write(ref_root / "result.json", ref_result))
             report.update(chosen, attempts=[dict(chosen, attempt=1, status="PASS")])
         elif rules:
-            report = paired.compare(task, rules, checks, None, None)
+            report = comparison.compare(task, rules, checks, None, None)
         fields = score_submission(groups, checks, rules, report)
         common = dict(metadata, **fields, run_id=run_id)
         if report is not None:
@@ -311,7 +343,7 @@ class SummaryTests(unittest.TestCase):
                                        "--ranking", "weighted-v2", *runs])
         report = json.loads(raw)
         self.assertEqual(report.pop("ranking_rule"), "weighted-v2")
-        weights = (CLI.parent / "weights-v1.csv").read_bytes()
+        weights = (CLI.parent / "ranking.json").read_bytes()
         self.assertEqual(report.pop("ranking_weights_sha256"), sha256(weights).hexdigest())
         self.assertTrue(report["ranking_eligible"])
         self.assertAlmostEqual(report.pop("ranking_score"), (2300 + 76.85) / 25)
@@ -356,30 +388,26 @@ class SummaryTests(unittest.TestCase):
                 self.assertEqual(info["ranking_score"], score)
 
     def test_group_credit_is_local_and_lost_only_once(self):
-        mod = runpy.run_path(str(CLI.parent / "weighted_scoring.py"))
-        weights = mod["load_weights"]((CLI.parent / "weights-v1.csv").read_bytes(),
-                                      host["rubric_rows"](RUBRIC_PATH.read_bytes()))
-        groups = weights["F1-D2"]
-        outcomes = {key: "PASS" for ids, _, _ in groups.values() for key in ids}
-        a, b = groups["并发与线性一致性"][0][:2]
-        c = groups["协议与输入校验"][0][0]
+        groups = ranking.load_weights((CLI.parent / "ranking.json").read_bytes(), rubrics())["F1-D2"]
+        outcomes = {key: "PASS" for ids, _ in groups.values() for key in ids}
+        a, b = groups["Concurrency and linearizability"][0][:2]
+        c = groups["Protocol and input validation"][0][0]
         for failed, expected in [([a], 66), ([a, b], 64), ([a, c], 62.85), ([c], 76.85)]:
             states = dict(outcomes, **{key: "FAIL" for key in failed})
-            score = mod["weighted_score"](groups, "F1-D2", states)
+            score = ranking.weighted_score(groups, "F1-D2", states)
             self.assertEqual(score["ranking_score"], expected)
         for invalid in [{a: "MISSING"}, {"other": "PASS"}, {"perf:" + a: "PASS"}]:
             with self.assertRaises(ValueError):
-                mod["weighted_score"](groups, "F1-D2", {**outcomes, **invalid})
+                ranking.weighted_score(groups, "F1-D2", {**outcomes, **invalid})
 
     def test_performance_is_split_by_group_then_by_applicable_owner(self):
-        rank = runpy.run_path(str(CLI.parent / "weighted_scoring.py"))["weighted_score"]
-        groups = {"A": (["a", "b"], 10, 10), "B": (["c", "d"], 20, 20)}
+        groups = {"A": (["a", "b"], 10), "B": (["c", "d"], 20)}
         states = dict.fromkeys(["a", "b", "c", "d", "perf:a", "perf:b", "perf:c"], "PASS")
         states["perf:a"] = "FAIL"
         for missing, value in [(None, 10 / 3), ("perf:b", 20 / 3), ("perf:c", 20)]:
             if missing:
                 del states[missing]
-            result = rank(groups, "S1", states)
+            result = ranking.weighted_score(groups, "S1", states)
             self.assertAlmostEqual(result["ranking_score"], 80 - value)
             self.assertEqual(result["ranking_components"]["group"], 30)
             self.assertEqual(result["ranking_components"]["strict"], 0)
@@ -399,14 +427,22 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(60 < rows["S1"]["ranking_score"] < 80)
 
     def test_reject_incomplete_or_invalid_ranking_budgets(self):
-        raw = (CLI.parent / "weights-v1.csv").read_bytes()
-        rubric = host["rubric_rows"](RUBRIC_PATH.read_bytes())
-        load = runpy.run_path(str(CLI.parent / "weighted_scoring.py"))["load_weights"]
-        lines = raw.splitlines(keepends=True)
-        for bad in (b"", b"".join(lines[:-1]), raw + lines[1], raw.replace(b",3,3", b",4,4", 1),
-                    raw.replace(b",3,3", b",0,0", 1), raw.replace(b",3,3", b",1,5", 1)):
-            with self.assertRaises(ValueError):
-                load(bad, rubric)
+        raw = (CLI.parent / "ranking.json").read_bytes()
+        ranking.load_weights(raw, rubrics())
+
+        def edit(change):
+            data = json.loads(raw)
+            change(data)
+            return json.dumps(data).encode()
+
+        group = "Protocol and input validation"
+        for bad in (b"", b"[]", edit(lambda d: d.pop("X5")), edit(lambda d: d.update(S4={})),
+                    edit(lambda d: d["F1-D2"].pop(group)), edit(lambda d: d["F1-D2"].update(other=3)),
+                    edit(lambda d: d["F1-D2"].update({group: 4})), edit(lambda d: d["F1-D2"].update({group: 0})),
+                    edit(lambda d: d["F1-D2"].update({group: 3.0})),
+                    raw.replace(b'"F1-D2"', b'"F1-D2": {}, "F1-D2"', 1)):
+            with self.subTest(bad=bad[:60]), self.assertRaises(ValueError):
+                ranking.load_weights(bad, rubrics())
 
     def test_incomplete_and_empty_groups(self):
         report = summarize([self.fixture("F1-D2", "FAIL")])

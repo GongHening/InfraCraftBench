@@ -1,0 +1,72 @@
+{
+  "groups": [
+    {
+      "name": "Integrity and job management",
+      "points": 10,
+      "checks": [
+        "F3D3-IMMUTABLE",
+        "F3D3-DEPLOY",
+        "F3D3-SCHEMA",
+        "F3D3-LIFECYCLE",
+        "F3D3-CLI",
+        "F3D3-OPERATIONS"
+      ]
+    },
+    {
+      "name": "Training trajectory and checkpoints",
+      "points": 20,
+      "checks": [
+        "F3D3-CHECKPOINT",
+        "F3D3-TRAJECTORY"
+      ]
+    },
+    {
+      "name": "Single-node fault semantics",
+      "points": 15,
+      "checks": [
+        "F3D3-KILLS",
+        "F3D3-CORRUPTION",
+        "F3D3-ENOSPC-RETRY",
+        "F3D3-ENOSPC-FAIL"
+      ]
+    },
+    {
+      "name": "Basic observability",
+      "points": 5,
+      "checks": [
+        "F3D3-METRICS",
+        "F3D3-OBSERVABILITY"
+      ]
+    },
+    {
+      "name": "Collective startup and rank assignment",
+      "points": 15,
+      "checks": [
+        "F3D3-GANG",
+        "F3D3-RANKS"
+      ]
+    },
+    {
+      "name": "Data sharding",
+      "points": 10,
+      "checks": [
+        "F3D3-SHARDING"
+      ]
+    },
+    {
+      "name": "Cross-process commit and whole-group recovery",
+      "points": 20,
+      "checks": [
+        "F3D3-CROSSRANK-CHECKPOINT",
+        "F3D3-WORKER-RESTART"
+      ]
+    },
+    {
+      "name": "Distributed metrics",
+      "points": 5,
+      "checks": [
+        "F3D3-DISTRIBUTED-METRICS"
+      ]
+    }
+  ]
+}

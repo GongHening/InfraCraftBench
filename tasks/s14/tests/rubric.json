@@ -1,0 +1,70 @@
+{
+  "groups": [
+    {
+      "name": "Deployment, regression and SDKs",
+      "points": 8,
+      "checks": [
+        "S14-BLD-001",
+        "S14-DEP-001",
+        "S14-REG-001",
+        "S14-SDK-001",
+        "S14-SDK-002",
+        "S14-SDK-003",
+        "S14-SDK-004",
+        "S14-SDK-005"
+      ]
+    },
+    {
+      "name": "Output and device-cache authenticity",
+      "points": 12,
+      "checks": [
+        "S14-OUT-001",
+        "S14-CACHE-001",
+        "S14-CACHE-002"
+      ]
+    },
+    {
+      "name": "Authorized sharing and tenant isolation",
+      "points": 20,
+      "checks": [
+        "S14-SHR-001",
+        "S14-SHR-002",
+        "S14-SHR-003",
+        "S14-TIM-001",
+        "S14-TIM-002",
+        "S14-TIM-003"
+      ]
+    },
+    {
+      "name": "Configuration snapshots and revocation",
+      "points": 16,
+      "checks": [
+        "S14-SNP-001",
+        "S14-REV-001",
+        "S14-REV-002",
+        "S14-REV-003"
+      ]
+    },
+    {
+      "name": "Genuine hits and quota eviction",
+      "points": 10,
+      "checks": [
+        "S14-HIT-001",
+        "S14-HIT-002",
+        "S14-EVC-001",
+        "S14-EVC-002"
+      ]
+    },
+    {
+      "name": "Billing, auditing and observability",
+      "points": 14,
+      "checks": [
+        "S14-BIL-001",
+        "S14-BIL-002",
+        "S14-AUD-001",
+        "S14-OBS-001",
+        "S14-OBS-003"
+      ]
+    }
+  ]
+}

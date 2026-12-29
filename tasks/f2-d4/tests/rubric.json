@@ -1,0 +1,145 @@
+{
+  "groups": [
+    {
+      "name": "Inherited: component semantics",
+      "points": 9,
+      "checks": [
+        "F2-D4-COMP-001",
+        "F2-D4-COMP-002",
+        "F2-D4-COMP-003",
+        "F2-D4-COMP-004",
+        "F2-D4-COMP-005",
+        "F2-D4-COMP-006",
+        "F2-D4-COMP-007",
+        "F2-D4-COMP-008",
+        "F2-D4-COMP-009",
+        "F2-D4-COMP-010",
+        "F2-D4-COMP-011",
+        "F2-D4-COMP-012",
+        "F2-D4-COMP-013"
+      ]
+    },
+    {
+      "name": "New: prefix sharing and accounting",
+      "points": 15,
+      "checks": [
+        "F2-D4-COMP-014",
+        "F2-D4-COMP-015",
+        "F2-D4-COMP-017",
+        "F2-D4-COMP-018",
+        "F2-D4-LEAF-013"
+      ]
+    },
+    {
+      "name": "Inherited: end to end",
+      "points": 7,
+      "checks": [
+        "F2-D4-E2E-001",
+        "F2-D4-E2E-002",
+        "F2-D4-E2E-003",
+        "F2-D4-E2E-004",
+        "F2-D4-E2E-005",
+        "F2-D4-E2E-006",
+        "F2-D4-E2E-007"
+      ]
+    },
+    {
+      "name": "New: load balancing across addresses",
+      "points": 12,
+      "checks": [
+        "F2-D4-E2E-010",
+        "F2-D4-SUB-001"
+      ]
+    },
+    {
+      "name": "Inherited: faults",
+      "points": 9,
+      "checks": [
+        "F2-D4-FLT-001",
+        "F2-D4-FLT-002",
+        "F2-D4-FLT-003",
+        "F2-D4-FLT-004",
+        "F2-D4-FLT-005",
+        "F2-D4-FLT-006",
+        "F2-D4-FLT-007",
+        "F2-D4-FLT-008",
+        "F2-D4-FLT-009",
+        "F2-D4-FLT-010",
+        "F2-D4-FLT-011",
+        "F2-D4-FLT-012",
+        "F2-D4-FLT-013"
+      ]
+    },
+    {
+      "name": "New: cluster fault recovery",
+      "points": 15,
+      "checks": [
+        "F2-D4-FLT-014",
+        "F2-D4-FLT-016",
+        "F2-D4-FLT-017",
+        "F2-D4-FLT-018",
+        "F2-D4-FLT-020",
+        "F2-D4-FLT-021"
+      ]
+    },
+    {
+      "name": "Inherited: interfaces",
+      "points": 4,
+      "checks": [
+        "F2-D4-LEAF-001",
+        "F2-D4-LEAF-002",
+        "F2-D4-LEAF-003",
+        "F2-D4-LEAF-004",
+        "F2-D4-LEAF-005",
+        "F2-D4-LEAF-006",
+        "F2-D4-LEAF-007",
+        "F2-D4-LEAF-009",
+        "F2-D4-LEAF-010"
+      ]
+    },
+    {
+      "name": "New: authentication and check order",
+      "points": 8,
+      "checks": [
+        "F2-D4-LEAF-011",
+        "F2-D4-LEAF-012"
+      ]
+    },
+    {
+      "name": "Inherited: operations",
+      "points": 3,
+      "checks": [
+        "F2-D4-OPS-001",
+        "F2-D4-OPS-002",
+        "F2-D4-OPS-003"
+      ]
+    },
+    {
+      "name": "New: cluster operations and caching",
+      "points": 8,
+      "checks": [
+        "F2-D4-OPS-006",
+        "F2-D4-OPS-007",
+        "F2-D4-OPS-008",
+        "F2-D4-OPS-009"
+      ]
+    },
+    {
+      "name": "Inherited: performance",
+      "points": 3,
+      "checks": [
+        "F2-D4-SLO-001",
+        "F2-D4-SLO-002",
+        "F2-D4-SLO-003"
+      ]
+    },
+    {
+      "name": "New: shared-prefix performance",
+      "points": 7,
+      "checks": [
+        "F2-D4-SLO-004",
+        "F2-D4-SLO-005"
+      ]
+    }
+  ]
+}

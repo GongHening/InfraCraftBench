@@ -1,0 +1,80 @@
+{
+  "groups": [
+    {
+      "name": "Build, deployment and immutable boundaries",
+      "points": 8,
+      "checks": [
+        "S20-BLD-001",
+        "S20-DEP-001",
+        "S20-REG-001",
+        "S20-IMM-001",
+        "S20-IMM-002"
+      ]
+    },
+    {
+      "name": "Tokenization, packing and deduplication",
+      "points": 12,
+      "checks": [
+        "S20-TOK-001",
+        "S20-TOK-002",
+        "S20-TOK-003",
+        "S20-PCK-001",
+        "S20-PCK-002",
+        "S20-DED-001"
+      ]
+    },
+    {
+      "name": "Ordering, mixing and numerical replay",
+      "points": 14,
+      "checks": [
+        "S20-ORD-001",
+        "S20-ORD-002",
+        "S20-MIX-001",
+        "S20-MIX-002",
+        "S20-TRN-001"
+      ]
+    },
+    {
+      "name": "Exactly-once delivery and state recovery",
+      "points": 18,
+      "checks": [
+        "S20-EXO-001",
+        "S20-EXO-002",
+        "S20-STA-001",
+        "S20-STA-002"
+      ]
+    },
+    {
+      "name": "Fault handling, coordination and retries",
+      "points": 12,
+      "checks": [
+        "S20-FLT-001",
+        "S20-FLT-002",
+        "S20-FLT-003",
+        "S20-CRD-001",
+        "S20-CRD-002",
+        "S20-RTY-001",
+        "S20-RTY-002"
+      ]
+    },
+    {
+      "name": "Backpressure, resources, metrics and auditing",
+      "points": 6,
+      "checks": [
+        "S20-BKP-001",
+        "S20-BKP-002",
+        "S20-MET-001",
+        "S20-AUD-001",
+        "S20-RES-001"
+      ]
+    },
+    {
+      "name": "Version switches and cold recovery",
+      "points": 10,
+      "checks": [
+        "S20-REV-001",
+        "S20-REV-002"
+      ]
+    }
+  ]
+}

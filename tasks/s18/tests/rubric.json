@@ -1,0 +1,82 @@
+{
+  "groups": [
+    {
+      "name": "Workload, runs and API",
+      "points": 8,
+      "checks": [
+        "S18-DEP-001",
+        "S18-OPS-001",
+        "S18-OPS-002",
+        "S18-API-001"
+      ]
+    },
+    {
+      "name": "Layout and training determinism",
+      "points": 14,
+      "checks": [
+        "S18-LAY-001",
+        "S18-DET-001",
+        "S18-DET-002",
+        "S18-DET-003"
+      ]
+    },
+    {
+      "name": "Durable commits and asynchronous saves",
+      "points": 16,
+      "checks": [
+        "S18-CKP-001",
+        "S18-CKP-002",
+        "S18-CKP-003",
+        "S18-CKP-004",
+        "S18-CKP-005",
+        "S18-ASY-001",
+        "S18-ASY-002"
+      ]
+    },
+    {
+      "name": "Memory and training load",
+      "points": 8,
+      "checks": [
+        "S18-MEM-001",
+        "S18-MEM-002",
+        "S18-MEM-003",
+        "S18-PRF-001"
+      ]
+    },
+    {
+      "name": "Recovery and resharding",
+      "points": 16,
+      "checks": [
+        "S18-REC-001",
+        "S18-REC-002",
+        "S18-REC-003",
+        "S18-RSH-001",
+        "S18-RSH-002",
+        "S18-RSH-003"
+      ]
+    },
+    {
+      "name": "Inspection tools and observability",
+      "points": 6,
+      "checks": [
+        "S18-INS-001",
+        "S18-INS-002",
+        "S18-INS-003",
+        "S18-INS-004",
+        "S18-OBS-001",
+        "S18-OBS-002",
+        "S18-OBS-003"
+      ]
+    },
+    {
+      "name": "Parity stripes and fault tolerance",
+      "points": 12,
+      "checks": [
+        "S18-XOR-001",
+        "S18-XOR-002",
+        "S18-XOR-003",
+        "S18-XOR-004"
+      ]
+    }
+  ]
+}

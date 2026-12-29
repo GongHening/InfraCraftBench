@@ -1,0 +1,234 @@
+{
+  "F1-D2": {
+    "Protocol and input validation": 3,
+    "Key-value semantics and resources": 9,
+    "Concurrency and linearizability": 12,
+    "Faults and isolation": 9,
+    "Original performance thresholds": 4,
+    "Deployment and draining": 3
+  },
+  "F1-D3": {
+    "Inherited: interfaces": 1,
+    "New: durability and snapshot semantics": 6,
+    "Inherited: component semantics": 2,
+    "Inherited: end to end": 2,
+    "New: consistency across crashes": 7,
+    "Inherited: faults": 3,
+    "New: power loss, corruption and disk faults": 10,
+    "Inherited: performance": 1,
+    "New: write and snapshot performance": 3,
+    "Inherited: operations": 1,
+    "New: recovery and capacity": 4
+  },
+  "F1-D4": {
+    "Inherited: interfaces": 1,
+    "Inherited: component semantics": 2,
+    "Inherited: end to end": 2,
+    "Inherited: operations": 1,
+    "Inherited: faults": 3,
+    "Inherited: performance": 1,
+    "New: leader election, membership and sessions": 8,
+    "New: quorum safety and compound faults": 13,
+    "New: membership changes and catch-up": 6,
+    "New: leader latency": 3
+  },
+  "F1-D5": {
+    "Deployment and read/write semantics": 6,
+    "Replication, sharding, membership and SDKs": 10,
+    "Operations, resources and observability": 4,
+    "Recovery from durability faults": 8,
+    "Replication and migration faults": 9,
+    "Original performance thresholds": 3
+  },
+  "F2-D2": {
+    "Requests and interfaces": 4,
+    "Sampling, output and device evidence": 10,
+    "Concurrent end-to-end behavior": 9,
+    "Faults and overload": 11,
+    "Original performance thresholds": 3,
+    "Deployment and draining": 3
+  },
+  "F2-D3": {
+    "Inherited: interfaces": 1,
+    "Inherited: component semantics": 2,
+    "Inherited: end to end": 2,
+    "Inherited: faults": 3,
+    "Inherited: performance": 1,
+    "Inherited: operations": 1,
+    "New: output consistency after preemption": 7,
+    "New: preemption and long-context concurrency": 6,
+    "New: disconnects, cancellation and device errors": 8,
+    "New: batching performance": 4,
+    "New: overload recovery and long runs": 5
+  },
+  "F2-D4": {
+    "Inherited: component semantics": 2,
+    "New: prefix sharing and accounting": 6,
+    "Inherited: end to end": 2,
+    "New: load balancing across addresses": 5,
+    "Inherited: faults": 3,
+    "New: cluster fault recovery": 8,
+    "Inherited: interfaces": 1,
+    "New: authentication and check order": 5,
+    "Inherited: operations": 1,
+    "New: cluster operations and caching": 3,
+    "Inherited: performance": 1,
+    "New: shared-prefix performance": 3
+  },
+  "F3-D2": {
+    "Workload integrity and deployment": 3,
+    "Job lifecycle and control": 6,
+    "Checkpoint publication": 7,
+    "Training trajectory": 8,
+    "Termination, corruption and disk exhaustion": 13,
+    "Metrics and observability": 3
+  },
+  "F3-D3": {
+    "Integrity and job management": 3,
+    "Training trajectory and checkpoints": 7,
+    "Single-node fault semantics": 5,
+    "Basic observability": 2,
+    "Collective startup and rank assignment": 6,
+    "Data sharding": 5,
+    "Cross-process commit and whole-group recovery": 10,
+    "Distributed metrics": 2
+  },
+  "S1": {
+    "Build, regression and SDKs": 2,
+    "Observability and alerting": 3,
+    "Detection and isolation": 7,
+    "Goodput of reads during faults": 5,
+    "Replica repair and takeover": 6,
+    "Read and write safety": 7
+  },
+  "S2": {
+    "Build and regression": 2,
+    "SDK retries and request identity": 4,
+    "Overload rejection and slow-replica routing": 5,
+    "Deadlines, recovery and useful work": 5,
+    "Billing consistency": 6,
+    "Stream resumption across faults and isolation": 8
+  },
+  "S3": {
+    "Asynchronous saves and final drain": 3,
+    "Snapshots, atomic publication and acknowledgment": 8,
+    "Recovery, faults and numerical replay": 10,
+    "Cleanup and retention": 3,
+    "Memory, quotas and paired runs": 4,
+    "Execution authenticity and interfaces": 2
+  },
+  "S5": {
+    "Build, regression and clients": 2,
+    "Encoding, placement and degraded reads": 5,
+    "Scrubbing, repair and resources": 4,
+    "Metadata faults and rollback": 6,
+    "Observability and alerting": 2,
+    "Durability and visibility": 6,
+    "Migration and foreground service": 5
+  },
+  "S8": {
+    "Deployment, clients and observability": 2,
+    "Restarts, node faults and topology": 5,
+    "Namespace and cross-shard transactions": 7,
+    "Reads, writes, leases and reclamation": 5,
+    "Atomic publication and incremental cloning": 8,
+    "Consistency scrubbing and workload verification": 3
+  },
+  "S9": {
+    "Build, deployment and control plane": 2,
+    "Manifest pinning, publication and loading": 6,
+    "Eviction, observability and notifications": 3,
+    "Distribution, egress budget and congestion avoidance": 5,
+    "Corruption detection, retries and resumed transfers": 6,
+    "Canary releases, authorization and rollback": 8
+  },
+  "S11": {
+    "Deployment, original API and SDKs": 2,
+    "Output equivalence and device attribution": 6,
+    "Role pairing and KV transfer": 6,
+    "Stream resumption after faults, cancellation and migration": 8,
+    "Billing, observability and performance load": 4,
+    "Online configuration switching": 4
+  },
+  "S12": {
+    "Deployment and SDKs": 2,
+    "Catalog, versions and aliases": 5,
+    "On-demand loading and preemption": 6,
+    "Batching and routing": 3,
+    "Recovery and weight integrity": 7,
+    "Metering and device metrics": 2,
+    "Tenant isolation": 5
+  },
+  "S13": {
+    "Build, regression and SDKs": 2,
+    "Control plane, billing and metrics": 4,
+    "Version, template and output correctness": 7,
+    "Traffic splitting, stickiness and affinity": 5,
+    "Rollback, restarts and durable replay": 8,
+    "Draining, unloading and resource budgets": 4
+  },
+  "S14": {
+    "Deployment, regression and SDKs": 2,
+    "Output and device-cache authenticity": 5,
+    "Authorized sharing and tenant isolation": 8,
+    "Configuration snapshots and revocation": 7,
+    "Genuine hits and quota eviction": 4,
+    "Billing, auditing and observability": 4
+  },
+  "S18": {
+    "Workload, runs and API": 2,
+    "Layout and training determinism": 5,
+    "Durable commits and asynchronous saves": 6,
+    "Memory and training load": 3,
+    "Recovery and resharding": 7,
+    "Inspection tools and observability": 2,
+    "Parity stripes and fault tolerance": 5
+  },
+  "S19": {
+    "Integrity, deployment and API": 2,
+    "Pipeline scheduling and activation memory": 6,
+    "Numerical and trajectory equivalence": 7,
+    "Checkpoint commit and retention": 4,
+    "Hang detection and recovery": 8,
+    "Observability and paired runs": 3
+  },
+  "S20": {
+    "Build, deployment and immutable boundaries": 2,
+    "Tokenization, packing and deduplication": 4,
+    "Ordering, mixing and numerical replay": 5,
+    "Exactly-once delivery and state recovery": 7,
+    "Fault handling, coordination and retries": 5,
+    "Backpressure, resources, metrics and auditing": 2,
+    "Version switches and cold recovery": 5
+  },
+  "X2": {
+    "Deployment, configuration and SDKs": 2,
+    "Interfaces and write durability": 3,
+    "Retrieval, generation and goodput": 5,
+    "Freshness, deletion and historical views": 6,
+    "Tenant isolation and authentication": 4,
+    "Rebuilds, fault tolerance and upgrades": 5,
+    "Billing and quotas": 3,
+    "Monitoring and alerting": 2
+  },
+  "X3": {
+    "Deployment, isolation and execution authenticity": 2,
+    "Job control and clients": 3,
+    "Versions, staleness and weight publication": 6,
+    "Lineage, exactly-once delivery and replay": 7,
+    "Rewards and billing": 3,
+    "Checkpoints and fault recovery": 4,
+    "Resources, observability and scale verification": 2,
+    "Tenants, permissions and quotas": 3
+  },
+  "X5": {
+    "Deployment, clients and operations drills": 2,
+    "Object durability and cross-region replication": 5,
+    "Write fencing and ownership transfer": 5,
+    "Planned switchover, takeover and failback": 6,
+    "Training continuity": 3,
+    "Registry, routing and inference": 3,
+    "Billing, quotas and security": 4,
+    "Observability and format upgrades": 2
+  }
+}

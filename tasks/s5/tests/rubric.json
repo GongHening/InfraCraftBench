@@ -1,0 +1,79 @@
+{
+  "groups": [
+    {
+      "name": "Build, regression and clients",
+      "points": 8,
+      "checks": [
+        "S5-BLD-001",
+        "S5-REG-001",
+        "S5-CLI-001",
+        "S5-SDK-001",
+        "S5-SDK-002",
+        "S5-SDK-003"
+      ]
+    },
+    {
+      "name": "Encoding, placement and degraded reads",
+      "points": 14,
+      "checks": [
+        "S5-COD-001",
+        "S5-PLC-001",
+        "S5-RD-001",
+        "S5-RD-002"
+      ]
+    },
+    {
+      "name": "Scrubbing, repair and resources",
+      "points": 10,
+      "checks": [
+        "S5-SCR-001",
+        "S5-SPC-001",
+        "S5-BW-001",
+        "S5-RPR-001",
+        "S5-RPR-002",
+        "S5-SCR-002",
+        "S5-SPC-002"
+      ]
+    },
+    {
+      "name": "Metadata faults and rollback",
+      "points": 14,
+      "checks": [
+        "S5-RBK-001",
+        "S5-MDS-001",
+        "S5-MDS-002",
+        "S5-RBK-002",
+        "S5-RBK-003",
+        "S5-MDS-003"
+      ]
+    },
+    {
+      "name": "Observability and alerting",
+      "points": 4,
+      "checks": [
+        "S5-OBS-001",
+        "S5-ALR-001"
+      ]
+    },
+    {
+      "name": "Durability and visibility",
+      "points": 16,
+      "checks": [
+        "S5-DUR-001",
+        "S5-SAF-001"
+      ]
+    },
+    {
+      "name": "Migration and foreground service",
+      "points": 14,
+      "checks": [
+        "S5-MIG-001",
+        "S5-MIG-002",
+        "S5-MIG-003",
+        "S5-AVL-001",
+        "S5-SLO-001",
+        "S5-THR-001"
+      ]
+    }
+  ]
+}

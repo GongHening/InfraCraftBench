@@ -125,6 +125,8 @@ class PairingTests(unittest.TestCase):
         tests.mkdir(parents=True)
         (tests / "profile.json").write_text(json.dumps(profile))
         (tests / "performance.json").write_text(json.dumps(rules))
+        if task != "test":
+            (tests / "rubric.json").write_bytes((source / "rubric.json").read_bytes())
         (tests / "run").touch(mode=0o755)
         candidate = root / "candidate"
         candidate.write_text("submission")
