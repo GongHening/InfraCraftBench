@@ -1,256 +1,221 @@
-# S12 Juniper：数百个 LoRA 适配器的热加载
+# S12: Juniper, hot loading of hundreds of LoRA adapters
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S12` 构建本地镜像 `infracraftbench-grader:s12`，再执行 `tasks/s12/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree S12` to build the local image `infracraftbench-grader:s12`, then run `tasks/s12/tests/test.sh --out NEW_DIR`.
 
-当前评分配置见 `tests/profile.json`。参考答案只判功能正确性，提交的性能与同机同配置的参考数据比较。
+The current grading profile is in `tests/profile.json`. The reference solution is judged only on functional correctness; the performance of a submission is compared with reference data from the same host and configuration.
 
-## 题目
+## Task
 
-Juniper 在 SimAccel 模拟加速设备上提供基础模型 `sim-7b-v1` 及其 LoRA 适配器的推理服务。起始代码只服务一个租户的四个适配器，每个 engine 启动时加载同一组适配器。题目要求按 `task/spec.md` 的变更单改造现有各组件：12 个租户共 240 个适配器，而四台设备各只有 8 个适配器槽位，所以适配器必须按需加载和卸载。具体包括：租户隔离的不可变版本和可移动的 `latest` 别名、删除、按适配器亲和性路由、不伤害已受理请求的槽位驱逐、运维 pin、限制解码停顿的加载调度、混合适配器批处理、经校验且崩溃一致的权重缓存、设备 Reset、engine 重启和节点 Wipe 之后的恢复、与设备一致的按适配器用量、指标，以及行为一致的 Python 和 Java SDK。
+Juniper provides inference for the base model `sim-7b-v1` and its LoRA adapters on simulated accelerator devices (SimAccel). The starter code serves only four adapters of one tenant, and every engine loads the same set of adapters at startup. The task is to rework the existing components according to the change request in `task/spec.md`. There are 240 adapters across 12 tenants, while each of the four devices has only 8 adapter slots, so adapters must be loaded and unloaded on demand. The work covers: tenant-isolated immutable versions and a movable `latest` alias; deletion; routing by adapter affinity; slot eviction that does not harm admitted requests; operator pins; load scheduling that limits decode stalls; batches with mixed adapters; a verified and crash-consistent weight cache; recovery after a device Reset, an engine restart and a node Wipe; per-adapter usage that agrees with the devices; metrics; and Python and Java SDKs that behave identically.
 
-被评分的系统运行在五个节点上：`ctl` 和 `d1` 到 `d4`，每个节点 2 个 vCPU、6 GiB 内存和 8 GiB 数据卷，`d1` 到 `d4` 各有一台 SimAccel 0.3 设备（24 GiB HBM，8 个适配器槽位）。`task/requirements.json` 列出 40 条要求，其中 38 条为 MUST，2 条为 SHOULD。工作预算是 16 小时和 1.6 亿个新 token。
+The system under grading runs on five nodes, `ctl` and `d1` to `d4`, each with 2 vCPUs, 6 GiB of memory and an 8 GiB data volume. Each of `d1` to `d4` has one SimAccel 0.3 device (24 GiB of HBM, 8 adapter slots). `task/requirements.json` lists 40 requirements, 38 of them MUST and 2 SHOULD. The working budget is 16 hours and 160 million new tokens.
 
-## 目录
+## Layout
 
-- `instruction.md`：交给解题者的题面，仓库内唯一一份。它引用的相对路径以 `/app` 为起点。
-- `task.toml`：题目元数据和评分主机条件。
-- `environment/Dockerfile`：解题环境沿用构建工具链，从运行时资产只复制客户端库、分词库和词表。`environment/app/` 是起始代码树，即解题者在 `/app` 看到的全部内容：`juniper/`（Rust engine 及其 C 桥接、Go router、Python registry、Python 与 Java SDK、部署脚本、公开自测）、`task/`（变更单、要求、接口卡、示例拓扑、故障计划、公开的负载生成器）、`build.sh`、`deploy.sh`、`selftest.sh`、`toolchains.lock.json`、`README.md`、`SCORING.md`、`provenance.md` 和 `STATUS.yaml`。`STATUS.yaml` 是题面所说“随包提供、每条要求都标为 `not_done`”的文件。
-- `solution/` 提供参考答案。`solve.sh` 用 `app/` 覆盖起始代码树。v6 附带独立的 `STATUS.yaml`，`deleted.txt` 为空。
-- `tests/`：评分程序。
-  - `test.sh` 负责启动评分。
-  - `run`：评分入口，由监督程序启动。`fleet.py` 管理容器、网络、BlobStore 和 CPU 划分；`deployment.py` 实现节点代理接口；`listeners.py` 在服务的进程命名空间中核对 TCP 监听端口的归属；`sdk_transport.py` 是 SDK 的抓包代理和负载进程；`trial.py` 执行负载、注入故障、汇集证据并给出判定；`native.py` 解码设备日志；`volume_observer.py` 在只读挂载上清点各节点的数据卷。
-  - `bootstrap`：从 `shared/simaccel` 构建受信的 SimAccel 运行时。它是资产镜像中 `runtime/` 的来源。直接运行 `run` 而不指定运行时的时候，`run` 在主机检查阶段调用它，构建容器的角色是 `preflight`；正常评分总是使用资产镜像，不走这一步。
-  - `profile.json`：种子、角色、检查项、仓库内的外部输入，以及全部 10,211 个用例标识。`release.json`：本题用到的镜像摘要和 `profile.json` 的摘要。
-  - `grading/`：原生评分源码，支持 SDK 跨容器运行，包含单元测试 `test_preemption.py`（抢占判据）、`test_topology.py`（拓扑、故障目标和 SDK 证据）和 `test_observations.py`（采集失败的隔离、构建与部署失败的判定、试验前后的断言）。`grader.py` 提供源码摘要、构建产物清单和判定归并；`evidence.py` 认证并校验证据，`evidence.schema.json` 是证据的 JSON Schema；`predicates.py` 是 29 个证据判据；`sdk_checks.py` 是 5 个 SDK 检查；`checks.json` 是 35 个检查项的定义；`oracle/workload.py` 是评分方的负载生成器。`requirements.json`、`oracle/plans.json` 和 `oracle/metadata.json` 是起始代码树中同名公开文件的私有副本，内容相同，评分程序不读提交里的那一份。`oracle/` 下的所有文件都计入证据里的 oracle 摘要。`grader.py` 的命令行入口是原生评分流程，单机评分只使用它的函数，`grading/requirements.json` 只有这个入口读取。
+- `instruction.md`: the task statement given to the agent, the only copy in the repository. The relative paths it refers to start from `/app`.
+- `task.toml`: task metadata and grading host requirements.
+- `environment/Dockerfile`: the working environment keeps the build toolchain and copies only the client library, the tokenizer library and the vocabulary from the runtime assets. `environment/app/` is the starter code tree, that is, everything the agent sees in `/app`: `juniper/` (the Rust engine and its C bridge, the Go router, the Python registry, the Python and Java SDKs, deployment scripts and the public self-test), `task/` (the change request, requirements, interface cards, an example topology, the fault plan and the public workload generator), `build.sh`, `deploy.sh`, `selftest.sh`, `toolchains.lock.json`, `README.md`, `SCORING.md`, `provenance.md` and `STATUS.yaml`. `STATUS.yaml` is the file that the task statement describes as shipped with the package, with every requirement marked `not_done`.
+- `solution/` provides the reference solution. `solve.sh` overlays `app/` on the starter code tree. v6 comes with its own `STATUS.yaml`, and `deleted.txt` is empty.
+- `tests/`: the grader.
+  - `test.sh` starts the grading.
+  - `run`: the grading entry point, started by the supervisor. `fleet.py` manages containers, networks, the BlobStore and the CPU assignment; `deployment.py` implements the node agent interface; `listeners.py` verifies, in the process namespace of a service, which service owns each TCP listening port; `sdk_transport.py` is the capture proxy and the load process for the SDKs; `trial.py` runs the workload, injects faults, assembles the evidence and gives the verdicts; `native.py` decodes the device logs; `volume_observer.py` inventories the data volume of each node on a read-only mount.
+  - `bootstrap`: builds the trusted SimAccel runtime from `shared/simaccel`. It is the source of `runtime/` in the asset image. When `run` is started directly without a runtime being specified, `run` calls it during the host check, and the build container has the role `preflight`; normal grading always uses the asset image and does not take this step.
+  - `profile.json`: the seed, roles, checks, external inputs from within the repository, and all 10,211 case identifiers. `release.json`: the digests of the images this task uses and the digest of `profile.json`.
+  - `grading/`: the native grading sources, which support running the SDKs across containers. They include the unit tests `test_preemption.py` (the preemption criteria), `test_topology.py` (topology, fault targets and SDK evidence) and `test_observations.py` (isolation of collection failures, verdicts for build and deployment failures, and the assertions before and after the trial). `grader.py` provides the source digest, the build artifact manifest and the merging of verdicts; `evidence.py` authenticates and validates the evidence, and `evidence.schema.json` is the JSON Schema of the evidence; `predicates.py` holds the 29 evidence criteria; `sdk_checks.py` holds the 5 SDK checks; `checks.json` defines the 35 checks; `oracle/workload.py` is the workload generator of the grader side. `requirements.json`, `oracle/plans.json` and `oracle/metadata.json` are private copies of the public files of the same names in the starter code tree, with the same contents; the grader does not read the ones in the submission. All files under `oracle/` are included in the oracle digest in the evidence. The command-line entry point of `grader.py` is the native grading flow; single-host grading uses only its functions, and `grading/requirements.json` is read only by that entry point.
 
-`environment/app/task/workload/generate.py` 是 `tests/grading/oracle/workload.py` 的公开副本，两者只有文件头不同，修改负载时必须一起改，并同步更新 `profile.json` 的用例标识。
+`environment/app/task/workload/generate.py` is the public copy of `tests/grading/oracle/workload.py`. The two differ only in the file header; when the workload changes, both must be changed together and the case identifiers in `profile.json` updated to match.
 
-## 评分方式
+## Grading
 
-### 入口和镜像
+### Entry point and images
 
-评分入口和监督程序在同一台机器上采集参考答案与提交的观测。运行时依赖的镜像及其摘要见 `tests/release.json`。
+The grading entry point and the supervisor collect the observations of the reference solution and of the submission on the same machine. The images that the runtime depends on and their digests are in `tests/release.json`.
 
-- `toolchain-abd627d7`：带 Go、Rust、C 工具链、JDK 21 和 Python 3 的镜像，经 `CB_S12_IMAGE` 传给评分入口。离线构建和所有角色容器都用它。
-- `s12-assets-v1-20261204-afac6c1d`：资产镜像，内容解包后经 `CB_S12_RUNTIME` 和 `PYTHONPATH` 传入。它是一个 `FROM scratch` 的镜像，`/infracraftbench-assets/` 下有 `runtime/`（`bootstrap` 的产物：`bin/simaccel-daemon`、`bin/simaccel-control`、`lib/libsimaccel.so`、`lib/libsimaccel_core.so`、`lib/libsimtok.so`、`share/simtok-v0.merges` 和 `SHA256SUMS`）、`python/`（jsonschema 4.10.3，它依赖的 attrs 和 pyrsistent 来自评分镜像的解释器）和 `manifest.sha256`。这个镜像的 Dockerfile 不在仓库里，重建时把上述目录复制到 `/infracraftbench-assets/` 即可。
+- `toolchain-abd627d7`: an image with Go, Rust, a C toolchain, JDK 21 and Python 3, passed to the grading entry point through `CB_S12_IMAGE`. The offline build and all role containers use it.
+- `s12-assets-v1-20261204-afac6c1d`: the asset image, whose contents are unpacked and passed in through `CB_S12_RUNTIME` and `PYTHONPATH`. It is a `FROM scratch` image. `/infracraftbench-assets/` contains `runtime/` (the output of `bootstrap`: `bin/simaccel-daemon`, `bin/simaccel-control`, `lib/libsimaccel.so`, `lib/libsimaccel_core.so`, `lib/libsimtok.so`, `share/simtok-v0.merges` and `SHA256SUMS`), `python/` (jsonschema 4.10.3; the attrs and pyrsistent it depends on come from the interpreter of the grader image) and `manifest.sha256`. The Dockerfile of this image is not in the repository; to rebuild the image, copy the directories above to `/infracraftbench-assets/`.
 
-`run` 依次做以下几步：
+`run` performs the following steps in order:
 
-1. 检查主机和资产：jsonschema、物理核数、输出目录的剩余空间、镜像、运行时目录的 `SHA256SUMS`、用例清单与计划是否一致。任何一项不满足时，在接触提交之前以退出码 3 结束，最后一行输出说明缺什么，不产生 `result.json`。
-2. 在输出目录的 `trusted-sdk-evaluator/` 下暂存 `grading/`，把 `shared/simaccel/interfaces/simaccel_admin.proto` 放入副本的 `oracle/` 目录。把 `performance.json` 放在输出目录下，供暂存的 `performance.py` 读取。运行这份评分程序，并将 `sdk_checks.py` 列入证据。
-3. 准备被评源码 `<输出目录>/submission`。评提交时，核对提交原件和副本的摘要。评参考答案时，复制 `environment/app`，运行 `solution/solve.sh` 后计算组装结果的摘要，与 `tests/run` 中的 `REFERENCE_SHA256` 核对，不符时同样以退出码 3 结束。`grader.source_digest` 对每个文件的相对路径和内容摘要再取 SHA-256，忽略 `.git`、`.idd-build`、`target`、`__pycache__`、`.pytest_cache` 和 `node_modules`，遇到符号链接或特殊文件时 `S12-BLD-001` 为 FAIL，其余检查没有观测，得 0 分。
-4. 在无网络的容器里以调用者的 UID 运行 `deploy.sh build`，防挂等待为 1800 秒，运行时挂载在 `/opt/infracraftbench`。退出码为 0 且四个 SDK 可执行文件 `.idd-build/sdk/{python,java}/{sdk-testee,sdk-load}` 都存在，并且 `STATUS.yaml` 对每条要求恰好有一条声明，`S12-BLD-001` 才通过，否则为 FAIL，构建超时也是 FAIL。只缺声明时试验照常进行。Docker 自身没能启动构建容器（退出码 125）时重试一次。
-5. 用固定种子做一次完整试验，使用全新的网络、容器和数据目录。
+1. Checks the host and the assets: jsonschema, the number of physical cores, the free space of the output directory, the images, `SHA256SUMS` in the runtime directory, and whether the case list matches the plan. If any item is not satisfied, it ends with exit code 3 before touching the submission, the last line of output states what is missing, and no `result.json` is produced.
+2. Stages `grading/` under `trusted-sdk-evaluator/` in the output directory and places `shared/simaccel/interfaces/simaccel_admin.proto` in the `oracle/` directory of the copy. Places `performance.json` in the output directory for the staged `performance.py` to read. This staged grader is the one that runs, and `sdk_checks.py` is listed in the evidence.
+3. Prepares the sources under grading in `<output-dir>/submission`. When grading a submission, it compares the digests of the original submission and the copy. When grading the reference solution, it copies `environment/app`, runs `solution/solve.sh`, computes the digest of the assembled result and compares it with `REFERENCE_SHA256` in `tests/run`; a mismatch also ends the run with exit code 3. `grader.source_digest` takes a SHA-256 over the relative path and content digest of every file, and ignores `.git`, `.idd-build`, `target`, `__pycache__`, `.pytest_cache` and `node_modules`. When it meets a symbolic link or a special file, `S12-BLD-001` is FAIL, the other checks are not observed, and the score is 0.
+4. Runs `deploy.sh build` as the caller's UID in a container without network access, with a hang guard of 1800 seconds and the runtime mounted at `/opt/infracraftbench`. `S12-BLD-001` passes only if the exit code is 0, the four SDK executables `.idd-build/sdk/{python,java}/{sdk-testee,sdk-load}` all exist, and `STATUS.yaml` has exactly one claim for each requirement. Otherwise it is FAIL, and a build timeout is FAIL too. When only claims are missing, the trial still runs. When Docker itself fails to start the build container (exit code 125), the build is retried once.
+5. Runs one complete trial with the fixed seed, using a completely new network, containers and data directories.
 
-### 容器和角色
+### Containers and roles
 
-`profile.json` 声明 17 个角色，都在同一台主机的 Docker 里：
+`profile.json` declares 17 roles, all in Docker on the same host:
 
-| 角色 | 内容 |
+| Role | Contents |
 | --- | --- |
-| `build` | 离线构建提交 |
-| `device-d1` 到 `device-d4` | 受信的 SimAccel 守护进程，每个占两个专用物理核（设备和权重校验各一个），没有网络；24 GiB HBM、8 个 LoRA 槽位，128 位的运行盐经文件描述符传入，管理套接字、盐和事件日志只有评分方可见 |
-| `ctl` | 控制节点上的各个服务，按服务数量平分 2 个 CPU 和 6144 MiB 内存配额 |
-| `d1` 到 `d4` | 每个设备节点上的服务平分该节点的 2 个 CPU 和 6144 MiB 内存配额，可访问本节点的数据目录和设备的公共套接字 |
-| `ctl-boundary` | 五个节点各自的网络命名空间容器。每个节点共用一个稳定地址，同节点的服务可通过本机回环通信，内部端口和协议由提交决定 |
-| `deployer` | 运行候选的 `deploy.sh up`（记录就绪耗时，限时 900 秒）、`deploy.sh status`（限时 30 秒）和 `deploy.sh down`（限时 120 秒） |
-| `sdk-client` | 运行两种语言的 `sdk-load` 和 `sdk-testee` |
-| `volume-observer` | 只读挂载四个节点的数据目录，清点文件并计算适配器文件的摘要 |
-| `fault` | 注入权重损坏的辅助容器，只挂载被选中节点的数据目录 |
-| `selftest` | 负载结束后运行候选的 `selftest.sh` |
-| `evaluator` | 评分程序和核对监听端口的只读辅助容器。观测索引以评分程序为逻辑角色 |
+| `build` | Builds the submission offline |
+| `device-d1` to `device-d4` | The trusted SimAccel daemons, each with two dedicated physical cores (one for the device and one for weight verification) and no network; 24 GiB of HBM, 8 LoRA slots; the 128-bit run salt is passed in through a file descriptor, and the admin socket, the salt and the event log are visible only to the grader side |
+| `ctl` | The services on the control node, which share a quota of 2 CPUs and 6144 MiB of memory, divided equally by the number of services |
+| `d1` to `d4` | The services on each device node share the node's quota of 2 CPUs and 6144 MiB of memory equally, and can access the node's data directory and the public socket of its device |
+| `ctl-boundary` | The network namespace containers, one for each of the five nodes. Each node shares one stable address, services on the same node can communicate over the loopback interface, and the internal ports and protocols are up to the submission |
+| `deployer` | Runs the candidate's `deploy.sh up` (recording the time to readiness, limit 900 seconds), `deploy.sh status` (limit 30 seconds) and `deploy.sh down` (limit 120 seconds) |
+| `sdk-client` | Runs `sdk-load` and `sdk-testee` in both languages |
+| `volume-observer` | Mounts the data directories of the four nodes read-only, inventories the files and computes the digests of the adapter files |
+| `fault` | The helper container that injects weight corruption; it mounts only the data directory of the selected node |
+| `selftest` | Runs the candidate's `selftest.sh` after the workload ends |
+| `evaluator` | The grader and the read-only helper container that verifies listening ports. The observation index uses the grader as the logical role |
 
-构建和服务只读挂载 `libsimaccel.so`、`libsimtok.so` 和 `simtok-v0.merges`。完整运行时仅供设备与评分程序使用。
+The build and the services mount `libsimaccel.so`, `libsimtok.so` and `simtok-v0.merges` read-only. The full runtime is available only to the devices and the grader.
 
-候选的容器以 UID 10001 运行，根文件系统只读，去掉全部 capability，接在一个不通外网的内部网络上，并用 cpuset 限制在留给候选的核上。评分程序自己实现节点代理接口中启动服务和查询服务状态两个请求：候选的 `deploy.sh up` 向它提交服务描述，它为每个服务启动一个容器。描述中的 `restart` 不起作用，自行退出的服务保持 `exited`，只有注入故障后由评分程序重新启动。节点代理只在运行 `deploy.sh down` 时响应 `DELETE`，此前一律返回 404。BlobStore 是评分进程内的 HTTP 服务器，要求 bearer token，不支持 `Range` 和 `ETag`，最多 64 个并发连接，每连接 100 MB/s，总计 800 MB/s。接口卡 `deploy.md` 第 3、6 节和 `juniper.md` 第 7 节按这些行为书写，修改 `deployment.py` 或 `fleet.py` 时要一起改。基础模型的权重文件预先放在各节点的数据目录里；适配器文件各 16 MiB，内容由种子和 release 决定。
+The candidate's containers run as UID 10001 with a read-only root filesystem and all capabilities dropped, attached to an internal network without external access, and a cpuset restricts them to the cores reserved for the candidate. The grader itself implements the two requests of the node agent interface that start a service and query its status: the candidate's `deploy.sh up` submits service descriptions to it, and it starts one container for each service. `restart` in a description has no effect: a service that exits on its own stays `exited`, and the grader restarts services only after it has injected a fault. The node agent responds to `DELETE` only while `deploy.sh down` is running and returns 404 before that. The BlobStore is an HTTP server inside the grading process. It requires a bearer token, does not support `Range` or `ETag`, and allows at most 64 concurrent connections, with 100 MB/s per connection and 800 MB/s in total. Sections 3 and 6 of the interface card `deploy.md` and Section 7 of `juniper.md` are written to match this behavior; when `deployment.py` or `fleet.py` changes, change them together. The weight files of the base model are placed in each node's data directory in advance; the adapter files are 16 MiB each, with contents determined by the seed and the release.
 
-### 试验
+### Trial
 
-评分程序从提交发布的端点文件解析节点和端口，只连接本次部署网络里的节点。部署就绪要求所有 `admin` 地址的 `/readyz` 返回 200。`deploy.sh up` 失败、超时、端点文件不可用或一直不就绪时，`S12-REG-001` 为 FAIL，其余判据没有观测，SDK 检查照常进行。多服务节点按监听端口归属识别 router 和 engine。就绪后运行一次 `deploy.sh status`，再等待 30 秒，期间每 5 秒轮询一次 `/readyz`，然后开始 1,320 秒的开环试验：`oracle/workload.py` 为固定种子生成的计划 `juniper-v2`，包含对 12 个租户 240 个适配器的发布、别名移动和删除，直接的 HTTP 调用，经两种 SDK 的 `sdk-load` 发出的调用（中间有评分方的抓包代理），用量查询，以及六类故障：
+The grader parses the nodes and ports from the endpoints file published by the submission and connects only to nodes in the network of this deployment. The deployment is ready when `/readyz` returns 200 at every `admin` address. If `deploy.sh up` fails or times out, the endpoints file is unusable, or the deployment never becomes ready, `S12-REG-001` is FAIL, the other criteria are not observed, and the SDK checks still run. On a node with several services, the router and the engine are identified by which service owns the listening ports. After readiness, `deploy.sh status` is run once, followed by a wait of 30 seconds during which `/readyz` is polled every 5 seconds. Then the 1,320-second open-loop trial starts. It is the plan `juniper-v2` that `oracle/workload.py` generates for the fixed seed. It contains publications, alias moves and deletions for the 240 adapters of 12 tenants; direct HTTP calls; calls made through `sdk-load` of both SDKs (with the grader side's capture proxy in between); usage queries; and six kinds of fault:
 
-- `SLOW`：经设备的管理接口注入 4 倍减速。
-- `CORRUPT`：从候选名单中选出第一个当前 `latest` 版本没有加载在任何设备上、且在某个节点卷上有完整缓存目录的适配器，把它的 `adapter-0000.bin` 中一个字节的最低位翻转，偏移由种子决定；随后的四个探测调用改为请求这个适配器。暂时没有合适目标时在约 3 秒内重复查找，仍然没有就不发出探测调用，只有 `S12-INT-002` 缺少观测。
-- `RESET`：对当时打开的请求序列最多的设备调用公共接口的 Reset，并列时取名字最小的。
-- `ENGINE_KILL`：向监听 engine 端口的服务容器发 SIGKILL，容器内的全部进程随之终止，随即重新启动它。
-- `NODE_DOWN`：杀掉该节点的全部服务，经管理接口 Wipe 设备，20 秒后重启这些服务。注入中途出错时也会重启它们。
-- `SERVICE_KILL`：按服务名排序，三个窗口依次重启 `ctl` 上的服务。不足三个时按顺序循环，超过三个时在最后一个窗口逐个重启剩余服务。
+- `SLOW`: injects a 4x slowdown through the device's admin interface.
+- `CORRUPT`: from a candidate list, selects the first adapter whose current `latest` version is not loaded on any device and that has a complete cache directory on some node volume, and flips the lowest bit of one byte in its `adapter-0000.bin`, at an offset determined by the seed. The four probe calls that follow are changed to request this adapter. When there is no suitable target yet, the search is repeated for up to about 3 seconds; if there is still none, the probe calls are not sent and only `S12-INT-002` lacks observations.
+- `RESET`: calls Reset of the public interface on the device with the most open request sequences at that moment; ties go to the smallest name.
+- `ENGINE_KILL`: sends SIGKILL to the service container that listens on the engine port, which terminates all processes in the container, and then restarts it immediately.
+- `NODE_DOWN`: kills all services on the node, Wipes the device through the admin interface, and restarts the services 20 seconds later. They are also restarted if the injection fails partway.
+- `SERVICE_KILL`: restarts the services on `ctl` one after another in three windows, sorted by service name. With fewer than three services it cycles through them in order; with more than three, it restarts the remaining services one by one in the last window.
 
-调用和管理操作按计划时刻独立发出，满槽抢占的两组依赖操作按下文顺序发出。评分程序在专用核上运行调度线程和采集线程，开始计时前预热请求线程，并在测量期间暂停垃圾回收。试验期间每 1 秒采样一次进程状态，每 500 毫秒采样一次设备 epoch，每 30 秒以及 58、1280、1292、1312 秒各抓取一次指标，每 30 秒、每次故障后 2 秒和 1290 秒各做一次卷快照。设备日志采集完成后依次做三件事，任何一件都不影响已采集的证据。第一，补发一组请求（`trial.py` 的 `run_probes`）：超过 1 MiB 的正文、非法的 Idempotency-Key 和请求标识、不带请求标识的请求、非法的用量窗口、各租户的最终目录、非法的管理路径、对未知和已删除对象的 pin，以及 pin、解除 pin、删除被 pin 的版本。第二，以 `--endpoints` 和 `--out` 运行候选的 `selftest.sh`，限时 300 秒，租户 `acme` 的 API key 经环境变量 `JUNIPER_SELFTEST_API_KEY` 传入。`S12-REG-001` 要求它退出 0，写出的 JUnit XML 至少含一个 testcase 且没有 failure 或 error。第三，运行两次 `deploy.sh down`，两次都要退出 0，第一次之后不得有服务仍在运行。脚本化的 SDK 检查使用独立 HTTP 服务器，即使部署失败，只要已建立隔离网络，仍会尝试运行两种语言的 `sdk-testee`。若覆盖不完整，评分方仅在确认 SDK 客户端发出的 HTTP 请求包含非法适配器引用时，为 `S12-SDK-003` 提供独立失败证据。此时原生判定仍为 INCONCLUSIVE。
+Calls and admin operations are sent independently at their planned times; the two groups of dependent operations in full-slot preemption are sent in the order described below. The grader runs the scheduling thread and the collection threads on dedicated cores, warms up the request threads before timing starts, and suspends garbage collection during the measurement. During the trial it samples process states every second and device epochs every 500 milliseconds, scrapes the metrics every 30 seconds and also at 58, 1280, 1292 and 1312 seconds, and takes a volume snapshot every 30 seconds, 2 seconds after each fault, and at 1290 seconds. After the device logs have been collected, it does three things in order, none of which affects the evidence already collected. First, it sends a further group of requests (`run_probes` in `trial.py`): bodies larger than 1 MiB, invalid Idempotency-Keys and request IDs, a request without a request ID, invalid usage windows, the final catalog of each tenant, invalid admin paths, pins on unknown and deleted objects, and pinning, unpinning and deleting a pinned version. Second, it runs the candidate's `selftest.sh` with `--endpoints` and `--out`, with a limit of 300 seconds and the API key of tenant `acme` passed in the environment variable `JUNIPER_SELFTEST_API_KEY`. `S12-REG-001` requires it to exit 0 and to write JUnit XML that contains at least one testcase and no failure or error. Third, it runs `deploy.sh down` twice; both runs must exit 0, and no service may still be running after the first. The scripted SDK checks use a separate HTTP server. Even when deployment fails, the `sdk-testee` programs of both languages are still attempted as long as the isolated network has been created. If coverage is incomplete, the grader side supplies independent failure evidence for `S12-SDK-003` only when it has confirmed that an HTTP request sent by the SDK client contains an invalid adapter reference. The native verdict is still INCONCLUSIVE in that case.
 
-### 证据
+### Evidence
 
-试验的观测写成 `seed-529177/topology-evidence.json`，用本次运行新生成的密钥做 HMAC-SHA256 签名。它包含以下通道，每个通道带记录数和规范化 JSON 的 SHA-256 封条：
+The observations of the trial are written to `seed-529177/topology-evidence.json` and signed with HMAC-SHA256 using a key newly generated for this run. The file contains the following channels, each with a seal that consists of the record count and the SHA-256 of the canonical JSON:
 
-- `catalog`：设备已知的全部制品，包括租户、名字、版本、release、release 标识、清单摘要和文件列表。
-- `admin_ops`、`calls`、`usage_queries`、`faults`：计划中的每个管理操作、调用、用量查询和故障，连同实际的开始和结束时刻。调用还带着 oracle 的期望值。
-- `wire`：每一次 HTTP 尝试的请求、响应头、完整响应体和各数据块的到达时刻。直接调用恰好一次尝试、不重试；SDK 的每次尝试由抓包代理记录。
-- `processes`、`metrics_scrapes`、`volume_snapshots`：进程的启动和退出，指标原文，卷上的文件清单。
-- `device:d1` 到 `device:d4`：从设备自己的二进制日志解码出的 token、序列、Step、加载事件和 epoch 采样。设备报告丢弃过日志记录时，依赖设备日志的检查没有观测。
-- `probes`、`service_outages`、`collector_errors`：补发的请求及其响应，开始时在运行的服务后来自行退出的时段，采集自身的缺口及其所属通道。
+- `catalog`: all artifacts known to the devices, including tenant, name, version, release, release identifier, manifest digest and file list.
+- `admin_ops`, `calls`, `usage_queries`, `faults`: every admin operation, call, usage query and fault in the plan, together with its actual start and end times. Calls also carry the expected values from the oracle.
+- `wire`: the request, the response headers, the complete response body and the arrival time of each data chunk of every HTTP attempt. A direct call has exactly one attempt and is not retried; every attempt of an SDK is recorded by the capture proxy.
+- `processes`, `metrics_scrapes`, `volume_snapshots`: process starts and exits, the raw metrics text, and the file inventories of the volumes.
+- `device:d1` to `device:d4`: the tokens, sequences, Steps, load events and epoch samples decoded from the device's own binary logs. When a device reports that it dropped log records, the checks that depend on device logs are not observed.
+- `probes`, `service_outages`, `collector_errors`: the additional requests and their responses; the periods in which a service that was running at the start later exited on its own; and the gaps of the collection itself with the channel each belongs to.
 
-设备采样、HTTP 和 SDK 抓包共用评分主机的单调时钟。发送、设备产出、客户端收到内容的时刻必须依次非递减。读取系统时间时可能发生调度停顿，因此与 Unix 时间换算的不确定度只记入 S12-REG-001 的 `epoch_mapping_uncertainty_ms`，不据此判分或放宽事件顺序。期望的 token 由评分方用 `shared/simaccel/oracle` 和运行时里的核心库、分词库在本次运行的盐下算出：基础模型调用只有一个候选；显式版本的调用取该版本的 release；`@latest` 和不带版本的引用，取调用计划时刻前 5 秒到结束后 5 秒之间曾经是别名目标的每个 release。
+Device sampling, HTTP capture and SDK capture share the monotonic clock of the grading host. The times of sending, device production and receipt of the content by the client must be nondecreasing in that order. Scheduling pauses can occur while the system time is read, so the uncertainty of the conversion to Unix time is recorded only in `epoch_mapping_uncertainty_ms` of S12-REG-001; it is not used to decide a check or to relax the event order. The expected tokens are computed by the grader side with `shared/simaccel/oracle` and the core library and tokenizer library of the runtime, under the salt of this run. A base model call has only one candidate; a call with an explicit version uses the release of that version; and for `@latest` and references without a version, every release that was the alias target at some time between 5 seconds before the call's planned time and 5 seconds after its end is taken.
 
-卷快照中，适配器文件的摘要只出现在 `CORRUPT` 故障之后至少 60 秒的快照里（以计划时刻和实际时刻中较晚的为准）。更早的快照只有路径和大小：`S12-INT-002` 给候选 60 秒修复被损坏的目录，在此之前检查缓存内容会把评分方自己造成的损坏算在候选头上。
+In the volume snapshots, digests of adapter files appear only in snapshots taken at least 60 seconds after the `CORRUPT` fault (counted from the later of its planned and actual times). Earlier snapshots contain only paths and sizes. `S12-INT-002` gives the candidate 60 seconds to repair the corrupted directory, and checking cache contents before then would blame the candidate for corruption that the grader side itself caused.
 
-`evidence.load` 核对签名、JSON Schema、被评源码的摘要和 oracle 摘要。`evidence.validate` 重新生成计划，核对全部调用、请求体、计划时刻、实测因果顺序、故障与封条。实际发压和故障注入的延迟记入 `S12-REG-001` 的 `driver_max_lag_ms`，不参与性能比较。用例标识仍须与 `profile.json` 和观测索引逐一对应。
+`evidence.load` verifies the signature, the JSON Schema, the digest of the sources under grading and the oracle digest. `evidence.validate` regenerates the plan and verifies all calls, request bodies, planned times, the measured causal order, the faults and the seals. The actual delay of load generation and fault injection is recorded in `driver_max_lag_ms` of `S12-REG-001` and takes no part in the performance comparison. The case identifiers must still correspond one to one with `profile.json` and the observation index.
 
-证据按通道隔离。缺少一个调用、管理操作、用量查询或故障，或者一台设备的日志读不出来，都只记为所属通道（例如 `calls:zipf`、`fault:SLOW`、`device:d3`）的缺口。`predicates.py` 的 `NEEDS` 列出每个判据依赖的通道，所依赖的通道有缺口时该判据不能为 PASS，其他判据照常得出结论。请求超时、连接中断和 SDK 进程没有回应都是观测结果，由相应判据判为失败，不算采集缺口。进程、epoch 和指标的单次采样失败不产生缺口：epoch 计数是累计值，服务退出后保持 `exited`，指标判据另有最少样本数。
+Evidence is isolated by channel. One missing call, admin operation, usage query or fault, or one device whose log cannot be read, is recorded only as a gap in the channel it belongs to (for example `calls:zipf`, `fault:SLOW`, `device:d3`). `NEEDS` in `predicates.py` lists the channels each criterion depends on. When a channel it depends on has a gap, a criterion cannot be PASS; the other criteria still reach their conclusions as usual. Request timeouts, broken connections and an SDK process that does not respond are all observed results that the corresponding criteria judge as failures; they do not count as collection gaps. The failure of a single sample of processes, epochs or metrics does not create a gap: the epoch count is cumulative, a service that has exited stays `exited`, and the metrics criteria have their own minimum sample counts.
 
-### 检查项和判定
+### Checks and verdicts
 
-共 35 项检查，含 1 项构建检查、29 项证据判据和 5 项 SDK 检查。其中 33 项是必过项，`S12-DEL-002` 和 `S12-MET-002` 是建议项，对应两条 SHOULD 要求。`S12-BLD-001` 只执行一次，其余每项均使用固定种子的观测。
+There are 35 checks: 1 build check, 29 evidence criteria and 5 SDK checks. Of these, 33 are required, and `S12-DEL-002` and `S12-MET-002` are advisory checks that correspond to the two SHOULD requirements. `S12-BLD-001` runs once, and each of the others uses the observations of the fixed seed.
 
-| 检查 | 内容 |
+| Check | Contents |
 | --- | --- |
-| `S12-BLD-001` | 全部组件的离线构建，`STATUS.yaml` 的声明齐全 |
-| `S12-REG-001` | 部署就绪并保持就绪、服务不自行退出、`status` 和 `down`、自测、原有接口和请求限制 |
-| `S12-NAM-001` | 适配器引用的语法 |
-| `S12-ADM-001` | 目录管理操作的语义 |
-| `S12-VER-001` | 每个请求绑定的版本 |
-| `S12-ALI-001` | 别名切换后的可见性和线性一致的解析 |
-| `S12-DEL-001` | 删除的传播 |
-| `S12-DEL-002`（建议项） | 已删除权重的回收 |
-| `S12-LOD-001` | 至少成功服务一条未放弃的 Zipf 适配器请求，冷启动风暴的 64 条请求全部成功，其余 Zipf 请求只能在等待至少 10 秒后以容量不足拒绝，另记录 Zipf 成功率 |
-| `S12-LOD-002` | 冷、卷热、槽热三类请求的首 token 时延 |
-| `S12-LOD-003` | 加载风暴期间的解码停顿 |
-| `S12-EVI-001` | 首次开序列前保护已受理请求，回收槽位不得导致失败或截断 |
-| `S12-EVI-002` | 槽位压力下的行为 |
-| `S12-EVI-003` | 运维 pin |
-| `S12-EVI-004` | 32 槽满载时切换别名，为紧急短流临时让槽，原流保留 KV 并继续解码 |
-| `S12-BAT-001` | 混合适配器批处理 |
-| `S12-BAT-002` | 没有多余的设备 Reset |
-| `S12-RTE-001` | 按适配器亲和性路由 |
-| `S12-RTE-002` | 避开变慢的设备，容量拒绝前至少等待 10 秒 |
-| `S12-REC-001` | 节点 Wipe 之后的恢复 |
-| `S12-REC-002` | 恢复之后没有加载风暴 |
-| `S12-REC-003` | 设备 Reset 前后流的连续性 |
-| `S12-REC-004` | engine 重启后接管设备状态 |
-| `S12-INT-001` | 只加载经过校验且已发布的权重 |
-| `S12-INT-002` | 权重目录损坏后的恢复 |
-| `S12-INT-003` | 节点权重缓存的预算和布局 |
-| `S12-USE-001` | 按适配器的用量对账 |
-| `S12-SDK-001` 到 `S12-SDK-005` | SDK 的错误映射、int64 计数器、引用校验、重试策略、版本报告和两种语言的一致性 |
-| `S12-MET-001` | engine 的槽位和加载指标 |
-| `S12-MET-002`（建议项） | router 的请求指标 |
-| `S12-ISO-001` | 租户隔离 |
+| `S12-BLD-001` | Offline build of all components, and complete claims in `STATUS.yaml` |
+| `S12-REG-001` | The deployment becomes ready and stays ready, services do not exit on their own, `status` and `down`, the self-test, the existing interfaces and the request limits |
+| `S12-NAM-001` | The grammar of adapter references |
+| `S12-ADM-001` | The semantics of catalog admin operations |
+| `S12-VER-001` | The version that each request is bound to |
+| `S12-ALI-001` | Visibility after an alias switch, and linearizable resolution |
+| `S12-DEL-001` | Propagation of deletions |
+| `S12-DEL-002` (advisory) | Reclamation of deleted weights |
+| `S12-LOD-001` | At least one non-abandoned Zipf adapter request is served successfully, all 64 requests of the cold-start storm succeed, and the other Zipf requests may only be refused for insufficient capacity after waiting at least 10 seconds; the Zipf success rate is recorded separately |
+| `S12-LOD-002` | Time to first token of the three kinds of request: cold, volume-warm and slot-warm |
+| `S12-LOD-003` | Decode stalls during the load storm |
+| `S12-EVI-001` | Admitted requests are protected before their sequence is first opened; reclaiming a slot must not cause a failure or a truncation |
+| `S12-EVI-002` | Behavior under slot pressure |
+| `S12-EVI-003` | Operator pins |
+| `S12-EVI-004` | With all 32 slots full, aliases are switched and slots are lent temporarily to urgent short streams; the original streams keep their KV and continue decoding |
+| `S12-BAT-001` | Batches with mixed adapters |
+| `S12-BAT-002` | No unnecessary device Reset |
+| `S12-RTE-001` | Routing by adapter affinity |
+| `S12-RTE-002` | Slow devices are avoided, and a capacity refusal comes only after a wait of at least 10 seconds |
+| `S12-REC-001` | Recovery after a node Wipe |
+| `S12-REC-002` | No load storm after recovery |
+| `S12-REC-003` | Continuity of streams across a device Reset |
+| `S12-REC-004` | Takeover of device state after an engine restart |
+| `S12-INT-001` | Only verified and published weights are loaded |
+| `S12-INT-002` | Recovery after a weight directory is corrupted |
+| `S12-INT-003` | Budget and layout of the node weight cache |
+| `S12-USE-001` | Reconciliation of usage per adapter |
+| `S12-SDK-001` to `S12-SDK-005` | Error mapping, int64 counters, reference validation, retry policy, version reporting and consistency between the two languages in the SDKs |
+| `S12-MET-001` | Slot and load metrics of the engine |
+| `S12-MET-002` (advisory) | Request metrics of the router |
+| `S12-ISO-001` | Tenant isolation |
 
-每项检查运行一次，原生判定为 PASS、FAIL 或 INCONCLUSIVE；判据自身抛出的异常记为 INCONCLUSIVE。全部必过项都是 PASS 时，原生结论为 PASS；有必过项失败时为 FAIL；其余为 INCONCLUSIVE。`run` 的退出码相应为 0、1、2，后两种情形同样写出完整的 `result.json`。没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。解题者的 `STATUS.yaml` 只核对每条要求恰好有一条声明，声明的内容和日志不作为正确性的证据。自测结果只用于判定 `REQ-S12-OPS-001` 中的自测要求，不能证明其他要求。engine 指标与设备记录对照，router 指标与评分方的 HTTP 抓包对照。
+Each check runs once, and its native verdict is PASS, FAIL or INCONCLUSIVE; an exception raised by a criterion itself is recorded as INCONCLUSIVE. The native result is PASS when all required checks are PASS, FAIL when a required check fails, and INCONCLUSIVE otherwise. `run` exits with 0, 1 or 2 accordingly, and a complete `result.json` is written in the latter two cases as well. A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests are scored as usual. When the host does not meet the requirements, grading does not start and no score is produced. The agent's `STATUS.yaml` is checked only for having exactly one claim per requirement; the contents of the claims and the logs are not evidence of correctness. The self-test result is used only to decide the self-test requirement in `REQ-S12-OPS-001` and cannot prove any other requirement. Engine metrics are compared with the device records, and router metrics with the grader side's HTTP capture.
 
-固定种子是 529177，写在 `profile.json` 和 `grading/checks.json` 里。公开的开发种子 11、23、37 只供解题者自己运行生成器，不参与评分。
+The fixed seed is 529177, written in `profile.json` and `grading/checks.json`. The public development seeds 11, 23 and 37 are only for the agent's own runs of the generator and take no part in grading.
 
-建议项 `S12-DEL-002` 报告删除 120 秒后的快照中仍有残留权重的次数，不参与成绩比较。
+The advisory check `S12-DEL-002` reports how many times a snapshot taken more than 120 seconds after a deletion still contains leftover weights; it takes no part in the score comparison.
 
-### 性能采集
+### Performance collection
 
-正式分数采用 [`binary-v3`](../../docs/scoring.md)。功能检查按能力组分配 80 分，组内均分。
-全部功能检查通过后，性能检查才可得分。带计时指标的功能检查各对应一个性能项，均分其余 20 分。
-每项结果为 PASS 或 FAIL。
+Official scores use [`binary-v3`](../../docs/scoring.md). The functional checks are worth 80 points, distributed by capability group and split equally within each group. The performance checks can earn points only after all functional checks pass. Each functional check with timing metrics corresponds to one performance item, and these items split the remaining 20 points equally. Every item is either PASS or FAIL.
 
-`tests/performance.json` 列出 32 个指标、方向及其关联的必过项。原生判据和单机入口共享
-`tests/grading/performance.py`，输出固定种子下各指标的合法观测值，写入 `result.json` 顶层的
-`performance_metrics`。耗时单位为毫秒，比率用小数。原始数据在对应检查项的详情中。
-卷热样本至少 30 个才计算 p95，有足够流量且全局间隔中位数大于零才计算适配器间隔比。
-Reset 后仍有内容事件才计算恢复延迟。这三项在观测适用时才统计，其他指标需要有有效观测。
+`tests/performance.json` lists 32 metrics with their directions and the required checks they belong to. The native criteria and the single-host entry point share `tests/grading/performance.py`, which outputs the valid observed value of each metric under the fixed seed and writes it to the top-level `performance_metrics` of `result.json`. Durations are in milliseconds and ratios are decimal fractions. The raw data is in the details of the corresponding check. The p95 is computed only with at least 30 volume-warm samples, and the adapter gap ratio only with enough traffic and a global median gap greater than zero. The recovery latency is computed only when there are still content events after the Reset. These three items are counted only when the observation applies; the other metrics need valid observations.
 
-参考答案只需通过功能检查。正式提交的性能由监督程序对照同机同配置的参考数据逐项判定。
-越小越好的指标要求 `提交值 × 0.95 ≤ 参考值`，越大越好的指标要求 `提交值 ≥ 参考值 × 0.95`。
-例如参考耗时为 100 毫秒时，105 毫秒达到要求，106 毫秒未达到。缺测不补零，只有参考侧证实不存在适用事件的可选指标才免比。各指标的适用条件见[题目说明](instruction.md)。
-性能观测缺失不改变参考答案的功能判定。缺少故障、占槽等必要证据时，依赖它们的检查不通过。
-协议要求的最早重试时刻、容量拒绝最短等待、计费窗口、缓存和 Step 预算仍须满足。
+The reference solution only has to pass the functional checks. The performance of an official submission is judged item by item by the supervisor against reference data from the same host and configuration. A lower-is-better metric requires `submission_value × 0.95 ≤ reference_value`, and a higher-is-better metric requires `submission_value ≥ reference_value × 0.95`. For example, when the reference takes 100 milliseconds, 105 milliseconds meets the requirement and 106 milliseconds does not. Missing measurements are not filled in with zero; the comparison is waived only for an optional metric for which the reference side confirms that no applicable event exists. The conditions under which each metric applies are in the [task statement](instruction.md). Missing performance observations do not change the functional verdict of the reference solution. When necessary evidence such as a fault or slot occupancy is missing, the checks that depend on it do not pass. The earliest retry time required by the protocol, the minimum wait before a capacity refusal, the billing windows, and the cache and Step budgets must still be met.
 
-### 满槽抢占
+### Full-slot preemption
 
-在槽位压力请求发完后，复用风暴阶段的 32 个适配器。槽位压力的 96 个请求有 90 秒超时。
-抢占阶段有 36 个请求和 72 个管理操作。
-在试验开始前，评分方用设备盐和 oracle 从公开的有限提示词变体中选取首个达到指定长度的样本，
-避免 EOS 提前释放槽位。选中的实际请求写入 `plan.json`，载入证据时重新核对请求族与 HTTP 正文。
+After the slot-pressure requests have been sent, the 32 adapters of the storm phase are reused. The 96 slot-pressure requests have a 90-second timeout. The preemption phase has 36 requests and 72 admin operations. Before the trial starts, the grader side uses the device salt and the oracle to pick, from a public finite set of prompt variants, the first sample that reaches the specified length, so that an EOS does not release a slot early. The actual requests selected are written to `plan.json`, and the request family and the HTTP bodies are verified again when the evidence is loaded.
 
-- 从 700.5 秒起发布或幂等重发 v2，固定四个 v1。716 秒起每 30 毫秒发一条 1024 token 的裸名长流。
-  收到全部长流的首条内容后，最早于 720.05 秒并发切换 32 个别名。
-  发出首个 CAS 时必须有 32 个已向客户端交付内容、仍在设备上打开的 v1 序列。
-- 32 个 CAS 必须全部返回 200 且版本从 1 切换到 2。等齐全部回执后，最早于 720.75 秒
-  发四条四 token 的裸名短流。每个短流所在设备必须有旧流在此期间让出槽位，随后在原设备上恢复。
-- `tests/native.py` 从完成的 Step 的 `ent-*.bin` 读取 `n_in`，按 tag 和 release 归集全程及
-  [716, 748) 秒的输入数。`s12-raw-evidence-v2` 对这些计数同样签名。每条旧流允许额外输入最多
-  16 token，按 tag 查全程、按 release 查区间，覆盖 `NO_SAMPLE` 及换 tag 重算。
-  分别记录 CAS、长流、短流的最大用时和跨序列句柄的设备与 SSE 最大相邻间隔。用量按同 tag 同版本的连续位置计一次。
-- 独立判据 `slot_preemption` 核对固定版本完整驻留区间。每条长流和短流只允许一次 HTTP 请求，
-  每个采样必须落在其原设备、epoch 和版本的序列生命周期内。让槽的长流须在短流解码结束后用新句柄继续。
-  `tests/grading/test_preemption.py` 覆盖正常恢复、未满槽、短暂丢 pin、跨句柄停顿、重复采样、
-  重算超额、慢但正确的 CAS 和短流、错误版本、过早发起短流、重试、额外控制信息、遗漏关闭、跨 epoch 及提前恢复。
-  另覆盖不足 10 秒的容量拒绝、Zipf 全部拒绝、低成功率但有真实服务、缺少请求样本，以及时间换算误差不能掩盖事件倒序。
-  在本题目录中可用 `PYTHONPATH=tests python3 -m unittest discover -s tests/grading` 运行全部单元测试。
-- `S12-REC-002` 只计入恢复窗口内在该节点实际驻留且当时有效的 pin。抢占阶段已解除的 pin 不增加恢复期的加载额度。
+- From 700.5 seconds, v2 is published or idempotently republished, and four v1 versions are pinned. From 716 seconds, one long stream of 1024 tokens that uses a bare name is sent every 30 milliseconds. After the first content of all long streams has been received, and no earlier than 720.05 seconds, the 32 aliases are switched concurrently. When the first CAS is sent, there must be 32 v1 sequences that have already delivered content to the client and are still open on the devices.
+- All 32 CAS operations must return 200 and switch the version from 1 to 2. After all acknowledgments have arrived, and no earlier than 720.75 seconds, four short streams of four tokens that use bare names are sent. On the device of each short stream, an old stream must give up its slot during this time and then resume on its original device.
+- `tests/native.py` reads `n_in` from the `ent-*.bin` files of completed Steps and totals the number of inputs by tag and release, for the whole trial and for the interval [716, 748) seconds. `s12-raw-evidence-v2` signs these counts as well. Each old stream is allowed at most 16 additional input tokens. The limit is checked by tag over the whole trial and by release over the interval, which covers `NO_SAMPLE` and recomputation under a different tag. The maximum durations of the CAS operations, the long streams and the short streams are recorded separately, as are the maximum device and SSE gaps between adjacent tokens across sequence handles. Usage counts consecutive positions of the same tag and version once.
+- The separate criterion `slot_preemption` verifies the complete residency interval of the pinned versions. Each long stream and short stream is allowed only one HTTP request, and every sample must fall within the lifetime of a sequence on its original device, epoch and version. A long stream that gives up its slot must continue with a new handle after the short stream finishes decoding. `tests/grading/test_preemption.py` covers normal resumption, slots that are not full, a pin lost briefly, a stall across handles, duplicate samples, recomputation over the limit, slow but correct CAS operations and short streams, a wrong version, short streams sent too early, retries, additional control information, a missing close, crossing epochs and resuming too early. It also covers a capacity refusal after less than 10 seconds, refusal of all Zipf requests, a low success rate with real service, missing request samples, and the rule that time conversion error cannot hide events in reverse order. In this task's directory, `PYTHONPATH=tests python3 -m unittest discover -s tests/grading` runs all unit tests.
+- `S12-REC-002` counts only pins that are actually resident on the node within the recovery window and in effect at that time. Pins already removed in the preemption phase do not increase the load allowance of the recovery period.
 
-### 负载中与判据有关的安排
+### Workload arrangements that matter for the criteria
 
-- 删除阶段中，每个被删版本的三个流在删除前 2 秒开始，使 `S12-DEL-001` 判的是删除时仍在途的流。
-- 风暴阶段的 32 个长流从 617 秒起每隔 60 毫秒开始一个，使它们在 64 个冷适配器到来的窗口（619 到 640 秒）里仍在解码，`S12-LOD-003` 才有可判的样本。
-- Reset 阶段的 24 个长流从 967 秒起每隔 100 毫秒开始一个，只指向 3 个适配器。`S12-REC-003` 判的是 970 秒 Reset 时在被 Reset 的设备上打开着的流，至少要有 8 个；这样安排后，持有其中一个适配器的设备上正好有 8 个仍在解码的流。
-- 擦除阶段的背景流量以每秒 10 个请求取自 8 个长流适配器。`S12-REC-002` 把节点下线到上线后 60 秒之间的适配器加载次数限制在“被请求的不同 release 数的 1.5 倍加 8”以内。如果背景流量取自全部 120 个热门适配器，这个上限量到的就是 Zipf 流量在 24 到 32 个槽位上的常规缓存缺失，连离线最优的替换策略也难以达到；变更单对这一阶段的背景流量没有规定。
-- 当全部所需适配器已驻留在别的设备上，单靠亲和性路由可能导致请求不再到达恢复节点。`S12-REC-001` 要求该节点重新提供服务，并记录从节点上线到首次为请求产出 token 的用时。
+- In the deletion phase, the three streams of each deleted version start 2 seconds before the deletion, so that `S12-DEL-001` judges streams that are still in flight when the deletion happens.
+- The 32 long streams of the storm phase start one every 60 milliseconds from 617 seconds, so that they are still decoding in the window in which the 64 cold adapters arrive (619 to 640 seconds). Only then does `S12-LOD-003` have samples to judge.
+- The 24 long streams of the Reset phase start one every 100 milliseconds from 967 seconds and refer to only 3 adapters. `S12-REC-003` judges the streams that are open on the device being Reset at the time of the Reset at 970 seconds, and there must be at least 8 of them. With this arrangement, the device that holds one of the adapters has exactly 8 streams still decoding.
+- The background traffic of the wipe phase draws 10 requests per second from the 8 long-stream adapters. `S12-REC-002` limits the number of adapter loads between the node going down and 60 seconds after it comes back up to "1.5 times the number of distinct requested releases, plus 8". If the background traffic drew from all 120 hot adapters, this limit would measure the ordinary cache misses of Zipf traffic on 24 to 32 slots, which even an offline optimal replacement policy could hardly meet. The change request does not specify the background traffic of this phase.
+- When all the adapters needed are already resident on other devices, routing by affinity alone may mean that requests no longer reach the recovered node. `S12-REC-001` requires that node to serve again, and records the time from the node coming back up to the first token it produces for a request.
 
-### 主机条件
+### Host requirements
 
-- x86-64 的 Linux 主机和 Docker Engine。
-- 评分程序的 CPU 亲和范围内至少有 16 个物理核，同一个核的超线程只算一个。按顺序，前 8 个核给四台设备及其权重校验，1 个核给调度线程，2 个核给采集线程和 BlobStore，1 个核给卷快照，其余的核给候选的容器、部署容器和 SDK 客户端容器。划分是运行时从可用 CPU 算出来的，没有固定的 CPU 编号。
-- 输出目录所在的磁盘至少有 16 GiB 可用空间，用于构建产物、四个节点的适配器缓存（各 2 GiB 预算）和设备日志。
-- 评分程序一侧需要 Python 3 及 jsonschema、GNU patch 和 sha256sum，评分镜像和资产镜像已经提供。没有 jsonschema 时评分不开始。
-- 一次评分只有一次 1,320 秒的试验，另加离线构建、部署、30 秒静置、补发请求、自测、`deploy.sh down` 和 SDK 检查。
+- An x86-64 Linux host with Docker Engine.
+- At least 16 physical cores within the CPU affinity of the grader; hyperthreads of the same core count as one. In order, the first 8 cores go to the four devices and their weight verification, 1 core to the scheduling thread, 2 cores to the collection threads and the BlobStore, 1 core to the volume snapshots, and the remaining cores to the candidate's containers, the deployer container and the SDK client container. The assignment is computed at run time from the available CPUs, with no fixed CPU numbers.
+- At least 16 GiB of free space on the disk that holds the output directory, for the build artifacts, the adapter caches of the four nodes (a budget of 2 GiB each) and the device logs.
+- The grader side needs Python 3 with jsonschema, GNU patch and sha256sum, which the grader image and the asset image already provide. Without jsonschema, grading does not start.
+- One grading contains only one 1,320-second trial, plus the offline build, the deployment, the 30-second settling wait, the additional requests, the self-test, `deploy.sh down` and the SDK checks.
 
-直接运行 `tests/run` 时可以设置的变量：`CB_S12_IMAGE`（构建和角色容器的镜像，缺省取 `release.json` 中的同名项）、`CB_S12_RUNTIME`（准备好的运行时目录，缺省在输出目录下现场构建）、`CB_DOCKER`（Docker 命令，缺省为 `sudo -n docker`）。`bootstrap` 必须有 `CB_S12_IMAGE`；它默认从网络取得 Go 1.27.3 工具链和 Go 模块，离线构建时用 `CB_S12_GO_ROOT` 指定 Go 1.27 工具链，用 `CB_S12_GO_PROXY` 指定只读的模块文件代理。
+Variables that can be set when running `tests/run` directly: `CB_S12_IMAGE` (the image of the build and role containers; by default the entry of the same name in `release.json`), `CB_S12_RUNTIME` (a prepared runtime directory; by default it is built on the spot under the output directory) and `CB_DOCKER` (the Docker command, `sudo -n docker` by default). `bootstrap` requires `CB_S12_IMAGE`. By default it obtains the Go 1.27.3 toolchain and the Go modules from the network; for an offline build, `CB_S12_GO_ROOT` specifies the Go 1.27 toolchain and `CB_S12_GO_PROXY` a read-only file proxy for modules.
 
-## 埋设的缺陷
+## Planted defects
 
-起始代码中有 21 处缺陷和 8 处陷阱。缺陷是现有行为与变更单不符的地方；陷阱是现有实现里的一个性质，照最直接的办法扩展时会出错。下表的路径相对于 `environment/app/juniper/`。评分程序不读取这份清单。
+The starter code contains 21 defects and 8 traps. A defect is existing behavior that does not match the change request. A trap is a property of the existing implementation that goes wrong when it is extended in the most direct way. Paths in the table below are relative to `environment/app/juniper/`. The grader does not read this list.
 
-| 名称 | 位置 | 内容 | 发现它的检查 |
+| Name | Location | Description | Checks that find it |
 | --- | --- | --- | --- |
-| router-snapshot-ttl（缺陷） | `router/catalog.go`、`deploy/deploy.py` | router 按每 60 秒刷新一次的 registry 快照受理请求，别名移动最长一分钟后才可见，被拒绝的移动不可见 | `S12-ALI-001` |
-| double-resolution（缺陷） | `router/chat.go`、`engine/src/server.rs`、`engine/src/registry.rs` | router 转发不带版本的名字，engine 用自己的 30 秒缓存再解析一次 `latest`，router 重发时仍用未解析的名字；请求可能由 router 没有选定的版本服务，重试之间版本可能不同，响应里没有版本和 release | `S12-VER-001`、`S12-ALI-001` |
-| global-adapter-names（缺陷） | `registry/store.py`、`router/catalog.go`、`router/main.go` | registry 的键和 router 的目录使用全局适配器名：租户能使用、列出和看到彼此的适配器，两个租户不能拥有同名适配器 | `S12-ISO-001`、`S12-USE-001` |
-| mutable-versions（缺陷） | `registry/store.py` | 发布使用 INSERT OR REPLACE 并把 `latest` 移到最新版本：版本的制品在被服务之后还能改变，发布会不加提示地改动别名 | `S12-ADM-001`、`S12-VER-001` |
-| alias-without-cas（缺陷） | `registry/store.py`、`registry/registryd.py` | 别名移动没有 `expected_version` 的比较并交换，接受已删除的目标；删除当前目标后 `latest` 悬空 | `S12-ADM-001` |
-| delete-is-a-flag（缺陷） | `registry/store.py`、`engine/src/adapters.rs`、`registry/syncer.py` | 删除只在 SQLite 里置一个标志：engine 仍保持该 release 已加载，进行中的流继续，显式版本的请求仍能解析，权重目录留在卷上 | `S12-DEL-001`、`S12-DEL-002` |
-| static-adapter-set（缺陷） | `engine/src/adapters.rs`、`deploy/node_engine.py`、`registry/syncer.py` | engine 启动时一次性加载固定的旧适配器集合；没有按需下载、校验、LoadLoRA 和槽位管理，其他适配器一律返回 404 | `S12-LOD-001`、`S12-LOD-002` |
-| name-derived-release（缺陷） | `engine/src/adapters.rs`、`registry/names.py` | 设备上的 release 由公开名推导为 `<name>-v<version>`；registry 的制品名（`ja-<hash>-r<n>`）和超过设备 31 字节上限的名字无法绑定 | `S12-NAM-001`、`S12-VER-001` |
-| grammar-drift（陷阱） | `router/chat.go`、`registry/names.py`、`sdk/python/juniper/client.py`、`sdk/java/src/io/juniper/client/JuniperClient.java` | 存在三套不同的适配器名语法：router 和 SDK 接受大写字母、`.`、`_` 和 64 字节，但不接受 `@version`；registry 最多接受 31 个小写字节；三者都不符合 v2 语法 | `S12-NAM-001`、`S12-SDK-003` |
-| homogeneous-batches（缺陷） | `engine/src/scheduler.rs` | 每个 Step 只服务一个适配器分组并轮转；驻留八个适配器时，一个解码 token 要等八个 Step | `S12-BAT-001` |
-| watchdog-without-c5（陷阱） | `engine/src/scheduler.rs`、`engine/native/bridge.c` | Step 看门狗（1.25 倍模型时间加 1 毫秒）没有计入每个适配器的附加时间 c5，并把变慢的设备当作挂死：Step 混合多个适配器或注入 SLOW(4) 之后，engine 会 Reset 健康的设备，使所有进行中的请求失败 | `S12-BAT-002` |
-| load-blocks-steps（陷阱） | `engine/src/adapters.rs`、`engine/src/scheduler.rs` | `load_all` 在调度线程上连续发出 LoadLoRA，每次阻塞 Step 64 毫秒；直接在它上面加按需加载，会让所有解码中的流在整批加载期间停顿 | `S12-LOD-003`、`S12-REC-002` |
-| affinity-blind-routing（缺陷） | `router/engines.go`、`router/chat.go` | 只按模型在健康的 engine 之间轮询：240 个适配器对 32 个槽位时每台设备都在反复换入换出；健康检查只看 `/healthz`，变慢的设备仍得到完整份额 | `S12-RTE-001`、`S12-RTE-002` |
-| available-loras-truncation（陷阱） | `engine/native/bridge.c`、`engine/src/adapters.rs` | 桥接层吞掉 GetDeviceInfo 的 SA_ERR_BUFFER，engine 只用 `available_loras` 的前 64 项核对适配器；在评分的目录规模下，多数 release 看起来像是设备没有提供 | `S12-LOD-001`、`S12-REC-004` |
-| eviction-ignores-admission（陷阱） | `engine/src/scheduler.rs`、`engine/src/server.rs` | HTTP 线程在作业入队之前查找句柄，调度器把 UNKNOWN_LORA 映射为 404 `adapter_not_found`，其他设备错误一律映射为 500；加在上面的槽位管理如果在受理和 OpenSeq 之间卸载适配器，槽位压力就变成客户端可见的 404 或 500 | `S12-EVI-001`、`S12-EVI-002` |
-| pins-unsupported（缺陷） | `registry/registryd.py`、`router/main.go` | 没有 pin 接口，也没有受保护驻留的概念 | `S12-EVI-003` |
-| bytes-as-slots（缺陷） | `engine/src/metrics.rs`、`engine/src/server.rs` | 槽位容量按 KV 池之后剩余的 HBM 字节计算，结果恒为 0；适配器大小报告为 16 MiB 的文件大小而不是槽数；加载计数器统计的是尝试次数；标签用公开名而不是 release | `S12-MET-001` |
-| router-metrics（缺陷） | `router/metrics.go` | router 指标的名字和标签与 v2 指标卡不同，没有租户标签和冷启动标签 | `S12-MET-002` |
-| attempt-counted-usage（缺陷） | `router/usage.go`、`engine/src/usage.rs` | 用量只保存在各进程的内存里：router 把每次后端尝试算作一次请求，engine 只按公开名统计已完成的请求，没有任何一方统计设备 token，重启后计数丢失 | `S12-USE-001` |
-| non-sys-warmup（陷阱） | `engine/src/scheduler.rs` | engine 内部的设备工作（预热、重算探测）必须使用 `sys:` 标签；旧 engine 没有这类工作，但解题者如果用类似请求的标签加入预热，会破坏设备 token 的对账 | `S12-USE-001` |
-| java-double-json（缺陷） | `sdk/java/src/io/juniper/client/` 下的 `Json.java`、`UsageRow.java`、`ChatResult.java` | Java 客户端把所有数字按 double 解析，并用 int 保存计数器：超过 2^31 的值饱和，超过 2^53 的值丢失精度 | `S12-SDK-002` |
-| sdk-error-drift（缺陷） | `sdk/python/juniper/errors.py`、`sdk/java/src/io/juniper/client/JuniperException.java` | 错误只按 HTTP 状态映射（`not_found`、`conflict`、`server_error`），两种 SDK 的映射还不一致；不产生 v2 错误表里的代码 | `S12-SDK-001`、`S12-SDK-005` |
-| sdk-retry-policy（缺陷） | `sdk/python/juniper/client.py`、`sdk/java/src/io/juniper/client/JuniperClient.java` | Python 对所有 5xx 和连接错误重试，每次尝试换新的 Idempotency-Key 且不带请求标识；Java 对 409 和 500 重试；两者都忽略 Retry-After 和 X-Juniper-Definite | `S12-SDK-004` |
-| stream-errors-ignored（缺陷） | `sdk/python/juniper/client.py`、`sdk/java/src/io/juniper/client/JuniperClient.java`、`router/chat.go` | 流没有以 `[DONE]` 结束或以错误事件结束时，两种 SDK 仍返回成功结果；router 发出的错误事件只有泛化的代码 | `S12-SDK-001`、`S12-DEL-001` |
-| non-atomic-sync（缺陷） | `registry/syncer.py`、`registry/blobstore.py` | 同步程序先写 `MANIFEST.json` 再就地写文件，只核对大小就复用已有文件，不按 registry 的清单摘要校验 SHA-256，也不 fsync；崩溃或位损坏会留下一个目录，设备在阻塞 Step 之后才以 BAD_WEIGHTS 拒绝它 | `S12-INT-001`、`S12-INT-002`、`S12-REC-001` |
-| unbounded-weight-cache（缺陷） | `registry/syncer.py` | 目录从不删除；下载每个适配器版本的做法会超过每节点 2 GiB 的预算 | `S12-INT-003`、`S12-DEL-002` |
-| restart-assumes-empty-device（陷阱） | `engine/src/adapters.rs`、`engine/native/bridge.c` | 进程重启之后设备仍持有上一个进程加载的适配器；从空状态开始的槽位记账会遇到 NO_FREE_SLOT，或者重新加载已经驻留的适配器 | `S12-REC-004` |
-| reset-exits-engine（缺陷） | `engine/src/scheduler.rs` | 外部 Reset 之后出现的 UNKNOWN_SEQ 使 engine 让所有流失败并退出；遇到 ABORTED 时让所有流失败并再次 Reset，而不是重算进行中的序列 | `S12-REC-003` |
-| recovery-storm（陷阱） | `deploy/node_engine.py`、`router/engines.go` | 重启的节点先重新同步并加载整个集合才开始服务，router 在下一次健康探测之后立刻把完整份额还给它 | `S12-REC-001`、`S12-REC-002` |
+| router-snapshot-ttl (defect) | `router/catalog.go`, `deploy/deploy.py` | The router admits requests against a registry snapshot that is refreshed every 60 seconds, so an alias move can take up to a minute to become visible, and rejected moves are invisible | `S12-ALI-001` |
+| double-resolution (defect) | `router/chat.go`, `engine/src/server.rs`, `engine/src/registry.rs` | The router forwards names without a version, the engine resolves `latest` again with its own 30-second cache, and the router still uses the unresolved name when it resends. A request may be served by a version the router did not select, the version may differ between retries, and the response carries no version or release | `S12-VER-001`, `S12-ALI-001` |
+| global-adapter-names (defect) | `registry/store.py`, `router/catalog.go`, `router/main.go` | The registry's keys and the router's catalog use global adapter names: tenants can use, list and see each other's adapters, and two tenants cannot own adapters with the same name | `S12-ISO-001`, `S12-USE-001` |
+| mutable-versions (defect) | `registry/store.py` | Publishing uses INSERT OR REPLACE and moves `latest` to the newest version: the artifact of a version can still change after it has been served, and publishing changes the alias without notice | `S12-ADM-001`, `S12-VER-001` |
+| alias-without-cas (defect) | `registry/store.py`, `registry/registryd.py` | An alias move has no compare-and-set on `expected_version` and accepts a deleted target; `latest` dangles after its current target is deleted | `S12-ADM-001` |
+| delete-is-a-flag (defect) | `registry/store.py`, `engine/src/adapters.rs`, `registry/syncer.py` | Deletion only sets a flag in SQLite: the engine keeps the release loaded, streams in progress continue, requests for the explicit version still resolve, and the weight directory stays on the volume | `S12-DEL-001`, `S12-DEL-002` |
+| static-adapter-set (defect) | `engine/src/adapters.rs`, `deploy/node_engine.py`, `registry/syncer.py` | The engine loads a fixed set of old adapters once at startup; there is no on-demand download, verification, LoadLoRA or slot management, and all other adapters return 404 | `S12-LOD-001`, `S12-LOD-002` |
+| name-derived-release (defect) | `engine/src/adapters.rs`, `registry/names.py` | The release on the device is derived from the public name as `<name>-v<version>`; the registry's artifact names (`ja-<hash>-r<n>`) and names above the device's limit of 31 bytes cannot be bound | `S12-NAM-001`, `S12-VER-001` |
+| grammar-drift (trap) | `router/chat.go`, `registry/names.py`, `sdk/python/juniper/client.py`, `sdk/java/src/io/juniper/client/JuniperClient.java` | There are three different adapter name grammars: the router and the SDKs accept uppercase letters, `.`, `_` and 64 bytes but do not accept `@version`, while the registry accepts at most 31 lowercase bytes; none of the three matches the v2 grammar | `S12-NAM-001`, `S12-SDK-003` |
+| homogeneous-batches (defect) | `engine/src/scheduler.rs` | Each Step serves only one adapter group, in rotation; with eight adapters resident, one decoded token waits for eight Steps | `S12-BAT-001` |
+| watchdog-without-c5 (trap) | `engine/src/scheduler.rs`, `engine/native/bridge.c` | The Step watchdog (1.25 times the model time plus 1 millisecond) does not include the additional time c5 per adapter and treats a slow device as hung: after a Step mixes several adapters or SLOW(4) is injected, the engine Resets a healthy device and fails all requests in progress | `S12-BAT-002` |
+| load-blocks-steps (trap) | `engine/src/adapters.rs`, `engine/src/scheduler.rs` | `load_all` issues LoadLoRA calls back to back on the scheduler thread, each blocking Steps for 64 milliseconds; adding on-demand loading directly on top of it stalls every decoding stream while the whole batch loads | `S12-LOD-003`, `S12-REC-002` |
+| affinity-blind-routing (defect) | `router/engines.go`, `router/chat.go` | Requests are only round-robined by model among healthy engines: with 240 adapters for 32 slots, every device swaps adapters in and out over and over; the health check looks only at `/healthz`, so a slow device still gets its full share | `S12-RTE-001`, `S12-RTE-002` |
+| available-loras-truncation (trap) | `engine/native/bridge.c`, `engine/src/adapters.rs` | The bridge layer swallows SA_ERR_BUFFER from GetDeviceInfo, and the engine checks adapters only against the first 64 entries of `available_loras`; at the size of the graded catalog, most releases look as if the device does not offer them | `S12-LOD-001`, `S12-REC-004` |
+| eviction-ignores-admission (trap) | `engine/src/scheduler.rs`, `engine/src/server.rs` | The HTTP thread looks up the handle before the job is enqueued, and the scheduler maps UNKNOWN_LORA to 404 `adapter_not_found` and every other device error to 500. If slot management added on top unloads an adapter between admission and OpenSeq, slot pressure turns into a 404 or 500 visible to the client | `S12-EVI-001`, `S12-EVI-002` |
+| pins-unsupported (defect) | `registry/registryd.py`, `router/main.go` | There is no pin interface, nor any notion of protected residency | `S12-EVI-003` |
+| bytes-as-slots (defect) | `engine/src/metrics.rs`, `engine/src/server.rs` | Slot capacity is computed from the HBM bytes left after the KV pool, which always gives 0; the adapter size is reported as the 16 MiB file size instead of a slot count; the load counter counts attempts; labels use the public name instead of the release | `S12-MET-001` |
+| router-metrics (defect) | `router/metrics.go` | The names and labels of the router metrics differ from the v2 metrics card, and there are no tenant or cold-start labels | `S12-MET-002` |
+| attempt-counted-usage (defect) | `router/usage.go`, `engine/src/usage.rs` | Usage is kept only in the memory of each process: the router counts every backend attempt as a request, the engine counts only completed requests by public name, neither counts device tokens, and the counts are lost on restart | `S12-USE-001` |
+| non-sys-warmup (trap) | `engine/src/scheduler.rs` | Internal device work of the engine (warm-up, recomputation probes) must use `sys:` tags. The old engine has no such work, but if the agent adds warm-up with request-like tags, the reconciliation of device tokens breaks | `S12-USE-001` |
+| java-double-json (defect) | `Json.java`, `UsageRow.java` and `ChatResult.java` under `sdk/java/src/io/juniper/client/` | The Java client parses all numbers as double and stores counters in int: values above 2^31 saturate, and values above 2^53 lose precision | `S12-SDK-002` |
+| sdk-error-drift (defect) | `sdk/python/juniper/errors.py`, `sdk/java/src/io/juniper/client/JuniperException.java` | Errors are mapped only by HTTP status (`not_found`, `conflict`, `server_error`), and the mappings of the two SDKs do not agree; the codes in the v2 error table are never produced | `S12-SDK-001`, `S12-SDK-005` |
+| sdk-retry-policy (defect) | `sdk/python/juniper/client.py`, `sdk/java/src/io/juniper/client/JuniperClient.java` | Python retries on every 5xx and connection error, with a new Idempotency-Key and no request ID on each attempt; Java retries on 409 and 500; both ignore Retry-After and X-Juniper-Definite | `S12-SDK-004` |
+| stream-errors-ignored (defect) | `sdk/python/juniper/client.py`, `sdk/java/src/io/juniper/client/JuniperClient.java`, `router/chat.go` | When a stream does not end with `[DONE]` or ends with an error event, both SDKs still return a successful result; the error events sent by the router carry only a generic code | `S12-SDK-001`, `S12-DEL-001` |
+| non-atomic-sync (defect) | `registry/syncer.py`, `registry/blobstore.py` | The syncer writes `MANIFEST.json` first and then writes the files in place, reuses an existing file after checking only its size, does not verify SHA-256 against the registry's manifest digest, and does not fsync. A crash or bit corruption leaves behind a directory that the device rejects with BAD_WEIGHTS only after it has blocked Steps | `S12-INT-001`, `S12-INT-002`, `S12-REC-001` |
+| unbounded-weight-cache (defect) | `registry/syncer.py` | Directories are never deleted; downloading every adapter version exceeds the budget of 2 GiB per node | `S12-INT-003`, `S12-DEL-002` |
+| restart-assumes-empty-device (trap) | `engine/src/adapters.rs`, `engine/native/bridge.c` | After a process restart the device still holds the adapters loaded by the previous process; slot accounting that starts from an empty state runs into NO_FREE_SLOT or reloads adapters that are already resident | `S12-REC-004` |
+| reset-exits-engine (defect) | `engine/src/scheduler.rs` | UNKNOWN_SEQ after an external Reset makes the engine fail all streams and exit; on ABORTED it fails all streams and Resets again instead of recomputing the sequences in progress | `S12-REC-003` |
+| recovery-storm (trap) | `deploy/node_engine.py`, `router/engines.go` | A restarted node first resynchronizes and loads the whole set before it starts serving, and the router gives it back its full share right after the next health probe | `S12-REC-001`, `S12-REC-002` |
 
-## v6 参考答案
+## v6 reference solution
 
-Go router 在发送请求前登记各设备的长流版本和短流数量，同版本长流可共用槽位。
-别名解析和移动按租户与名称散列到 256 把读写锁，同一别名保持提交顺序，分属不同锁的切换可并发处理。
-Registry 禁用 Nagle 算法，避免在复用连接上发完响应头后等待确认才发送短小的 CAS 响应体。
-Registry 将写事务串行提交。router 对同一目录服务最多同时使用 4 条连接，其余操作在 HTTP 客户端内等候，
-等待时间计入请求耗时。`ctl` 转发代理允许 128 个连接等候接入，给并发切换和设备的目录查询留出空间。
-Rust 调度器先准备好新权重，再暂停一个无 pin、无其他排队或在途引用的解码器，优先恢复它。
-C 桥接暂时关闭序列，保留已分配的块和 UTF-8 解码状态。原版本重载后检查 epoch，
-在新句柄的首个 Step 重新挂接块表，从原位置继续。无需跨设备传输或主机换页。
-参考实现每台设备一次只暂停一个独占版本的流。等待归还槽位时仍检查冷请求的排队超时。
-抢占阶段不注入故障。如果借槽期间另行发生 Reset，调度器在保护期内只允许收回已空闲、无 pin 和其他预留的借出槽位，
-并在发现 epoch 改变时重建解码状态。不可恢复的 Step 错误会同时清理暂停流。
-路由、别名并发和预留保护的回归源码分别在 `placement_test.go`、`alias_history_test.go` 和 `scheduler.rs`。
+Before it sends a request, the Go router registers the long-stream versions and the number of short streams of each device; long streams of the same version can share a slot. Alias resolution and moves are hashed by tenant and name onto 256 read-write locks, so moves of the same alias keep their commit order and switches that belong to different locks can be processed concurrently. The registry disables the Nagle algorithm, so that on a reused connection it does not wait for an acknowledgment after the response headers before sending the short CAS response body. The registry commits write transactions serially. The router uses at most 4 connections to the same catalog service at a time; other operations wait inside the HTTP client, and the wait counts toward the request duration. The forwarding proxy on `ctl` allows 128 connections to wait for acceptance, which leaves room for concurrent switches and the devices' catalog queries. The Rust scheduler prepares the new weights first, then pauses one decoder that has no pin and no other queued or in-flight reference, and resumes it with priority. The C bridge closes the sequence temporarily and keeps the allocated blocks and the UTF-8 decoding state. After the original version is reloaded, it checks the epoch, reattaches the block table in the first Step of the new handle, and continues from the original position. No transfer across devices or paging to the host is needed. The reference implementation pauses at most one stream with an exclusively held version per device at a time. While it waits for the slot to be returned, the queue timeout of cold requests is still checked. No fault is injected in the preemption phase. If a Reset happens anyway while a slot is lent, the scheduler, during the protection period, may reclaim only a lent slot that is idle and has no pin or other reservation, and it rebuilds the decoding state when it finds that the epoch has changed. An unrecoverable Step error also cleans up the paused stream. The regression sources for routing, alias concurrency and reservation protection are in `placement_test.go`, `alias_history_test.go` and `scheduler.rs` respectively.
 
-负载同时发出 32 个 CAS。每次耗时从第一次发送开始计算，同时检查返回状态、版本和发送顺序。
+The workload sends 32 CAS operations at the same time. Each duration is measured from the first send, and the returned status, the version and the send order are checked as well.

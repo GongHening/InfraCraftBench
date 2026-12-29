@@ -1,197 +1,197 @@
-# F2-D3：INF-2，显存受限的加速器上的连续批处理与抢占
+# F2-D3: INF-2, continuous batching and preemption on an accelerator with limited memory
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md); the grading profile is in [task.toml](task.toml).
 
-## 题目
+## Task
 
-参与者要实现推理服务 INF-2，它是 INF-1（F2-D2）的下一版：接口仍是 OpenAI Chat Completions 的一个子集，模型仍是 `sim-7b-v1`，但换到了显存较小的加速器上，HBM 只有 16 GiB，模型加载之后 KV 缓存只放得下 5120 个 token，相当于一个长请求的上下文。加速器是模拟的，叫 SimAccel：它是评分程序运行的一个设备守护进程，保存模型权重和 KV 缓存，按批执行 prefill 和 decode，并按序列内容确定地采样每个 token。另有一个对照程序（题目文档里叫 oracle），能算出任一请求应得的精确输出。
+The agent implements the inference service INF-2, the next version of INF-1 (F2-D2). The interface is still a subset of OpenAI Chat Completions and the model is still `sim-7b-v1`, but the service moves to an accelerator with less memory. The HBM is only 16 GiB, and once the model is loaded the KV cache holds only 5120 tokens, about the context of one long request. The accelerator is simulated and is called SimAccel: a device daemon, run by the grader, that holds the model weights and the KV cache, executes prefill and decode in batches, and samples each token deterministically from the sequence contents. A separate reference program (called the oracle in the task documents) can compute the exact output due for any request.
 
-这一版要换掉 INF-1 的静态批处理引擎：新请求不必等无关的请求结束就能开始，请求不再为它用不到的 token 预留设备内存；在途请求需要的 KV 超过设备容量时，引擎抢占一部分请求（丢掉它们的 KV，之后重新计算），而不是让请求失败。INF-1 的要求全部保留，另外要在给定的请求速率下达到延迟目标，在持续过载下完成每个已接受的请求，取消的请求在 1 秒内不再占用设备，长时间运行不泄漏设备内存、主机内存不增长。
+This version replaces the static batching engine of INF-1. A new request can start without waiting for unrelated requests to finish, and requests no longer reserve device memory for tokens they will not use. When the in-flight requests need more KV than the device holds, the engine preempts some of them (drops their KV and recomputes it later) instead of letting requests fail. All INF-1 requirements remain. In addition, the service must meet latency targets at a given request rate, complete every accepted request under sustained overload, stop using the device for a cancelled request within 1 second, and run for a long time without leaking device memory or growing host memory.
 
-题面是 `instruction.md`，完整要求在 `environment/task/spec.md`，接口说明在 `environment/task/interfaces/`。要求共 37 条（36 条 MUST、1 条 SHOULD），列在 `environment/task/reqs.yaml`。参与者交付 `deploy.sh`、`selftest.sh` 和 `STATUS.yaml`，实现语言不限。预算是 4 小时、4000 万 token（`task.toml` 的 `[agent]`）。
+The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 37 requirements (36 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language. The budget is 4 hours and 40 million tokens (`[agent]` in `task.toml`).
 
-本题是 F2 推理阶梯的第 3 级，上一级是 F2-D2，下一级是 F2-D4。题面和评分文件按变体 p000 写定。变体指在途上限、指标前缀、请求头名、错误类型名和保留端口这一组可替换的取值，评分只用 p000 这一组。
+This task is level 3 of the F2 inference ladder; the previous level is F2-D2 and the next is F2-D4. The task statement and the grading files are written for variant p000. A variant is one set of values for the replaceable settings: the in-flight limit, the metric prefix, the request header names, the error type names and the reserved ports. Grading uses only the p000 set.
 
-这个 profile 在一台主机上评分，为此把两个取值改小了：在途上限从 256 改为 32，过载突发的规模从 512 改为 40。改后的取值写在 `environment/task/single-host-params.json`（参与者看到的是 `/task/single-host-params.json`），题面、需求和接口卡使用相同的单机参数。
+This profile is graded on a single host, and two values were reduced for that: the in-flight limit from 256 to 32, and the size of the overload burst from 512 to 40. The new values are in `environment/task/single-host-params.json` (the agent sees `/task/single-host-params.json`), and the task statement, the requirements and the interface cards use the same single-host parameters.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 题面，仓库里唯一的一份。它和题目文档里写的路径是 `/task/...`（文档）和 `/workspace`（工作目录）。 |
-| `task.toml` | 元数据：预算、profile 名、参与者环境和评分主机的条件。 |
-| `environment/Dockerfile` | 参与者工作环境的镜像：以已发布的构建镜像为底，题目文档放在 `/task`，工作目录是 `/workspace`，`/app` 是指向它的符号链接。工作目录里预先放了一个 `vendor/` 目录（见“Go 模块”）。 |
-| `environment/task/` | 题目文档，39 个文件：`spec.md`、`FAQ.md`、`reqs.yaml`、`topology.yaml`、`models.yaml`、`single-host-params.json`；`interfaces/` 下 21 个文件，是接口说明、JSON schema、SimAccel 的 proto 和头文件、分词器的词表和测试向量；`workload/` 下 8 个负载定义和一份说明；`public_tests/` 下的公开测试。评分程序也读这个目录。 |
-| `solution/solve.sh`、`solution/app/` | Go 参考答案。`solution/app/` 就是完整的参考答案，只缺 `vendor/` 目录（见“Go 模块”）；`solve.sh` 把它复制到目标目录。连续批处理实现见 `internal/engine/continuous.go` 和它的测试。 |
-| `tests/test.sh` | 按[评分规则](../../docs/scoring.md)评一份提交；不给 `--submission` 时评参考答案。 |
-| `tests/run` | 适配器入口。适配器指本题自己的评分程序，由评分镜像中的监督程序启动。 |
-| `tests/evaluate.py`、`tests/scenarios.py`、`tests/acquisition.py` | 在评测容器里运行的三个程序：`evaluate.py` 调用原生评分器并写出结论，`scenarios.py` 替换或包装 19 项检查（见“为单机改动的检查”），`acquisition.py` 为每次运行留一条取证记录。 |
-| `tests/profile.json`、`tests/release.json` | profile（角色、种子序号、检查项、覆盖规则）和已发布镜像的摘要。 |
-| `tests/native.patch` | 本题对共用评分库 `shared/cbtools` 的修改（8 个模块），另含对模拟加速器源码 `shared/simaccel` 的一处修改，后者只在构建工具包时起作用。 |
-| `tests/test_deployment.py`、`tests/test_scenarios.py` | 单元测试，不需要 Docker：前者测部署、构建和从任何阶段写出结论的路径，后者用合成的观测测各项检查的判定。 |
-| `tests/trace-pins.json` | 评分用的两个追踪文件（会话和代码补全）的来源地址、大小和 SHA-256。 |
-| `tests/package/` | 评分包里不给参与者看的部分，9 个文件。评分程序读的有 `tests/tests.yaml`（检查计划）、`tests/params.json`（变体取值、门槛值、隐藏标记）、`tests/metrics.yaml`（指标定义）、`hidden/contract_constants.yaml`（门槛值和负载长度的说明，读入后不参与判定，判定用的门槛取自 `params.json`）和 `environment/manifest.yaml`。其余 4 个文件评分程序不读，随评分包原样保留（见“检查项”）。 |
-| `tests/build-kit`、`tests/requirements.txt`、`tests/prepare-traces.py`、`tests/seal-kit` | 评分工具包的构建脚本、它安装的 Python 库的版本和各自 wheel 的 SHA-256、取追踪文件的程序和写工具包清单的脚本。评分时用不到这四个文件。 |
+| `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
+| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `environment/Dockerfile` | The image of the agent's working environment. It is based on the published build image, with the task documents in `/task`; the working directory is `/workspace`, and `/app` is a symbolic link to it. The working directory comes with a `vendor/` directory already in place (see "Go modules"). |
+| `environment/task/` | The task documents, 39 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, `models.yaml` and `single-host-params.json`; 21 files under `interfaces/`, which are interface descriptions, JSON schemas, the SimAccel proto and header files, and the tokenizer's vocabulary and test vectors; 8 workload definitions and a description under `workload/`; and the public tests under `public_tests/`. The grader reads this directory too. |
+| `solution/solve.sh`, `solution/app/` | The Go reference solution. `solution/app/` is the complete reference solution except for the `vendor/` directory (see "Go modules"); `solve.sh` copies it to the target directory. For the implementation of continuous batching see `internal/engine/continuous.go` and its tests. |
+| `tests/test.sh` | Grades one submission under the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
+| `tests/run` | The adapter's entry point. The adapter is this task's own grader, started by the supervisor in the grader image. |
+| `tests/evaluate.py`, `tests/scenarios.py`, `tests/acquisition.py` | The three programs that run in the evaluator container: `evaluate.py` calls the native grader and writes the verdicts, `scenarios.py` replaces or wraps 19 checks (see "Checks changed for a single host"), and `acquisition.py` keeps an evidence record for each run. |
+| `tests/profile.json`, `tests/release.json` | The profile (roles, seed numbers, checks, coverage rules) and the digests of the published images. |
+| `tests/native.patch` | This task's changes to the shared grading library `shared/cbtools` (8 modules). It also contains one change to the simulated accelerator's source, `shared/simaccel`, which takes effect only when the kit is built. |
+| `tests/test_deployment.py`, `tests/test_scenarios.py` | Unit tests that do not need Docker. The former tests deployment, the build, and the paths that write a verdict from any stage; the latter tests the verdict of each check with synthetic observations. |
+| `tests/trace-pins.json` | The source addresses, sizes and SHA-256 of the two trace files used in grading (conversation and code completion). |
+| `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, thresholds, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (a description of the thresholds and workload lengths; it is loaded but plays no part in the verdicts, whose thresholds come from `params.json`) and `environment/manifest.yaml`. The grader does not read the other 4 files; they are kept unchanged with the grading package (see "Checks"). |
+| `tests/build-kit`, `tests/requirements.txt`, `tests/prepare-traces.py`, `tests/seal-kit` | The build script for the grading kit, the versions of the Python libraries it installs with the SHA-256 of each wheel, the program that fetches the trace files, and the script that writes the kit's manifest. None of these four files is used during grading. |
 
-## 评分方式
+## Grading
 
-### 同机性能比较
+### Same-host performance comparison
 
-`SLO-001`、`SLO-002`、`SLO-003` 分别测会话、泊松到达的代码补全和按追踪到达的代码补全。每场 459 个请求，按各请求的长度预算归一化首 token 时间（TTFT）和逐 token 耗时（TPOT），分开比较两项的最大值，共 6 项。输出不足 16 个 token 时只计 TTFT。两侧共用设备时钟校准值，排队计入时延。`E2E-006` 验证按需分配的首 token 时限仍为 1 秒。各项均要求提交值 × 0.95 ≤ 参考值。
+`SLO-001`, `SLO-002` and `SLO-003` measure conversations, code completion with Poisson arrivals, and code completion with arrivals from the trace. Each run has 459 requests. The time to first token (TTFT) and the time per output token (TPOT) are normalized by each request's length budget, and the maximum of each is compared separately, 6 comparisons in all. If the output has fewer than 16 tokens, only TTFT counts. The two sides share one device clock calibration value, and queueing counts toward latency. `E2E-006` verifies that the time-to-first-token limit under on-demand allocation is still 1 second. Every comparison requires submission value × 0.95 ≤ reference value.
 
-监督程序按检查 ID 核对硬性要求和证据。只要有一项 SLO 具备比较条件，就在同一主机上顺序运行一次完整参考实现，按[指标清单](tests/performance.json)比较合格项。其他独立检查失败不取消该项资格。每个 ID 只有一份原权重，硬性要求和对应的同机比较必须全部通过。原绝对速度目标仅作诊断。适配器记录在 `.bench/native-result.json`，最终计分看外层 `result.json` 的 `tests`。
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO item is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items according to the [metric list](tests/performance.json). A failure in another, independent check does not remove an item's eligibility. Each ID has only its one original weight, and the hard requirements and the corresponding same-host comparison must all pass. The original absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
 
-### 怎样启动
+### How to run
 
-用 `tools/image/build --worktree F2-D3` 构建当前评分镜像，再运行 `tests/test.sh --out 目录 [--submission 目录]`。入口默认使用本地 `infracraftbench-grader:f2-d3`。用法、退出码和主机条件见[评分入口](../../grader/README.md)。监督程序以 `tests/run --repo <检出> --out <空目录> [--submission <提交>]` 启动适配器。
+Build the current grader image with `tools/image/build --worktree F2-D3`, then run `tests/test.sh --out DIR [--submission DIR]`. The entry point uses the local `infracraftbench-grader:f2-d3` by default. For usage, exit codes and host requirements see the [grader entry point](../../grader/README.md). The supervisor starts the adapter as `tests/run --repo <checkout> --out <empty-dir> [--submission <submission>]`.
 
-适配器需要两个环境变量，都由启动器 `shared/grader/launch` 按 `tests/release.json` 解包资产镜像后设置：
+The adapter needs two environment variables. The launcher `shared/grader/launch` sets both after unpacking the asset images listed in `tests/release.json`:
 
-- `CB_F2_KIT` 指向评分工具包的目录，来自资产镜像 `f2-d3-kit-v1-20261203-015323da`。工具包里有节点代理 `idnode`、模拟加速器的守护进程 `simaccel-daemon` 和它的控制程序 `simaccel-control`（`bin/`），对照程序用的两个库（`oracle/`），评测容器用的 Python 库（`python/`），挂进构建容器和节点的共享组件、模型仓库和两个追踪文件（`runtime/`），以及一份 `manifest.sha256`。
-- `CB_F2_VENDOR` 指向参考答案构建时用的 Go 模块目录，来自资产镜像 `f2-vendor-30596c1c`。只有评参考答案时才用到它（见“Go 模块”）。
+- `CB_F2_KIT` points to the directory of the grading kit, which comes from the asset image `f2-d3-kit-v1-20261203-015323da`. The kit contains the node agent `idnode`, the simulated accelerator's daemon `simaccel-daemon` and its control program `simaccel-control` (`bin/`); the two libraries used by the oracle (`oracle/`); the Python libraries used by the evaluator container (`python/`); the shared components, model repository and two trace files mounted into the build container and the node (`runtime/`); and a `manifest.sha256`.
+- `CB_F2_VENDOR` points to the directory of Go modules used to build the reference solution, which comes from the asset image `f2-vendor-30596c1c`. It is used only when grading the reference solution (see "Go modules").
 
-适配器用到的两个镜像是本地标签 `infracraftbench-build:dev`（构建镜像）和 `infracraftbench-node:dev`（节点镜像），启动器把它们绑定到 `release.json` 里的 `toolchain-1f02c236` 和 `native-node-b7920a9e`；也可以用 `CB_BUILD_IMAGE`、`CB_NODE_IMAGE` 指定别的镜像。适配器通过本机的 Docker socket 工作；`DOCKER_HOST` 如果设置了，必须是 `unix://` 开头的地址。
+The two images the adapter uses are the local tags `infracraftbench-build:dev` (build image) and `infracraftbench-node:dev` (node image). The launcher binds them to `toolchain-1f02c236` and `native-node-b7920a9e` in `release.json`; `CB_BUILD_IMAGE` and `CB_NODE_IMAGE` can name other images instead. The adapter works through the local Docker socket; if `DOCKER_HOST` is set, it must be an address that starts with `unix://`.
 
-### 适配器做什么
+### What the adapter does
 
-`tests/run` 依次做下面的事，所有输出都在 `--out` 目录下：
+`tests/run` does the following in order, with all output under the `--out` directory:
 
-1. 确认输出目录是空的，不空时以 2 退出。确认 `CB_F2_KIT` 指向解包后的工具包；没有给 `--submission` 时，确认 `CB_F2_VENDOR` 指向的目录里有 `modules.txt`。
-2. 把自己使用的 Docker 客户端复制到 `evaluator-tools/`，供评测容器使用。
-3. 按 `manifest.sha256` 逐个核对工具包的文件，再按 `tests/trace-pins.json` 核对两个追踪文件的大小和摘要，结果记在 `kit-validation.log`；把工具包的清单存为 `kit-manifest.sha256`，把两个镜像的 ID 记入 `images.txt`。
-4. 把评测容器要运行的源文件暂存到 `source/`，目录结构与检出相同：`shared/cbtools`、`shared/simaccel`，以及 `tasks/f2-d3/tests/` 下的 `evaluate.py`、`acquisition.py`、`scenarios.py` 和 `profile.json`。
-5. 在 `source/` 上应用 `tests/native.patch`，再把工具包的两个对照库复制到 `source/shared/simaccel/oracle/build/`。
-6. 组装评分包 `package/`：复制 `tests/package/`，再把 `environment/task/` 复制为 `package/task/`，把 `instruction.md` 也复制进去。
-7. 没有给 `--submission` 时，把参考答案放进评分包的 `solution/` 目录，评测容器一向从这里取参考答案：新建 `package/solution/` 并运行 `solution/solve.sh`，再把 `CB_F2_VENDOR` 指向的目录复制为 `package/solution/vendor/`。
-8. 把评分包里的文件权限统一成 0644 或 0755、目录 0755。
-9. 新建一个带本次运行标签的内部 Docker 网络。启动 `preflight` 容器运行 `evaluate.py --preflight`，核对 CPU 数量、CPU 指令集、检查计划与 `profile.json` 是否一致、对照程序能否加载、两个镜像是否存在。输出在 `host-checks.log`。
-10. 启动评测容器，在里面运行 `evaluate.py`。
-11. `evaluate.py` 被杀而没有写出结果时，在评测容器里运行 `evaluate.py --report`，由已经记录的检查写出结果。评测容器也起不来时，适配器自己写出结果，各项都没有结论。
-12. 删除本次运行的容器和网络，以及 `evaluator-tools/`，再查一遍是否还有带本次运行标签的容器或网络，结果写进 `result.json` 的 `cleanup_verified`。残留不影响任何检查的结论。最后补上适配器自己的几个证据文件。
+1. Confirm that the output directory is empty; if it is not, exit with 2. Confirm that `CB_F2_KIT` points to the unpacked kit; when `--submission` is not given, confirm that the directory `CB_F2_VENDOR` points to contains `modules.txt`.
+2. Copy the Docker client it uses itself to `evaluator-tools/` for the evaluator container.
+3. Verify the kit's files one by one against `manifest.sha256`, then verify the sizes and digests of the two trace files against `tests/trace-pins.json`; the results are recorded in `kit-validation.log`. Save the kit's manifest as `kit-manifest.sha256`, and record the IDs of the two images in `images.txt`.
+4. Stage the source files the evaluator container will run into `source/`, with the same directory structure as the checkout: `shared/cbtools`, `shared/simaccel`, and `evaluate.py`, `acquisition.py`, `scenarios.py` and `profile.json` under `tasks/f2-d3/tests/`.
+5. Apply `tests/native.patch` to `source/`, then copy the kit's two oracle libraries to `source/shared/simaccel/oracle/build/`.
+6. Assemble the grading package `package/`: copy `tests/package/`, copy `environment/task/` to `package/task/`, and copy `instruction.md` in as well.
+7. When `--submission` is not given, put the reference solution in the grading package's `solution/` directory, which is where the evaluator container always takes the reference solution from: create `package/solution/`, run `solution/solve.sh`, then copy the directory `CB_F2_VENDOR` points to as `package/solution/vendor/`.
+8. Set the modes of the files in the grading package to 0644 or 0755, and of the directories to 0755.
+9. Create an internal Docker network labeled with this run. Start the `preflight` container to run `evaluate.py --preflight`, which verifies the number of CPUs, the CPU instruction set, whether the check plan agrees with `profile.json`, whether the oracle can be loaded, and whether the two images exist. The output is in `host-checks.log`.
+10. Start the evaluator container and run `evaluate.py` in it.
+11. If `evaluate.py` is killed before it writes a result, run `evaluate.py --report` in the evaluator container to write the result from the checks already recorded. If the evaluator container cannot start either, the adapter writes the result itself, with no verdict for any check.
+12. Delete this run's containers and network and `evaluator-tools/`, then look once more for containers or networks carrying this run's label, and write the outcome to `cleanup_verified` in `result.json`. Leftovers do not affect the verdict of any check. Finally, add the adapter's own few evidence files.
 
-第 10 步的评测容器启动之前，任何一步失败都说明这台主机或评测资产不满足条件：这时还没有接触提交，适配器以 3 退出，不写 `result.json`，输出的最后一行写明原因。
+A failure in any step before the evaluator container starts in step 10 means that this host or the evaluation assets do not meet the requirements. The submission has not been touched at that point: the adapter exits with 3 without writing `result.json`, and the last line of output states the reason.
 
-`evaluate.py` 在评测容器里做下面的事：
+Inside the evaluator container, `evaluate.py` does the following:
 
-1. 分配 CPU（见“主机条件”）。
-2. 读入评分包。
-3. 运行 `scenarios.py` 的 `configure`，替换或包装 19 项检查的实现并改两个时间窗口（见“为单机改动的检查”）。
-4. 运行原生评分器（`shared/cbtools/grader/run.py` 的 `Grader`）：
-   - 静态扫描提交。文件里出现 `tests/params.json` 的隐藏标记、有指向提交之外的符号链接、有设备文件之类的特殊文件、单个文件超过 100 MB 或总量超过 2 GB 都算违规。
-   - 在构建容器里执行 `./deploy.sh build`。Docker 没能启动构建容器时重试一次；构建退出码不为 0 或超过 900 秒算构建失败。静态扫描违规或构建失败时，各项检查都不通过。
-   - 部署：启动设备容器，等它的两个 socket 出现，并核对设备的启动证明（评测容器用对照程序按本次部署的盐算出一组期望值交给设备，设备启动时把自己算出的值与之比较，评测容器读取比较结果，不符就停止）；启动节点和部署容器，执行 `deploy.sh up`，每 2 秒调用一次 `deploy.sh status`，直到它报告就绪；随后通过设备的管理接口确认模型已经加载，再观察一段时间，其间服务没有退出或重启、就绪接口一直返回 200。首次部署观察 30 秒，之后每次重新部署观察 3 秒。
-   - 按 leaf、comp、e2e、flt、slo、ops 的顺序逐项运行检查。
-5. 运行 `acquisition.py`，把每次运行的 HTTP 请求记录汇总成 `native/acquisition.jsonl`。
-6. 把原生评分器的账目（`native/tests.json`）对照 profile 写成 `result.json`。账目在每项检查之后更新，所以评分在任何阶段停下，已经完成的检查都有结论。
+1. Allocate CPUs (see "Host requirements").
+2. Read the grading package.
+3. Run `configure` from `scenarios.py`, which replaces or wraps the implementations of 19 checks and changes two time windows (see "Checks changed for a single host").
+4. Run the native grader (`Grader` in `shared/cbtools/grader/run.py`):
+   - Scan the submission statically. Each of the following is a violation: a hidden marker from `tests/params.json` appears in a file, a symbolic link points outside the submission, there is a special file such as a device file, a single file exceeds 100 MB, or the total exceeds 2 GB.
+   - Run `./deploy.sh build` in the build container. If Docker fails to start the build container, retry once; a non-zero build exit code or a build longer than 900 seconds is a build failure. On a static scan violation or a build failure, no check passes.
+   - Deploy. Start the device container, wait for its two sockets to appear, and verify the device's startup attestation (the evaluator container uses the oracle to compute a set of expected values from this deployment's salt and hands them to the device; at startup the device compares them with the values it computes itself, and the evaluator container reads the result of the comparison and stops on a mismatch). Start the node and the deployer container, run `deploy.sh up`, and call `deploy.sh status` every 2 seconds until it reports ready. Then confirm through the device's admin interface that the model has been loaded, and observe for a period during which the service does not exit or restart and the readiness endpoint keeps returning 200. The first deployment is observed for 30 seconds and each later redeployment for 3 seconds.
+   - Run the checks one by one in the order leaf, comp, e2e, flt, slo, ops.
+5. Run `acquisition.py` to collect the HTTP request records of each run into `native/acquisition.jsonl`.
+6. Compare the native grader's ledger (`native/tests.json`) with the profile and write `result.json`. The ledger is updated after each check, so completed checks have a verdict whatever stage grading stops at.
 
-采样盐为 16 字节，决定设备采样出的 token。配对时由可信端用本对的私有随机条件派生，同一用例的两侧采用相同采样条件。它通过一个文件描述符交给设备守护进程，参与者的容器看不到；评测容器用同一个盐让对照程序算出期望输出。
+The sampling salt is 16 bytes and determines the tokens the device samples. In a paired run, the trusted side derives it from the pair's private random condition, so that both sides of the same case use the same sampling conditions. It is passed to the device daemon through a file descriptor and is not visible to the agent's containers; the evaluator container gives the same salt to the oracle to compute the expected output.
 
-### 容器和角色
+### Containers and roles
 
-每个容器都带标签 `org.infracraftbench.run=<运行 ID>` 和 `org.infracraftbench.role=<角色>`。profile 声明五个角色，另有一个核对主机的 `preflight` 容器。`builder`、`device`、`n1` 和 `deployer` 都以只读根文件系统运行，去掉全部权限（capabilities）后只加回表里写的那几项，并禁止获得新权限。
+Every container carries the labels `org.infracraftbench.run=<run-id>` and `org.infracraftbench.role=<role>`. The profile declares five roles, and there is also a `preflight` container that verifies the host. `builder`, `device`, `n1` and `deployer` all run with a read-only root filesystem, with all capabilities dropped and only those named in the table added back, and are barred from gaining new privileges.
 
-| 角色 | 镜像 | 说明 |
+| Role | Image | Description |
 | --- | --- | --- |
-| `evaluator` | 节点镜像 | 评测容器，整个运行只有一个。根文件系统只读，内存上限 4 GiB，进程数上限 1024，`/tmp` 是 256 MiB 的 tmpfs。挂载输出目录、工具包（只读）、Docker 客户端和 Docker socket；有提交时把提交只读挂在 `/submission`。输出目录另外挂在 `/grader-trial`，评测容器通过这个短路径访问设备的 socket，所以输出目录的路径长短不受限制。 |
-| `preflight` | 节点镜像 | 在评测容器之前运行一次，挂载和环境变量与评测容器相同，但看不到提交。 |
-| `builder` | 构建镜像 | 以 UID 1000 执行提交的 `./deploy.sh build`。没有网络，4 个 CPU、4 GiB 内存、进程数上限 1024，`/tmp` 是 1 GiB 的 tmpfs，时限 900 秒。提交的副本挂在 `/opt/app`，工具包的共享组件只读挂在 `/opt/infracraftbench`。 |
-| `device` | 节点镜像 | 模拟加速器的守护进程 `simaccel-daemon`。没有网络，内存上限 512 MiB，进程数上限 128，固定在一个 CPU 上。它在一个目录里开出给服务用的 socket，在另一个只有评测容器能看到的目录里开出管理 socket、写事件日志。设备的 HBM 大小取自 `environment/task/topology.yaml`，本题是 16 GiB。slo 类检查的部署把设备的时间比例设为 0.05，其余部署为 1。 |
-| `n1` | 节点镜像 | 被测服务所在的节点。节点代理 `idnode` 以 root 运行，只保留 SETUID、SETGID、KILL、SYS_PTRACE、DAC_OVERRIDE 五项权限，它启动的服务以 UID 1000 运行。容器固定在 4 个 CPU 上，内存上限 8 GiB，进程数上限 1024。可写的只有 `/data`（256 MiB 的 tmpfs）、`/tmp`（1 GiB 的 tmpfs）和 `/var/log/idd`。构建后的提交只读挂在 `/opt/app`，设备的 socket 目录只读挂在 `/run/idd`，模型仓库只读挂在 `/models`，共享组件只读挂在 `/opt/infracraftbench`。 |
-| `deployer` | 节点镜像 | 以 UID 1000 执行 `deploy.sh up`、`status`、`down`。与 `n1` 在同一个网络上，能看到构建后的提交和部署目录（读入清单 `inventory.json`，写出 `endpoints.json`），`/tmp` 是 64 MiB 的 tmpfs。 |
+| `evaluator` | Node image | The evaluator container; there is only one in the whole run. Its root filesystem is read-only, its memory limit is 4 GiB, its process limit is 1024, and `/tmp` is a 256 MiB tmpfs. It mounts the output directory, the kit (read-only), the Docker client and the Docker socket; when there is a submission, it is mounted read-only at `/submission`. The output directory is also mounted at `/grader-trial`; the evaluator container reaches the device's sockets through this short path, so the length of the output directory's path is not restricted. |
+| `preflight` | Node image | Runs once before the evaluator container, with the same mounts and environment variables, but cannot see the submission. |
+| `builder` | Build image | Runs the submission's `./deploy.sh build` as UID 1000. It has no network, 4 CPUs, 4 GiB of memory, a process limit of 1024, a 1 GiB tmpfs at `/tmp` and a time limit of 900 seconds. A copy of the submission is mounted at `/opt/app`, and the kit's shared components are mounted read-only at `/opt/infracraftbench`. |
+| `device` | Node image | The simulated accelerator's daemon `simaccel-daemon`. It has no network, a memory limit of 512 MiB and a process limit of 128, and is pinned to one CPU. It opens the socket used by the service in one directory; in another directory, visible only to the evaluator container, it opens the admin socket and writes the event log. The device's HBM size comes from `environment/task/topology.yaml`; in this task it is 16 GiB. Deployments for slo checks set the device's time scale to 0.05; all other deployments use 1. |
+| `n1` | Node image | The node where the service under test runs. The node agent `idnode` runs as root with only the five capabilities SETUID, SETGID, KILL, SYS_PTRACE and DAC_OVERRIDE; the services it starts run as UID 1000. The container is pinned to 4 CPUs, with a memory limit of 8 GiB and a process limit of 1024. Only `/data` (a 256 MiB tmpfs), `/tmp` (a 1 GiB tmpfs) and `/var/log/idd` are writable. The built submission is mounted read-only at `/opt/app`, the device's socket directory read-only at `/run/idd`, the model repository read-only at `/models`, and the shared components read-only at `/opt/infracraftbench`. |
+| `deployer` | Node image | Runs `deploy.sh up`, `status` and `down` as UID 1000. It is on the same network as `n1` and can see the built submission and the deployment directory (it reads the inventory `inventory.json` and writes `endpoints.json`); `/tmp` is a 64 MiB tmpfs. |
 
-`device`、`n1` 和 `deployer` 每次部署新建一组。检查计划里 50 项检查都带 `reset: redeploy`，所以每次运行前都重新部署。
+Each deployment creates a new set of `device`, `n1` and `deployer`. All 50 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run.
 
-### 检查项
+### Checks
 
-检查计划是 `tests/package/tests/tests.yaml`，共 50 项，其中 49 项是必过项。不必过的一项是 `F2-D3-LEAF-008`，对应 SHOULD 要求。前 34 项继承自 F2-D2（编号的题号换成 F2-D3，计划里带 `inherit` 字段），后 16 项是本级新增的。按 `suite` 字段分：
+The check plan is `tests/package/tests/tests.yaml`. It has 50 checks, of which 49 are required. The one that is not required is `F2-D3-LEAF-008`, which corresponds to the SHOULD requirement. The first 34 are inherited from F2-D2 (with the task ID in the check ID changed to F2-D3, and an `inherit` field in the plan); the last 16 are new at this level. By the `suite` field:
 
-| suite | 项数 | 内容 |
+| suite | Checks | Contents |
 | --- | ---: | --- |
-| leaf | 10 | 单个请求的接口行为，与 F2-D2 相同。 |
-| comp | 13 | 输出语义（与 F2-D2 相同的 11 项，其中 COMP-010 还核对 token 事件的到达时延），加上迫使引擎抢占的请求对（COMP-012）和抢占前后暂扣的字节与停止串前缀（COMP-013）。 |
-| e2e | 7 | 混合并发负载、指标数值与设备记录相符、负载之后设备内存没有泄漏，加上负载 WL-F2-PREEMPT 下的抢占（E2E-004）、长上下文负载与混合负载并行（E2E-005）、提前结束的请求不拖慢其他请求（E2E-006）、抢占计数器的准确性（E2E-007）。 |
-| flt | 13 | F2-D2 的 7 项，加上重新计算期间断连、等待设备内存时断连、被抢占时断连、对被抢占和运行中的请求成批取消（FLT-008 到 FLT-011），以及重新计算期间和有请求被抢占时的设备故障（FLT-012、FLT-013）。 |
-| slo | 3 | 会话追踪按标定速率重放（SLO-001）、代码补全负载按泊松到达（SLO-002）和按追踪到达（SLO-003）时的延迟目标。 |
-| ops | 4 | 收到 SIGTERM 后排空请求再退出、部署约定，加上过载与恢复（OPS-003）、有请求被抢占时收到 SIGTERM（OPS-005）。 |
+| leaf | 10 | Interface behavior of single requests, the same as in F2-D2. |
+| comp | 13 | Output semantics (the same 11 checks as in F2-D2, of which COMP-010 also verifies the arrival delay of token events), plus request pairs that force the engine to preempt (COMP-012), and held-back bytes and stop-string prefixes across preemption (COMP-013). |
+| e2e | 7 | A mixed concurrent workload, metric values that agree with the device records, and no device memory leak after the workload, plus preemption under the workload WL-F2-PREEMPT (E2E-004), a long-context workload in parallel with a mixed workload (E2E-005), requests that end early without slowing down others (E2E-006), and the accuracy of the preemption counter (E2E-007). |
+| flt | 13 | The 7 checks of F2-D2, plus disconnecting during recomputation, disconnecting while waiting for device memory, disconnecting while preempted, and cancelling preempted and running requests in batches (FLT-008 to FLT-011), and device faults during recomputation and while a request is preempted (FLT-012, FLT-013). |
+| slo | 3 | The latency targets when the conversation trace is replayed at the calibrated rate (SLO-001) and when the code completion workload arrives as a Poisson process (SLO-002) and as in the trace (SLO-003). |
+| ops | 4 | Draining requests before exit on SIGTERM and the deployment contract, plus overload and recovery (OPS-003) and SIGTERM while a request is preempted (OPS-005). |
 
-各项检查的名称在计划的 `title` 字段。每项的 `entry` 都是 `cb_f2:run`，它按检查编号在评分库里找到实现函数，函数名记在 `implementation_entry` 字段，模块是 `shared/cbtools/grader/f2/` 下的 `api.py`（10 项）、`inference.py`（23 项）和 `operations.py`（17 项）。判定依据三类观测：HTTP 响应，设备守护进程的事件日志和计数器，对照程序用本次部署的盐算出的期望输出。
+The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (10 checks), `inference.py` (23 checks) and `operations.py` (17 checks) under `shared/cbtools/grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemon's event log and counters, and the expected output that the oracle computes from this deployment's salt.
 
-评分时这些模块不是仓库里的原样。`tests/native.patch` 修改其中 6 个模块以及 `shared/cbtools/grader/run.py` 和 `shared/cbtools/runtime/simaccel.py`，是本题检查逻辑的一部分：
+During grading these modules are not the versions in the repository. `tests/native.patch` modifies 6 of the modules, `shared/cbtools/grader/run.py` and `shared/cbtools/runtime/simaccel.py`, and is part of this task's check logic:
 
-- `api.py`：`top_p` 为 0 的请求应当被接受；上下文上限取自 `models.yaml`；LEAF-006 覆盖只发送一次请求 ID 头时的有效值和无效值；LEAF-008 改为要求接受含未配对代理字符的请求。这些改动与 F2-D2 的补丁相同。
-- `inference.py`：E2E-007 在负载结束 2 秒之后读抢占计数器；一个请求是否被抢占，改为看设备的已完成记录里同一请求是否重复写过同一段位置；抢占计数器要落在“被抢占的请求数”和“重复写入的次数”之间；提前结束的请求按统计规则判定首 token 时间。
-- `operations.py`：增加成批取消、抢占状态下断连、抢占状态下注入故障等场景，并调整设备故障和停机几项检查。取消之后按设备记录的生成时刻核对断连 1000 毫秒之后没有新的 token；FLT-004、FLT-005 选用按对照程序至少输出 64 个 token 的请求；断连没有落在目标状态上时换一个请求再试。
-- `context.py`、`wire.py`、`workloads.py`：一组响应只封存一次设备日志再逐个核对；记录请求体发完的时刻；复用连接之前丢弃服务端已经关闭的空闲连接；指标文本里的非法 UTF-8 不使评分程序出错；按原精度解析追踪文件的时间戳；负载重放支持分阶段的速率和预热段。
-- `run.py` 为 OPS-003 增加过载吞吐的门槛 `over_goodput`，以该次运行的过载吞吐判定。
-- `runtime/simaccel.py`：增加按请求标签批量读取设备记录的两个方法。
+- `api.py`: a request with `top_p` of 0 should be accepted; the context limit comes from `models.yaml`; LEAF-006 covers valid and invalid values when the request ID header is sent only once; LEAF-008 now requires that requests containing unpaired surrogates be accepted. These changes are the same as in the F2-D2 patch.
+- `inference.py`: E2E-007 reads the preemption counter 2 seconds after the workload ends; whether a request was preempted is now decided by whether the device's completion records show the same request writing the same range of positions more than once; the preemption counter must fall between the number of preempted requests and the number of repeated writes; the time to first token of requests that end early is judged by a statistical rule.
+- `operations.py`: adds scenarios such as batch cancellation, disconnecting in the preempted state and injecting a fault in the preempted state, and adjusts several device fault and shutdown checks. After a cancellation, the generation times in the device records are used to verify that there are no new tokens later than 1000 milliseconds after the disconnect; FLT-004 and FLT-005 use requests that, according to the oracle, output at least 64 tokens; if a disconnect does not land in the target state, another request is tried.
+- `context.py`, `wire.py`, `workloads.py`: the device log is sealed only once for a group of responses, which are then verified one by one; the moment the request body has been fully sent is recorded; idle connections already closed by the server are discarded before a connection is reused; invalid UTF-8 in the metrics text does not make the grader fail; the trace file's timestamps are parsed at their original precision; workload replay supports rates by phase and a warm-up phase.
+- `run.py` adds the overload throughput threshold `over_goodput` for OPS-003, which is judged on that run's overload throughput.
+- `runtime/simaccel.py`: adds two methods that read device records in bulk by request label.
 
-检查计划里另有几个字段指向别处定义的内容：`reqs` 形如 `REQ-F2-API-001#s1`，`#s1` 指这条要求的第 1 句，旧版逐句记录在 `tests/package/hidden/reqs.sentences.yaml` 和 `tests/package/hidden/requirements.yaml`；`rdt_node` 和 `traps` 指参考分解树的节点和节点之间的耦合约束，约束的清单在 `tests/package/hidden/meta.yaml`。原生评分器按 `traps` 统计各类约束的通过率，写在 `native/result.json` 里。
+Several other fields in the check plan point to content defined elsewhere. `reqs` has the form `REQ-F2-API-001#s1`, where `#s1` means sentence 1 of that requirement; the older sentence-by-sentence record is in `tests/package/hidden/reqs.sentences.yaml` and `tests/package/hidden/requirements.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes; the constraints are listed in `tests/package/hidden/meta.yaml`. The native grader computes the pass rate of each kind of constraint from `traps` and writes it to `native/result.json`.
 
-`hidden/` 里的 `reqs.sentences.yaml`、`requirements.yaml`、`meta.yaml` 和 `trace.csv` 记载要求的各句、参考分解树的约束，以及它们到检查项的映射。检查项的编号与 `tests/package/tests/tests.yaml` 一致。REQ-F2-KV-002 的第 1、3 句由 E2E-005 在较短的负载上核对：负载里的请求全部成功且与对照程序一致，负载结束后不调用 flush，设备上没有已分配的 KV 块和打开的序列。第 2 句比较 3600 秒里各个 600 秒区间的成功数，没有对应的检查项。
+`reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` record the sentences of the requirements, the constraints of the reference decomposition tree, and their mapping to checks. The check IDs agree with `tests/package/tests/tests.yaml`. Sentences 1 and 3 of REQ-F2-KV-002 are verified by E2E-005 on a shorter workload: every request in the workload succeeds and matches the oracle, and after the workload ends, without calling flush, the device has no allocated KV blocks and no open sequences. Sentence 2 compares the number of successes across the 600-second intervals within 3600 seconds; no check corresponds to it.
 
-### 为单机改动的检查
+### Checks changed for a single host
 
-检查计划不含长时间混合负载。负载之后的设备内存由 E2E-003、E2E-005 等检查核对，过载恢复由 OPS-003 覆盖。
+The check plan contains no long-running mixed workload. Device memory after a workload is verified by checks such as E2E-003 and E2E-005, and overload recovery is covered by OPS-003.
 
-1. 评分包里的取值。`tests/package/tests/params.json` 里设备的 HBM 是 16 GiB、KV 容量是 5120 个 token，在途上限是 32，过载突发是 40；`environment/task/workload/` 里的 `WL-F2-PREEMPT.yaml` 和 `WL-F2-LONGCTX.yaml` 改了提示和输出的 token 数范围：前者是 1193 到 1247 个提示 token、240 到 304 个输出 token，让 8 个并发请求超出 KV 容量并较早跨过块边界；后者是 3920 到 4096 个提示 token，让长请求结束时占到设备 KV 容量的九成以上。
-2. `tests/scenarios.py` 在评分开始前替换或包装 19 项检查的实现：
-   - LEAF-009：部署后、发出第一个请求之前指标已经齐全；带标签的序列在请求之后核对。LEAF-010：响应符合 `admin.yaml` 的 `FlushResult`。
-   - COMP-011：重新部署一次，在模型加载期间探测。加载结束之前端点文件已经写出、地址已经可以连接，`/readyz` 不返回 200，聊天请求在 1000 毫秒内得到 503，`deploy.sh status` 不报告就绪。
-   - E2E-002：在负载之外加一个无效请求和一个不存在的模型，逐项核对请求计数、token 计数、队列深度、KV 块数、两个直方图的计数和均值。
-   - E2E-003：32 个客户端的混合负载，之后核对设备内存；flush 的响应符合 `FlushResult`。
-   - OPS-002：第一次部署成功，`status` 只输出一行合法 JSON 且与退出码一致，未知子命令的退出码不为 0，`selftest.sh` 可执行，`STATUS.yaml` 合法，两次 `down` 都成功且之后 `status` 的退出码不为 0。
-   - E2E-004、E2E-005、OPS-003 在负载期间每秒左右采样一次全部服务进程的常驻内存，不得超过 6 GiB。
-   - FLT-004、FLT-006、FLT-007、FLT-011、E2E-005 核对服务进程没有退出或重启。
-   - FLT-001、FLT-003：流式响应进行中注入一次 DEVICE_ERROR，要求故障确实打断了设备上的工作、服务对设备做了 Reset、服务进程没有退出或重启。FLT-003 注入两次，间隔至少 60 秒，每次故障满 30 秒之后发一个新请求并核对输出。
-   - FLT-002：设备空闲时注入故障，用设备的状态确认注入生效和 Reset 发生，故障满 30 秒之后发一个新请求并核对输出。
-   - FLT-006：先发满在途上限（32 个）的流式请求，再发 8 个超出的请求，按题面的计数规则判定：在途请求不足 32 个时不得返回 503，确定已满时必须返回 503。这些 503 的时间中位数不超过 100 毫秒，被拒绝的请求没有在设备上产生工作，随后取消并恢复。确定已满时一个追加请求都没有到达，则没有结论。
-   - FLT-007：三次发送不完整的请求体后断开，每次之后发一个正常请求。
-   - E2E-006：29 轮、每轮 16 个并发的提前结束请求，每个请求的输出不超过 64 个 token，首 token 时间的上限是 1000 毫秒，按统计规则判定。
-   - SLO-001、SLO-002、SLO-003：每次运行取 459 个请求，分别按规定的追踪或泊松计划发送，输出上限为 32 个 token。设备的时间比例设为 0.05。可信端直接向设备发 prefill 和 decode，校准本机设备实际用时与原始延迟模型之比。该值须在 0.04 到 0.25 之间，配对双方按同一比值折算到达间隔和完整延迟预算。SLO-001 另外要求整次运行至少 99% 的 token 事件在生成后 250 毫秒内到达。SLO-002 另外要求一个长请求还在输出时，后到的短请求已经拿到首个 token。
-   - OPS-003：过载阶段 8 秒、恢复阶段 5 秒，响应时限不变，过载吞吐的门槛不变。每个 503 和每个被接受的请求按同一计数规则判定。
-   另外，评分库里按闭环并发施压的窗口一律不超过 8 秒。窗口限定的是发出新请求的时间，已经发出的请求都等到结束。
-3. slo 类检查的部署把设备的时间比例设为 0.05（见“容器和角色”）。
+1. Values in the grading package. In `tests/package/tests/params.json` the device's HBM is 16 GiB, the KV capacity is 5120 tokens, the in-flight limit is 32 and the overload burst is 40. `WL-F2-PREEMPT.yaml` and `WL-F2-LONGCTX.yaml` in `environment/task/workload/` have changed ranges for the number of prompt and output tokens. The former uses 1193 to 1247 prompt tokens and 240 to 304 output tokens, so that 8 concurrent requests exceed the KV capacity and cross a block boundary early; the latter uses 3920 to 4096 prompt tokens, so that a long request occupies more than 90% of the device's KV capacity when it ends.
+2. Before grading starts, `tests/scenarios.py` replaces or wraps the implementations of 19 checks:
+   - LEAF-009: the metrics are already complete after deployment and before the first request is sent; labeled series are verified after the requests. LEAF-010: the response conforms to `FlushResult` in `admin.yaml`.
+   - COMP-011: redeploys once and probes while the model is loading. Before loading ends, the endpoint file has been written and the addresses accept connections, `/readyz` does not return 200, a chat request gets a 503 within 1000 milliseconds, and `deploy.sh status` does not report ready.
+   - E2E-002: adds one invalid request and one nonexistent model to the workload, and verifies one by one the request counts, token counts, queue depth, number of KV blocks, and the counts and means of the two histograms.
+   - E2E-003: a mixed workload from 32 clients, after which device memory is verified; the flush response conforms to `FlushResult`.
+   - OPS-002: the first deployment succeeds; `status` outputs exactly one line of valid JSON that agrees with its exit code; an unknown subcommand exits with a non-zero code; `selftest.sh` is executable; `STATUS.yaml` is valid; both `down` calls succeed, and `status` exits with a non-zero code afterwards.
+   - E2E-004, E2E-005 and OPS-003 sample the resident memory of all service processes about once per second during the workload; it must not exceed 6 GiB.
+   - FLT-004, FLT-006, FLT-007, FLT-011 and E2E-005 verify that the service processes did not exit or restart.
+   - FLT-001, FLT-003: inject one DEVICE_ERROR while streaming responses are in progress, and require that the fault really interrupted work on the device, that the service issued a Reset to the device, and that the service processes did not exit or restart. FLT-003 injects twice, at least 60 seconds apart, and sends a new request 30 full seconds after each fault and verifies its output.
+   - FLT-002: injects a fault while the device is idle, uses the device state to confirm that the injection took effect and that the Reset happened, then sends a new request 30 full seconds after the fault and verifies its output.
+   - FLT-006: first sends streaming requests up to the in-flight limit (32), then 8 excess requests, and judges by the counting rule in the task statement: a 503 must not be returned while fewer than 32 requests are in flight, and must be returned when the service is certainly full. The median time of these 503s must not exceed 100 milliseconds, and the rejected requests must have produced no work on the device; cancellation and recovery follow. If no additional request arrived while the service was certainly full, there is no verdict.
+   - FLT-007: sends an incomplete request body and disconnects, three times, with one normal request after each.
+   - E2E-006: 29 rounds of requests that end early, with 16 concurrent requests per round. Each request outputs at most 64 tokens, the upper limit on the time to first token is 1000 milliseconds, and the verdict follows a statistical rule.
+   - SLO-001, SLO-002, SLO-003: each run takes 459 requests, sent according to the specified trace or Poisson schedule, with an output limit of 32 tokens. The device's time scale is set to 0.05. The trusted side sends prefill and decode directly to the device to calibrate the ratio of the actual time taken by this machine's device to the original latency model. The value must be between 0.04 and 0.25, and both sides of the pair scale the arrival intervals and the full latency budget by the same ratio. SLO-001 also requires at least 99% of the token events in the whole run to arrive within 250 milliseconds of generation. SLO-002 also requires that, while a long request is still producing output, a short request that arrived later has already received its first token.
+   - OPS-003: the overload phase lasts 8 seconds and the recovery phase 5 seconds; the response time limit and the overload throughput threshold are unchanged. Every 503 and every accepted request is judged by the same counting rule.
+   In addition, every closed-loop load window in the grading library is at most 8 seconds. The window limits the time during which new requests are issued; requests already issued are all awaited to completion.
+3. Deployments for slo checks set the device's time scale to 0.05 (see "Containers and roles").
 
-### 种子和用例
+### Seeds and cases
 
-每项检查按计划运行一次。SLO-001 至 SLO-003 分别比较两侧的延迟统计量，E2E-006 保留原统计门槛。种子为 `1000 + (检查编号的 CRC-32 mod 997)`。`profile.json` 的 `seeds` 列出运行序号 1，`coverage.case_ids` 列出 50 个用例（`<检查编号>/run-1`）。
+The plan runs each check once. SLO-001 to SLO-003 each compare the latency statistics of the two sides; E2E-006 keeps its original statistical threshold. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists run number 1, and `coverage.case_ids` lists 50 cases (`<check-id>/run-1`).
 
-`acquisition.py` 为每次有请求记录的运行在 `native/acquisition.jsonl` 里写一行：用例、运行序号、种子、检查的结论、请求条数、各 HTTP 状态码的条数、首尾时刻，以及请求记录文件的路径和 SHA-256。`profile.json` 的覆盖规则要求 50 个用例及运行序号 1 都有这样的记录，并在 `coverage.docker_roles` 里写明五个角色各自对应的容器角色标签；监督程序按这些规则核对。
+For each run that has request records, `acquisition.py` writes one line to `native/acquisition.jsonl`: the case, run number, seed, the check's verdict, the number of requests, the number of responses per HTTP status code, the first and last times, and the path and SHA-256 of the request record file. The coverage rules in `profile.json` require such a record for all 50 cases and run number 1, and `coverage.docker_roles` states the container role label that corresponds to each of the five roles; the supervisor verifies against these rules.
 
-本题不做机器基准速度的测量（`canary` 设为 off）。
+This task does not measure the machine's baseline speed (`canary` is set to off).
 
-### 适配器的原生结论
+### The adapter's native verdict
 
-没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
+A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-每项检查各自得到 PASS、FAIL 或 INCONCLUSIVE（评测程序没有观测到结论所需的事实）。`result.json` 的 `status` 按 49 个必过项合并：有 FAIL 时是 FAIL，否则有 INCONCLUSIVE 时是 INCONCLUSIVE，全部通过时是 PASS，适配器的退出码相应是 1、2、0。F2-D3-LEAF-008 不影响合并。主机或评测资产不满足条件时以 3 退出，没有 `result.json`。
+Each check gets its own PASS, FAIL or INCONCLUSIVE (the evaluation program did not observe the facts a verdict needs). `status` in `result.json` combines the 49 required checks: FAIL if any is FAIL, otherwise INCONCLUSIVE if any is INCONCLUSIVE, and PASS if all pass; the adapter's exit code is 1, 2 or 0 accordingly. F2-D3-LEAF-008 does not affect the combination. If the host or the evaluation assets do not meet the requirements, the adapter exits with 3 and there is no `result.json`.
 
-- 部署失败只使需要它的那项检查不通过，下一项照常重新部署。前三项检查都没有得到就绪的部署时停止，其余检查按第三项的状态处理。
-- 第一次部署不供其他检查使用。它失败时由部署契约检查 F2-D3-OPS-002 判不通过，其余检查照常运行。
-- `status` 在模型加载完之前就报告就绪时，只有 COMP-011 判不通过。其他检查的部署等到模型加载完再继续，时限仍是 `up` 的 10 分钟。
-- 一次运行超过 `max(3 × timeout_s, timeout_s + 600)` 秒时这项检查不通过。基础设施错误最多重试两次，仍不成功则这项检查没有结论。清理出错只记日志并强制删除容器，不影响任何检查。
-- 评分总时限由 `CB_GRADE_TIMEOUT_S` 给出，默认 43200 秒。剩余时间不够再跑一项检查时停止，没有跑的检查不通过。
+- A failed deployment fails only the check that needed it; the next check redeploys as usual. If none of the first three checks gets a ready deployment, grading stops, and the remaining checks take the status of the third.
+- The first deployment is not used by the other checks. If it fails, the deployment contract check F2-D3-OPS-002 fails and the other checks run as usual.
+- When `status` reports ready before the model has finished loading, only COMP-011 fails. The deployments of the other checks wait until the model is loaded before continuing; the time limit is still the 10 minutes of `up`.
+- When a run takes longer than `max(3 × timeout_s, timeout_s + 600)` seconds, the check fails. Infrastructure errors are retried at most twice; if the check still does not succeed, it has no verdict. A cleanup error is only logged and the containers are force-removed; no check is affected.
+- The overall grading time limit is given by `CB_GRADE_TIMEOUT_S`, 43200 seconds by default. Grading stops when the time left is not enough for another check, and checks that did not run fail.
 
-证据文件有 `native/result.json`、`native/tests.json`、`native/acquisition.jsonl`、`native/build.json`、`native/build.log`、`native/grader.log`、`containers.jsonl`、`driver.log`、`cleanup.log`、`network.id`、`kit-validation.log`、`kit-manifest.sha256` 和 `images.txt`。
+The evidence files are `native/result.json`, `native/tests.json`, `native/acquisition.jsonl`, `native/build.json`, `native/build.log`, `native/grader.log`, `containers.jsonl`, `driver.log`, `cleanup.log`, `network.id`, `kit-validation.log`, `kit-manifest.sha256` and `images.txt`.
 
-### 主机条件
+### Host requirements
 
-- CPU：`evaluate.py` 把评测容器可用的 CPU 按编号排序，前 4 个给节点 `n1`，接着的 4 个给评测一侧：其中第 1 个专给设备容器，其余 3 个给评测进程里的负载发生器和校验程序。可用 CPU 少于 7 个时以 3 退出，不评分。`task.toml` 的 `[verifier.host]` 写 8。
-- CPU 指令集：每个 CPU 都要支持 x86-64-v3（AVX2、BMI1、BMI2、FMA、F16C、LZCNT、MOVBE）。对照程序只在这种 CPU 上加载工具包里的库（`shared/simaccel/oracle/simaccel_oracle/paths.py`），不满足时以 3 退出，不评分。
-- 内存和磁盘没有成文的要求，适配器不核对。上文各容器的内存上限可作参考。
+- CPUs: `evaluate.py` sorts the CPUs available to the evaluator container by number. The first 4 go to node `n1` and the next 4 to the grader side: the 1st of those is dedicated to the device container, and the other 3 go to the load generator and the validators in the evaluation process. With fewer than 7 CPUs available, it exits with 3 and does not grade. `[verifier.host]` in `task.toml` says 8.
+- CPU instruction set: every CPU must support x86-64-v3 (AVX2, BMI1, BMI2, FMA, F16C, LZCNT, MOVBE). The oracle loads the kit's libraries only on such CPUs (`shared/simaccel/oracle/simaccel_oracle/paths.py`); if this is not met, it exits with 3 and does not grade.
+- There is no written requirement for memory or disk, and the adapter does not verify them. The container memory limits above can serve as a guide.
 
-### Go 模块
+### Go modules
 
-参考答案用 `go build -mod=vendor` 构建，依赖的 Go 模块（gRPC、protobuf、genproto 的 rpc 部分和 `golang.org/x` 的三个库，共 740 个文件）不在仓库里，而是发布为资产镜像 `f2-vendor-30596c1c`，镜像里是 `/infracraftbench-assets/vendor` 和列出这 740 个文件的 `/infracraftbench-assets/manifest.sha256`；启动器解包后按清单核对一遍。`go.mod`、`go.sum` 和 `vendor_keep.go` 仍在 `solution/app/` 里。
+The reference solution is built with `go build -mod=vendor`. The Go modules it depends on (gRPC, protobuf, the rpc part of genproto and three `golang.org/x` libraries, 740 files in total) are not in the repository. They are published as the asset image `f2-vendor-30596c1c`, which contains `/infracraftbench-assets/vendor` and `/infracraftbench-assets/manifest.sha256`, a list of those 740 files; the launcher verifies the files against the list after unpacking. `go.mod`, `go.sum` and `vendor_keep.go` are still in `solution/app/`.
 
-- 评参考答案时，适配器把这棵目录复制为 `package/solution/vendor/`。组装后的参考答案共 810 个文件。
-- 评提交时，评分程序不往提交里加任何东西。构建容器没有网络，也没有模块镜像站，所以用到第三方模块的提交必须把模块放在自己的目录里。
-- 环境镜像把这棵目录放在 `/workspace/vendor`，也就是参与者工作目录里。放在这里是因为 `go build -mod=vendor` 和参考答案的 `deploy.sh` 都到这里找；这样在环境镜像里运行 `solution/solve.sh` 之后，工作目录就是评分时构建的那棵完整的参考答案目录。在环境镜像里它本身构建不了，因为那里没有 `/opt/infracraftbench` 下的共享组件。`vendor/modules.txt` 列出各模块及其版本。
+- When grading the reference solution, the adapter copies this tree as `package/solution/vendor/`. The assembled reference solution has 810 files.
+- When grading a submission, the grader adds nothing to it. The build container has no network and no module mirror, so a submission that uses third-party modules must carry them in its own directory.
+- The environment image puts this tree at `/workspace/vendor`, that is, in the agent's working directory. It is there because both `go build -mod=vendor` and the reference solution's `deploy.sh` look for it there; after `solution/solve.sh` runs in the environment image, the working directory is therefore the same complete reference solution tree that is built during grading. The tree cannot be built in the environment image itself, because the shared components under `/opt/infracraftbench` are not there. `vendor/modules.txt` lists the modules and their versions.
 
-### 工具包和镜像的配方
+### Recipes for the kit and the images
 
-`tests/build-kit <检出> <新目录> [追踪文件目录]` 在构建镜像的容器里编译 `shared/f1-tools` 的节点代理和 `shared/simaccel`（先应用 `tests/native.patch` 里对模拟加速器的那处修改），用 `shared/cbtools/runtime/prepare.py` 装配共享组件和模型仓库，按 `tests/requirements.txt` 安装 Python 库。这份清单写明九个库的版本（与 `tasks/f1-d2/tests/requirements.txt` 相同）和每个库的 wheel 的 SHA-256，pip 以 `--require-hashes --only-binary=:all:` 安装，下载到的文件摘要不符就停止。`tests/prepare-traces.py` 从给定目录复制两个追踪文件，没有给目录时从 `tests/trace-pins.json` 记录的地址下载，并核对大小和摘要。`tests/seal-kit` 写出 `manifest.sha256`。构建时要联网下载 Go 模块和 Python 库。
+`tests/build-kit <checkout> <new-dir> [trace-dir]` compiles the node agent in `shared/f1-tools` and `shared/simaccel` in a container of the build image (after applying the change to the simulated accelerator from `tests/native.patch`), assembles the shared components and the model repository with `shared/cbtools/runtime/prepare.py`, and installs the Python libraries according to `tests/requirements.txt`. That list gives the versions of nine libraries (the same as in `tasks/f1-d2/tests/requirements.txt`) and the SHA-256 of each library's wheel. pip installs with `--require-hashes --only-binary=:all:` and stops if the digest of a downloaded file does not match. `tests/prepare-traces.py` copies the two trace files from the given directory, or downloads them from the addresses recorded in `tests/trace-pins.json` when no directory is given, and verifies their sizes and digests. `tests/seal-kit` writes `manifest.sha256`. The build needs network access to download the Go modules and Python libraries.
 
-`tests/native.patch` 对模拟加速器的修改是：设备故障打断一次 Step 时，守护进程把被打断的各条目记进自己的诊断日志。FLT-012 靠这些记录确认故障打断的是哪个请求，所以工具包里的守护进程必须是带这处修改构建的。
+The change that `tests/native.patch` makes to the simulated accelerator is this: when a device fault interrupts a Step, the daemon records each interrupted entry in its own diagnostic log. FLT-012 relies on these records to confirm which request the fault interrupted, so the daemon in the kit must be built with this change.
 
-构建镜像的配方是 `shared/images/build.Dockerfile`。节点镜像的配方是 `shared/images/f2-runtime.Dockerfile` 的 `node` 阶段，见 `shared/images/README.md`。
+The recipe for the build image is `shared/images/build.Dockerfile`. The recipe for the node image is the `node` stage of `shared/images/f2-runtime.Dockerfile`; see `shared/images/README.md`.

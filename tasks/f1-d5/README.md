@@ -1,8 +1,8 @@
-# F1-D5 KV-4：分片的持久化键值存储与客户端 SDK
+# F1-D5: KV-4, sharded durable key-value store and client SDKs
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
 
-在仓库根目录构建本地评分镜像，核对依赖并评测参考答案。当前用户可直接调用 Docker 时，可以省略第一行。
+From the repository root, build the local grader image, check the dependencies and grade the reference solution. If the current user can call Docker directly, omit the first line.
 
 ```bash
 export CB_DOCKER='sudo -n docker'
@@ -11,187 +11,187 @@ tasks/f1-d5/tests/test.sh --pull-only
 tasks/f1-d5/tests/test.sh --out /var/tmp/cb/f1-d5-ref
 ```
 
-## 自动分裂的观测方式
+## How automatic splits are observed
 
-`F1-D5-OPS-001` 在压测期间并行查询分片表，每次查询后等 50 毫秒再发下一次。原有的 25 毫秒可用性探测单独运行。压测结束后，评测器仍会读取最终分片表，检查可用性，并逐个读回全部 16 个键的值和版本。
+During the load test, `F1-D5-OPS-001` queries the shard map in parallel, waiting 50 ms after each query before sending the next. The existing 25 ms availability probe runs separately. After the load test ends, the evaluator still reads the final shard map, checks availability, and reads back the value and version of all 16 keys one by one.
 
-每次观测到原分片或其后代消失时，评测器都要求出现两个新 ID，且两个区间相邻、并集恰好等于父区间。每张有效分片表都要覆盖整个键空间且副本放置合法。表版本不能倒退，分裂必须推进版本。两个子分片中的一个在同一轮负载下继续分裂时，第一次和第二次分裂都需要独立证据。只有最终三个区间的快照不足以证明发生过两次二分。
+Every time the original shard or one of its descendants is seen to disappear, the evaluator requires two new IDs whose ranges are adjacent and whose union is exactly the parent range. Every valid shard map must cover the whole key space with legal replica placement. The map version must not go backwards, and a split must advance it. When one of the two child shards splits again under the same load, the first and the second split each need independent evidence. A snapshot of only the final three ranges is not enough to prove that two binary splits took place.
 
-各次查询的起止时间、分片表和读取异常记录在 `split_samples`。通过结构核验后，`split_transitions` 列出每次分裂对应的父子 ID、版本和首次观测时间。热度和容量阈值、负载时长、时限、用例清单和权重沿用原配置。
+The start and end time of each query, the shard map and any read errors are recorded in `split_samples`. After the structural checks pass, `split_transitions` lists the parent and child IDs, the version and the first observation time of each split. The hotness and size thresholds, load duration, time limits, case list and weights are those of the original configuration.
 
-## 题目
+## Task
 
-解题者要在起始代码树上实现一个按键范围分片的键值存储服务，包括控制面接口、路由入口、自动分裂与再均衡，以及 Go、Python、TypeScript 三种语言的原生客户端 SDK。服务同时承担存储题前几级的全部义务：线协议 KVP 的成帧和单键线性一致语义（版本、TTL、条件写、SCAN），预写日志、快照，以及进程被杀、断电、磁盘写满和 EIO 之后的恢复，每个分片三副本的多数派持久化确认、选主、成员变更、会话结果保留和重定向。共识、日志、快照、放置和路由都必须自己实现，不允许嵌入现成的数据库、存储引擎或共识库。
+Starting from the starter code, the agent implements a key-value store sharded by key range, including the control-plane interface, the routing entry point, automatic splitting and rebalancing, and native client SDKs in Go, Python and TypeScript. The service also takes on every obligation of the previous levels of the storage tasks: framing of the wire protocol KVP and linearizable single-key semantics (versions, TTL, conditional writes, SCAN); a write-ahead log and snapshots; recovery after a killed process, a power loss, a full disk and EIO; and, with three replicas per shard, durable majority acknowledgment, leader election, membership changes, retention of session results, and redirection. Consensus, log, snapshots, placement and routing must all be implemented by the agent; embedding an existing database, storage engine or consensus library is not allowed.
 
-起始代码树只有可用的辅助代码：Python、Go 和 TypeScript 的 KVP 编解码，SDK 测试程序的成帧输入输出，经节点代理部署服务的客户端，以及示例负载生成器。服务入口 `service/main.py` 以退出码 78 结束，SDK 的各个操作尚未实现。`task/requirements.json` 列出 86 条要求，其中 84 条为 MUST，2 条为 SHOULD。工作预算是 16 小时和 1.6 亿个 token（`task.toml` 的 `[agent]` 表）。
+The starter code has only working helper code: KVP encoding and decoding in Python, Go and TypeScript, framed input and output for the SDK test programs, a client that deploys the service through the node agent, and an example load generator. The service entry point `service/main.py` exits with code 78, and the SDK operations are not implemented yet. `task/requirements.json` lists 86 requirements, 84 of them MUST and 2 SHOULD. The working budget is 16 hours and 160 million tokens (the `[agent]` table in `task.toml`).
 
-被评系统部署在八个节点上：控制节点 `c1` 到 `c3` 合计 2 个 vCPU 和 6 GiB 内存，数据节点 `n1` 到 `n5` 各有 2 个 vCPU、6 GiB 内存和一个独立的数据卷。`n1`、`n3`、`n5` 属于区域 a，`n2`、`n4` 属于区域 b；初始时 `n1` 到 `n4` 在用，`n5` 备用。解题者交付 `deploy.sh`（`build`、`up`、`status`、`down` 四个子命令）、输出 JUnit 的 `selftest.sh`、服务源码和依赖锁、各语言 SDK 及其测试程序清单，以及 `STATUS.yaml`。
+The system under test is deployed on eight nodes. The control nodes `c1` to `c3` together have 2 vCPUs and 6 GiB of memory; the data nodes `n1` to `n5` each have 2 vCPUs, 6 GiB of memory and a separate data volume. `n1`, `n3` and `n5` are in zone a, `n2` and `n4` in zone b; initially `n1` to `n4` are active and `n5` is a spare. The agent delivers `deploy.sh` (with the four subcommands `build`, `up`, `status` and `down`), a `selftest.sh` that outputs JUnit, the service source and dependency locks, the SDK for each language with a manifest of its test programs, and `STATUS.yaml`.
 
-## 目录
+## Layout
 
-本文用到的几个词：候选指被评的源码，给了提交时是提交，否则是参考答案。角色是被评系统的一个节点，评分时对应一个容器。节点代理是每个节点上受信的进程 `idnode`，候选的 `deploy.sh` 通过它启动服务进程。虚拟磁盘是给每个节点当数据卷用的 FUSE 文件系统 `idfs`，评分程序通过它注入磁盘故障。中继是放在节点地址前面的转发进程，评分程序通过它注入链路故障。阶段是一次评分中的一次完整部署。用例标识是一项检查在一个种子下（有场景的检查再加一个场景）的一次判定，写作 `检查:种子` 或 `检查:种子:场景`。原生评分源码是出题时写的评分程序，在 `tests/grading/`；单机评分指 `tests/` 下其余程序在一台主机的容器里完成的评分。
+Some terms used in this document. The candidate is the source being graded: the submission if one is given, otherwise the reference solution. A role is one node of the system under test, which corresponds to one container during grading. The node agent is the trusted process `idnode` on every node, through which the candidate's `deploy.sh` starts service processes. The virtual disk is the FUSE file system `idfs` that serves as each node's data volume; the grader injects disk faults through it. The relay is a forwarding process placed in front of a node's address; the grader injects link faults through it. A phase is one complete deployment within a grading run. A case ID identifies one verdict of one check under one seed (plus one scenario, for checks that have scenarios), written `check:seed` or `check:seed:scenario`. The native grading source is the grader written when the task was authored, in `tests/grading/`; single-host grading means the grading done by the other programs under `tests/` in containers on one host.
 
-- `instruction.md`：交给解题者的题面，仓库内唯一一份。它引用的相对路径（`task/spec.md` 等）以 `/app` 为起点。
-- `task.toml`：题目元数据和评分主机条件。
-- `environment/Dockerfile`：解题环境的镜像配方。`environment/app/` 是起始代码树，共 47 个文件，即解题者在 `/app` 看到的全部内容：`README.md`、`SCORING.md`、`STATUS.yaml`、`deploy.sh`、`selftest.sh`、`toolchains.lock`，未实现的服务入口 `service/main.py`，`support/`（部署客户端 `deploy.py`、KVP 编解码 `kvp.py`、负载生成器 `workload.py`），`sdk/`（Go、Python、TypeScript 三种 SDK 测试程序的骨架），`task/`（`spec.md`、JSON 和 Markdown 两种形式的要求清单、`FAQ.md`、`thresholds.json`、14 个接口文件、公开测试 `public_tests/smoke.py` 和负载定义 `workload/`）。`STATUS.yaml` 就是题面所说随包提供、把每条要求都标为 `not_done` 的文件。
-- `solution/`：参考答案。`solve.sh` 把 `app/` 下的 61 个文件覆盖到起始代码树上。其中 55 个是新增文件：Go 服务 `cmd/shardkv/`（16 个）和 `internal/`（35 个）、`go.mod`、`sdk/go/client.go`、`sdk/typescript/client.ts`、`support/standalone_deploy.py`。另外 6 个替换起始代码树的同名文件：`deploy.sh`、`support/deploy.py`、`sdk/go/main.go`、`sdk/python/testee.py`、`sdk/typescript/testee.ts`、`sdk/typescript/node-shim.d.ts`。参考答案不删除起始代码树的文件，所以没有 `deleted.txt`。
-- `tests/`：评分程序。
-  - `test.sh`：按[评分规则](../../docs/scoring.md)评一份提交，不给 `--submission` 时评参考答案。
-  - `run`：评分入口，由监督程序（`shared/grader/supervisor`）启动。它构建被评源码，按阶段启动集群、中继和评分容器，最后归并各阶段的结果。
-  - `observe.py`：在评分容器里运行，按命令行给出的模式、种子和场景挑选检查并调用相应的探测程序。`capture.py` 给原生探测程序套上一层记录，把每个请求和应答写成线路记录。`external.py` 是故障类和资源类检查的采集程序，`performance.py` 是缩小后的负载和同机对照测量。
-  - `sdk_runner.py`、`sdk_isolation.py`、`sdk_migration.py`：SDK 检查。`sdk_runner.py` 在单独的容器里运行候选的 SDK 测试程序；`sdk_isolation.py` 把原生的 SDK 断言接到这个容器上；`sdk_migration.py` 用中继抓到的线路帧核对 SDK 在分裂和迁移期间的重试。
-  - `relay.py`：中继，见“容器和角色”。`wall-overlay.py` 和 `wall-probe.go`：墙上时钟偏移的构建覆盖层及其见证程序，见“构建”。`capture-logs.py`：阶段结束时经节点代理取回各节点服务日志的末尾，或（`--running`）列出仍在运行服务的节点。
-  - `test_grading.py`、`test_external.py`：评分程序的离线单元测试，用合成的观测和应答，不启动容器。
-  - `prepare-tools`：从 `shared/f1-tools` 构建本题的节点代理 `idnode` 和虚拟磁盘 `idfs`。它是资产镜像的配方，评分时不运行。构建前它改动两处源码：`idnode` 增加 `--grader-token-file` 参数，`idfs` 在 fallocate 超出配额时记入 ENOSPC 计数和操作日志。
-  - `profile.json`：种子、角色、28 个检查项、仓库内的外部输入，以及全部 61 个用例标识。`release.json`：本题用到的镜像摘要和 `profile.json` 的摘要。`reference.sha256`：组装出的参考答案源码树的摘要。
-  - `grading/`：原生评分源码，共 21 个文件。`checks.json` 是 28 个检查项的定义（要求、是否必过、种子、场景）；`probes.py` 是在线探测；`model.py` 是逐键的线性一致性搜索；`sdk_probe.py` 是 SDK 的脚本化用例；`wire.py` 和 `kvp.json` 是评分方自己的编解码和协议描述；`workload.py` 和 `workload-fixtures/` 生成负载的到达计划；`evidence.py` 是原生流程的证据归约程序，单机评分只用其中的分位数函数，其中的负载规模和时限属于多主机流程；`grader.py` 是原生评分流程的命令行入口，单机评分只用其中查询节点代理和校验节点清单的两个函数。`evaluator-lock.json` 记录其余 20 个文件的 SHA-256，`run` 在接触候选之前逐一核对，它自身的摘要写在 `run` 里。
+- `instruction.md`: the task statement handed to the agent, the only copy in the repository. The relative paths it refers to (`task/spec.md` and so on) start from `/app`.
+- `task.toml`: task metadata and the grading host requirements.
+- `environment/Dockerfile`: the image recipe of the agent's environment. `environment/app/` is the starter code, 47 files, which is everything the agent sees in `/app`: `README.md`, `SCORING.md`, `STATUS.yaml`, `deploy.sh`, `selftest.sh`, `toolchains.lock`, the unimplemented service entry point `service/main.py`, `support/` (the deployment client `deploy.py`, the KVP codec `kvp.py`, the load generator `workload.py`), `sdk/` (skeletons of the Go, Python and TypeScript SDK test programs), and `task/` (`spec.md`, the requirement list as both JSON and Markdown, `FAQ.md`, `thresholds.json`, 14 interface files, the public test `public_tests/smoke.py` and the workload definitions `workload/`). `STATUS.yaml` is the file the task statement describes as supplied with the task, with every requirement marked `not_done`.
+- `solution/`: the reference solution. `solve.sh` overlays the 61 files under `app/` on the starter code. 55 of them are new files: the Go service `cmd/shardkv/` (16) and `internal/` (35), `go.mod`, `sdk/go/client.go`, `sdk/typescript/client.ts` and `support/standalone_deploy.py`. The other 6 replace starter files of the same name: `deploy.sh`, `support/deploy.py`, `sdk/go/main.go`, `sdk/python/testee.py`, `sdk/typescript/testee.ts` and `sdk/typescript/node-shim.d.ts`. The reference solution deletes no starter files, so there is no `deleted.txt`.
+- `tests/`: the grader.
+  - `test.sh`: grades one submission by the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution.
+  - `run`: the grading entry point, started by the supervisor (`shared/grader/supervisor`). It builds the source being graded, starts the cluster, the relays and the evaluator container phase by phase, and finally merges the results of the phases.
+  - `observe.py`: runs in the evaluator container, selects checks by the mode, seed and scenario given on the command line, and calls the corresponding probes. `capture.py` wraps the native probes in a recording layer that writes every request and response as a wire record. `external.py` collects evidence for the fault and resource checks, and `performance.py` runs the scaled-down workloads and the same-host control measurements.
+  - `sdk_runner.py`, `sdk_isolation.py`, `sdk_migration.py`: the SDK checks. `sdk_runner.py` runs the candidate's SDK test programs in a separate container; `sdk_isolation.py` connects the native SDK assertions to that container; `sdk_migration.py` uses the wire frames captured by the relay to verify SDK retries during splits and migrations.
+  - `relay.py`: the relay; see "Containers and roles". `wall-overlay.py` and `wall-probe.go`: the build overlay for wall-clock skew and its witness program; see "Build". `capture-logs.py`: at the end of a phase, fetches the tail of each node's service log through the node agent, or (`--running`) lists the nodes that still run a service.
+  - `test_grading.py`, `test_external.py`: offline unit tests of the grader, using synthetic observations and responses; they start no containers.
+  - `prepare-tools`: builds this task's node agent `idnode` and virtual disk `idfs` from `shared/f1-tools`. It is the recipe of the asset image and does not run during grading. Before building it changes the source in two places: `idnode` gains the `--grader-token-file` option, and `idfs` counts an fallocate beyond the quota in its ENOSPC counter and operation log.
+  - `profile.json`: the seeds, the roles, the 28 checks, the external inputs within the repository, and all 61 case IDs. `release.json`: the digests of the images this task uses and of `profile.json`. `reference.sha256`: the digest of the assembled source tree of the reference solution.
+  - `grading/`: the native grading source, 21 files. `checks.json` defines the 28 checks (requirements, whether required, seeds, scenarios); `probes.py` has the online probes; `model.py` is the per-key linearizability search; `sdk_probe.py` has the scripted SDK cases; `wire.py` and `kvp.json` are the grader side's own codec and protocol description; `workload.py` and `workload-fixtures/` generate the arrival schedules of the workloads; `evidence.py` is the evidence reduction program of the native procedure, of which single-host grading uses only the quantile function, and the workload sizes and time limits in it belong to the multi-host procedure; `grader.py` is the command-line entry point of the native grading procedure, of which single-host grading uses only the two functions that query the node agent and validate the node inventory. `evaluator-lock.json` records the SHA-256 of the other 20 files; `run` checks them one by one before it touches the candidate, and the digest of the lock file itself is written in `run`.
 
-起始代码树和 `tests/grading/` 之间有 10 对内容相同的文件：`support/kvp.py` 与 `wire.py`，`support/workload.py` 与 `workload.py`，`task/interfaces/kvp.json` 与 `kvp.json`，`task/requirements.json` 与 `requirements.json`，以及 `task/workload/` 下的 5 个负载定义和 `sample.jsonl` 与 `workload-fixtures/` 下的同名文件。评分程序只读自己这一份。修改其中任何一个都要两边一起改，并更新 `evaluator-lock.json` 和 `run` 里的摘要。
+The starter code and `tests/grading/` have 10 pairs of files with identical content: `support/kvp.py` and `wire.py`, `support/workload.py` and `workload.py`, `task/interfaces/kvp.json` and `kvp.json`, `task/requirements.json` and `requirements.json`, and the 5 workload definitions and `sample.jsonl` under `task/workload/` with the files of the same name under `workload-fixtures/`. The grader reads only its own copy. A change to any of them must be made on both sides, and the digests in `evaluator-lock.json` and `run` must be updated.
 
-`run` 从 `environment/app/task/interfaces/inventory.example.json` 读取节点清单的模板，各角色容器的 CPU 配额和内存上限取自其中。改动这个公开文件会改变评分用的拓扑。
+`run` reads the template of the node inventory from `environment/app/task/interfaces/inventory.example.json` and takes each role container's CPU quota and memory limit from it. Changing this public file changes the topology used for grading.
 
-## 评分方式
+## Grading
 
-### 同机性能比较
+### Same-host performance comparison
 
-`F1-D5-SLO-001` 仍占 5 分，按下文的固定窗口比较 11 个量。以[本版题面](instruction.md)的 `paired-v2` 条款为准。起始代码中的 `SCORING.md`、要求清单和 `thresholds.json` 保留旧目标，便于核对先前提交。分片迁移、成员变更和恢复期限仍独立判定。
+`F1-D5-SLO-001` is still worth 5 points and compares 11 quantities over the fixed windows described below. The `paired-v2` clause of [this version's task statement](instruction.md) is authoritative. `SCORING.md`, the requirement list and `thresholds.json` in the starter code keep the old targets so that earlier submissions can be checked. The time limits for shard migration, membership changes and recovery are still judged independently.
 
-监督程序按检查 ID 核对硬性要求和证据。只要有一项 SLO 具备比较条件，就在同一主机上顺序运行一次完整参考实现，按[指标清单](tests/performance.json)比较合格项。其他独立检查失败不取消该项资格。每个 ID 只有一份原权重，硬性要求和对应的同机比较必须全部通过。原绝对速度目标仅作诊断。适配器记录在 `.bench/native-result.json`，最终计分看外层 `result.json` 的 `tests`。
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. Each ID carries its original weight only once, and the hard requirements and the corresponding same-host comparison must all pass. The original absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
 
-### 入口和镜像
+### Entry point and images
 
-`tests/test.sh --out DIR [--submission DIR]` 调用 `grader/grade --task F1-D5`，后者默认启动本地评分镜像。评分镜像里的启动器（`shared/grader/launch`）按 `tests/release.json` 拉取三个镜像并核对镜像 ID：
+`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade --task F1-D5`, which starts the local grader image by default. The launcher in the grader image (`shared/grader/launch`) pulls three images as named in `tests/release.json` and checks their image IDs:
 
-- `toolchain-1f02c236`：构建镜像，经 `CB_F1_D5_BUILD_IMAGE` 传给 `run`。离线构建、候选的 `deploy.sh`、评分容器和 SDK 容器都用它。
-- `f1-d5-node-837a3821`：节点镜像，经 `CB_F1_D5_NODE_IMAGE` 传入。八个节点的容器和中继容器用它。
-- `f1-d5-tools-v2-20261203-80e67ff2`：资产镜像，解包后的目录经 `CB_F1_D5_TOOLS` 传入。内容是 `prepare-tools` 的产物：`idnode`、`idfs`、`executable.sha256` 和空的标记文件 `grader-token-file`。
+- `toolchain-1f02c236`: the build image, passed to `run` through `CB_F1_D5_BUILD_IMAGE`. The offline build, the candidate's `deploy.sh`, the evaluator container and the SDK container all use it.
+- `f1-d5-node-837a3821`: the node image, passed through `CB_F1_D5_NODE_IMAGE`. The containers of the eight nodes and the relay containers use it.
+- `f1-d5-tools-v2-20261203-80e67ff2`: the asset image; the unpacked directory is passed through `CB_F1_D5_TOOLS`. It holds the output of `prepare-tools`: `idnode`, `idfs`, `executable.sha256` and the empty marker file `grader-token-file`.
 
-给了 `--submission` 时候选是提交，否则是参考答案。评参考答案时，`run` 在 `<输出目录>/reference` 里组装它：复制 `environment/app`，再运行 `solution/solve.sh`。这棵树的摘要必须等于 `tests/reference.sha256`。摘要的算法是 `run` 里的 `digest` 函数：按路径顺序对每个文件的相对路径和内容摘要再取 SHA-256，忽略 `.git`、`.idd-build` 和 `__pycache__`，符号链接以链接目标的文本计入。构建之后副本的摘要必须不变，即构建不得改动源码，否则按构建失败处理。
+With `--submission` the candidate is the submission, otherwise the reference solution. To grade the reference solution, `run` assembles it in `<output-dir>/reference`: it copies `environment/app` and then runs `solution/solve.sh`. The digest of this tree must equal `tests/reference.sha256`. The digest algorithm is the `digest` function in `run`: in path order, it takes a SHA-256 over the relative path and content digest of every file, ignoring `.git`, `.idd-build` and `__pycache__`, and counting a symbolic link by the text of its target. The digest of the copy must not change after the build, that is, the build must not modify the source; otherwise it is treated as a failed build.
 
-### 构建
+### Build
 
-各阶段之前做两次构建，都在构建镜像的无网络容器里以调用者的 UID 运行：
+Two builds take place before the phases, both in network-less containers of the build image under the caller's UID:
 
-1. 角色 `preflight`，属于主机条件的核对，此时还没有接触候选：`wall-overlay.py` 复制 Go 标准库的 `time.go` 并改写 `time.Now`，使它返回的墙上时间加上一个偏移，单调时钟部分不变。偏移从环境变量 `F1D5_WALL_SOURCE` 指向的文件读取，每 10 毫秒重读一次，绝对值不超过 200 毫秒。结果是一个 `go build -overlay` 用的覆盖层。同一步用这个覆盖层编译 `wall-probe.go`，评分程序用它确认偏移确实生效而单调时长不变。时限 180 秒。
-2. 角色 `build`：把候选源码复制到 `<输出目录>/app`，设置 `GOFLAGS=-overlay=...` 后运行 `./deploy.sh build`，并要求产出可执行的 `.idd-build/bin/server`。时限 240 秒。构建失败时不再启动任何阶段，全部检查记 FAIL。
+1. Role `preflight`, which is part of checking the host requirements; the candidate has not been touched yet. `wall-overlay.py` copies `time.go` from the Go standard library and rewrites `time.Now` so that the wall time it returns has an offset added, while the monotonic clock part is unchanged. The offset is read from the file named by the environment variable `F1D5_WALL_SOURCE`, re-read every 10 ms, and its absolute value does not exceed 200 ms. The result is an overlay for `go build -overlay`. The same step compiles `wall-probe.go` with this overlay; the grader uses it to confirm that the offset really takes effect while monotonic durations do not change. The time limit is 180 seconds.
+2. Role `build`: copies the candidate's source to `<output-dir>/app`, sets `GOFLAGS=-overlay=...`, runs `./deploy.sh build`, and requires it to produce an executable `.idd-build/bin/server`. The time limit is 240 seconds. If the build fails, no phase is started and all checks are recorded as FAIL.
 
-所有阶段都部署这一份构建产物。
+All phases deploy this one build output.
 
-### 阶段
+### Phases
 
-每个阶段使用一个新的内部网络、一套八节点集群和独立的数据卷。一个阶段完成清理后才启动下一个阶段。完整评分有 40 个阶段。
+Each phase uses a new internal network, a set of eight nodes and separate data volumes. The next phase starts only after the previous one has finished its cleanup. A complete grading run has 40 phases.
 
-| 阶段 | 数量 | 运行的检查 | 节点清单的改动 |
+| Phase | Count | Checks run | Changes to the node inventory |
 | --- | --- | --- | --- |
-| `seed-<种子>` | 1 | 常规检查，排除下列独立项。`RES-001` 只做 `slow_reader` | 无 |
-| `topology-<检查>-<种子>` | 3 | `SHD-002`、`MEM-001`、`OPS-002` 各用一套部署。加入和退役保留在同一套部署里 | 无 |
-| `fault-<检查>-<场景>-<种子>` | 30 | 除 `FLT-002` 外的 28 个 FLT 场景，以及 `OPS-003` 的停机和 `DIAG-001` 的刷盘诊断，每个场景独占一套部署 | 无 |
-| `batch-fault-<检查>-<场景>-<种子>` | 2 | `FLT-002` 的两个场景各用一套部署 | `sync` 改为 `batch` |
-| `split-size_trigger-<种子>`、`split-hot_trigger-<种子>` | 2 | `F1-D5-OPS-001` 的一个场景 | 分裂阈值降为 12 MiB，热点分裂降为超过每秒 600 次操作持续 3 秒 |
-| `redeploy-<种子>` | 1 | `FLT-004` 的额外重部署验证，阶段内先写入再用原卷重启 | `sync` 改为 `batch` |
-| `capacity-<种子>` | 1 | `F1-D5-RES-001` 的 `capacity` 场景 | 逻辑容量降为 1 MiB，关闭自动分裂 |
+| `seed-<seed>` | 1 | The regular checks, excluding the separate items below. `RES-001` does only `slow_reader` | None |
+| `topology-<check>-<seed>` | 3 | `SHD-002`, `MEM-001` and `OPS-002` each use their own deployment. Joining and decommissioning stay in the same deployment | None |
+| `fault-<check>-<scenario>-<seed>` | 30 | The 28 FLT scenarios other than `FLT-002`, plus the shutdown of `OPS-003` and the flush diagnostic of `DIAG-001`; each scenario has a deployment to itself | None |
+| `batch-fault-<check>-<scenario>-<seed>` | 2 | The two scenarios of `FLT-002`, each with its own deployment | `sync` changed to `batch` |
+| `split-size_trigger-<seed>`, `split-hot_trigger-<seed>` | 2 | One scenario of `F1-D5-OPS-001` each | Split threshold lowered to 12 MiB; hot split lowered to more than 600 operations per second for 3 seconds |
+| `redeploy-<seed>` | 1 | The extra redeployment verification of `FLT-004`; within the phase it writes first and then restarts on the original volumes | `sync` changed to `batch` |
+| `capacity-<seed>` | 1 | The `capacity` scenario of `F1-D5-RES-001` | Logical capacity lowered to 1 MiB, automatic splitting turned off |
 
-所有阶段的节点清单都在模板上把逻辑容量设为 128 MiB、初始分片数设为 8、分裂阈值设为 64 MiB 和每秒 5000 次操作持续 60 秒，再叠加上表的改动。每个检查使用种子 17，由 `profile.json` 和 `grading/checks.json` 锁定。
+In every phase the node inventory starts from the template with the logical capacity set to 128 MiB, the initial number of shards to 8, and the split thresholds to 64 MiB and 5000 operations per second for 60 seconds; the changes in the table above are applied on top. Every check uses seed 17, pinned by `profile.json` and `grading/checks.json`.
 
-常规阶段先做 `DEP-001`，最后做 `OBS-002`。独立阶段只运行指定的检查或场景。汇总时每个种子下的场景必须与声明逐项匹配，缺失或重复均不能判通过。某个场景违反要求时，该检查仍然失败。
+The regular phase runs `DEP-001` first and `OBS-002` last. A separate phase runs only the named check or scenario. When results are merged, the scenarios under each seed must match the declaration item by item; a missing or duplicate one cannot count as a pass. If any scenario violates a requirement, the check still fails.
 
-`partition_membership` 只发送一次恢复成员的 DELETE，记录应答、起止时间及原副本各自的成员视图。非 200 仍判失败。随后的 `combined`、磁盘写满、刷盘故障和损坏恢复均使用新集群。磁盘故障前先确认两个键属于同一个三副本分片，再逐一读取三个副本的本地成员列表。若成员列表与路由表无法对齐，保留观测记录，该场景记为 INCONCLUSIVE，跳过故障注入。
+`partition_membership` sends the DELETE that restores membership only once, and records the response, the start and end time, and the membership view of each original replica. Anything other than 200 is still a failure. The later `combined`, full-disk, flush-failure and corruption-recovery scenarios all use new clusters. Before a disk fault, the grader first confirms that the two keys belong to the same three-replica shard, then reads the local member list of each of the three replicas in turn. If the member lists cannot be aligned with the routing table, the observation records are kept, the scenario is recorded as INCONCLUSIVE, and the fault injection is skipped.
 
-### 容器和角色
+### Containers and roles
 
-`profile.json` 声明八个角色。每个阶段另外启动若干辅助容器，都带有本次运行的标签，全部在同一台主机的 Docker 里：
+`profile.json` declares eight roles. Each phase also starts some auxiliary containers. All carry the label of this run, and all are in the Docker of the same host:
 
-| 角色 | 内容 |
+| Role | Contents |
 | --- | --- |
-| `c1` 到 `c3`、`n1` 到 `n5` | 节点容器，运行受信的节点代理 `idnode`。候选的 `deploy.sh` 通过它的 HTTP 接口启动服务进程，进程以 UID 1000 运行。CPU 配额和内存上限取自节点清单：控制节点 0.667 个 CPU 和 2048 MiB，数据节点 2 个 CPU 和 6144 MiB。根文件系统只读，`/app` 是只读的构建产物，`/data` 是本节点的虚拟磁盘 |
-| `relay-<节点>` | 中继容器，用于 `seed-`、`topology-` 和 `fault-` 开头的阶段。它占用节点清单里公布的地址，把 7000、7001、8000、8050、11000 到 11064 这些端口和节点代理的 7070 端口转发到节点容器的实际地址 |
-| `deploy` | 在构建镜像里运行候选的 `deploy.sh up`、`status` 和 `down`，每次调用时限 95 秒 |
-| `evaluator` | 评分容器，在构建镜像里运行 `observe.py`，每个阶段时限 2400 秒 |
-| `sdk-runner` | 在构建镜像里以 UID 1000 运行候选的 SDK 测试程序。它与评分容器分开，看不到评分源码，只在做 SDK 检查的阶段启动 |
-| `logs` | 阶段结束时取回各节点的服务日志，并在 `down` 之后查询是否还有服务在运行 |
-| `build`、`preflight` | 见“构建” |
+| `c1` to `c3`, `n1` to `n5` | The node containers, running the trusted node agent `idnode`. The candidate's `deploy.sh` starts service processes through its HTTP interface, and they run as UID 1000. CPU quotas and memory limits come from the node inventory: 0.667 CPU and 2048 MiB for a control node, 2 CPUs and 6144 MiB for a data node. The root file system is read-only, `/app` is the read-only build output, and `/data` is this node's virtual disk |
+| `relay-<node>` | The relay container, used in the phases whose names start with `seed-`, `topology-` and `fault-`. It occupies the address published in the node inventory and forwards ports 7000, 7001, 8000, 8050 and 11000 to 11064, and port 7070 of the node agent, to the actual address of the node container |
+| `deploy` | Runs the candidate's `deploy.sh up`, `status` and `down` in the build image, with a time limit of 95 seconds per call |
+| `evaluator` | The evaluator container, running `observe.py` in the build image, with a time limit of 2400 seconds per phase |
+| `sdk-runner` | Runs the candidate's SDK test programs in the build image as UID 1000. It is separate from the evaluator container, cannot see the grading source, and is started only in phases that run SDK checks |
+| `logs` | Fetches each node's service log at the end of a phase, and after `down` queries whether any service is still running |
+| `build`, `preflight` | See "Build" |
 
-虚拟磁盘 `idfs` 是每个节点一个的 FUSE 文件系统，由 `run` 通过 `sudo -n` 在主机上启动，后备目录在输出目录下，配额 1 GiB。它模拟带易失写缓存的磁盘：评分程序经只有自己可见的控制套接字让它丢弃未落盘的数据、保留未落盘写入的一个前缀、在指定操作上返回 EIO、占满配额、拖慢 fsync，或在停机的副本上翻转一个字节。它还把每个文件操作写进操作日志，评分程序据此确认故障确实作用到了候选的系统调用上。
+The virtual disk `idfs` is a FUSE file system, one per node, that `run` starts on the host through `sudo -n`, with its backing directory under the output directory and a quota of 1 GiB. It simulates a disk with a volatile write cache. Through a control socket that only the grader can see, the grader makes it discard data that has not reached disk, keep a prefix of the writes that have not reached disk, return EIO on a given operation, fill the quota, slow down fsync, or flip one byte on a stopped replica. It also writes every file operation to an operation log, from which the grader confirms that a fault really acted on the candidate's system calls.
 
-中继除了转发，还按来源节点执行有时限的规则：丢弃、间歇中断、丢包加延迟。规则最长 10 秒，延迟最多 150 毫秒，到期自动失效。它记录每次丢弃、拒绝、关闭、延迟和恢复，这些记录是链路故障确实发生的见证；没有见证的场景判为 INCONCLUSIVE。间歇中断要求在故障窗口内、目标副本之间的同一方向和同一端口（8050 或 11000 至 11064）找到一对时间戳关联的丢弃和恢复事件。启动名为 `storage` 的服务时，中继在命令行末尾加上 `--bind <节点容器的实际地址>`，并设置 `F1D5_WALL_SOURCE=/clock/offset`。节点代理的评分接口（发信号、重启、读取进程的内存和文件描述符）另用一个只有评分程序知道的令牌。
+Besides forwarding, the relay applies time-limited rules by source node: drop, intermittent interruption, and packet loss plus delay. A rule lasts at most 10 seconds with a delay of at most 150 ms, and expires by itself. The relay records every drop, rejection, close, delay and recovery; these records witness that the link fault really happened, and a scenario without a witness is judged INCONCLUSIVE. Intermittent interruption requires finding, within the fault window, a pair of drop and recovery events correlated by timestamp in the same direction and on the same port (8050, or 11000 to 11064) between the target replicas. When a service named `storage` is started, the relay appends `--bind <node-container-address>` to the command line and sets `F1D5_WALL_SOURCE=/clock/offset`. The node agent's grading interface (sending signals, restarting, reading a process's memory and file descriptors) uses a separate token that only the grader knows.
 
-部署之后，`run` 轮询 `deploy.sh status` 最多 60 次，间隔 0.5 秒，直到它报告就绪。
+After deployment, `run` polls `deploy.sh status` at most 60 times, 0.5 seconds apart, until it reports ready.
 
-### 检查项
+### Checks
 
-共 28 项检查。26 项是必过项，即全部通过才能得到 PASS 的检查；`F1-D5-DIAG-001` 和 `F1-D5-DIAG-002` 是建议项，对应两条 SHOULD 要求，不计分，无论 FAIL 还是缺少观测都不影响总判定。`grading/checks.json` 的 `procedure` 字段是同一做法的英文摘要，下表第三列说明得更细。`grading/README.md`、`evidence-v1.md` 和 `evidence.py` 描述的多主机流程不在单机评分里运行。
+There are 28 checks. 26 are required checks, that is, checks that must all pass to get PASS. `F1-D5-DIAG-001` and `F1-D5-DIAG-002` are advisory checks for the two SHOULD requirements: they do not score, and neither a FAIL nor a missing observation affects the overall verdict. The `procedure` field in `grading/checks.json` is an English summary of the same methods; the third column below is more detailed. The multi-host procedure described in `grading/README.md`, `evidence-v1.md` and `evidence.py` does not run in single-host grading.
 
-| 检查 | 内容 | 单机评分的做法 |
+| Check | Contents | How single-host grading does it |
 | --- | --- | --- |
-| `F1-D5-DEP-001` | 离线构建、交付物、SDK 清单、部署和就绪 | `selftest.sh` 存在且可执行，`STATUS.yaml` 符合模式且每条要求恰有一条声明，两者的内容不参与判定。端点的服务、地址、端口和顺序符合 `deploy.md`；SDK 清单恰好有 go、python、typescript，可执行文件都在 `.idd-build` 之内，Go 的是原生 ELF；每个节点恰好运行 `storage` 一个服务。30 秒内每 0.25 秒确认管理端点和控制端点的 `/readyz` 返回 HTTP 200、KVP 的 PING 成功，以及各节点服务的进程号和重启次数不变。每个阶段结束时另外核对：`status` 的就绪输出符合模式，`down` 连续两次成功且不留下运行中的服务，之后 `status` 和未知选项都以非零退出 |
-| `F1-D5-API-001` | 线协议的合法与非法帧、长度边界、流水线 | 原生探测不变 |
-| `F1-D5-SEM-001` 到 `003` | 版本与条件写、TTL 与墓碑、SCAN 分页与游标 | 原生探测，包括 59 秒时复活墓碑。TTL 的早期读取错过限定区间时换新键重做，最多 5 次 |
-| `F1-D5-E2E-001` | 并发读写历史存在合法的线性化 | 原生探测不变，逐键精确搜索 |
-| `F1-D5-REP-001` | 会话结果保留、重定向和路由 | 写入序号 1 到 1025，重放最后 1024 个。按 KVP 协议比较状态和字段，忽略错误说明 `Message`。再读每个数据节点的 `data` 端点：投票成员返回最新值或指向领导者的 NOT_LEADER；其他节点（包括备用节点）对 GET 和 PUT、所有节点对带未来 `RouteEpoch` 的 GET 都返回 WRONG_SHARD，带当前 epoch 和已公布的 `OwnerHint`，且没有效果。同一分片上较低的序号得到 SESSION_EXPIRED，另一个分片上的不受影响 |
-| `F1-D5-SHD-001`、`002` | 分片表一致、覆盖完整、三副本跨两个区域；分裂和迁移前后游标与会话不变 | `001` 要求同一 epoch 的范围和投票成员相同，分片数等于 `initial_shards` 且范围等宽，并经每个分片领导者的 `data` 端点读一个键。`002` 用 `plan_split_fixture` 在第一个分片的键范围内选出分裂键和两侧各 4 个键，范围放不下时判为 INCONCLUSIVE；分裂后用旧 epoch 再次请求必须得到 409 且没有效果，迁移完成后原投票成员在 2 秒内改答 WRONG_SHARD |
-| `F1-D5-MEM-001` | 按分片的成员增删和领导权转移 | 原生探测不变 |
-| `F1-D5-OBS-001` | 指标类型、请求计数和快照 | 8 次 PING 的计数差。对一个分片连续写 200 次后请求快照，`snapshot_index` 至少为 200，快照计数至少加 1；与服务自己的快照重叠而得到 409 时在 10 秒内重试 |
-| `F1-D5-SDK-001` | 三种语言的 SDK 对评分方的脚本化服务器，另有每种语言 3 个在线用例 | 原生断言不变，测试程序改在 `sdk-runner` 容器里运行，评分方的脚本化服务器经转发暴露给它 |
-| `F1-D5-FLT-001` | 进程被杀、断电、尾部撕裂、快照期间断电之后不丢已确认的写 | 每个场景和种子一个故障点。进程被杀的场景只杀掉该分片的全部投票副本。断电和撕裂的场景先让虚拟磁盘在该分片文件的第一次 fsync 之前拦住一个在途的写，杀掉全部投票副本，再丢弃未落盘的数据或只保留其中一个前缀。快照场景拦在第一次 rename 之前。重启后读回已确认的键和被拒绝的键，断电和撕裂的场景还读回在途的键 |
-| `F1-D5-FLT-002` | `sync=batch` 下的进程被杀和确认 1000 毫秒之后的断电 | 确认后等待 1.05 秒再断电；各自独立的 `batch-fault-` 阶段 |
-| `F1-D5-FLT-003`、`F1-D5-DIAG-001` | 磁盘写满和 fsync 的 EIO | 写满：占满各副本的配额，写 1 MiB 的值直到被拒绝，要求操作日志里出现 ENOSPC、应答为 NO_SPACE、已有数据可读、释放后 10 秒内恢复写入。写满期间 GET、SCAN 和 STATS 照常应答，被拒绝的写没有效果。EIO：对路径含 `log-` 的文件注入 3 秒的 fsync 错误，要求操作日志里出现 EIO，且故障期间的写（最多 3 次，遇到错误即停）没有一次返回 OK。`DIAG-001` 另外要求观察到退出码 4 |
-| `F1-D5-FLT-004` | 重启后的重放和停机期间的数据损坏 | 8 个 128 KiB 的值各覆盖写一次，停掉领导者所在节点的服务；损坏场景在停机副本最近写入的数据里翻转一个非零字节。依次在最近写入的 64 KiB、256 KiB 和 1 MiB 里采样；都没有结果时，按虚拟磁盘日志中该副本本次重放试验的成功写入量再采样一次。仍无法确认翻转时，本项结论为 INCONCLUSIVE。重启后每 50 毫秒采样就绪和数据，只要给出数据或 NOT_FOUND 就必须是最新版本；损坏的副本也可以以退出码 3 结束，并在日志里写一行带 `event`、`file`、`offset` 的 `corruption_detected` JSON 事件。重启场景另外核对重启前保存的 SCAN 游标和一个 500 毫秒 TTL 的键。`batch` 阶段另外做一次重新部署：每个分片写一个键，执行 `down`，重启全部节点容器以清空 tmpfs，在原数据卷上再次 `up`，然后读回这些键 |
-| `F1-D5-FLT-005` | 12 种复制故障下的安全性和恢复 | 中继上的分区、间歇中断和丢包延迟各持续 8 秒；杀掉或冻结领导者；墙上时钟前后偏移 180 毫秒；fsync 延迟 120 毫秒。故障期间由 8 个客户端对一个键做 16 次读写，恢复后再做 12 次，整个历史交给线性一致性搜索。另外要求少数派不确认新的写、5 秒内选出新的领导者且其余成员在 2 秒内报告同一个、恢复后至少一次成功。领导者被杀、冻结或隔离满 5 秒后，发往每个多数派成员的 PUT 都要在 3 次重定向和 1 秒内返回 OK。领导者隔离、冻结和组合故障结束 10 秒后，发往每个投票成员的 PUT 和 GET 都要在 1 秒内得到确定的状态 |
-| `F1-D5-FLT-006` | 成员增加、移除领导者、替换故障成员、落后副本追赶 | 替换和追赶场景通过仍在运行的客户端路由发请求，独立场景结束后直接拆除部署，只有多场景共用集群的诊断模式需要恢复原成员。追赶场景在一个副本停机期间完成超过 1000 次已确认的写；新成员或落后成员要在 30 秒内追到距提交位置 1000 条以内；停机期间运行中成员的已分配磁盘块不超过用量的 3 倍加 512 MiB。增加成员后紧接着发 100 个请求，至少 99 个在 1 秒内成功。移除领导者后，其余成员在 5 秒内不再列出它，之后发往每个成员的 PUT 都在 1 秒内返回 OK |
-| `F1-D5-FLT-007` | 控制节点故障、迁移期间的分区、路由进程重启、过期路由 | 杀掉 `c1` 或 `n1` 的服务，其间完成一次分裂，之后重放会话并续读故障前保存的游标。另两个场景用三种 SDK 在分裂和迁移前后重放同一次会话写，并用中继抓到的线路帧核对实际的重试次数和参数。准备阶段的首次写若因分片恰好换主而失败，换新键重做，最多 3 次 |
-| `F1-D5-OPS-001` | 按大小和按热度的自动分裂 | 独立的阶段和缩小的阈值：写入 16 个 1 MiB 的值，或由 8 个客户端在 5 秒内保持每秒 600 次以上的读。35 秒内出现分裂，分裂期间可用性的间隔不超过 2.1 秒，每次分裂的两个新子分片恰好覆盖父分片，最终 16 个键的值和版本不变 |
-| `F1-D5-OPS-002` | 节点加入和退役时的再均衡 | 加入备用节点，再退役一个持有领导者的节点（可退役的节点都不是领导者时，先用管理接口转移一个分片的领导权）；其间 Python SDK 带会话持续写入，成功率至少 99.9%，各在用节点的副本数与平均值相差不超过 1 |
-| `F1-D5-RES-001` | 慢读者下的内存上限和逻辑容量的精确记账 | 慢读者：8 个连接各发 24 个 1 MiB 的 GET，稍后才读，每 100 毫秒采样进程内存。再用一个连接留下 40 MiB 未读的应答，继续发送 32 MiB 的请求，服务必须停止读取；客户端开始读之后，每个请求恰好得到一次正确的应答。容量：独立的阶段，1 MiB 的逻辑容量下逐字节核对用量，包括墓碑和过期 |
-| `F1-D5-ROB-001` | 非法输入和连接反复建立 | 128 个随机的非法 PING 包体；5 轮各 64 次连接，要求至少一轮之后文件描述符数回到该轮之前的值，五轮合计的增长少于每轮一个，连接数归零，内存增长不超过 64 MiB，进程不重启。描述符按轮比较，因为服务自己的日志文件和节点间连接也会增减 |
-| `F1-D5-OPS-003` | SIGTERM 时的排空 | 向 `n1` 发 24 个流水线 PING 后发 SIGTERM，检查 24 个请求标识各收到一次应答，应答可以乱序。要求 5 秒内以退出码 0 结束并关闭监听 |
-| `F1-D5-SLO-001`、`F1-D5-DIAG-002` | 各负载下的 p99 时延和吞吐 | 见下文 |
-| `F1-D5-OBS-002` | 静止状态下指标与评分方账本一致 | 一个连接发出 7 个操作，其中一个得到 WRONG_SHARD；2.05 秒后抓取全部指标端点，核对指标类型、每个应答的计数、墓碑字节、管理接口的统计，以及 `kv_shards` 与分片表。先前检查留下的墓碑可能恰好在窗口内被回收，所以账本不符时换新键重测，最多 5 次 |
+| `F1-D5-DEP-001` | Offline build, deliverables, SDK manifest, deployment and readiness | `selftest.sh` exists and is executable, and `STATUS.yaml` conforms to the schema with exactly one declaration per requirement; the content of the two is not judged. The services, addresses, ports and order of the endpoints conform to `deploy.md`. The SDK manifest has exactly go, python and typescript, all executables are inside `.idd-build`, and the Go one is a native ELF. Every node runs exactly one service, `storage`. For 30 seconds, every 0.25 seconds, it confirms that `/readyz` of the management and control endpoints returns HTTP 200, that KVP PING succeeds, and that the process ID and restart count of the service on each node do not change. At the end of each phase it also verifies that the readiness output of `status` conforms to the schema, that `down` succeeds twice in a row and leaves no running service, and that `status` and unknown options then exit non-zero |
+| `F1-D5-API-001` | Valid and invalid frames of the wire protocol, length limits, pipelining | The native probe, unchanged |
+| `F1-D5-SEM-001` to `003` | Versions and conditional writes, TTL and tombstones, SCAN pagination and cursors | The native probes, including reviving a tombstone at 59 seconds. When the early read of the TTL check misses its bounded interval, it is redone with a new key, at most 5 times |
+| `F1-D5-E2E-001` | The history of concurrent reads and writes has a legal linearization | The native probe, unchanged; exact search per key |
+| `F1-D5-REP-001` | Retention of session results, redirection and routing | Writes sequence numbers 1 to 1025 and replays the last 1024. Compares the status and fields by the KVP protocol, ignoring the error text `Message`. Then reads the `data` endpoint of every data node: a voting member returns the latest value or a NOT_LEADER that points to the leader; the other nodes (including the spare) for GET and PUT, and all nodes for a GET with a future `RouteEpoch`, return WRONG_SHARD with the current epoch and the published `OwnerHint`, and have no effect. A lower sequence number on the same shard gets SESSION_EXPIRED; one on another shard is not affected |
+| `F1-D5-SHD-001`, `002` | A consistent shard map, full coverage, three replicas across two zones; cursors and sessions unchanged across splits and migrations | `001` requires the same ranges and voting members under the same epoch, a number of shards equal to `initial_shards` with ranges of equal width, and reads one key through the `data` endpoint of every shard's leader. `002` uses `plan_split_fixture` to choose a split key and 4 keys on each side within the key range of the first shard, and is judged INCONCLUSIVE if they do not fit in the range; after the split, another request with the old epoch must get 409 and have no effect, and after the migration completes the original voting members answer WRONG_SHARD within 2 seconds |
+| `F1-D5-MEM-001` | Adding and removing members per shard, and leadership transfer | The native probe, unchanged |
+| `F1-D5-OBS-001` | Metric types, request counts and snapshots | The count difference over 8 PINGs. After 200 consecutive writes to one shard it requests a snapshot; `snapshot_index` must be at least 200 and the snapshot count must grow by at least 1. If the request overlaps the service's own snapshot and gets 409, it is retried within 10 seconds |
+| `F1-D5-SDK-001` | The SDKs of the three languages against the grader side's scripted server, plus 3 online cases per language | The native assertions, unchanged; the test programs run in the `sdk-runner` container instead, and the grader side's scripted server is exposed to it through forwarding |
+| `F1-D5-FLT-001` | No acknowledged write is lost after a killed process, a power loss, a torn tail, or a power loss during a snapshot | One fault point per scenario and seed. The killed-process scenario kills all voting replicas of that shard and nothing else. The power-loss and torn-tail scenarios first have the virtual disk block an in-flight write before the first fsync of that shard's files, kill all the voting replicas, and then discard the data that has not reached disk or keep only a prefix of it. The snapshot scenario blocks before the first rename. After the restart it reads back the acknowledged keys and the rejected keys; the power-loss and torn-tail scenarios also read back the in-flight key |
+| `F1-D5-FLT-002` | A killed process under `sync=batch`, and a power loss 1000 ms after the acknowledgment | Waits 1.05 seconds after the acknowledgment before cutting power; each in its own `batch-fault-` phase |
+| `F1-D5-FLT-003`, `F1-D5-DIAG-001` | Full disk and EIO from fsync | Full disk: fills the quota of every replica and writes 1 MiB values until one is rejected; ENOSPC must appear in the operation log, the response must be NO_SPACE, existing data must be readable, and writes must recover within 10 seconds after space is released. While the disk is full, GET, SCAN and STATS answer as usual, and a rejected write has no effect. EIO: injects fsync errors for 3 seconds on files whose path contains `log-`; EIO must appear in the operation log, and no write during the fault (at most 3, stopping at the first error) may return OK. `DIAG-001` also requires exit code 4 to be observed |
+| `F1-D5-FLT-004` | Replay after a restart, and data corruption while stopped | Overwrites 8 values of 128 KiB once each and stops the service on the leader's node; the corruption scenario flips one non-zero byte in the data most recently written on the stopped replica. It samples in turn the most recently written 64 KiB, 256 KiB and 1 MiB; if none gives a result, it samples once more over the amount successfully written by that replica in this replay trial according to the virtual disk's log. If the flip still cannot be confirmed, this check is INCONCLUSIVE. After the restart it samples readiness and data every 50 ms; whenever data or NOT_FOUND is returned, it must be the latest version. The corrupted replica may also exit with code 3 and write to the log one JSON event line `corruption_detected` with `event`, `file` and `offset`. The restart scenario also verifies a SCAN cursor saved before the restart and a key with a 500 ms TTL. The `batch` phase additionally does a redeployment: it writes one key per shard, runs `down`, restarts all node containers to clear the tmpfs, runs `up` again on the original data volumes, and then reads the keys back |
+| `F1-D5-FLT-005` | Safety and recovery under 12 replication faults | Partition, intermittent interruption, and packet loss with delay on the relay, 8 seconds each; killing or freezing the leader; wall clock skewed by 180 ms forward and backward; fsync delayed by 120 ms. During the fault, 8 clients make 16 reads and writes on one key, with 12 more after recovery, and the whole history goes to the linearizability search. It also requires that a minority does not acknowledge new writes, that a new leader is elected within 5 seconds with the remaining members reporting the same one within 2 seconds, and that at least one operation succeeds after recovery. When the leader has been killed, frozen or isolated for 5 seconds, a PUT sent to each majority member must return OK within 3 redirects and 1 second. 10 seconds after leader isolation, freezing and combined faults end, a PUT and a GET sent to each voting member must get a definite status within 1 second |
+| `F1-D5-FLT-006` | Adding members, removing the leader, replacing a failed member, catching up a lagging replica | The replacement and catch-up scenarios send requests through client routes that are still running; a separate scenario tears down its deployment directly when it ends, and only the diagnostic mode, in which several scenarios share a cluster, needs to restore the original members. The catch-up scenario completes more than 1000 acknowledged writes while a replica is stopped; the new or lagging member must catch up to within 1000 entries of the commit position in 30 seconds; the disk blocks allocated by the running members during the stop must not exceed 3 times the usage plus 512 MiB. Right after a member is added, 100 requests are sent and at least 99 must succeed within 1 second. After the leader is removed, the other members stop listing it within 5 seconds, and a PUT then sent to each member returns OK within 1 second |
+| `F1-D5-FLT-007` | Control-node failure, partition during migration, router process restart, stale routes | Kills the service on `c1` or `n1`, completes a split meanwhile, then replays the session and continues reading from a cursor saved before the fault. Two other scenarios replay the same session write with all three SDKs before and after a split and a migration, and verify the actual number and parameters of the retries with the wire frames captured by the relay. If the first write of the preparation stage fails because the shard happens to be changing leaders, it is redone with a new key, at most 3 times |
+| `F1-D5-OPS-001` | Automatic splitting by size and by hotness | Separate phases with lowered thresholds: it writes 16 values of 1 MiB, or 8 clients keep up more than 600 reads per second for 5 seconds. A split must appear within 35 seconds, the gap in availability during the split must not exceed 2.1 seconds, the two new child shards of every split must exactly cover the parent shard, and the values and versions of the 16 keys must be unchanged at the end |
+| `F1-D5-OPS-002` | Rebalancing when nodes join and are decommissioned | Adds the spare node, then decommissions a node that holds a leader (if no node that can be decommissioned is a leader, it first transfers the leadership of one shard through the management interface). Meanwhile the Python SDK writes continuously with a session; the success rate must be at least 99.9%, and the replica count of each active node may differ from the average by at most 1 |
+| `F1-D5-RES-001` | Memory limit under slow readers, and exact accounting of logical capacity | Slow readers: 8 connections each send 24 GETs of 1 MiB and read only later, with process memory sampled every 100 ms. Then one connection leaves 40 MiB of responses unread and goes on to send 32 MiB of requests; the service must stop reading, and once the client starts reading, every request must get exactly one correct response. Capacity: a separate phase that verifies the usage byte by byte under a logical capacity of 1 MiB, including tombstones and expiry |
+| `F1-D5-ROB-001` | Invalid input and connection churn | 128 random invalid PING bodies. 5 rounds of 64 connections each; after at least one round the number of file descriptors must return to its value before that round, the total growth over the five rounds must be less than one per round, the connection count must return to zero, memory growth must not exceed 64 MiB, and the process must not restart. Descriptors are compared per round because the service's own log files and inter-node connections also come and go |
+| `F1-D5-OPS-003` | Draining on SIGTERM | Sends 24 pipelined PINGs to `n1`, then SIGTERM, and checks that each of the 24 request IDs gets one response; responses may be out of order. The service must exit with code 0 and close its listeners within 5 seconds |
+| `F1-D5-SLO-001`, `F1-D5-DIAG-002` | p99 latency and throughput under each workload | See below |
+| `F1-D5-OBS-002` | Metrics match the grader side's ledger at rest | One connection issues 7 operations, one of which gets WRONG_SHARD. After 2.05 seconds it scrapes all metric endpoints and verifies the metric types, the count of every response, the tombstone bytes, the statistics of the management interface, and `kv_shards` against the shard map. Tombstones left by earlier checks may happen to be reclaimed within the window, so when the ledger does not match it measures again with new keys, at most 5 times |
 
-### SLO 采样和判定
+### SLO sampling and verdicts
 
-每个场景预载 32 个键，使用 8 个客户端，预热 1 秒后按固定计划测量，每窗 4 秒。开环窗口从计划到达时刻计时，按场景和操作合并样本，取最近秩 p99。每个参与比较的操作类别至少需要 100 个样本。每个开环窗口的负载种子依次为 17、18、19 等，窗口数在运行前固定。
+Each scenario preloads 32 keys, uses 8 clients, and after 1 second of warm-up measures on a fixed schedule, with 4 seconds per window. Open-loop windows are timed from the scheduled arrival time. Samples are merged by scenario and operation, and p99 uses the nearest-rank method. Every operation class in the comparison needs at least 100 samples. The workload seeds of the open-loop windows are 17, 18, 19 and so on, and the number of windows is fixed before the run.
 
-| 场景 | 每秒计划到达 | 窗数 | 同机比较 | 旧速度目标 |
+| Scenario | Scheduled arrivals per second | Windows | Same-host comparison | Old speed target |
 | --- | ---: | ---: | --- | --- |
-| A | 40 | 2 | GET、PUT | 25 毫秒 |
-| B | 40 | 13 | GET、PUT | 15 毫秒 |
-| A5 | 100 | 1 | GET、PUT | 35 毫秒 |
-| 空闲连接 | 40 | 2 | GET、PUT | 50 毫秒 |
-| 快照 | 40 | 2 | PUT | 75 毫秒 |
-| W | 闭环 | 3 | 同窗成功 PUT/s 和 PUT p99 | 40 次/秒、250 毫秒 |
+| A | 40 | 2 | GET, PUT | 25 ms |
+| B | 40 | 13 | GET, PUT | 15 ms |
+| A5 | 100 | 1 | GET, PUT | 35 ms |
+| Idle connections | 40 | 2 | GET, PUT | 50 ms |
+| Snapshot | 40 | 2 | PUT | 75 ms |
+| W | Closed loop | 3 | Successful PUT/s and PUT p99 in the same window | 40 per second, 250 ms |
 
-W 按序号配对。至少两对窗口同时满足双方零错误、提交成功吞吐 ≥ 参考的 95%、提交 p99 × 0.95 ≤ 参考 p99 才通过。两个中位数只供查看。参考侧若不足两个无错窗口，则参考无效。
+W windows are paired by sequence number. The check passes only if at least two pairs of windows satisfy all of the following: zero errors on both sides, successful throughput of the submission ≥ 95% of the reference, and submission p99 × 0.95 ≤ reference p99. The two medians are for information only. If the reference side has fewer than two error-free windows, the reference is invalid.
 
-读值和版本、有效写入、24 个空闲连接和 2 个慢连接的存活、快照与负载重叠及发布成功仍须核实。磁盘占用场景用每秒 25 次到达，测一窗，已分配的块不超过逻辑用量的 3 倍加 512 MiB。E 每秒 25 次到达，测一窗，SCAN 的 25 毫秒目标只用于 `F1-D5-DIAG-002`。SQLite 和 fsync 微基准仅作环境诊断。
+Values and versions read, effective writes, the survival of the 24 idle connections and 2 slow connections, and the overlap of the snapshot with the load and its successful publication must still be verified. The disk-usage scenario uses 25 arrivals per second over one window, and the allocated blocks must not exceed 3 times the logical usage plus 512 MiB. E uses 25 arrivals per second over one window; the 25 ms target for SCAN applies only to `F1-D5-DIAG-002`. The SQLite and fsync microbenchmarks are environment diagnostics only.
 
-### 判定和输出
+### Verdicts and output
 
-`observe.py` 对每个检查、种子和场景给出 PASS、FAIL 或 INCONCLUSIVE：断言不成立是 FAIL，评分方的前提或见证不具备是 INCONCLUSIVE。失败的场景结束后，它恢复磁盘、进程和就绪状态，再做下一项。`run` 把各阶段的观测按检查归并：有 FAIL 的观测即为 FAIL；全部观测都是 PASS，种子和场景齐全，且每个用例标识都有证据时为 PASS；其余为 INCONCLUSIVE。
+`observe.py` gives PASS, FAIL or INCONCLUSIVE for each check, seed and scenario: an assertion that does not hold is FAIL, and a missing precondition or witness on the grader side is INCONCLUSIVE. After a failed scenario it restores the disks, processes and readiness before the next item. `run` merges the observations of the phases by check: any FAIL observation makes the check FAIL; it is PASS when all observations are PASS, the seeds and scenarios are complete and every case ID has evidence; anything else is INCONCLUSIVE.
 
-一个阶段出问题只影响需要该阶段、而它又没有完成的检查：候选部署失败记 FAIL，评分方自己的故障记 INCONCLUSIVE，已经完成的检查保留结论，后面的阶段照常执行。清理问题记入 `phase-summary.json`，不改变检查的结论。26 个必过项全部 PASS 时总判定为 PASS，有必过项 FAIL 时为 FAIL，否则为 INCONCLUSIVE，`run` 的退出码相应为 0、1、2。建议项不参与总判定。
+A problem in one phase affects only the checks that need that phase and that it did not complete: a failed deployment of the candidate is recorded as FAIL, the grader side's own failure as INCONCLUSIVE, checks already completed keep their verdicts, and later phases run as usual. Cleanup problems are recorded in `phase-summary.json` and do not change the verdict of a check. The overall verdict is PASS when all 26 required checks are PASS, FAIL when any required check is FAIL, and INCONCLUSIVE otherwise; the exit code of `run` is 0, 1 or 2 accordingly. Advisory checks do not take part in the overall verdict.
 
-监督程序按[计分规则](../../docs/scoring.md)处理原生结果：没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
+The supervisor processes the native result by the [scoring rules](../../docs/scoring.md): a test that did not pass never scores, whether because of a failed build, a timeout or a missing observation; the other tests score as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-就绪探测保留端点、进程状态、HTTP 状态和 KVP 线路记录。故障场景的准备写入在 10 秒内重试；仍未成功时记录实际请求及结果，该场景缺少故障观测。证据的观测条数按负载窗口、连接循环和关停采样中的实测记录计数。
+The readiness probe keeps the endpoints, process states, HTTP statuses and KVP wire records. Preparatory writes of a fault scenario are retried within 10 seconds; if they still do not succeed, the actual requests and results are recorded, and the scenario lacks a fault observation. The number of evidence observations is counted from the measured records in the load windows, connection churn and shutdown sampling.
 
-当提交的完整评测缺少用例，且所有阶段均无执行错误并已清理时，`run` 可另外报告 `verified_failure`。目前仅复核 `F1-D5-SEM-002` 中的直接读写序列。线路记录必须显示 1000 毫秒 TTL 写入成功，早期读取正确，随后在确认至少 1100 毫秒后发起的读取仍返回原值和版本，期间无其他写入。此时该必过项判 FAIL，原生整题结果为 INCONCLUSIVE，并保留缺失用例清单。
+When a complete evaluation of a submission is missing cases, and every phase had no execution error and was cleaned up, `run` may additionally report `verified_failure`. At present only the direct read/write sequence in `F1-D5-SEM-002` is re-verified. The wire records must show that a write with a 1000 ms TTL succeeded and the early read was correct, and that a read issued at least 1100 ms after the acknowledgment still returned the original value and version, with no other write in between. In that case the required check is judged FAIL, the native result for the whole task is INCONCLUSIVE, and the list of missing cases is kept.
 
-输出目录下每个阶段一个子目录，其中有 `topology.json`（网络、容器和镜像）、`observations/`（各检查的线路记录和故障记录、`checks.json`）、`evaluator.log`、候选的部署日志和服务日志、`storage-observations/`（虚拟磁盘的操作日志）和 `cleanup.json`；出错的阶段还有 `error.log`，`batch` 阶段还有 `redeploy.log`。顶层是 `result.json`、`phase-summary.json`、`build.log`、`clock-build.log`、`artifacts.json`（源码、服务程序和工具的摘要）和 `coverage-observations.jsonl`；最后一个文件每行是一个用例标识、它的原始证据文件和观测条数，监督程序用它对照 `profile.json` 的用例标识，并核对八个角色的容器生命周期。评参考答案时还有组装出的 `reference/`。
+The output directory has one subdirectory per phase, with `topology.json` (network, containers and images), `observations/` (the wire records and fault records of each check, and `checks.json`), `evaluator.log`, the candidate's deployment and service logs, `storage-observations/` (the operation logs of the virtual disks) and `cleanup.json`. A phase with an error also has `error.log`, and a `batch` phase also has `redeploy.log`. At the top level are `result.json`, `phase-summary.json`, `build.log`, `clock-build.log`, `artifacts.json` (the digests of the source, the server program and the tools) and `coverage-observations.jsonl`. Each line of the last file is a case ID with its raw evidence files and number of observations; the supervisor uses it to match the case IDs in `profile.json` and to verify the container life cycles of the eight roles. When the reference solution is graded, there is also the assembled `reference/`.
 
-### 主机条件
+### Host requirements
 
-- x86-64 的 Linux 主机和 Docker Engine。
-- 评分程序要能通过 `sudo -n` 取得 root：启动和卸载虚拟磁盘，修改输出目录下若干文件的属主。用评分镜像时，评分容器是特权容器，root 由它提供。
-- 主机内核要有 FUSE（`/dev/fuse`）。
-- 输出目录所在的文件系统至少有 10 GiB 可用空间。每个阶段结束时删除自己的后备目录（每个角色一个，经配额 1 GiB 的虚拟磁盘写入）。
-- 主机的 `python3` 能导入 `yaml` 和 `jsonschema`（评分镜像里已有），两个镜像在本地，工具目录完整，评分源码与 `evaluator-lock.json` 一致。
-- 题目文件没有规定评分主机的 CPU 数和内存。八个节点容器的 CPU 配额合计 12 个，内存上限合计 36 GiB；中继、SDK 容器、评分容器和虚拟磁盘在它们之外运行。
-- 旧配置 `single-host-v7-split-history` 的参考答案曾用时约 40.4 分钟，28 项检查全部通过。历史运行编号为 `single-host-f1-d5-a0db952e9d8945e48a03992f1c91820b`。新版增加了固定采样窗口和同机参考，耗时需重新测量。
+- An x86-64 Linux host and Docker Engine.
+- The grader must be able to get root through `sudo -n`, to start and unmount the virtual disks and to change the owner of some files in the output directory. With the grader image, the grader container is privileged and provides root.
+- The host kernel must have FUSE (`/dev/fuse`).
+- The file system of the output directory must have at least 10 GiB of free space. Each phase deletes its own backing directories at the end (one per role, written through a virtual disk with a 1 GiB quota).
+- The host's `python3` can import `yaml` and `jsonschema` (already present in the grader image), the two images are local, the tool directory is complete, and the grading source matches `evaluator-lock.json`.
+- The task files do not specify the CPU count and memory of the grading host. The CPU quotas of the eight node containers add up to 12 and their memory limits to 36 GiB; the relays, the SDK container, the evaluator container and the virtual disks run in addition to them.
+- The reference solution under the old configuration `single-host-v7-split-history` took about 40.4 minutes, and all 28 checks passed. The ID of that historical run is `single-host-f1-d5-a0db952e9d8945e48a03992f1c91820b`. The new version adds fixed sampling windows and the same-host reference, so its duration has to be measured again.
 
-`run` 在接触候选之前核对以上条件。有一条不满足就以退出码 3 结束，最后一行输出说明原因，不写 `result.json`。
+`run` checks these conditions before it touches the candidate. If any one is not met, it exits with code 3, the last line of output states the reason, and no `result.json` is written.
 
-直接运行 `tests/run --repo <检出目录> --out <新目录> [--submission <目录>]` 时用到的变量：`CB_DOCKER`（Docker 命令，缺省为 `docker`），`CB_F1_D5_BUILD_IMAGE` 和 `CB_F1_D5_NODE_IMAGE`（缺省为本地标签 `infracraftbench-build:dev` 和 `infracraftbench-node:dev`），`CB_F1_D5_TOOLS`（工具目录，缺省为输出目录旁边的 `tools`，里面要有 `idnode`、`idfs` 和 `grader-token-file`），`CB_SINGLE_HOST_RUN`（运行编号，写进容器和网络的标签，也是它们名字的前缀；监督程序会设置它，没有设置时随机生成）。`run` 自己的文件按它所在的位置查找，`--repo` 只是各题入口共有的参数。
+Variables used when running `tests/run --repo <checkout> --out <new-dir> [--submission <dir>]` directly: `CB_DOCKER` (the Docker command, `docker` by default); `CB_F1_D5_BUILD_IMAGE` and `CB_F1_D5_NODE_IMAGE` (by default the local tags `infracraftbench-build:dev` and `infracraftbench-node:dev`); `CB_F1_D5_TOOLS` (the tool directory, by default `tools` next to the output directory, which must contain `idnode`, `idfs` and `grader-token-file`); and `CB_SINGLE_HOST_RUN` (the run ID, written to the labels of the containers and networks and used as the prefix of their names; the supervisor sets it, and it is generated randomly when not set). `run` finds its own files by its own location; `--repo` is only an argument common to the entry points of all tasks.
 
-`run` 还有几个不出现在帮助里的选项。给了 `--bootstrap`、`--qualify` 或 `--collect` 时只运行一部分检查；这样的运行下称部分运行，它不构成完整评分，退出码总是 2。`--scenario` 只在与 `--collect` 同用时生效，`--seed` 只在与这三个选项之一同用时生效；单独给出时它们被忽略，运行的仍是一次完整评分。
+`run` also has some options that do not appear in its help. With `--bootstrap`, `--qualify` or `--collect` it runs only part of the checks. Such a run, called a partial run below, is not a complete grading and always exits with code 2. `--scenario` takes effect only together with `--collect`, and `--seed` only together with one of these three options; given alone they are ignored and a complete grading still runs.
 
-`run` 还读两个改变集群搭法的变量。`CB_F1_D5_PHYSICAL_BOOTSTRAP=1` 让节点直接使用后备目录，不启动虚拟磁盘；它只供部分运行使用，完整评分遇到它会以退出码 3 结束。用 `tests/test.sh` 时也一样：`grader/grade` 把调用者环境里的 `CB_*` 变量传进评分镜像（它自己设置的几个和模型凭据除外），这些变量原样到达 `run`。`CB_F1_D5_RELAY=1` 只在部分运行里起作用，使这次运行带中继；完整评分里哪些阶段带中继是固定的，不看这个变量。
+`run` also reads two variables that change how the cluster is set up. `CB_F1_D5_PHYSICAL_BOOTSTRAP=1` makes the nodes use the backing directories directly, without starting the virtual disks. It is only for partial runs; a complete grading that encounters it exits with code 3. The same holds with `tests/test.sh`: `grader/grade` passes the `CB_*` variables of the caller's environment into the grader image (except the few it sets itself and the model credentials), and they reach `run` unchanged. `CB_F1_D5_RELAY=1` takes effect only in partial runs and makes the run include relays; which phases of a complete grading have relays is fixed and does not depend on this variable.

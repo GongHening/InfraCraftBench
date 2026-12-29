@@ -1,29 +1,82 @@
-# 贡献指南
+# Contributing
 
-欢迎通过 [Issues](https://github.com/GongHening/InfraCraftBench/issues) 报告问题，或提交 Pull Request。本文说明修改题目和共用内容时要保持一致的东西。仓库的组织方式见 [README](README.md)，评分方式见 [grader/README.md](grader/README.md)，构建与镜像登记见[维护指南](tools/README.md)。
+We welcome bug reports, fixes and new tasks. This guide explains how to contribute and which parts of the repository have to change
+together. The [README](README.md) describes the layout, the [grader reference](grader/README.md) the grading process, and the
+[maintainer tools](tools/README.md) how images are built and registered.
 
-## 改动之后要保持一致的东西
+## Ways to contribute
 
-各题的评分流程见题目目录下的 `README.md`。
+- **Report a problem.** Open an [issue](https://github.com/GongHening/InfraCraftBench/issues) with the task ID, the grader image digest,
+  the expected and the actual behavior. Attach `result.json` and the receipt if you have a run, after removing anything private. Say
+  whether you observed the problem or inferred it from the code.
+- **Improve a task or the grader.** Keep the change small and explain what it does to existing results.
+- **Propose a new task.** Read the [task guidelines](docs/task-guidelines.md) and open an issue with the idea before you build it.
 
-- **评分配置和镜像清单。** 改动 `tests/profile.json` 后，把它的 SHA-256 写入同目录 `release.json` 的 `profile_sha256`。检查项、判定条件、种子或阈值发生变化时，同步更新 `tests/profile.json` 的 `profile`、`task.toml` 的 `[verifier].profile` 和根 README 题目表里的评分配置名称。
-- **镜像身份。** 在 `tests/release.json` 的 `images` 中填写 `manifest`。只有预期镜像 ID 与它不同才需加 `image_id`。`archives` 中的镜像始终保留自己的 `image_id`。
-- **摘要清单。** 许多题的评分程序在评分前核对评分源码或参考答案的摘要（`evaluator-lock.json`、`*.sha256`、写在评分程序里的摘要常量）。改动被它们覆盖的文件后要重新计算；不要为了让核对通过而放宽核对本身。
-- **参考答案。** 评分时的参考答案由三步得到：复制起始代码 `environment/app`，运行 `solution/solve.sh` 把 `solution/app` 的文件放上去，再删去 `solution/deleted.txt`（若有）列出的文件。按模板生成的阶梯题没有起始代码，参考答案就是 `solution/app`；F2-D2、F2-D3、F2-D4 的参考答案还要加上 Go 模块目录 `vendor/`，它不在仓库里，评分时取自资产镜像 `f2-vendor-30596c1c`（变量 `CB_F2_VENDOR`）。F2-D4 的 `tests/evaluate.py` 计算参考答案摘要时包含 `vendor/`。改起始代码时要确认参考答案仍然成立，并重算覆盖参考答案的摘要。
-- **任务说明只有一份。** `tasks/<题号>/instruction.md` 是唯一的一份，不放进 `environment/app`；评分程序不能要求提交里有这个文件。
-- **评测侧的副本。** 有的题在 `tests/` 里保存了起始代码中接口文件的副本，两者必须逐字节相同。
-- **共用内容。** 从根目录运行 `bash tools/check-offline`。离线检查和镜像构建都从[共用源码](tools/inputs/shared/)准备依赖。修改依赖时先检查[补丁](tools/image/patches/)和各题的锁定清单，然后[更新共用源码摘要](tools/README.md#共用源码)。
-- **评分镜像。** 评分程序、参考答案或依赖变动后，从受影响题目的 `task.toml` 移除不再对应当前源码的 `[grader]`、`[verifier].reference_run` 和 `[verifier].reference_duration_sec`。保留评分配置、主机要求和运行依赖清单。重新构建、验证后再按[评分指南](tools/README.md#构建和登记评分镜像)登记。
-- **埋设的缺陷。** 改动场景题或综合题起始代码里的缺陷时，同步该题 README 的“埋设的缺陷”一节。
+You are responsible for what you submit. Use coding agents as you like, but understand and check the result.
 
-## 写法
+## Before you open a pull request
 
-- **不依赖某一台机器。** 不要把主机名、站点名、用户名、主目录、检出的绝对路径或某台机器的 CPU 编号写进文件。程序从自身的位置推导路径；CPU 的分配从当前可用的 CPU 计算，或取自环境变量。文档写需要的条件，不写具体的机器。
-- **评分时不写题目目录。** 监督程序在评分前后各记录一次 `tasks/<题号>/` 的内容，有变化就把全部测试记为 FAIL。评分程序的输出都写到输出目录或它自己建的临时目录里。
-- **不提交运行记录。** 智能体的会话记录、带账号标识的日志和评分输出不入库。
-- **公开标记。** 每道题的 `instruction.md` 以及起始代码和参考答案里的大多数文件带[公开标记](tools/inputs/shared/canary.yaml)；新增这类文件时，只要格式允许写注释就带上它。
-- **语言。** 仓库文档（各级 README、本文件）用中文；任务说明、接口文件等任务材料和代码注释用英文。
+Run the offline checks from the repository root. They need no Docker and take several minutes:
 
-## 提交与签署
+```bash
+bash tools/check-offline
+```
 
-提交使用 [DCO 1.1](https://developercertificate.org/) 签署：`git commit -s`。Pull Request 里请写明改了什么、做了哪些检查以及结果；没有重新评分的改动要明说。
+[Unit tests](tools/README.md#unit-tests) lists the dependencies. Pull requests run the same command. The offline checks do not build
+images or grade anything, so a change to a grader or reference solution also needs a real run. See
+[what evidence to provide](docs/reviewing.md#what-evidence-to-ask-for).
+
+## What has to stay consistent
+
+Each task's `README.md` describes how it is graded.
+
+- **Grading profile and image list.** After changing `tests/profile.json`, write its SHA-256 to `profile_sha256` in `release.json` in the
+  same directory. If checks, verdict rules, seeds or thresholds change, also update `profile` in `tests/profile.json`,
+  `[verifier].profile` in `task.toml` and the profile name in the task table of the main README.
+- **Image identity.** Set `manifest` for each entry of `images` in `tests/release.json`. Add `image_id` only if the expected image ID
+  differs from it. Images in `archives` always keep their own `image_id`.
+- **Digest lists.** Many graders verify digests of the grading sources or the reference solution before they start
+  (`evaluator-lock.json`, `*.sha256`, constants in the grader). Recompute them after changing a covered file. Never loosen the
+  verification to make it pass.
+- **Reference solution.** The grader copies the starter code `environment/app` and runs `solution/solve.sh`, which adds the files of
+  `solution/app` and removes those listed in `solution/deleted.txt`, if that file exists. The ladder tasks generated
+  from the template have no starter code, so `solution/app` is the whole reference. F2-D2, F2-D3 and F2-D4 also need the Go module
+  directory `vendor/`. It is not in the repository: the grader takes it from the asset image `f2-vendor-30596c1c` (variable
+  `CB_F2_VENDOR`), and `tests/evaluate.py` of F2-D4 includes it in the digest of the reference. After changing starter code, confirm that
+  the reference still works and recompute the digests that cover it.
+- **One task statement.** `tasks/<task>/instruction.md` is the only copy. Do not put it into `environment/app`, and do not let a grader
+  require it in a submission.
+- **Copies on the grader side.** Some tasks keep copies of interface files from the starter code in `tests/`. Both must be identical
+  byte for byte.
+- **Shared sources.** The offline checks and the image build both take dependencies from the [shared sources](tools/inputs/shared/). Before
+  changing one, check the [patches](tools/image/patches/) and the lock files of the tasks. Then
+  [update the digest](tools/README.md#shared-sources).
+- **Grader images.** After changing a grader, a reference solution or a dependency, remove `[grader]` and the `reference_run`,
+  `reference_duration_sec` and `reference_inputs_sha256` of `[verifier]` from the `task.toml` of the affected tasks if they no longer
+  match the source. Keep the grading profile, the host requirements and the list of runtime dependencies. Build and verify a new image, then
+  [register it](tools/README.md#building-and-registering-grader-images).
+- **Rubric.** `tests/rubric.json` assigns the points of a task and is part of its grader image. Changing it invalidates the image and the
+  existing results of that task. Ranking points are in `grader/ranking.json`, which affects only summaries. After changing either,
+  update the [rubric page](docs/rubric.md) too.
+- **Planted defects.** If you change a defect in the starter code of a scenario or composite task, update the "Planted defects" section of
+  its README.
+
+## Style
+
+- **No dependence on one machine.** Do not write host names, site names, user names, home directories, absolute checkout paths or CPU
+  numbers of a particular machine into files. Programs derive paths from their own location, and compute CPU assignments from the
+  available CPUs or take them from environment variables. Documentation states requirements, not machines.
+- **Grading does not write to the task directory.** The supervisor records the content of `tasks/<task>/` before and after grading. If it
+  changed while the submission was running, every test is a FAIL. A change during the paired reference run leaves the task without a score. Graders write to the output directory or to temporary directories they create.
+- **No run records.** Agent transcripts, logs with account identifiers and grading output do not belong in the repository.
+- **Public canary.** The `instruction.md` of every task and most files of the starter code and reference solutions contain the
+  [public canary](tools/inputs/shared/canary.yaml). Add it to new files of these kinds if their format allows comments.
+- **Language.** Write documentation, task materials and code comments in English. Text in other languages is fine as test data, for
+  example for tokenizers and Unicode handling.
+
+## Pull requests and sign-off
+
+Sign your commits under the [DCO 1.1](https://developercertificate.org/) with `git commit -s`. In the pull request, say what changed,
+which checks you ran and what they showed. If nothing was graded again, say so.
+
+Reviewers follow the [review guide](docs/reviewing.md).

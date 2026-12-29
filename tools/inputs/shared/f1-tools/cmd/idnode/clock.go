@@ -1,5 +1,5 @@
 // clock.go adds the per-process CLOCK_REALTIME offset fault primitive (spec
-// §19.4 "时钟偏移") to idnode, backed by internal/clockskew.
+// §19.4 "clock skew") to idnode, backed by internal/clockskew.
 //
 //	POST /grader/clock {"offset_ms": N}   |N| <= 200; shift every process of
 //	                                      every service by N ms and remember it

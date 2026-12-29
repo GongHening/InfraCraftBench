@@ -1,28 +1,28 @@
-# 共用内容
+# Shared content
 
-几道题共用的内容放在这里。只被一道题使用的文件都在该题自己的目录 `tasks/<题号>/` 里。
+Content shared by several tasks lives here. Files used by only one task are in that task's own directory, `tasks/<task>/`.
 
-| 路径 | 内容 | 谁在用 |
+| Path | Contents | Used by |
 | --- | --- | --- |
-| [`grader/`](grader/README.md) | 评分入口：`grade` 在主机上启动一道题的评分镜像；`launch` 拉取该题的镜像、解包资产并启动监督程序；`supervisor/` 启动该题的评分程序，观察它启动的容器，写出结果和收据；`image/` 是评分镜像的构建方法 | 全部 25 题 |
-| `cbtools/` | 评分程序共用的 Python 库：存储类和推理类阶梯题的原生评分器（`grader/`）、容器与网络命名空间的管理（`runtime/`）、KVP 协议编解码（`protocols/`）、提交的静态检查（`validation/`）、F3 的开发驱动与运行时锁（`runtime/f3/`） | F1-D2、F1-D3、F1-D4、F2-D2、F2-D3、F2-D4、F3-D2、F3-D3、S11、S13 的评分；F1、F2 资产包的构建；F3 运行时镜像的构建（`f3/runtime.Dockerfile` 复制 `runtime/f3/corpus.py` 和 `runtime/f3/assets.py`） |
-| `simaccel/` | 模拟加速器 SimAccel：设备核心、守护进程、客户端库、分词器、判定用的参照实现和接口文件，见其中的 README | F2-D2、F2-D3、F2-D4、S11、S12、S13、S14、X2、X5 的评分。S2 使用资产镜像中的预编译程序和这里的管理协议文件 |
-| `f1-suites/` | `assemble` 在评分包中合并共用模块和题目专用模块。`common/` 存放这三题共用的 19 个模块，`d3-d4/` 存放后两题共用的 6 个模块 | F1-D2、F1-D3、F1-D4 |
-| `f1-tools/` | 存储类题目的 Go 工具：节点代理 `idnode`、负载 `idload`、检查 `idcheck`、故障卷 `idfs` | F1-D4、F1-D5、F2-D4、S9、S11 的评分；F1-D2、F1-D3、F2-D2、F2-D3 资产包和 F3-D2 评测镜像的构建 |
-| [`images/`](images/README.md) | 多道题共用的构建镜像和节点镜像的配方 | 评分时用的是已发布的镜像，配方只在重建时用到 |
-| `f3/` | F3 运行时镜像的配方（解释器、三个轮子、语料） | F3-D2 的运行时镜像；F3-D3、S3、S19、X5 的资产镜像或运行镜像里是同一套运行时和语料 |
-| `corpus/` | 训练语料 corpus-v1 的构建脚本、来源清单和来源记录 | 同上，只在重建时用到 |
-| `pins.env` | 上面两项配方用到的下载地址、版本和校验和 | `f3/runtime.Dockerfile`、`tasks/f3-d2/tests/image/` |
-| `Makefile` | 两个构建目标：`build-tools` 编译 `f1-tools` 的四个工具到 `shared/build/bin`，`build-simaccel` 编译模拟加速器。用法是 `make -C shared 目标` | F2-D4 评分时没有预编译工具的情况；资产包的构建 |
-| `canary.yaml`、`canary.hidden.yaml` | 公开标记和隐藏标记，含义写在两个文件的注释里 | 隐藏标记被 F1、F2 阶梯题的评分程序用来拒绝含有评分材料的提交 |
+| [`grader/`](grader/) | The part of the grader that runs inside the grader image: `launch` pulls the task's images, unpacks the assets and starts the supervisor; `supervisor/` starts the task's grader, observes the containers it starts, and writes the result and the receipt; `cb_sandbox.py` runs submitted programs in separate containers. The host entry point `grade` is in [`grader/`](../../../grader/README.md) at the repository root, and the image recipe is in [`tools/image/`](../../image/) | All 25 tasks |
+| `cbtools/` | The Python library shared by the graders: the native grader of the storage and inference ladder tasks (`grader/`), management of containers and network namespaces (`runtime/`), the KVP protocol codec (`protocols/`), static checks of submissions (`validation/`), and the development driver and runtime lock of F3 (`runtime/f3/`) | Grading of F1-D2, F1-D3, F1-D4, F2-D2, F2-D3, F2-D4, F3-D2, F3-D3, S11 and S13; building the F1 and F2 asset packages; building the F3 runtime image (`f3/runtime.Dockerfile` copies `runtime/f3/corpus.py` and `runtime/f3/assets.py`) |
+| `simaccel/` | The simulated accelerator SimAccel: device core, daemon, client library, tokenizer, the reference implementation used for verdicts, and interface files; see the README in it | Grading of F2-D2, F2-D3, F2-D4, S11, S12, S13, S14, X2 and X5. S2 uses the precompiled programs in its asset image and the management protocol file from here |
+| `f1-suites/` | `assemble` merges the shared modules and the task-specific modules in the grading package. `common/` holds the 19 modules shared by these three tasks, and `d3-d4/` the 6 modules shared by the latter two | F1-D2, F1-D3, F1-D4 |
+| `f1-tools/` | The Go tools of the storage tasks: node agent `idnode`, load generator `idload`, checker `idcheck`, fault-injecting volume `idfs` | Grading of F1-D4, F1-D5, F2-D4, S9 and S11; building the asset packages of F1-D2, F1-D3, F2-D2 and F2-D3 and the evaluator image of F3-D2 |
+| [`images/`](images/README.md) | The recipes of the build image and the node image shared by several tasks | Grading uses the published images; the recipes are used only for rebuilding |
+| `f3/` | The recipe of the F3 runtime image (interpreter, three wheels, corpus) | The runtime image of F3-D2; the asset or runtime images of F3-D3, S3, S19 and X5 contain the same runtime and corpus |
+| `corpus/` | The build script, source list and provenance record of the training corpus corpus-v1 | As above; used only for rebuilding |
+| `pins.env` | The download addresses, versions and checksums used by the two recipes above | `f3/runtime.Dockerfile`, `tasks/f3-d2/tests/image/` |
+| `Makefile` | Two build targets: `build-tools` compiles the four tools of `f1-tools` into `shared/build/bin`, and `build-simaccel` compiles the simulated accelerator. Usage: `make -C shared TARGET` | F2-D4 grading when there are no precompiled tools; building the asset packages |
+| `canary.yaml`, `canary.hidden.yaml` | The public canary and the hidden marker; their meaning is in the comments of the two files | The graders of the F1 and F2 ladder tasks use the hidden marker to reject submissions that contain grading material |
 
-## 改动这里的文件之前
+## Before changing files here
 
-- **`shared/` 是 Python 的导入根。** 评分程序把 `shared/` 放在 `PYTHONPATH` 上来导入 `cbtools`，监督程序的导入根则是 `shared/grader/`。`shared/grader/` 和 `shared/simaccel/` 里不能加 `__init__.py`：S11 的评分程序有一个自己的模块叫 `grader`，F2-D3 的评测程序（`tasks/f2-d3/tests/scenarios.py`）要导入评分工具包里的客户端模块 `simaccel`，而 `shared/` 在这两题的搜索路径上都排在最前面（F2-D3 用的是它暂存的副本），这两个目录一旦成为包就会遮住那两个模块。S13 也有一个叫 `grader` 的模块，但它的评分目录排在 `shared/` 之前。
-- **F1 检查模块。** 评分包中每个模块名只对应一个实现。三题共用的模块放入 `f1-suites/common/`，D3 和 D4 共用的放入 `f1-suites/d3-d4/`，各题专用的留在 `tests/package/tests/suites/`。
-- **SimAccel 管理协议。** S2、S11、S12 和 S13 在暂存评分源码时从 `simaccel/interfaces/` 复制 `simaccel_admin.proto` 到 `oracle/`。修改协议时需同步 S2 的 `tests/grading/evaluator-lock.json` 及 `tests/execute` 里的锁摘要。
-- **F2 评分补丁。** F2-D2 评分时给 `grader/run.py` 和 `grader/f2/` 下的六个模块打补丁（`tasks/f2-d2/tests/verifier-rules.patch`），再核对打完补丁后的摘要（同目录的 `verifier-rules.sha256`）；F2-D3 用 `tasks/f2-d3/tests/native.patch`，它还涉及 `runtime/simaccel.py` 和 `simaccel/daemon/internal/dev/step.go`。改动这些文件后，检查两份补丁能否应用，并更新受影响的摘要。
-- **F2-D4 的评分库清单。** 评分程序按 `tests/package/hidden/verifier-manifest.json` 核对暂存的评分库。更新共用库或 F2-D4 的替换模块后，运行 `tasks/f2-d4/tests/refresh-verifier-manifest` 更新清单，再加 `--check` 核对。修改 `tests/native/` 下的模块也要更新 `tests/evaluator-lock.sha256`。
-- **其他题的补丁。** `tasks/f1-d4/tests/image/idfs.patch` 和 `tasks/f1-d5/tests/prepare-tools` 按原文修改 `f1-tools/cmd/idfs/main.go` 和 `cmd/idnode/main.go`；S14 在 `tasks/s14/tests/image/simaccel/` 里保存了 `simaccel` 中三个文件的改动版本。改动这些文件后要核对补丁还能打上。
-- **评分输入。** 多道题的 `tests/profile.json` 把这里的目录列在 `inputs` 里，监督程序会把它们每个文件的摘要记进输出目录的 `.bench/source-inputs.json`，收据里是这份清单的摘要 `source_inputs_sha256`。这些摘要只是记录，不与固定值比较。
-- **评分镜像不会跟着变。** 评分镜像里装的是构建镜像时的整份检出。改动这里的文件之后，用到它的题已登记的评分镜像就不再对应当前目录树，要按 [`grader/README.md`](grader/README.md) 重新构建并重新评参考答案。
+- **`shared/` is a Python import root.** The graders put `shared/` on `PYTHONPATH` to import `cbtools`; the supervisor's import root is `shared/grader/`. Do not add an `__init__.py` to `shared/grader/` or `shared/simaccel/`: the S11 grader has a module of its own called `grader`, and the F2-D3 evaluator (`tasks/f2-d3/tests/scenarios.py`) imports the client module `simaccel` from the grading kit, while `shared/` comes first in the search path of both tasks (F2-D3 uses its staged copy). If either directory became a package, it would shadow the corresponding module. S13 also has a module called `grader`, but its grading directory comes before `shared/`.
+- **F1 check modules.** Each module name in the grading package has exactly one implementation. Modules shared by all three tasks go in `f1-suites/common/`, those shared by D3 and D4 go in `f1-suites/d3-d4/`, and those specific to one task stay in `tests/package/tests/suites/`.
+- **SimAccel management protocol.** S2, S11, S12 and S13 copy `simaccel_admin.proto` from `simaccel/interfaces/` to `oracle/` when they stage the grading source. When you change the protocol, also update S2's `tests/grading/evaluator-lock.json` and the lock digest in `tests/execute`.
+- **F2 grading patches.** During grading, F2-D2 patches `grader/run.py` and the six modules under `grader/f2/` (`tasks/f2-d2/tests/verifier-rules.patch`) and then checks the digests after patching (`verifier-rules.sha256` in the same directory). F2-D3 uses `tasks/f2-d3/tests/native.patch`, which also touches `runtime/simaccel.py` and `simaccel/daemon/internal/dev/step.go`. After changing these files, check that both patches still apply and update the affected digests.
+- **The F2-D4 grading library manifest.** The grader checks the staged grading library against `tests/package/hidden/verifier-manifest.json`. After updating the shared library or F2-D4's replacement modules, run `tasks/f2-d4/tests/refresh-verifier-manifest` to update the manifest, then run it again with `--check` to verify. A change to the modules under `tests/native/` also requires updating `tests/evaluator-lock.sha256`.
+- **Patches of other tasks.** `tasks/f1-d4/tests/image/idfs.patch` and `tasks/f1-d5/tests/prepare-tools` modify `f1-tools/cmd/idfs/main.go` and `cmd/idnode/main.go` by matching the original text. S14 keeps modified versions of three files of `simaccel` in `tasks/s14/tests/image/simaccel/`. After changing these files, verify that the patches still apply.
+- **Grading inputs.** The `tests/profile.json` of several tasks lists directories from here in `inputs`. The supervisor records the digest of every file in them in `.bench/source-inputs.json` in the output directory, and the receipt holds the digest of that manifest, `source_inputs_sha256`. These digests are only a record and are not compared with fixed values.
+- **Grader images do not follow.** A grader image contains the complete checkout from the time the image was built. After files here change, the registered grader images of the tasks that use them no longer correspond to the current directory tree. Rebuild them as described in [`tools/README.md`](../../README.md#building-and-registering-grader-images) and grade the reference solutions again.

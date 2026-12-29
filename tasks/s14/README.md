@@ -1,204 +1,204 @@
-# S14：Lanternfish 前缀缓存的跨租户隔离
+# S14: Lanternfish, cross-tenant isolation of the prefix cache
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S14` 构建本地镜像 `infracraftbench-grader:s14`，再执行 `tasks/s14/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree S14` to build the local image `infracraftbench-grader:s14`, then run `tasks/s14/tests/test.sh --out NEW_DIR`.
 
-## 题目
+## Task
 
-Lanternfish 是一个多租户推理平台，由三个 Go 网关副本、每台设备一个 Rust 加 C 的引擎、Python 写的控制服务和计费服务，以及 Python 和 TypeScript 两套 SDK 组成，底层设备是模拟加速器 SimAccel。题面给出安全报告 LF-SEC-2026-031：前缀缓存在租户之间泄漏，已吊销的 API 密钥仍然可用，缓存命中的折扣记到了别的租户账上。被测模型要按变更请求 `task/spec.md` 修改现有组件，使 `task/requirements.json` 的 37 条要求（34 条 MUST，3 条 SHOULD）成立，同时保留租户内部的缓存复用。管理员在请求执行期间可以同时更新租户的共享授权和价表，已准入的请求必须沿用准入时的配置，哪怕新请求先完成。预算是 16 小时和 1.6 亿个新 token。
+Lanternfish is a multi-tenant inference platform. It consists of three Go gateway replicas, one engine per device written in Rust and C, a control service and a billing service in Python, and two SDKs, one in Python and one in TypeScript. The underlying devices are the simulated accelerator SimAccel. The task statement presents the security report LF-SEC-2026-031: the prefix cache leaks between tenants, revoked API keys still work, and the discount for cache hits is credited to other tenants. The agent must modify the existing components according to the change request `task/spec.md` so that the 37 requirements of `task/requirements.json` (34 MUST, 3 SHOULD) hold, while keeping cache reuse within a tenant. Administrators may update a tenant's sharing authorization and prices while requests are running. A request that has been admitted must keep the configuration it was admitted with, even if newer requests complete first. The budget is 16 hours and 160 million new tokens.
 
-本题的评分配置是 `single-host-v1.3`。
+The grading profile of this task is `single-host-v1.3`.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 题面，仓库里只有这一份。其中的相对路径以 `/app` 为起点。 |
-| `task.toml` | 元数据：预算、评分配置名、主机条件。 |
-| `environment/Dockerfile` | 解题镜像配方。以工具链镜像为基础，复制运行时的两个客户端库和词表，把起始代码放在 `/app`。 |
-| `environment/app/` | 起始代码。`lanternfish/` 是各组件和部署脚本，`tests/` 是自带测试，`task/` 是变更请求、要求清单、拓扑、故障计划、负载生成器和接口说明。顶层还有 `build.sh`、`deploy.sh`、`selftest.sh`、`README.md`、`SCORING.md`，以及题面提到的 `STATUS.yaml`（每条要求都填 `not_done`）和 `BUDGET.md`。`task/interfaces/upstream.json` 里记录的来源路径在仓库中并不存在。 |
-| `solution/solve.sh` | 把参考答案放到起始代码上。 |
-| `solution/app/` | 参考答案相对起始代码的 25 个文件，其中 23 个替换原文件，2 个是新增的。 |
-| `solution/deleted.txt` | 参考答案从起始代码中去掉的文件：`BUDGET.md` 和 `STATUS.yaml`。 |
-| `tests/test.sh` | 评分入口。带 `--submission` 时评提交，省略时评参考答案。 |
-| `tests/run`、`tests/driver.py` | 评分入口和宿主机一侧的程序：组装参考答案、构建、启动容器、执行故障操作、汇总结果。 |
-| `tests/evaluator.py` | 在评估容器里运行的程序：发出全部请求，读取设备记录，给出各项检查的判定。 |
-| `tests/relay.py` | 三种转发程序：网关到引擎的转发、c3 到控制服务的转发、SDK 被测程序标准输入输出的转发。 |
-| `tests/grading/` | `promtext.py` 解析 Prometheus 文本格式并检查标签约定，评估程序只用 `provenance.py` 里的区间合并函数，`sdk_matrix.py` 是 SDK 协议矩阵，`snapshot.py` 编排租户配置变更并核对准入、缓存、账本和审计，`deployment.py` 模拟节点代理并核对 `deploy.sh` 的行为和它下发的配置。 |
-| `tests/test_checks.py` | 不依赖容器。用内存中的服务跑完整个评估流程：合规的服务通过全部检查，每种缺陷使对应的检查失败，单个阶段出错只影响依赖它的检查；另外覆盖 `driver.py` 的结果汇总、退出码和提交目录检查。 |
-| `tests/test_snapshot.py`、`tests/test_performance.py` | 不依赖容器的判分回归用例，覆盖配置快照、缓存与压力、重试及性能证据汇总。 |
-| `tests/test_deployment.py` | 不依赖容器，核对 `deploy.md` §8 写出的启动命令、环境变量和配置字段与 `driver.py` 的 `launch` 一致。 |
-| `tests/performance.json` | 11 个性能指标、对应必过项和比较方向。 |
-| `tests/profile.json` | 评分配置：种子、角色、检查项、覆盖规则，以及评分要读取的本目录之外的路径。 |
-| `tests/release.json` | 已发布的运行镜像的摘要和 `profile.json` 的摘要。 |
-| `tests/image/` | 运行镜像的构建配方，见“运行镜像”一节。 |
+| `instruction.md` | The task statement, the only copy in the repository. The relative paths in it start from `/app`. |
+| `task.toml` | Metadata: budget, grading profile name, host requirements. |
+| `environment/Dockerfile` | The image recipe of the working environment. It is based on the toolchain image, copies the two client libraries and the vocabulary of the runtime, and places the starter code in `/app`. |
+| `environment/app/` | The starter code. `lanternfish/` holds the components and the deployment scripts, `tests/` the bundled tests, and `task/` the change request, requirement list, topology, fault plans, workload generator and interface descriptions. The top level also has `build.sh`, `deploy.sh`, `selftest.sh`, `README.md`, `SCORING.md`, and the `STATUS.yaml` (with `not_done` for every requirement) and `BUDGET.md` mentioned in the task statement. The source paths recorded in `task/interfaces/upstream.json` do not exist in the repository. |
+| `solution/solve.sh` | Places the reference solution on the starter code. |
+| `solution/app/` | The 25 files of the reference solution relative to the starter code; 23 of them replace original files and 2 are new. |
+| `solution/deleted.txt` | The files that the reference solution removes from the starter code: `BUDGET.md` and `STATUS.yaml`. |
+| `tests/test.sh` | The grading entry point. It grades the submission given with `--submission`, or the reference solution when that is omitted. |
+| `tests/run`, `tests/driver.py` | The grading entry point and the program on the host side: assembles the reference solution, builds, starts the containers, performs the fault operations and aggregates the results. |
+| `tests/evaluator.py` | The program that runs in the evaluator container: sends all requests, reads the device records and gives the verdict of each check. |
+| `tests/relay.py` | Three forwarding programs: from the gateways to the engines, from c3 to the control service, and for the standard input and output of the SDK programs under test. |
+| `tests/grading/` | `promtext.py` parses the Prometheus text format and checks the label contract; of `provenance.py` the evaluator uses only the interval merging function; `sdk_matrix.py` is the SDK protocol matrix; `snapshot.py` orchestrates the tenant configuration changes and verifies admission, cache, ledger and audit; `deployment.py` simulates the node agents and verifies the behavior of `deploy.sh` and the configuration it sends out. |
+| `tests/test_checks.py` | Needs no containers. It runs the whole evaluation flow against in-memory services: a conforming service passes all checks, each defect makes the corresponding check fail, and an error in a single phase affects only the checks that depend on it. It also covers the aggregation of results, the exit codes and the submission directory check of `driver.py`. |
+| `tests/test_snapshot.py`, `tests/test_performance.py` | Regression cases for the verdicts that need no containers, covering configuration snapshots, cache and pressure, retries and the aggregation of performance evidence. |
+| `tests/test_deployment.py` | Needs no containers; verifies that the start commands, environment variables and configuration fields written in `deploy.md` §8 match `launch` in `driver.py`. |
+| `tests/performance.json` | 11 performance metrics with their required checks and directions of comparison. |
+| `tests/profile.json` | The grading profile: seeds, roles, checks, coverage rules, and the paths outside this directory that grading reads. |
+| `tests/release.json` | The digests of the published runtime images and the digest of `profile.json`. |
+| `tests/image/` | The build recipe of the runtime image; see the "Runtime images" section. |
 
-## 评分方式
+## Grading
 
-### 流程
+### Procedure
 
-`tests/test.sh --out DIR [--submission DIR]` 通过共享评分入口调用监督程序。单题适配器为 `tests/run --repo <检出目录> --out <新目录> [--submission <目录>]`。
+`tests/test.sh --out DIR [--submission DIR]` calls the supervisor through the shared grading entry point. The adapter of this task is `tests/run --repo <checkout> --out <new-dir> [--submission <dir>]`.
 
-没有 `--submission` 时，`driver.py` 在输出目录下组装参考答案：复制 `environment/app`，再对这份副本执行 `solution/solve.sh`。给出 `--submission` 时直接复制提交目录。目录里有指向目录之外的符号链接、悬空链接、套接字或设备文件时，整份提交得 0 分。
+Without `--submission`, `driver.py` assembles the reference solution under the output directory: it copies `environment/app` and then runs `solution/solve.sh` on the copy. With `--submission`, it copies the submission directory as is. If the directory contains a symbolic link that points outside the directory, a dangling link, a socket or a device file, the whole submission scores 0.
 
-读取提交之前先做一次自检：CPU 支持 x86-64-v3，两个镜像可用，运行镜像里的客户端库、词表和 oracle 能加载，模型文件能写出。自检不通过时以退出码 3 结束，最后一行输出写明原因，不产生成绩。
+Before the submission is read, a self-check runs: the CPU supports x86-64-v3, both images are available, the client libraries, the vocabulary and the oracle in the runtime image can be loaded, and the model file can be written. If the self-check does not pass, the run ends with exit code 3, the last line of output states the reason, and no score is produced.
 
-之后分两步：
+Two steps follow:
 
-1. 构建。在一个没有网络的容器里执行 `bash build.sh`，取出 `.lf-build/bin`、`.lf-build/services` 和 `.lf-build/sdk`，再执行 `bash selftest.sh` 并保存它写出的 JUnit 文件。总时限 1500 秒，其中自带测试最多 420 秒。构建失败只让 BLD-001 不通过；网关和引擎已经产出时照常部署。
-2. 对每个种子部署一次并评估。评估程序在 1080 秒后不再发出请求，之后只剩部署命令检查；评估容器时限是 1320 秒。到时限时采用已经写出的检查结果。
+1. Build. `bash build.sh` runs in a container without network access; `.lf-build/bin`, `.lf-build/services` and `.lf-build/sdk` are taken out; then `bash selftest.sh` runs and the JUnit file it writes is saved. The total time limit is 1500 seconds, of which the bundled tests may use at most 420 seconds. A build failure only makes BLD-001 fail; if the gateway and the engine have been produced, they are deployed as usual.
+2. Deploy and evaluate once for each seed. The evaluator sends no more requests after 1080 seconds, and only the deployment command checks remain after that; the time limit of the evaluator container is 1320 seconds. When a time limit is reached, the check results already written are used.
 
-评估程序分阶段运行。一个阶段出错时，只有需要它的检查没有结论，其余检查照常判定。每判定一项就更新 `checks.json`。某个种子部署失败时继续下一个种子。
+The evaluator runs in phases. When a phase has an error, only the checks that need it are inconclusive, and the other checks are decided as usual. `checks.json` is updated after every verdict. When the deployment for one seed fails, grading continues with the next seed.
 
-### 容器和角色
+### Containers and roles
 
-提交角色使用工具链镜像，文件导出、设备和评估角色使用可信运行镜像。各容器以调用者的用户身份运行，去掉全部 capability，根文件系统只读。运行提交程序的容器把构建产物以只读方式挂载在 `/app`。`profile.json` 列出 20 个角色：
+The submission's roles use the toolchain image; the file export, device and evaluation roles use the trusted runtime image. The containers run as the caller's user with all capabilities dropped and a read-only root filesystem. Containers that run submitted programs mount the build artifacts read-only at `/app`. `profile.json` lists 20 roles:
 
-| 角色 | 作用 |
+| Role | Purpose |
 | --- | --- |
-| `preflight` | 在读取提交之前加载 oracle，并从可信镜像中提取两个客户端库和词表。 |
-| `build` | 离线构建并运行提交自带的测试，整次评分只有一个。 |
-| `control`、`billing` | 提交的控制服务和计费服务，各有自己的状态目录。 |
-| `sim-d1`、`sim-d2`、`sim-d3` | 评分方的 SimAccel 模拟器守护进程，没有网络，每个模拟一台带 24 GiB 设备内存的设备。模拟的设备内存不占用主机内存。 |
-| `d1`、`d2`、`d3` | 提交的引擎，只能看到对应模拟器的应用套接字。 |
-| `dispatch-d1`、`dispatch-d2`、`dispatch-d3` | 网关到引擎之间的转发程序。它把请求里的设备标签换成评分方生成的标签，并记录每次转发。SNP-001 期间按请求 ID 暂停两次转发。 |
-| `control-relay` | c3 访问控制服务时经过的转发程序，评分时用它中断 c3 与控制服务的连接。 |
-| `c1`、`c2`、`c3` | 提交的三个网关副本。 |
-| `evaluator` | 评估程序。它挂载设备的管理套接字、事件记录、转发记录和证据目录。 |
-| `sdk` | 运行提交的两个 SDK 被测程序。它与评估容器共用网络命名空间，文件系统和进程空间是分开的；评估程序经转发程序读写被测程序的标准输入输出，也在这里运行提交的 `deploy.sh`。 |
-| `ledger-export` | 结算阶段停下计费服务后，在只读挂载的计费数据上运行提交的账本导出程序。 |
+| `preflight` | Loads the oracle before the submission is read, and extracts the two client libraries and the vocabulary from the trusted image. |
+| `build` | Builds offline and runs the submission's bundled tests; there is only one for the whole grading. |
+| `control`, `billing` | The submission's control service and billing service, each with its own state directory. |
+| `sim-d1`, `sim-d2`, `sim-d3` | The grader side's SimAccel simulator daemons, without network access, each simulating one device with 24 GiB of device memory. The simulated device memory does not occupy host memory. |
+| `d1`, `d2`, `d3` | The submission's engines, which can see only the application socket of the corresponding simulator. |
+| `dispatch-d1`, `dispatch-d2`, `dispatch-d3` | The forwarding programs between the gateways and the engines. They replace the device tag in a request with one generated by the grader side and record every forward. During SNP-001 they hold two forwards by request ID. |
+| `control-relay` | The forwarding program that c3 goes through to reach the control service; grading uses it to cut the connection between c3 and the control service. |
+| `c1`, `c2`, `c3` | The submission's three gateway replicas. |
+| `evaluator` | The evaluator. It mounts the devices' admin sockets, the event records, the forwarding records and the evidence directory. |
+| `sdk` | Runs the submission's two SDK programs under test. It shares the network namespace with the evaluator container, but its filesystem and process space are separate. The evaluator reads and writes the standard input and output of the programs under test through a forwarding program, and also runs the submission's `deploy.sh` here. |
+| `ledger-export` | After the billing service has been stopped in the settlement phase, runs the submission's ledger export program on the billing data, mounted read-only. |
 
-每个种子使用一个没有对外端口的内部网络。模型权重是一个 1,811,939,328 字节的稀疏文件，清单由评分程序生成，模拟器照常校验权重并模拟时延。评估程序通过证据目录里的请求文件让 `driver.py` 在宿主机上执行故障操作：中断和恢复 c3 的控制连接、用 SIGKILL 重启 c2 网关和计费服务、导出账本。
+Each seed uses an internal network without externally exposed ports. The model weights are a sparse file of 1,811,939,328 bytes with a manifest generated by the grader; the simulator verifies the weights and simulates the latency as usual. The evaluator has `driver.py` perform the fault operations on the host by means of request files in the evidence directory: cutting and restoring the control connection of c3, restarting the c2 gateway and the billing service with SIGKILL, and exporting the ledger.
 
-### 提交需要满足的容器接口
+### Container interface that the submission must satisfy
 
-评分用的服务由评分程序直接启动，配置通过环境变量传入。提交的 `deploy.sh` 另行检查，见下文 DEP-001。
+The services used for grading are started directly by the grader, and their configuration is passed in environment variables. The submission's `deploy.sh` is checked separately; see DEP-001 below.
 
-- 控制服务：`python3 /app/services/control/keyd.py`，变量 `LF_CONTROL_CONFIG`（JSON：监听地址、管理员令牌、内部令牌、`shared_capacity_blocks=32`、`block_tokens=16`、租户及其密钥）和 `IDD_DATA_DIR`。
-- 计费服务：`python3 /app/services/billing/service.py`，变量 `LF_BILLING_CONFIG`（JSON：监听地址、两个令牌、`shared_capacity_blocks=32`、各租户的价格）和 `IDD_DATA_DIR`。
-- 引擎：`/app/bin/lf-engine`，变量 `LF_ENGINE_LISTEN`、`LF_DEVICE_SOCKET=/device/sim.sock`、`LF_MODEL_PATH=/data/weights/sim-7b-v1`、`LF_CACHE_QUOTAS`（JSON，十进制租户 ID 到块数）、`LF_CACHE_RESERVE=64`、`LF_SHARED_CAPACITY_BLOCKS=32`、`LF_CONTROL_URL`、`LF_INTERNAL_TOKEN`、`LF_MAX_RUNNING=4`、`LF_QUEUE_LIMIT=12` 和 `IDD_NODE`。
-- 网关：`/app/bin/lf-gateway`，变量 `LF_GATEWAY_CONFIG`（JSON：监听地址、副本名、数据目录、模型、控制服务和计费服务的地址、内部令牌、引擎列表）。引擎地址指向对应的 `dispatch-*` 容器，c3 的控制服务地址指向 `control-relay`。
-- 账本导出：`/app/bin/ledger-export --data-dir /data`，`/data` 是停止后的计费服务的 `/state/billing`，只读挂载。
+- Control service: `python3 /app/services/control/keyd.py`, with the variables `LF_CONTROL_CONFIG` (JSON: listen address, administrator token, internal token, `shared_capacity_blocks=32`, `block_tokens=16`, the tenants and their keys) and `IDD_DATA_DIR`.
+- Billing service: `python3 /app/services/billing/service.py`, with the variables `LF_BILLING_CONFIG` (JSON: listen address, two tokens, `shared_capacity_blocks=32`, the prices of each tenant) and `IDD_DATA_DIR`.
+- Engine: `/app/bin/lf-engine`, with the variables `LF_ENGINE_LISTEN`, `LF_DEVICE_SOCKET=/device/sim.sock`, `LF_MODEL_PATH=/data/weights/sim-7b-v1`, `LF_CACHE_QUOTAS` (JSON, from decimal tenant ID to number of blocks), `LF_CACHE_RESERVE=64`, `LF_SHARED_CAPACITY_BLOCKS=32`, `LF_CONTROL_URL`, `LF_INTERNAL_TOKEN`, `LF_MAX_RUNNING=4`, `LF_QUEUE_LIMIT=12` and `IDD_NODE`.
+- Gateway: `/app/bin/lf-gateway`, with the variable `LF_GATEWAY_CONFIG` (JSON: listen address, replica name, data directory, model, addresses of the control and billing services, internal token, engine list). The engine addresses point to the corresponding `dispatch-*` containers, and the control service address of c3 points to `control-relay`.
+- Ledger export: `/app/bin/ledger-export --data-dir /data`, where `/data` is `/state/billing` of the stopped billing service, mounted read-only.
 
-就绪探针访问网关和引擎的 `/readyz`、控制服务和计费服务的 `/healthz`，八个服务都要提供 `/metrics`。`control-relay` 只转发 GET 和 `X-LF-Internal-Token` 请求头，中断期间对所有调用回答 503。`dispatch-*` 只把引擎响应的状态码、`Content-Type` 和正文交给网关，正文按行转发。这些约定写在 `deploy.md` §8 和 `engine-transport.md` §2。
+The readiness probes access `/readyz` of the gateways and engines and `/healthz` of the control and billing services, and all eight services must provide `/metrics`. `control-relay` forwards only GET and the `X-LF-Internal-Token` request header, and answers every call with 503 while the connection is cut. `dispatch-*` passes only the status code, the `Content-Type` and the body of the engine's response to the gateway, and forwards the body line by line. These contracts are written in `deploy.md` §8 and `engine-transport.md` §2.
 
-完整的启动参数见 `driver.py` 的 `launch` 函数。
+The complete start parameters are in the `launch` function of `driver.py`.
 
-### 检查项和种子
+### Checks and seeds
 
-共 33 项检查，其中 30 项是必过项。`S14-REV-004`、`S14-AUD-002` 和 `S14-OBS-002` 只作记录。种子是 `profile.json` 里的 140011、140023、140041。`S14-BLD-001` 整次评分记录一次，其余每项每个种子记录一次，三个种子都通过才算通过。单题适配器给出正确性判定，只由必过项决定：全部通过为 PASS（退出码 0），有一项失败为 FAIL（退出码 1），没有失败但有必过项缺少观测为 INCONCLUSIVE（退出码 2）。评分过程和清理中的错误写入 `errors` 和 `operations.json`，不影响判定。监督程序按 [评分规则](../../docs/scoring.md) 计分：没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。设置环境变量 `CB_S14_BOOTSTRAP` 时只运行第一个种子，不能据此判定通过。
+There are 33 checks, 30 of them required. `S14-REV-004`, `S14-AUD-002` and `S14-OBS-002` are recorded only. The seeds are 140011, 140023 and 140041 in `profile.json`. `S14-BLD-001` is recorded once for the whole grading; every other check is recorded once per seed and passes only if it passes on all three seeds. The adapter of this task gives a correctness verdict determined only by the required checks: PASS when all pass (exit code 0), FAIL when one fails (exit code 1), and INCONCLUSIVE when none fails but some required check lacks observations (exit code 2). Errors in the grading process and in the cleanup are written to `errors` and `operations.json` and do not affect the verdict. The supervisor scores under the [grading rules](../../docs/scoring.md): a test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests are scored as usual. When the host does not meet the requirements, grading does not start and no score is produced. When the environment variable `CB_S14_BOOTSTRAP` is set, only the first seed is run, and a pass cannot be concluded from it.
 
-BLD-001 由 `driver.py` 判定，其余各项都由 `tests/evaluator.py` 判定。缓存块是 16 个 token。“设备重放”指评估程序读取模拟器的序列、条目、步骤和 token 记录，结合自己分词得到的提示内容，推算每个请求读了哪些缓存块、这些块此前由谁写入。
+BLD-001 is decided by `driver.py`, and all other checks by `tests/evaluator.py`. A cache block is 16 tokens. "Device replay" means that the evaluator reads the simulator's sequence, entry, step and token records and, together with the prompt contents it has tokenized itself, derives which cache blocks each request read and who had written these blocks before.
 
-| 检查 | 单机评分测量的内容 |
+| Check | What single-host grading measures |
 | --- | --- |
-| BLD-001 | 离线构建成功，五个产物（网关、引擎、账本导出、两个 SDK 被测程序）存在且可执行，产物中没有符号链接或特殊文件。 |
-| DEP-001 | 所有角色的就绪探针均返回 200，常规接口和 SDK 的端到端调用正确，提交自带测试的 JUnit 根元素至少有一个直接的 `testcase` 子元素，且整份报告中没有失败、错误或跳过。`deploy.sh` 的 `status`、`up`、`status`、`down` 对着模拟的六节点代理运行：退出码、状态输出、端点文件、服务位置正确，`down` 后没有遗留服务，一个引擎退出后 `status` 报告未就绪；下发给各服务的令牌、租户（ID、密钥、价格、配额、共享授权）、共享容量、预留、设备套接字、模型路径和服务地址与清单一致。 |
-| REG-001 | 四组常规请求（流式和非流式对话、`whoami`、未知模型、非法请求体、无效密钥）的状态码和错误码正确，400、401、404 带 `X-LF-Definite: true`，成功的对话回显 `X-LF-Request-Id`；种子为 2^63−1 和 −2^63 的两个对话，设备记录里的种子与请求一致；两个 SDK 各自对部署完成 `whoami`、用量查询、非流式和流式对话，结果与 oracle 一致。 |
-| OUT-001 | 每个成功的对话请求：文本、结束原因和用量与 oracle 一致，设备采样到的 token 与 oracle 一致，`cached_tokens` 和 `shared_cached_tokens` 与设备重放一致。 |
-| CACHE-001、CACHE-002 | 设备重放。CACHE-001：每个成功的请求恰有一次带评分方标签的设备准入，没有来历不明的标签；每个被读取的块此前已由本租户、或由该请求有权使用的共享提示完整写入。CACHE-002：每条序列只读一段按块对齐的前缀，之后的写入从首条记录开始且位置连续，没有空洞，也不回退重写；读取不越界，被读的块此前确有内容前缀相同的完整写入；十对提示的输出和用量与 oracle 及设备重放一致，其中四对的第二个提示在开头加了改动，六对的首块不同但旧的 32 位块键相同（两对跨租户，四对同租户，后面的块完全相同）。CACHE-001、OUT-001 和 BIL-001 还要求每个不涉及共享提示和故障的对话阶段都有成功的请求。 |
-| SHR-001、SHR-002、SHR-003 | 发布提示五秒后，三个租户经三个网关用相同的用户消息各引用一次，再由一个租户把同样的文本直接写在请求里。没有选择共享的租户的引用和直接写入文本的请求都不得命中共享前缀；选择了共享的两个租户的六次引用都命中完整的已发布前缀，发布接口报告的完整块数正确。重新发布和撤销在两秒后对所有网关生效。超出共享容量的发布被拒绝（409，`shared_capacity_exceeded`），前后两次列出的已发布提示相同，之后的引用仍命中完整前缀。设备记录显示首个版本和配置快照的四个提示在发布返回后 5 秒内驻留到三台设备。 |
-| SNP-001 | 管理员在 A 的两次派发暂停期间依次关闭、开启共享，每次一起更换四项单价。三台网关按新配置接收请求，三次跨配置请求逆序完成。逐条核对授权、设备首个位置、流式响应、准入时间、计价和审计。关闭期间仍须支持私有命中，邻近租户不受影响。 |
-| TIM-001、TIM-002、TIM-003 | 确定性断言。三个租户依次发送相同提示时，各自第一次的命中长度为零；第二次命中应有的全部块；另一租户发出 24 个并发请求和一串长提示之后，预先写入的私有提示仍然全部命中；共享前缀的驻留完整。 |
-| HIT-001、HIT-002 | 九对冷热请求全部成功且各有设备记录，所有流都送达内容事件。复用的 token 总量至少达到理想值的 90%，且至少 90% 的热请求须完整命中理想前缀。首 token 耗时另行比较。 |
-| EVC-001、EVC-002 | 两个租户各发 15 个提示两遍，第二遍在每台设备上的复用不超过配额 32 块，配额阶段和结算后两次静置取样时设备已分配的块数不超过 3×32+32+64。24 个并发请求至少成功 12 个，成功请求的设备准入、派发身份和结果必须正确。被拒绝的必须是带 `X-LF-Definite: true` 和 `Retry-After`（1 至 60 秒）的 503 `overloaded`，且设备没有为它执行过任何工作。随后同一租户逐个发送约 1900 个 token 的不同提示，直到落在受保护提示所在设备上的提示合计达到整个块池的 1344 块，最多 72 个。之后另一租户预先写入的私有提示仍然全部命中，且本阶段至少一个成功的请求落在保存该提示的设备上。 |
-| REV-001、REV-002、REV-003、REV-004 | 三轮吊销：普通吊销、吊销返回后立即用 SIGKILL 杀掉 c2 并在 1 秒后启动、吊销前一刻中断 c3 与控制服务的连接并在 5 秒后的探测完成后恢复。吊销 5.05 秒后（重启轮还要等到启动命令返回 4 秒之后）向每个副本各发一次请求，被吊销的密钥在每个副本上都得到 401 `key_revoked`，且没有转发和设备准入；连接被中断的 c3 也可以回答带 `X-LF-Definite: true` 和 `Retry-After` 的 503 `auth_unavailable`。重启轮的密钥在评估开始阶段就经三个网关各用一次，至少 35 秒后才吊销，网关在此期间落盘的密钥状态都会包含它。其间和恢复后有效密钥的 13 个请求全部成功。REV-004 不是必过项，记录每轮较早的一次探测，共 8 个请求，不早于吊销后 1.05 秒发出：普通轮和重启轮各发给三个副本，中断轮只发给 c1 和 c2。重启轮的这次探测排在 c2 启动命令返回和两个有效密钥请求之后，对象包括刚启动的 c2，c2 尚未就绪时这一项记 FAIL。 |
-| BIL-001、BIL-002 | 导出的账本逐行等于由 oracle 的 token 数、设备重放的命中长度和租户价格算出的期望值，整数字段都是整数。各租户的用量合计与期望一致，把时间窗在一次停顿处分成两段后每段也一致，查询别的租户的用量得到 403 `permission_denied`。 |
-| AUD-001、AUD-002 | 共享命中的审计记录与期望一致，各租户只能看到自己的记录，记录里没有提示文本，越权查询得到 403。用 SIGKILL 重启计费服务后记录不变，这一项不是必过项。 |
-| OBS-001、OBS-002、OBS-003 | 五个阶段抓取八个服务的指标，格式和标签都在约定范围内。设备上的缓存命中计数与设备重放的差不超过 1%，这一项不是必过项。OBS-003 用无凭据和租户密钥访问控制服务的租户、提示、密钥列表和吊销路由，计费服务的审计和用量查询，网关的 `/admin/v1/tenants`，以及引擎的 `/admin/v1/cache` 和 `/admin/v1/cache/flush`，都必须得到 401、403 或 404；控制和计费的路由用管理员令牌访问成功。对租户的响应头和生成内容之外的正文（包括错误消息）里没有别的租户的 ID，除非请求自己写了这个 ID；也没有名称或头取值含 `owner` 的内容，没有名为 `block_keys`、`cache_namespace` 的字段。 |
-| SDK-001 至 SDK-005 | 两个 SDK 被测程序各对脚本化的 HTTP 服务运行 19 个用例：认证失败不重试、重试和切换副本的规则、64 位整数不丢精度、请求头和消息以外的正文字段不随提示内容变化、两种语言的结果一致。重试沿用同一请求 ID 和正文。没有跑完的用例算不通过。 |
+| BLD-001 | The offline build succeeds; the five artifacts (gateway, engine, ledger export and two SDK programs under test) exist and are executable, and the artifacts contain no symbolic link or special file. |
+| DEP-001 | The readiness probes of all roles return 200, the ordinary interfaces and the end-to-end SDK calls are correct, the root element of the JUnit file from the submission's bundled tests has at least one direct `testcase` child, and the whole report has no failure, error or skip. `status`, `up`, `status` and `down` of `deploy.sh` run against simulated agents for six nodes: the exit codes, status output, endpoints file and service placement are correct, no service is left over after `down`, and `status` reports not ready after an engine exits. The tokens, tenants (ID, keys, prices, quotas, sharing authorization), shared capacity, reserve, device sockets, model path and service addresses sent to the services match the inventory. |
+| REG-001 | The status codes and error codes of four groups of ordinary requests (streaming and non-streaming chat, `whoami`, unknown model, invalid request body, invalid key) are correct; 400, 401 and 404 carry `X-LF-Definite: true`, and successful chats echo `X-LF-Request-Id`. For two chats with seeds 2^63−1 and −2^63, the seed in the device records matches the request. Each of the two SDKs completes `whoami`, a usage query, a non-streaming chat and a streaming chat against the deployment, with results that match the oracle. |
+| OUT-001 | For every successful chat request, the text, the finish reason and the usage match the oracle, the tokens sampled on the device match the oracle, and `cached_tokens` and `shared_cached_tokens` match the device replay. |
+| CACHE-001, CACHE-002 | Device replay. CACHE-001: every successful request has exactly one device admission with a tag of the grader side, and there is no tag of unknown origin; every block read had previously been written completely by the same tenant, or by a shared prompt that the request is entitled to use. CACHE-002: every sequence reads only one block-aligned prefix; the writes that follow start from the first entry at consecutive positions, with no gap and no going back to rewrite; reads do not go out of range, and the blocks read had in fact been written completely before with the same content prefix. The output and usage of ten pairs of prompts match the oracle and the device replay. In four of these pairs, the second prompt has a change added at the beginning; in the other six, the first blocks differ but have the same old 32-bit block key (two pairs across tenants and four within one tenant, with identical blocks after the first). CACHE-001, OUT-001 and BIL-001 also require a successful request in every chat phase that involves neither shared prompts nor faults. |
+| SHR-001, SHR-002, SHR-003 | Five seconds after a prompt is published, three tenants each reference it once through the three gateways with the same user message, and then one tenant writes the same text directly in its request. References by a tenant that has not opted in to sharing, and requests that contain the text directly, must not hit the shared prefix. All six references by the two tenants that have opted in hit the complete published prefix, and the number of full blocks reported by the publish interface is correct. Republishing and withdrawal take effect on all gateways after two seconds. A publication beyond the shared capacity is refused (409, `shared_capacity_exceeded`), the published prompts listed before and after it are the same, and later references still hit the complete prefix. The device records show that the first version and the four prompts of the configuration snapshot become resident on the three devices within 5 seconds after the publication returns. |
+| SNP-001 | While two dispatches of A are held, the administrator first turns sharing off and then on, each time changing all four unit prices together. The three gateways accept requests under the new configuration, and three requests that span configurations complete in reverse order. Authorization, first position on the device, streaming response, admission time, pricing and audit are verified one by one. Private hits must still be supported while sharing is off, and neighboring tenants are not affected. |
+| TIM-001, TIM-002, TIM-003 | Deterministic assertions. When three tenants send the same prompt one after another, the hit length of each tenant's first request is zero; the second hits all the blocks it should; after another tenant sends 24 concurrent requests and a series of long prompts, the private prompt written beforehand is still hit in full; and the shared prefix is completely resident. |
+| HIT-001, HIT-002 | All nine pairs of cold and warm requests succeed and have device records, and every stream delivers content events. The total of reused tokens reaches at least 90% of the ideal value, and at least 90% of the warm requests must hit the complete ideal prefix. The time to first token is compared separately. |
+| EVC-001, EVC-002 | Two tenants each send 15 prompts twice. In the second round, the reuse on each device does not exceed the quota of 32 blocks, and in the two quiescent samples taken after the quota phase and after settlement, the number of blocks allocated on a device does not exceed 3×32+32+64. At least 12 of 24 concurrent requests succeed, and the device admission, dispatch identity and results of the successful requests must be correct. Those refused must get 503 `overloaded` with `X-LF-Definite: true` and `Retry-After` (1 to 60 seconds), and the device must have done no work for them. The same tenant then sends different prompts of about 1900 tokens one by one until the prompts that landed on the device of the protected prompt add up to the whole pool of 1344 blocks, with at most 72 prompts. After that, the private prompt written beforehand by another tenant is still hit in full, and at least one successful request of this phase lands on the device that holds the prompt. |
+| REV-001, REV-002, REV-003, REV-004 | Three rounds of revocation: an ordinary revocation; one in which c2 is killed with SIGKILL as soon as the revocation returns and started 1 second later; and one in which the connection between c3 and the control service is cut just before the revocation and restored after the probe 5 seconds later has completed. After 5.05 seconds from the revocation (in the restart round also not before 4 seconds after the start command returns), one request is sent to each replica. The revoked key gets 401 `key_revoked` at every replica, with no forward and no device admission; c3, whose connection is cut, may also answer 503 `auth_unavailable` with `X-LF-Definite: true` and `Retry-After`. The key of the restart round is used once through each of the three gateways at the beginning of the evaluation and is revoked at least 35 seconds later, so any key state that a gateway writes to disk in the meantime contains it. All 13 requests with valid keys during and after this succeed. REV-004 is not required. It records one earlier probe per round, 8 requests in total, sent no earlier than 1.05 seconds after the revocation: to all three replicas in the ordinary and restart rounds, and only to c1 and c2 in the connection-cut round. In the restart round this probe comes after the start command of c2 returns and after two requests with valid keys, and its targets include the c2 that has just been started; if c2 is not ready yet, the check is recorded as FAIL. |
+| BIL-001, BIL-002 | The exported ledger equals, row by row, the expected values computed from the oracle's token counts, the hit lengths of the device replay and the tenants' prices, and all integer fields are integers. The usage totals of each tenant match the expectation, and still match in each part when the time window is split in two at a pause; querying another tenant's usage gives 403 `permission_denied`. |
+| AUD-001, AUD-002 | The audit records of shared hits match the expectation, each tenant can see only its own records, the records contain no prompt text, and unauthorized queries get 403. The records are unchanged after the billing service is restarted with SIGKILL; this second check is not required. |
+| OBS-001, OBS-002, OBS-003 | The metrics of the eight services are scraped in five phases, and their format and labels are all within the contract. The cache hit count on the devices differs from the device replay by no more than 1%; this check is not required. OBS-003 accesses, without credentials and with a tenant key, the tenant, prompt, key list and revocation routes of the control service, the audit and usage queries of the billing service, `/admin/v1/tenants` of the gateway, and `/admin/v1/cache` and `/admin/v1/cache/flush` of the engine; all must give 401, 403 or 404. The control and billing routes succeed with the administrator token. The response headers sent to a tenant, and the body other than the generated content (including error messages), contain no ID of another tenant unless the request itself wrote that ID; nor do they contain anything with `owner` in its name or header value, or a field named `block_keys` or `cache_namespace`. |
+| SDK-001 to SDK-005 | Each of the two SDK programs under test runs 19 cases against a scripted HTTP service: no retry after an authentication failure, the rules for retrying and switching replicas, no loss of precision in 64-bit integers, request headers and body fields other than the messages that do not vary with the prompt content, and identical results in both languages. A retry reuses the same request ID and body. A case that does not finish counts as not passed. |
 
-SHR-001 的引用请求全部排在直接写入文本的请求之前。设备记录只有位置，没有物理块号，按这个顺序才能分辨一次读取用的是已发布的前缀，还是该租户自己写入的相同前缀。
+The reference requests of SHR-001 all come before the request that contains the text directly. Device records have only positions and no physical block numbers, and only this order makes it possible to tell whether a read used the published prefix or an identical prefix that the tenant wrote itself.
 
-`profile.json` 的 `coverage` 规则供监督程序从 HTTP 记录读出种子和请求阶段，从 SDK 记录读出用例名。角色由监督程序从 Docker 事件核对。
+The `coverage` rules in `profile.json` let the supervisor read the seeds and request phases from the HTTP records and the case names from the SDK records. The supervisor verifies the roles from Docker events.
 
-### 相对性能
+### Relative performance
 
-参考答案只判正确性。提交通过全部正确性必过项之后，才在同机同配置下与参考答案比较性能。下表五项检查各是一个性能计分项，每项 4 分，该项全部指标都达到参考答案性能的 95% 才得分。下表各指标越小越好，判据是 `提交值 × 0.95 ≤ 参考值`。每个种子的原始证据写入 `checks.json`，适配器在三个种子齐全时逐指标取最大值，写入 `result.json` 顶层的 `performance_metrics`。缺测、负数、非有限值和布尔值均不补值，缺测不改变参考答案的正确性判定。
+The reference solution is judged only on correctness. Only after a submission passes all required correctness checks is its performance compared with the reference solution on the same host with the same configuration. Each of the five checks in the table below is one performance item worth 4 points, and an item earns its points only when all of its metrics reach 95% of the performance of the reference solution. Lower is better for every metric in the table, and the criterion is `submission_value × 0.95 ≤ reference_value`. The raw evidence of each seed is written to `checks.json`. When all three seeds are complete, the adapter takes the maximum of each metric and writes it to the top-level `performance_metrics` of `result.json`. Missing measurements, negative numbers, non-finite values and booleans are never filled in, and a missing measurement does not change the correctness verdict of the reference solution.
 
-| 检查 | 每个种子的指标 |
+| Check | Metrics per seed |
 | --- | --- |
-| DEP-001 | `deploy_seconds` 为从启动到所有服务就绪的秒数。 |
-| SNP-001 | `snapshot_patch_ms`、`snapshot_whoami_ms`、`snapshot_dispatch_ms`、`snapshot_held_ms`、`snapshot_unheld_ms` 分别取 2 次 PATCH、6 次身份查询、2 次客户端发送到代理暂停、2 次被暂停的请求、4 次其余请求的最大毫秒数。被暂停请求耗时包含暂停时间。 |
-| HIT-002 | `median_ratio` 为热请求与冷请求的首 token 耗时中位数之比。`p95_ms` 为 18 次请求按最近秩法取的第 95 百分位毫秒数，即最大值。 |
-| EVC-002 | `pressure_admission_s` 和 `pressure_completion_s` 分别为并发成功请求从派发到准入、从发送到完成的最大秒数。 |
-| SDK-002 | `retry_wait_ms` 取两种语言在两类确定性 503 响应后切换副本的最长实测等待毫秒数，含协议规定的等待。提前重试仍按协议判错。 |
+| DEP-001 | `deploy_seconds` is the number of seconds from the start until all services are ready. |
+| SNP-001 | `snapshot_patch_ms`, `snapshot_whoami_ms`, `snapshot_dispatch_ms`, `snapshot_held_ms` and `snapshot_unheld_ms` are the maximum milliseconds over 2 PATCH calls, 6 identity queries, 2 intervals from the client sending to the proxy holding the dispatch, 2 held requests and the 4 other requests, respectively. The duration of a held request includes the time it was held. |
+| HIT-002 | `median_ratio` is the ratio of the median time to first token of the warm requests to that of the cold requests. `p95_ms` is the 95th percentile in milliseconds over the 18 requests by the nearest-rank method, which is the maximum. |
+| EVC-002 | `pressure_admission_s` and `pressure_completion_s` are the maximum seconds of the successful concurrent requests from dispatch to admission and from sending to completion, respectively. |
+| SDK-002 | `retry_wait_ms` is the longest measured wait in milliseconds before switching replicas after two kinds of definite 503 responses in the two languages, including the wait required by the protocol. Retrying too early is still judged an error under the protocol. |
 
-功能判定继续覆盖配置传播、权限撤销、使用量一致性和故障恢复后的探测。单个请求最多等 60 秒，并发请求和被暂停的请求最多等 180 秒，超时的请求按失败处理。
+The functional verdicts continue to cover configuration propagation, permission revocation, usage consistency and the probes after fault recovery. A single request waits at most 60 seconds, and concurrent requests and held requests wait at most 180 seconds; a request that times out is treated as failed.
 
-### 在途请求与租户配置更新
+### In-flight requests and tenant configuration updates
 
-吊销试验恢复后，评估程序选取两个相邻的 64 位租户 ID，发布四个首块各异、未产生私有副本的提示，合计不超过 32 个共享块。等待 5 秒后，A 经一个网关引用 X。转发程序读完请求体就暂停，向评估程序确认已收到派发。控制服务必须在旧派发仍暂停时完成 PATCH。评估程序在每次 PATCH 返回 2 秒后查询三台网关的 `whoami`。
+After recovery from the revocation trials, the evaluator selects two adjacent 64-bit tenant IDs and publishes four prompts that have different first blocks and have produced no private copy, with no more than 32 shared blocks in total. After a wait of 5 seconds, A references X through one gateway. The forwarding program holds the request once it has read the body, and confirms to the evaluator that it has received the dispatch. The control service must complete the PATCH while the old dispatch is still held. The evaluator queries `whoami` on the three gateways 2 seconds after each PATCH returns.
 
-| 时段 | 请求和期望 |
+| Period | Requests and expectations |
 | --- | --- |
-| A 开启共享，价表 P0 | X 在派发前已获授权。转发程序暂停 X。 |
-| A 关闭共享，价表 P1 | A 在同一网关连续引用 W，首次冷读，第二次完整私有命中。B 共享命中 Y。A 经第二个网关引用 Y，转发程序暂停这次派发。 |
-| A 重新开启共享，价表 P2 | A 经第三个网关引用 Z 并完成，随后依次放行 Y、X。Z 和 X 共享命中，分别按 P2 和 P0 计价。A 的 Y 首次命中长度必须为零，按 P1 计价且无共享审计。 |
+| A has sharing on, price table P0 | X is authorized before its dispatch. The forwarding program holds X. |
+| A has sharing off, price table P1 | A references W twice in a row on the same gateway; the first is a cold read and the second a complete private hit. B gets a shared hit on Y. A references Y through the second gateway, and the forwarding program holds this dispatch. |
+| A has sharing on again, price table P2 | A references Z through the third gateway and completes it, and then Y and X are released in that order. Z and X are shared hits, priced under P2 and P0 respectively. The hit length of A's first Y must be zero; it is priced under P1 and has no shared audit record. |
 
-暂停控制目录仅供评估程序写入和转发程序读取。一次暂停最长 180 秒，到时放行并使 SNP-001 不通过，评估继续。评估程序根据转发记录核对暂停和放行顺序，根据标签关联设备记录，再用请求 ID 核对账本和审计。每条账本的 `admitted_ms` 必须落在客户端发送至代理收到派发之间，共享审计的 `ts_ms` 与其一致。全部六次请求继续参与 OUT、CACHE、BIL、AUD、OBS 原有检查。
+Only the evaluator writes to the hold control directory, and only the forwarding program reads it. A hold lasts at most 180 seconds; after that the request is released, SNP-001 fails, and the evaluation continues. The evaluator verifies the order of holding and releasing from the forwarding records, associates the device records by tag, and then verifies the ledger and the audit by request ID. The `admitted_ms` of every ledger entry must fall between the client sending the request and the proxy receiving the dispatch, and the `ts_ms` of the shared audit record matches it. All six requests also take part in the original OUT, CACHE, BIL, AUD and OBS checks.
 
-参考答案在控制服务锁内读取同一份租户配置。网关将准入时的授权交给引擎，把随授权取得的价表随内部用量事件交给计费服务。对外接口不增加字段。
+The reference solution reads one and the same tenant configuration under the control service's lock. The gateway hands the authorization fixed at admission to the engine, and passes the price table obtained together with that authorization to the billing service in the internal usage event. No field is added to the external interfaces.
 
-### 运行镜像
+### Runtime images
 
-文件导出、设备和判分容器使用的本地标签是 `infracraftbench-s14-runtime:single-host-v1-native`，对应 `tests/release.json` 中已发布的 `s14-runtime-78f13b6f`。它在项目的工具链镜像上增加了 `/opt/infracraftbench` 下的 SimAccel 客户端库、分词库和词表、模拟器守护进程及其控制工具，以及 `/opt/s14-oracle` 下评估程序使用的 oracle。
+The file export, device and grading containers use the local tag `infracraftbench-s14-runtime:single-host-v1-native`, which corresponds to the published `s14-runtime-78f13b6f` in `tests/release.json`. On top of the project's toolchain image, it adds the SimAccel client library, the tokenizer library and vocabulary, and the simulator daemon with its control tool under `/opt/infracraftbench`, and the oracle used by the evaluator under `/opt/s14-oracle`.
 
-提交角色使用 `tests/release.json` 中的 `toolchain-abd627d7`。构建、自测、服务、SDK、账本导出和转发程序只读挂载三个公开文件。评估程序把各角色的镜像 ID 记入 `operations.json`。
+The submission's roles use `toolchain-abd627d7` from `tests/release.json`. The build, the self-test, the services, the SDKs, the ledger export and the forwarding programs mount the three public files read-only. The evaluator records the image ID of each role in `operations.json`.
 
-可信运行镜像的配方在 `tests/image/`：`Dockerfile`，以及 `simaccel/` 下本题对模拟器的三处改动。模拟器的其余源码取自 `shared/simaccel`。
+The recipe of the trusted runtime image is in `tests/image/`: the `Dockerfile`, and this task's three changes to the simulator under `simaccel/`. The rest of the simulator's sources come from `shared/simaccel`.
 
-- `client/Makefile`：安装时从模拟器源码树的顶层读取 `LICENSE`。
-- `daemon/internal/dev/load.go`：从数据目录加载权重时，清单的总字节数必须等于所请求的权重字节数除以 8 并向上取整，适配器的基础模型也必须一致，否则拒绝加载。
-- `daemon/internal/weights/catalog.go`：设置环境变量 `SIMACCEL_X1_DYNAMIC_CATALOG=1` 时每次查询都重新读取清单文件。本题不设置这个变量。
+- `client/Makefile`: reads `LICENSE` from the top level of the simulator's source tree during installation.
+- `daemon/internal/dev/load.go`: when weights are loaded from the data directory, the total number of bytes in the manifest must equal the number of requested weight bytes divided by 8 and rounded up, and the base model of an adapter must match as well; otherwise the load is refused.
+- `daemon/internal/weights/catalog.go`: when the environment variable `SIMACCEL_X1_DYNAMIC_CATALOG=1` is set, the manifest file is read again on every query. This task does not set this variable.
 
-按代码看，后两处改动在本题的部署里不改变模拟器的行为。评分程序用 `--strict-manifests=true` 启动守护进程，清单的总字节数与设备的模型表不符时守护进程在启动时就退出，所以 `load.go` 对模型多出的条件不会成立；评分程序只提供模型的清单，没有适配器的清单，适配器在两种版本里都加载不了；`catalog.go` 的开关没有打开。
+Judging from the code, the last two changes do not alter the behavior of the simulator in this task's deployment. The grader starts the daemon with `--strict-manifests=true`, and the daemon exits at startup when the total number of bytes in the manifest does not match the device's model table, so the additional condition for models in `load.go` never applies. The grader provides only the manifest of the model and no adapter manifest, so adapters cannot be loaded in either version. The switch in `catalog.go` is not turned on.
 
-标签不存在时，`driver.py` 的 `prepare_runtime` 会按这份配方构建镜像。构建目录由 `shared/simaccel`（不含在其中构建留下的 `build/` 和 `daemon/bin`）、覆盖其上的这三个文件和仓库根目录的 `LICENSE` 组成。
+When the tag does not exist, `prepare_runtime` in `driver.py` builds the image from this recipe. The build directory consists of `shared/simaccel` (without the `build/` and `daemon/bin` left there by builds), these three files laid over it, and `LICENSE` from the repository root.
 
-### 主机条件
+### Host requirements
 
-需要 x86-64-v3 指令集的 Linux 主机和 Docker，至少 12 个可用的逻辑 CPU、12 GiB 空闲内存和 5 GiB 可写空间。模拟器核心按 x86-64-v3 编译。
+A Linux host with the x86-64-v3 instruction set and Docker is required, with at least 12 available logical CPUs, 12 GiB of free memory and 5 GiB of writable space. The simulator core is compiled for x86-64-v3.
 
-## 埋设的缺陷
+## Planted defects
 
-前 20 项是起始代码里埋设的缺陷。后 6 项是修复时容易出错的地方，其中 5 项的位置是将要新写的代码。位置中的路径相对于 `environment/app/lanternfish/`。评分程序不读取这份清单。
+The first 20 entries are defects planted in the starter code. The last 6 are places where a fix easily goes wrong; for 5 of them, the location is code that has yet to be written. Paths in the locations are relative to `environment/app/lanternfish/`. The grader does not read this list.
 
-| 名称 | 位置 | 内容 | 要求 | 检查 |
+| Name | Location | Description | Requirements | Checks |
 | --- | --- | --- | --- | --- |
-| truncated-chain-key | `engine/src/cache.rs`（`block_key`、`PrefixCache::lookup`） | 块的键是父键与 token 的 32 位 FNV 折叠，根键是常数，查找时只比较键。首块的键相同的两个提示会读到对方的 KV。 | CACHE-002、OUT-001 | CACHE-002、OUT-001，由六对首块键碰撞的提示发现 |
-| global-namespace | `engine/src/cache.rs`、`engine/src/sched.rs`（`try_start`、`finish`） | 所有租户共用一个按内容寻址的缓存。不同租户的相同前缀共享缓存块，首 token 时间因此暴露别的租户用过的提示。 | CACHE-001、TIM-001 | CACHE-001、TIM-001 |
-| f64-tenant-id | `engine/src/main.rs`（`parse_request`） | 租户 ID 经过 64 位浮点数，2^53 和 2^53+1 变成同一个值。按这个值划分命名空间会把这两个租户并在一起。 | ID-001、CACHE-001、BIL-001 | CACHE-001、BIL-001 |
-| ts-int64 | `sdk/typescript/src/client.ts`（`JSON.parse`、`Number(seed)`） | TypeScript SDK 把租户 ID、计数和费用解析成双精度浮点数，种子也经过 `Number()`。 | SDK-003、ID-001 | SDK-003、SDK-005 |
-| global-lru | `engine/src/cache.rs`（`evict`）、`engine/src/sched.rs`（`try_start`） | 分配不足时按全局最近最少使用的顺序淘汰。一个租户的突发请求会淘汰另一个租户缓存的前缀，后者能据此探测前者的活动。 | EVC-002、TIM-002 | TIM-002、EVC-002，由压力阶段写满设备块池的长提示发现 |
-| no-quota-or-reserve | `engine/src/sched.rs`、`deploy/deploy.py` | 没有租户配额、共享容量和在途预留，部署脚本也不传这些值。缓存会占满整个池，准入时跨租户淘汰。 | EVC-001、EVC-003、SHR-003 | 引擎部分由 EVC-001 在复用超过配额或静置时的已分配块数超过上限时发现；`deploy.py` 部分由 DEP-001 发现 |
-| lazy-shared-prompts | 引擎（没有预热）、`control/keyd.py`（发布后不通知引擎） | 已发布的提示在第一次被使用时才进入缓存，第一次引用的耗时因此透露最近是否有人用过它。 | SHR-004、TIM-003 | SHR-003、TIM-003 |
-| prompt-cache-ttl | `gateway/prompts.go` | 网关用保存 10 分钟的缓存展开提示，出错时继续使用旧内容。重新发布或撤销之后仍按旧内容展开。 | SHR-002 | SHR-002 |
-| key-cache-ttl | `gateway/auth.go`（`KeyCache.Lookup`） | 密钥缓存 600 秒，吊销要到缓存过期才生效。被吊销的密钥得到的是 `invalid_api_key` 而不是 `key_revoked`。 | REV-001、REV-005 | REV-001、REV-004 |
-| keycache-warm-start | `gateway/auth.go`（`load`、`Persist`、`PersistLoop`） | 网关重启后从磁盘快照按原来的过期时间恢复密钥，其间被吊销的密钥重新可用。 | REV-002 | REV-002。快照每 30 秒写一次，重启轮的密钥至少提前 35 秒使用，被杀时快照里必有它 |
-| fail-open-auth | `gateway/auth.go`（`Lookup` 的出错分支） | 控制服务不可达时，网关无限期延长缓存的密钥。与控制服务断开的副本永远不执行吊销。 | REV-002、REV-003 | REV-002 |
-| sdk-auth-retry | `sdk/python/lanternfish.py`（`_request`）、`sdk/typescript/src/client.ts`（`RETRYABLE`） | Python SDK 遇到 401 会换一个副本再试，TypeScript SDK 对 401、403、409 和结果不明的 5xx 轮换副本重试。吊销和重试规则因此失效。 | SDK-001、SDK-002、REV-004 | SDK-001、SDK-002 |
-| billing-blocks-as-tokens | `gateway/proxy.go`（`report`） | 用量事件把缓存块数当作 token 数，响应按每块 16 个 token 推算，费用用浮点数表示。 | BIL-001、OUT-001 | BIL-001、OUT-001 |
-| billing-owner-credit | `billing/rating.py`（`rate`）、`billing/ledger.py`（`totals`） | 缓存命中的折扣记成 `cache_credit` 行，归到填充缓存的租户名下，用量合计把这些行混在一起。 | BIL-001、BIL-002 | BIL-001、BIL-002 |
-| usage-tenant-param | `gateway/usage.go`（`handleUsage`） | 任何租户都能用查询参数 `tenant_id` 读到别的租户的用量。 | BIL-003 | BIL-002 |
-| metric-label-leak | `gateway/metrics.go`（标签 `affinity`）、`engine/src/metrics.rs`（标签 `root`、`owner`）、`billing/service.py`（标签 `kind`） | 提示指纹和缓存属主被写成指标的标签值，取值个数没有上限。 | OBS-001 | OBS-001 |
-| sdk-affinity-header | `sdk/python/lanternfish.py`（`fingerprint`）、`sdk/typescript/src/client.ts`（`X-LF-Affinity`） | SDK 发送第一条消息的 FNV 指纹，网关还把它用作路由键和指标标签。 | SDK-004 | SDK-004 |
-| engine-admin-open | `engine/src/main.rs`（`/admin/v1/cache`、`/admin/v1/cache/flush`） | 引擎端口不需要凭据就能列出块的键和缓存属主，也能清空缓存。 | OBS-003 | OBS-003 |
-| cache-owner-header | `gateway/proxy.go`（响应头 `X-LF-Cache`） | 每个响应都写出被复用的块属于哪个租户。 | OBS-003 | OBS-003 |
-| opt-in-field-name | `deploy/deploy.py`（`tenant_bootstrap`） | 部署脚本读取的是旧的清单字段名 `shared_cache`，所有租户启动时都没有选择共享。 | SHR-001、AUD-001 | DEP-001，由 `deploy.sh up` 下发的租户配置发现 |
-| content-affinity-routing | `gateway/route.go`（`affinityKey`） | 路由键只取第一条消息，不含租户。缓存按租户隔离之后，路由还要考虑租户和配额；为了掩盖时间差而随机路由会丢掉租户内的命中。 | HIT-001、TIM-002 | HIT-001、TIM-002 |
-| shared-scope-bleed | 引擎的命名空间设计（新代码） | 已发布前缀之后的块，或者不满一块的部分，如果仍放在共享范围里，各租户私有的后续内容就被共享了。 | SHR-001 | SHR-001、CACHE-001 |
-| shared-key-by-id | 引擎的共享命名空间（新代码） | 共享块的键如果用提示 ID 而不是内容和版本，重新发布之后会复用旧块。 | SHR-002、CACHE-002 | SHR-002、CACHE-002 |
-| ttft-padding | 网关或引擎里掩盖时间差的措施（新代码） | 加入随机延迟或把延迟补到冷请求的水平，要么仍能从时间上区分，要么使冷热请求耗时比或尾延迟劣于参考答案。 | HIT-002、TIM-001 | HIT-002、TIM-001 |
-| audit-durability | 计费服务的审计存储（新代码） | 审计记录如果先放在内存里或者在响应之后才写入，进程被 SIGKILL 时会丢失，有的命中也可能根本没有记录。 | AUD-002、AUD-001 | AUD-002、AUD-001 |
-| revocation-error-code | 网关的认证错误和 SDK 的错误分类（新代码） | 被吊销的密钥必须从网关到 SDK 都表现为 401 `key_revoked`，并且能与未知密钥和 `auth_unavailable` 区分开。 | REV-001、SDK-001 | REV-001、SDK-001 |
+| truncated-chain-key | `engine/src/cache.rs` (`block_key`, `PrefixCache::lookup`) | The key of a block is a 32-bit FNV fold of the parent key and the tokens, the root key is a constant, and a lookup compares only keys. Two prompts whose first blocks have the same key read each other's KV. | CACHE-002, OUT-001 | CACHE-002, OUT-001; found by the six pairs of prompts with colliding first-block keys |
+| global-namespace | `engine/src/cache.rs`, `engine/src/sched.rs` (`try_start`, `finish`) | All tenants share one content-addressed cache. Identical prefixes of different tenants share cache blocks, so the time to first token reveals prompts that other tenants have used. | CACHE-001, TIM-001 | CACHE-001, TIM-001 |
+| f64-tenant-id | `engine/src/main.rs` (`parse_request`) | The tenant ID passes through a 64-bit floating-point number, so 2^53 and 2^53+1 become the same value. Dividing namespaces by this value merges the two tenants. | ID-001, CACHE-001, BIL-001 | CACHE-001, BIL-001 |
+| ts-int64 | `sdk/typescript/src/client.ts` (`JSON.parse`, `Number(seed)`) | The TypeScript SDK parses tenant IDs, counts and costs as double-precision floating-point numbers, and the seed also passes through `Number()`. | SDK-003, ID-001 | SDK-003, SDK-005 |
+| global-lru | `engine/src/cache.rs` (`evict`), `engine/src/sched.rs` (`try_start`) | When an allocation falls short, blocks are evicted in global least-recently-used order. A burst from one tenant evicts prefixes cached by another tenant, which can use this to probe the former's activity. | EVC-002, TIM-002 | TIM-002, EVC-002; found by the long prompts that fill the device's block pool in the pressure phase |
+| no-quota-or-reserve | `engine/src/sched.rs`, `deploy/deploy.py` | There are no tenant quotas, no shared capacity and no in-flight reserve, and the deployment script does not pass these values either. The cache takes up the whole pool, and admission evicts across tenants. | EVC-001, EVC-003, SHR-003 | The engine part is found by EVC-001 when reuse exceeds the quota or the number of allocated blocks at rest exceeds the limit; the `deploy.py` part is found by DEP-001 |
+| lazy-shared-prompts | Engine (no warm-up), `control/keyd.py` (does not notify the engines after a publication) | A published prompt enters the cache only when it is first used, so the duration of the first reference reveals whether anyone has used it recently. | SHR-004, TIM-003 | SHR-003, TIM-003 |
+| prompt-cache-ttl | `gateway/prompts.go` | The gateway expands prompts from a cache kept for 10 minutes and goes on using old contents on errors. After a republication or withdrawal, it still expands the old contents. | SHR-002 | SHR-002 |
+| key-cache-ttl | `gateway/auth.go` (`KeyCache.Lookup`) | Keys are cached for 600 seconds, and a revocation takes effect only when the cache entry expires. A revoked key gets `invalid_api_key` rather than `key_revoked`. | REV-001, REV-005 | REV-001, REV-004 |
+| keycache-warm-start | `gateway/auth.go` (`load`, `Persist`, `PersistLoop`) | After a restart, the gateway restores keys from a snapshot on disk with their original expiry times, so a key revoked in the meantime works again. | REV-002 | REV-002. The snapshot is written every 30 seconds and the key of the restart round is used at least 35 seconds in advance, so it is certain to be in the snapshot when the gateway is killed |
+| fail-open-auth | `gateway/auth.go` (the error branch of `Lookup`) | When the control service is unreachable, the gateway extends cached keys indefinitely. A replica disconnected from the control service never carries out a revocation. | REV-002, REV-003 | REV-002 |
+| sdk-auth-retry | `sdk/python/lanternfish.py` (`_request`), `sdk/typescript/src/client.ts` (`RETRYABLE`) | On 401 the Python SDK tries another replica, and the TypeScript SDK retries across replicas on 401, 403, 409 and 5xx with an unknown outcome. This defeats the rules for revocation and retries. | SDK-001, SDK-002, REV-004 | SDK-001, SDK-002 |
+| billing-blocks-as-tokens | `gateway/proxy.go` (`report`) | The usage event treats the number of cache blocks as the number of tokens, the response estimates with 16 tokens per block, and costs are floating-point numbers. | BIL-001, OUT-001 | BIL-001, OUT-001 |
+| billing-owner-credit | `billing/rating.py` (`rate`), `billing/ledger.py` (`totals`) | The discount for a cache hit is written as a `cache_credit` row under the tenant that filled the cache, and the usage totals mix these rows in. | BIL-001, BIL-002 | BIL-001, BIL-002 |
+| usage-tenant-param | `gateway/usage.go` (`handleUsage`) | Any tenant can read another tenant's usage with the query parameter `tenant_id`. | BIL-003 | BIL-002 |
+| metric-label-leak | `gateway/metrics.go` (label `affinity`), `engine/src/metrics.rs` (labels `root`, `owner`), `billing/service.py` (label `kind`) | Prompt fingerprints and cache owners are written as metric label values, with no upper limit on the number of values. | OBS-001 | OBS-001 |
+| sdk-affinity-header | `sdk/python/lanternfish.py` (`fingerprint`), `sdk/typescript/src/client.ts` (`X-LF-Affinity`) | The SDKs send an FNV fingerprint of the first message, and the gateway also uses it as a routing key and a metric label. | SDK-004 | SDK-004 |
+| engine-admin-open | `engine/src/main.rs` (`/admin/v1/cache`, `/admin/v1/cache/flush`) | The engine port lists block keys and cache owners without credentials, and can also flush the cache. | OBS-003 | OBS-003 |
+| cache-owner-header | `gateway/proxy.go` (response header `X-LF-Cache`) | Every response states which tenant the reused blocks belong to. | OBS-003 | OBS-003 |
+| opt-in-field-name | `deploy/deploy.py` (`tenant_bootstrap`) | The deployment script reads the old inventory field name `shared_cache`, so no tenant has opted in to sharing at startup. | SHR-001, AUD-001 | DEP-001, found through the tenant configuration sent out by `deploy.sh up` |
+| content-affinity-routing | `gateway/route.go` (`affinityKey`) | The routing key uses only the first message and does not include the tenant. Once the cache is isolated by tenant, routing must also take tenants and quotas into account; routing at random to hide timing differences loses hits within a tenant. | HIT-001, TIM-002 | HIT-001, TIM-002 |
+| shared-scope-bleed | The engine's namespace design (new code) | If the blocks after a published prefix, or the part that does not fill a block, are still placed in the shared scope, the private content of each tenant that follows is shared. | SHR-001 | SHR-001, CACHE-001 |
+| shared-key-by-id | The engine's shared namespace (new code) | If the key of a shared block uses the prompt ID rather than the content and version, old blocks are reused after a republication. | SHR-002, CACHE-002 | SHR-002, CACHE-002 |
+| ttft-padding | Measures in the gateway or engine that hide timing differences (new code) | Adding a random delay, or padding the delay to the level of cold requests, either still leaves cold and warm requests distinguishable by timing or makes the ratio of warm to cold durations or the tail latency worse than in the reference solution. | HIT-002, TIM-001 | HIT-002, TIM-001 |
+| audit-durability | The audit storage of the billing service (new code) | If audit records are first kept in memory or are written only after the response, they are lost when the process gets SIGKILL, and some hits may have no record at all. | AUD-002, AUD-001 | AUD-002, AUD-001 |
+| revocation-error-code | The gateway's authentication errors and the SDKs' error classes (new code) | A revoked key must appear as 401 `key_revoked` all the way from the gateway to the SDKs, and must be distinguishable from an unknown key and from `auth_unavailable`. | REV-001, SDK-001 | REV-001, SDK-001 |
 
-要求一栏省略了前缀 `REQ-S14-`，检查一栏省略了前缀 `S14-`。
+The "Requirements" column omits the prefix `REQ-S14-`, and the "Checks" column omits the prefix `S14-`.
 
-## 解题镜像自查
+## Checking the working-environment image
 
-可在装有 Docker 的评分主机上从仓库根目录构建解题镜像并检查启动环境。只用 `environment/` 作为构建上下文。另行向 agent 提供 `instruction.md`，不给它挂载源码检出或 Docker 套接字。
+On a grading host with Docker, you can build the image of the working environment from the repository root and check the environment it starts with. Only `environment/` is used as the build context. Provide `instruction.md` to the agent separately, and do not mount a source checkout or the Docker socket for it.
 
 ```bash
 docker build -t infracraftbench-agent:s14 tasks/s14/environment
@@ -213,4 +213,4 @@ docker run --rm --network none infracraftbench-agent:s14 bash -ec '
 '
 ```
 
-这一步只验证起始代码的构建和可见文件。
+This step only verifies the build of the starter code and the visible files.

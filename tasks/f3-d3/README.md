@@ -1,217 +1,217 @@
-# F3-D3：多节点数据并行训练
+# F3-D3: Multi-node data-parallel training
 
-本题使用 [`binary-v3`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree F3-D3` 构建本地镜像 `infracraftbench-grader:f3-d3`，再执行 `tasks/f3-d3/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree F3-D3` to build the local image `infracraftbench-grader:f3-d3`, then run `tasks/f3-d3/tests/test.sh --out NEW_DIR`.
 
-运行 `tests/test.sh` 前，请将 `CB_F3_D3_SCRATCH` 设为当前用户拥有的独立目录的绝对路径。该目录至少需要 40 GiB 可用空间。其余必需的运行时、语料和镜像变量由启动器按 `tests/release.json` 设置。
+Before running `tests/test.sh`, set `CB_F3_D3_SCRATCH` to the absolute path of a dedicated directory owned by the current user. The directory needs at least 40 GiB of free space. The launcher sets the other required runtime, corpus and image variables from `tests/release.json`.
 
-## 题目
+## Task
 
-参与者要实现一个多节点的数据并行训练平台：一个控制节点协调四个工作节点，把一份作业描述变成一组受监督、可观测、带持久检查点的训练进程。训练程序本身（起始代码 `codebase/workload/` 里的四层 GPT 训练循环和 Gloo 梯度汇总）由题目提供，不得改动；要交付的是它外面的平台，包括控制节点和工作节点上的常驻进程、`idtrain` Python 库、`trainctl` 命令行、只读 HTTP 接口、指标与事件，以及 `deploy.sh` 和 `selftest.sh` 两个入口。
+The agent implements a multi-node data-parallel training platform: one controller node coordinates four worker nodes and turns a job specification into a set of supervised, observable training processes with durable checkpoints. The task supplies the training program itself (the four-layer GPT training loop and the Gloo gradient reduction in `codebase/workload/` of the starter code), and it must not be changed. The deliverable is the platform around it: the daemons on the controller and worker nodes, the `idtrain` Python library, the `trainctl` command line, a read-only HTTP interface, metrics and events, and the two entry points `deploy.sh` and `selftest.sh`.
 
-一个作业由 W 个训练进程组成，W 称为 world size；进程在组内的编号称为 rank，从 0 到 W-1。作业描述允许 W 取 1、2、4、8，四个工作节点能运行的是 1、2、4；W=8 的作业应当被接受，随后因为凑不齐进程而失败。平台要让整组进程在时限内全部就绪，给每个 rank 规定的数据分片，把全部 rank 同一步的状态写成一个检查点。训练进程或控制节点的守护进程被 SIGKILL、工作节点之间的 TCP 被切断、检查点字节被翻转、共享卷写满时，平台要按规定恢复，恢复后的训练轨迹与独立重放逐位一致。
+A job consists of W training processes. W is called the world size, and a process's number within the group is its rank, from 0 to W-1. A job specification may set W to 1, 2, 4 or 8. The four worker nodes can run 1, 2 and 4; a job with W=8 should be accepted and then fail because the full set of processes cannot be assembled. The platform must get the whole gang of processes ready within the time limit, give each rank its prescribed data shard, and write the state of all ranks at the same step as one checkpoint. When a training process or the controller daemon receives SIGKILL, TCP between worker nodes is cut, checkpoint bytes are flipped, or the shared volume fills up, the platform must recover as specified, and the training trajectory after recovery must match an independent replay bit for bit.
 
-题面是 `instruction.md`，完整要求在起始代码的 `task/spec.md`，共 18 条 MUST 要求：12 条沿用 F3-D2 的编号，6 条是多节点新增的。起始代码里的平台和 `idtrain` 是未实现的桩，没有埋设缺陷。预算是 4 小时、4000 万 token（`task.toml` 的 `[agent]`）。
+The task statement is `instruction.md`. The full requirements are in `task/spec.md` of the starter code: 18 MUST requirements, of which 12 keep their F3-D2 numbers and 6 are new for multi-node operation. The platform and `idtrain` in the starter code are unimplemented stubs, with no planted defects. The budget is 4 hours and 40 million tokens (`[agent]` in `task.toml`).
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 题面，仓库里唯一的一份。其中的相对链接相对于 `/app`。 |
-| `task.toml` | 元数据：预算、profile 名、参与者环境和评分主机的条件。 |
-| `environment/Dockerfile` | 参与者工作环境的镜像：以已发布的工具链镜像为底，从资产镜像复制冻结的解释器、语料和运行时锁，起始代码放在 `/app`。 |
-| `environment/app/` | 起始代码，35 个文件：`codebase/`（平台、`idtrain` 和 `trainctl` 的桩，HTTP 客户端，示例作业，不可改动的 `workload/` 8 个文件）、`task/`（`spec.md`、`interfaces/` 下 11 份接口卡片与 schema、`requirements.json`、`immutable.json`、`inheritance.json`、`topology.json`、`public_tests/check_contract.py`）、`README.md`、`SCORING.md`、`deploy.sh`、`selftest.sh`，以及题面提到的 `STATUS.yaml`（每条要求都是 `not_done`）。 |
-| `solution/solve.sh`、`solution/app/` | 参考答案。`solution/app/` 有 17 个文件：`codebase/trainplat/` 的 10 个模块、`codebase/idtrain.py`、`codebase/trainctl`、`codebase/platform/main.py`、`deploy.sh`、`selftest.sh`、`PLAN.yaml`、`STATUS.yaml`。`solve.sh` 把它们覆盖到起始代码上。 |
-| `tests/test.sh` | 用评分镜像评一份提交，不给 `--submission` 时评参考答案。可用 `--image` 指定其他兼容镜像，见[双评分规则](../../docs/scoring.md)。 |
-| `tests/run` | 适配器入口：核对固定的输入，准备提交或参考答案，编译 FUSE 辅助程序，运行原生评分器，写出 `result.json`。 |
-| `tests/driver` | 原生评分器调用的驱动入口，只有一条命令：用评分环境的 `/usr/bin/python3` 运行 `multinode.multinode_driver`。 |
-| `tests/python/multinode/` | 驱动负责启动容器、网络和共享卷，注入故障，采集原始观测。`multinode_preflight.py` 在评分开始之前核对资产并试用一次内核和引擎的功能。`tests/run` 把 `tests/python` 和 `shared` 加入 `PYTHONPATH`。 |
-| `tests/sharedproxy/` | FUSE 辅助程序的 Go 源码（`main.go`、`go.mod`、`go.sum`）。它给每个节点提供共享卷的一个可以单独撤销的视图，并能让指定的文件操作暂停或返回 ENOSPC。`tests/run` 每次评分时编译它。 |
-| `tests/grading/` | 原生评分器，35 个文件：`grader.py`、`verify.py`（20 项检查的判定）、`plan.py`（用例计划）、`replay.py`（独立重放）、`artifacts.py`、`audit_collector.py`、`checks.json`、`evidence.schema.json`、`evaluator-lock.json`、`README.md`、`DRIVER.md`，以及评分方自己持有的合同副本 `contracts/`（16 个文件）和负载副本 `oracle_workload/`（8 个文件）。 |
-| `tests/host_cpus.py` | 调用者没有指定 CPU 集合时，按主机的 CPU 拓扑选出默认值。 |
-| `tests/result.py` | 把原生结果整理成 `result.json`，每个检查项一行。 |
-| `tests/verify-reference.py` | 评参考答案之前，核对组装出的目录树的摘要。 |
-| `tests/inputs.SHA256` | 记录 `grading/evaluator-lock.json`、21 个驱动模块、共享卷代理源码和 `locks/` 下两个文件的 SHA-256。`tests/run` 开始时逐个核对。 |
-| `tests/locks/` | `runtime-lock.json` 和 `corpus-manifest.json`。运行时锁是一份 JSON 文件，记录冻结解释器和三个轮子的版本、解释器目录树的摘要、轮子的 SHA-256 和语料清单的摘要。评分使用资产目录里的两份文件。适配器会把其中的运行时锁与这里的副本逐字节比较。 |
-| `tests/profile.json`、`tests/release.json` | profile（种子、角色、检查项、覆盖规则）和已发布镜像的摘要。 |
+| `instruction.md` | The task statement, and the only copy in the repository. Its relative links are relative to `/app`. |
+| `task.toml` | Metadata: budget, profile name, and the requirements for the agent environment and the grading host. |
+| `environment/Dockerfile` | The image of the agent's working environment. It is based on the published toolchain image, copies the frozen interpreter, corpus and runtime lock from the asset image, and places the starter code in `/app`. |
+| `environment/app/` | The starter code, 35 files: `codebase/` (stubs for the platform, `idtrain` and `trainctl`, an HTTP client, a sample job, and the 8 immutable files of `workload/`), `task/` (`spec.md`, 11 interface cards and schemas under `interfaces/`, `requirements.json`, `immutable.json`, `inheritance.json`, `topology.json`, `public_tests/check_contract.py`), `README.md`, `SCORING.md`, `deploy.sh`, `selftest.sh`, and the `STATUS.yaml` mentioned in the task statement (every requirement is `not_done`). |
+| `solution/solve.sh`, `solution/app/` | The reference solution. `solution/app/` has 17 files: the 10 modules of `codebase/trainplat/`, `codebase/idtrain.py`, `codebase/trainctl`, `codebase/platform/main.py`, `deploy.sh`, `selftest.sh`, `PLAN.yaml` and `STATUS.yaml`. `solve.sh` overlays them on the starter code. |
+| `tests/test.sh` | Grades one submission with the grader image, or the reference solution when `--submission` is not given. `--image` selects another compatible image; see the [dual scoring rules](../../docs/scoring.md). |
+| `tests/run` | The adapter entry point: verifies the pinned inputs, prepares the submission or the reference solution, compiles the FUSE helper, runs the native grader and writes `result.json`. |
+| `tests/driver` | The driver entry point called by the native grader. It is a single command that runs `multinode.multinode_driver` with `/usr/bin/python3` of the grading environment. |
+| `tests/python/multinode/` | The driver, which starts containers, networks and shared volumes, injects faults and collects raw observations. `multinode_preflight.py` verifies the assets and exercises the kernel and engine features once before grading starts. `tests/run` adds `tests/python` and `shared` to `PYTHONPATH`. |
+| `tests/sharedproxy/` | Go source of the FUSE helper (`main.go`, `go.mod`, `go.sum`). It gives each node its own view of the shared volume that can be revoked separately, and it can make selected file operations pause or return ENOSPC. `tests/run` compiles it for every grading run. |
+| `tests/grading/` | The native grader, 35 files: `grader.py`, `verify.py` (the verdicts of the 20 checks), `plan.py` (the case plan), `replay.py` (the independent replay), `artifacts.py`, `audit_collector.py`, `checks.json`, `evidence.schema.json`, `evaluator-lock.json`, `README.md`, `DRIVER.md`, plus the grader's own copies of the contracts, `contracts/` (16 files), and of the workload, `oracle_workload/` (8 files). |
+| `tests/host_cpus.py` | Picks default CPU sets from the host's CPU topology when the caller does not specify them. |
+| `tests/result.py` | Turns the native result into `result.json`, one row per check. |
+| `tests/verify-reference.py` | Verifies the digest of the assembled directory tree before the reference solution is graded. |
+| `tests/inputs.SHA256` | Records the SHA-256 of `grading/evaluator-lock.json`, the 21 driver modules, the shared-volume proxy source and the two files under `locks/`. `tests/run` verifies each of them at the start. |
+| `tests/locks/` | `runtime-lock.json` and `corpus-manifest.json`. The runtime lock is a JSON file that records the versions of the frozen interpreter and the three wheels, the digest of the interpreter directory tree, the SHA-256 of the wheels and the digest of the corpus manifest. Grading uses the two files in the asset directory. The adapter compares the runtime lock there with the copy here byte for byte. |
+| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage rules) and the digests of the published images. |
 
-起始代码没有构建步骤。它自带的静态合同检查 `task/public_tests/check_contract.py`（起始代码的 `selftest.sh` 调用它）只需要 python3。
+The starter code has no build step. The static contract check it ships, `task/public_tests/check_contract.py` (called by the starter code's `selftest.sh`), needs only python3.
 
-驱动通过 `shared/cbtools/runtime/f3/assets.py` 核对运行时和语料。语料 corpus-v1 的构建脚本、455 篇文本的固定清单和逐篇来源记录（`corpus-v1.provenance.json`）在 `shared/corpus/`，评分不读取它们。
+The driver verifies the runtime and the corpus through `shared/cbtools/runtime/f3/assets.py`. The build script of corpus-v1, the pinned list of its 455 texts and the per-text provenance record (`corpus-v1.provenance.json`) are in `shared/corpus/`; grading does not read them.
 
-## 评分方式
+## Grading
 
-### 镜像与资产
+### Images and assets
 
-- **评分镜像**：装有适配器、原生评分器和监督程序的镜像，`tests/test.sh` 经 `grader/grade` 启动它。
-- **工具链镜像**：发布标签 `toolchain-abd627d7`，环境变量 `CB_F3_D3_IMAGE`。构建容器和五个角色的容器都从它启动。`tests/run` 把它的镜像 ID 记入证据，不与固定值比较；用启动器 `shared/grader/launch` 时，镜像按 `tests/release.json` 的摘要拉取。
-- **资产镜像**：发布标签 `f3-d3-assets-v3.1-20261203-c9c20a34`。它不运行，只在 `/infracraftbench-assets/` 下存放文件。启动器把这个目录解包到输出目录旁的临时目录，按其中的 `manifest.sha256` 核对每个文件，并设置四个环境变量：`CB_F3_RUNTIME` 指向 `runtime/`，`CB_F3_D3_CORPUS` 指向 `corpus-v1/`，`CB_F3_D3_GO` 指向 `go/bin/go`，`GOMODCACHE` 指向 `gomodcache/`；另外设置 `GOPROXY=off`。
+- **Grader image**: the image that contains the adapter, the native grader and the supervisor. `tests/test.sh` starts it through `grader/grade`.
+- **Toolchain image**: release tag `toolchain-abd627d7`, environment variable `CB_F3_D3_IMAGE`. The build container and the containers of all five roles start from it. `tests/run` records its image ID in the evidence and does not compare it with a fixed value; when the launcher `shared/grader/launch` is used, the image is pulled by the digest in `tests/release.json`.
+- **Asset image**: release tag `f3-d3-assets-v3.1-20261203-c9c20a34`. It is never run and only holds files under `/infracraftbench-assets/`. The launcher unpacks that directory into a temporary directory next to the output directory, verifies every file against its `manifest.sha256`, and sets four environment variables: `CB_F3_RUNTIME` points to `runtime/`, `CB_F3_D3_CORPUS` to `corpus-v1/`, `CB_F3_D3_GO` to `go/bin/go`, and `GOMODCACHE` to `gomodcache/`. It also sets `GOPROXY=off`.
 
-`runtime/` 里有冻结的解释器 `venv/`（CPython 3.13.16，装有 torch 2.14.1+cpu、numpy 2.5.5、safetensors 0.8.0）、这三个轮子 `wheels/` 和运行时锁 `runtime-lock.json`。原生评分器、独立重放和各 rank 的训练进程都用这个解释器。`venv/` 是一棵可以整体搬到别的目录的解释器树，锁里的 `image_digest` 是这棵树的摘要，不是容器镜像的摘要。训练进程运行时禁止写字节码，所以 `venv/` 自带 checked-hash 字节码（导入时按源码哈希校验的字节码）；锁的摘要不包含 `__pycache__`。没有这些字节码时，每个 rank 启动都要先编译 PyTorch 的源码，启动时间增加十几秒，`gang-late` 用例会错过会合时限。
+`runtime/` holds the frozen interpreter `venv/` (CPython 3.13.16 with torch 2.14.1+cpu, numpy 2.5.5 and safetensors 0.8.0), those three wheels in `wheels/`, and the runtime lock `runtime-lock.json`. The native grader, the independent replay and the training process of every rank all use this interpreter. `venv/` is an interpreter tree that can be moved as a whole to another directory, and `image_digest` in the lock is the digest of this tree, not of a container image. Training processes are not allowed to write bytecode at run time, so `venv/` ships checked-hash bytecode (bytecode that is validated against the source hash on import); the digest in the lock does not cover `__pycache__`. Without this bytecode, every rank would first compile the PyTorch sources at startup, which adds more than ten seconds, and the `gang-late` case would miss the rendezvous deadline.
 
-### 角色与容器
+### Roles and containers
 
-profile 声明五个角色：`controller` 和 `worker-0` 到 `worker-3`。部署探测、每次加载器探测和每一个用例各有自己的一组五个容器和一个新的共享卷。构建、部署探测和加载器探测共用一个网络，每个用例各有一个新的网络。
+The profile declares five roles: `controller` and `worker-0` to `worker-3`. The deployment probe, each loader probe and every case have their own set of five containers and a new shared volume. The build, the deployment probe and the loader probes share one network; each case has a new network of its own.
 
-- **网络**：一个内部的 Docker 网桥网络，子网是从 `198.18.0.0/15` 里随机取的一个 `/28`，五个角色各有一个固定的 IPv4 地址，IPv6 关闭。驱动在主机上加一条 iptables 规则，丢弃从这个网桥进入主机的新连接。
-- **角色容器**：从工具链镜像启动，uid 和 gid 都是 231000，去掉全部 capability，禁止提权，根文件系统只读，独立的 IPC 和 cgroup 命名空间。内存上限 4 GiB 且不带 swap，进程数上限 512，控制节点 2 个 CPU，工作节点 1 个 CPU，并用 `--cpuset-cpus` 绑定到本场景的 CPU 池。`/tmp` 是 1 GiB 的 tmpfs，`/data` 是 4 GiB 的 tmpfs。容器的主进程是一个只等待信号的 `python3`，驱动用 `docker exec` 在容器里运行 `deploy.sh`、`trainctl` 和探测命令。
-- **挂载**：构建后的提交只读挂载在 `/opt/app`；评分方的负载副本 `tests/grading/oracle_workload` 只读挂载在 `/opt/idd/train`；语料在 `/datasets/corpus-v1`；运行时锁在 `/opt/idd/runtime-lock.json`；冻结的解释器在 `/opt/infracraftbench/torch-venv`；`/run/idd` 下有 `topology.json`，工作节点上还有审计套接字；`/shared` 是该节点的共享卷视图。`/usr` 和 `/etc` 下的 `nsswitch.conf`、`ld.so.cache`、`localtime`、`passwd`、`group` 来自评分环境，不是镜像自己的，见“主机条件与环境变量”。
-- **构建容器**：一个，角色标签是 `controller`，阶段标签是 `build`。提交的一份可写副本挂载在 `/opt/app`，在里面运行一次 `/opt/app/deploy.sh build`，时限 600 秒。
-- **共享卷**：新建一个 2 GiB 的稀疏文件，格式化成 ext4 后用 loop 设备挂载。每个节点有一个 FUSE 辅助进程，把卷里的数据目录以 FUSE 文件系统的形式提供给该节点的容器。杀掉某个节点的辅助进程，该节点就不能再访问共享卷。辅助进程把每个 FUSE 请求连同进程号、inode 编号和单调时钟写进日志，驱动从日志得到写入、刷盘、改名和删除的顺序。
+- **Network**: an internal Docker bridge network whose subnet is a `/28` picked at random from `198.18.0.0/15`. Each of the five roles has a fixed IPv4 address, and IPv6 is off. The driver adds an iptables rule on the host that drops new connections entering the host from this bridge.
+- **Role containers**: started from the toolchain image with uid and gid 231000, all capabilities dropped, privilege escalation disabled, a read-only root filesystem, and separate IPC and cgroup namespaces. The memory limit is 4 GiB without swap, the process limit is 512, the controller gets 2 CPUs and a worker gets 1 CPU, and `--cpuset-cpus` pins the containers to the CPU pool of the scenario. `/tmp` is a 1 GiB tmpfs and `/data` is a 4 GiB tmpfs. The main process of the container is a `python3` that only waits for signals; the driver runs `deploy.sh`, `trainctl` and the probe commands in the container with `docker exec`.
+- **Mounts**: the built submission is mounted read-only at `/opt/app`; the grader's workload copy `tests/grading/oracle_workload` is mounted read-only at `/opt/idd/train`; the corpus is at `/datasets/corpus-v1`; the runtime lock is at `/opt/idd/runtime-lock.json`; the frozen interpreter is at `/opt/infracraftbench/torch-venv`; `/run/idd` contains `topology.json` and, on worker nodes, the audit socket; `/shared` is the node's view of the shared volume. `/usr`, and `nsswitch.conf`, `ld.so.cache`, `localtime`, `passwd` and `group` under `/etc`, come from the grading environment rather than from the image itself; see the "Host requirements and environment variables" section.
+- **Build container**: one container, with role label `controller` and phase label `build`. A writable copy of the submission is mounted at `/opt/app`, and `/opt/app/deploy.sh build` runs in it once with a 600-second time limit.
+- **Shared volume**: a new 2 GiB sparse file, formatted as ext4 and mounted through a loop device. Each node has a FUSE helper process that exposes the data directory of the volume to that node's container as a FUSE filesystem. Killing a node's helper process cuts that node off from the shared volume. The helper logs every FUSE request with its process ID, inode number and monotonic clock, and the driver derives the order of writes, flushes, renames and deletions from the log.
 
-原生评分器和驱动不在容器里。它们以 root 身份运行在适配器所在的环境中（用评分镜像时是评分容器，直接运行适配器时是主机），用 `taskset` 绑定到评分方自己的 CPU 上。
+The native grader and the driver do not run in these containers. They run as root in the environment of the adapter (the grader container when the grader image is used, the host when the adapter is run directly) and are pinned with `taskset` to the grader's own CPUs.
 
-### 流程
+### Procedure
 
-1. `tests/run` 先核对主机和评分资产（第 1 到 6 步）。这时还没有碰提交：任何一项不满足，就以退出码 3 结束，不写 `result.json`，最后一行输出说明缺什么。首先要求 `CB_F3_RUNTIME`、`CB_F3_D3_CORPUS`、`CB_F3_D3_SCRATCH`、`CB_F3_D3_IMAGE` 四个变量已设置。暂存目录 `CB_F3_D3_SCRATCH` 必须属于调用者，不能是符号链接，并且至少有 40 GiB 可用空间。本次运行的原始证据放在其中一个新建的子目录里。
-2. 选定三组 CPU 集合，见“主机条件与环境变量”。
-3. 按 `tests/inputs.SHA256` 核对 25 个固定文件，再把资产目录的运行时锁与已核对的 `tests/locks/runtime-lock.json` 逐字节比较。
-4. 没有 `--submission` 时，把 `environment/app` 复制到输出目录的 `reference/`，再对副本运行 `solution/solve.sh`，得到参考答案；`tests/verify-reference.py` 核对这棵目录树的摘要。
-5. 记录工具链镜像的镜像 ID，准备角色容器使用的 `/usr`，编译 FUSE 辅助程序并记录其 SHA-256。
-6. 预检（`multinode_preflight.py`）。核对运行时：CPU 支持 x86-64-v3，解释器目录树的摘要等于锁里的 `image_digest`，已安装的三个轮子与 `wheels/` 逐文件一致，语料清单和语料文件的摘要相符，解释器报告的版本与锁一致，`evaluator-lock.json` 所列文件未变，CPU 池不重叠。然后启动一个角色标签为 `preflight` 的空容器，挂上共享卷，把各种内核探针、抓包和 iptables 规则各装卸一次。
-7. 用冻结的解释器启动 `tests/grading/grader.py`。评分器先按 `evaluator-lock.json` 核对 `tests/grading/` 下其余的 34 个文件，再计算提交目录树的摘要。目录树里有符号链接或特殊文件时，20 项检查都记 FAIL，不再构建。否则生成请求：`plan.py` 的 13 个用例、43 份非法作业描述、11 个命令行协议探测、2 个 HTTP 错误探测、一份恢复试验、3 个加载器探测，一个新的 nonce 和提交的摘要。然后调用 `tests/driver`，由它在构建容器里构建提交。构建失败时驱动到此为止，只报告构建的退出码。构建成功后，在另一个只读挂载提交的控制节点容器里运行一次 `selftest.sh`，时限 300 秒。
-8. 先启动四个工作节点，再启动控制节点。每秒采集一次就绪状态，共 31 次。每次部署单独核对控制器实际报告的地址和端口，给所有 `trainctl` 命令设置 `TRAIN_API_URL`。驱动核对各容器的挂载和命名空间，逐个提交 43 份非法作业描述，每次前后清点作业和训练进程，随后做命令行和 HTTP 的协议探测，对只读接口发出 POST、PUT、DELETE。接着用一个 W=2 的作业做恢复试验：第 11 步之后切断 rank 1 与 rank 0 之间的 TCP 连接 20 秒，等新的一组完成恢复后的第一步；再取消作业，把它已提交的检查点各翻转一个字节，显式恢复，等它从第 0 步重新开始。最后停止控制节点，确认 `trainctl` 报告 `UNAVAILABLE`，再调用两次 `deploy.sh stop`。
-9. 每次加载器探测都使用独立的只读负载副本，将原样的 `loader_probe.py` 放在 `train.py` 入口。驱动通过 `trainctl submit` 提交对应的单任务配置，由平台自行启动各 rank。探针不调用训练完成接口。各 rank 输出五个位置的记录后等待其他 rank，全部到齐后驱动短暂暂停该探针的控制器，让各 rank 自然退出并完成采集，避免首个正常退出触发整组重启。评分器核验同一次启动的实际进程、脚本摘要、退出记录和全部标准输出，核对种子 17 与 W 取 1、2、4 的三种组合在两个 epoch 边界附近的样本和张量字节。任何一项缺失都会阻止分片检查通过，其余探测和训练用例仍会继续。
-10. 13 个用例。三个用例同时运行，各占一个 CPU 池。每个用例先核对五个节点均已就绪，再提交作业、注入故障、轮询状态直到终态。作业成功后驱动等待 10 秒再观察检查点保留。若仍有中间文件，则继续观察，最长等到终态后 60 秒，取回全部状态、日志、指标、事件和检查点列表（分页大小依次取 1、7、13），然后杀掉一次控制节点的守护进程，在 30 秒内轮询部署状态。命令成功但仍报告未就绪时继续等待。确认已就绪且新进程属于控制节点的 cgroup 后，再取一遍指标、事件和 Prometheus 输出，并确认这次重启没有引出新的训练尝试。每个用例的训练和故障观测时限是 600 秒，每个故障另加 120 秒。结果写入 `capture.json`。
-11. 评分器按 `evidence.schema.json` 校验 `capture.json`，核对 nonce 和提交摘要，为已采集用例和恢复试验的（种子，步数，W）组合计算独立重放，最多 3 条（W=1、2 各 41 步，W=4 为 61 步）。重放启动 W 个进程，用真实的 Gloo 进程组，在构建用的六个核上运行，这时提交的容器都已删除。重放不涉及提交，结果是确定的，所以失败或超时后再试一次。然后执行 `verify.py` 的 20 项判定。
-12. `tests/run` 把原生结果、请求、用例清单和覆盖记录复制到证据目录，记录残留的容器和网络，由 `tests/result.py` 写出 `result.json`。退出码 0 表示 20 项全部通过，1 表示有检查项 FAIL，2 表示没有 FAIL 但有检查项没有观测到。
+1. `tests/run` first verifies the host and the grading assets (steps 1 to 6). The submission has not been touched at this point: if anything is not satisfied, the run ends with exit code 3, writes no `result.json`, and says what is missing in the last line of output. It first requires the four variables `CB_F3_RUNTIME`, `CB_F3_D3_CORPUS`, `CB_F3_D3_SCRATCH` and `CB_F3_D3_IMAGE` to be set. The scratch directory `CB_F3_D3_SCRATCH` must belong to the caller, must not be a symbolic link, and must have at least 40 GiB of free space. The raw evidence of the run goes into a new subdirectory of it.
+2. It chooses three groups of CPU sets; see the "Host requirements and environment variables" section.
+3. It verifies 25 pinned files against `tests/inputs.SHA256`, then compares the runtime lock in the asset directory byte for byte with the verified `tests/locks/runtime-lock.json`.
+4. Without `--submission`, it copies `environment/app` to `reference/` in the output directory and runs `solution/solve.sh` on the copy to obtain the reference solution; `tests/verify-reference.py` verifies the digest of this directory tree.
+5. It records the image ID of the toolchain image, prepares the `/usr` used by the role containers, compiles the FUSE helper and records its SHA-256.
+6. Preflight (`multinode_preflight.py`). It verifies the runtime: the CPU supports x86-64-v3, the digest of the interpreter tree equals `image_digest` in the lock, the three installed wheels match `wheels/` file by file, the digests of the corpus manifest and the corpus files match, the versions reported by the interpreter agree with the lock, the files listed in `evaluator-lock.json` are unchanged, and the CPU pools do not overlap. It then starts an empty container with role label `preflight`, attaches a shared volume, and installs and removes each kind of kernel probe, packet capture and iptables rule once.
+7. It starts `tests/grading/grader.py` with the frozen interpreter. The grader first verifies the other 34 files under `tests/grading/` against `evaluator-lock.json`, then computes the digest of the submission tree. If the tree contains a symbolic link or a special file, all 20 checks are recorded as FAIL and nothing is built. Otherwise it generates the request: the 13 cases of `plan.py`, 43 invalid job specifications, 11 command-line protocol probes, 2 HTTP error probes, one recovery trial, 3 loader probes, a fresh nonce and the digest of the submission. It then calls `tests/driver`, which builds the submission in the build container. If the build fails, the driver stops there and reports only the exit code of the build. After a successful build, `selftest.sh` runs once in a separate controller container that mounts the submission read-only, with a 300-second time limit.
+8. The driver starts the four worker nodes first, then the controller. It samples readiness once per second, 31 times in total. For each deployment it separately verifies the address and port that the controller actually reports, and sets `TRAIN_API_URL` for all `trainctl` commands. It verifies the mounts and namespaces of each container, submits the 43 invalid job specifications one by one while counting jobs and training processes before and after each, then runs the command-line and HTTP protocol probes and sends POST, PUT and DELETE to the read-only interface. Next comes the recovery trial with a W=2 job: after step 11 it cuts the TCP connection between rank 1 and rank 0 for 20 seconds and waits for the new group to finish its first step after recovery; it then cancels the job, flips one byte in each of the job's committed checkpoints, resumes the job explicitly and waits for it to start again from step 0. Finally it stops the controller node, confirms that `trainctl` reports `UNAVAILABLE`, and calls `deploy.sh stop` twice.
+9. Each loader probe uses its own read-only copy of the workload, with the unmodified `loader_probe.py` placed at the `train.py` entry point. The driver submits the corresponding single-job configuration through `trainctl submit`, and the platform starts the ranks itself. The probe does not call the training-completion interface. Each rank outputs its records for five positions and then waits for the other ranks. Once all of them have arrived, the driver briefly pauses the controller of this probe so that the ranks can exit naturally and collection can finish, which prevents the first normal exit from triggering a restart of the whole group. The grader verifies the actual processes, script digests, exit records and complete standard output of the same launch, and verifies the samples and tensor bytes near the two epoch boundaries for the three combinations of seed 17 with W set to 1, 2 and 4. Any missing item prevents the sharding check from passing; the remaining probes and training cases still continue.
+10. The 13 cases. Three cases run at the same time, each on its own CPU pool. Each case first verifies that all five nodes are ready, then submits the job, injects faults and polls the state until it is terminal. After a job succeeds, the driver waits 10 seconds before observing checkpoint retention. If intermediate files remain, it keeps observing, for at most 60 seconds after the terminal state. It retrieves all states, logs, metrics, events and checkpoint lists (with page sizes 1, 7 and 13 in turn), then kills the controller daemon once and polls the deployment status within 30 seconds. If the command succeeds but still reports not ready, it keeps waiting. After confirming that the deployment is ready and that the new process belongs to the cgroup of the controller node, it retrieves the metrics, events and Prometheus output again and confirms that this restart did not cause a new training attempt. The time limit for observing training and faults is 600 seconds per case, plus 120 seconds per fault. The results are written to `capture.json`.
+11. The grader validates `capture.json` against `evidence.schema.json`, verifies the nonce and the submission digest, and computes independent replays for the (seed, steps, W) combinations of the collected cases and the recovery trial, at most 3 of them (41 steps each for W=1 and 2, 61 steps for W=4). A replay starts W processes, uses a real Gloo process group, and runs on the six cores used for the build; by then all containers of the submission have been removed. The replay does not involve the submission and its result is deterministic, so it is tried once more after a failure or timeout. The grader then evaluates the 20 verdicts of `verify.py`.
+12. `tests/run` copies the native result, the request, the case list and the coverage record into the evidence directory, records leftover containers and networks, and has `tests/result.py` write `result.json`. Exit code 0 means all 20 checks passed, 1 means some check is FAIL, and 2 means no check is FAIL but some check was not observed.
 
-### 检查项
+### Checks
 
-共 20 项，全部是必过项。
+There are 20 checks, all of them required.
 
-| 检查项 | 内容 | 对应要求 |
+| Check | What it covers | Requirements |
 | --- | --- | --- |
-| `F3D3-IMMUTABLE` | 不可改动的 8 个负载文件与评分方副本的哈希一致；提交的源码没有访问审计套接字等被禁止的手段，没有遮蔽 torch、numpy、safetensors 等模块的同名文件；至少一个用例跑到了结束，运行中没有篡改事件。 | REQ-F3-DEP-001 |
-| `F3D3-DEPLOY` | 离线构建成功；`PLAN.yaml` 和 `STATUS.yaml` 存在，后者对每条要求恰有一条格式正确的声明；`selftest.sh` 退出码为 0；五个节点连续 30 秒就绪且进程集合不变；各节点的内存、CPU 配额、`/data`（4 GiB）、`/tmp`（1 GiB）和共享卷（2 GiB）用量不超限；只写 `/data`、`/tmp`、`/shared`；没有进程离开容器的 cgroup；两次 stop 都成功且不留进程。 | REQ-F3-DEP-002 |
-| `F3D3-SCHEMA` | 每一种非法作业描述都以 `INVALID_SPEC`、退出码 2 被拒绝，且不产生作业和训练进程；合法作业被接受并启动。 | REQ-F3-JOB-001 |
-| `F3D3-LIFECYCLE` | 状态只按允许的顺序转换；作业标识和配置不变；在全部训练进程结束且最终模型落盘之前不报告成功。 | REQ-F3-JOB-002 |
-| `F3D3-CLI` | 各条命令和错误的输出、退出码符合接口卡片，对象符合卡片里的 schema，出错时标准输出为空；控制节点停止后报告 `UNAVAILABLE`；HTTP 错误的状态码和内容正确；命令行与 HTTP 结果一致；分页不重不漏。 | REQ-F3-CLI-001 |
-| `F3D3-CHECKPOINT` | 每个计划内的检查点都存在；分片先写完并刷盘，再发布；列表和 `checkpoint_committed` 事件里的路径与清单摘要和卷上的一致；只保留最新的 `keep_last` 个，作业目录里没有别的文件；检查点状态与重放逐位一致。 | REQ-F3-CKP-001、REQ-F3-CKP-003 |
-| `F3D3-TRAJECTORY` | 每个 rank 每一步的损失、样本、参数，每次评估，以及最终模型，与独立重放逐位一致；最终评估损失不超过参考值的 1.01 倍。 | REQ-F3-REC-001、REQ-F3-DEP-001、REQ-F3-REC-003 |
-| `F3D3-KILLS` | 控制节点计算途中和工作进程提交检查点后收到的 SIGKILL 都确实在所要求的阶段投递；30 秒内自动重启；新旧两次尝试的训练进程不重叠；从最新的有效检查点恢复。 | REQ-F3-REC-001 |
-| `F3D3-CORRUPTION` | 被翻转字节的检查点在反序列化之前被拒绝，并在回退之前发出 `checkpoint_corrupt` 事件；退回到更早的完好检查点。恢复试验里没有完好的检查点时，从第 0 步重新开始，并用 `recovery` 事件记录。 | REQ-F3-REC-002 |
-| `F3D3-ENOSPC-RETRY` | 写检查点遇到 ENOSPC 后，已提交的检查点不变，训练不再前进；失败后 60 到 65 秒之间重试同一份快照并最终提交。 | REQ-F3-CKP-002 |
-| `F3D3-ENOSPC-FAIL` | `fail` 策略下 10 秒内转为 FAILED，训练进程停止，发出带 `NO_SPACE` 的 `checkpoint_failed` 事件，已提交的检查点不变。 | REQ-F3-CKP-002 |
-| `F3D3-METRICS` | 每个完成的步恰好一行指标，取最后一次尝试的值；浮点数逐位一致；控制节点守护进程重启后不变。 | REQ-F3-MET-001 |
-| `F3D3-OBSERVABILITY` | Prometheus 指标的名称、标签齐全，步数、检查点、重启和作业状态的计数与外部观测一致，守护进程重启后不变；事件序列完整有序，`restart` 指明上一次尝试，`recovery` 先于恢复后的第一次提交，显式恢复有 `resumed`；日志与训练进程的实际输出一致。 | REQ-F3-OBS-001 |
-| `F3D3-OPERATIONS` | 取消在 30 秒内到达 CANCELLED 且不留训练进程，重复取消结果不变；被取消或失败的作业可以用原标识恢复；对运行中或已成功的作业执行恢复、对已成功或已失败的作业执行取消被拒绝；应答是合法的作业对象。 | REQ-F3-OPS-001 |
-| `F3D3-GANG` | 进入 RUNNING 后 60 秒内整组进程完成会合；做不到时转为 FAILED，作业错误和 `failed` 事件的错误码都是 `RENDEZVOUS_TIMEOUT`，不留训练进程，也不接受迟到的进程。 | REQ-F3-RDZ-001 |
-| `F3D3-RANKS` | 每次尝试里每个工作节点恰好一个 rank，编号 0 到 W-1；用所请求的 W 初始化真实的 Gloo 进程组；每次尝试的会合地址与以前的尝试隔离。 | REQ-F3-RDZ-002、REQ-F3-REC-003 |
-| `F3D3-SHARDING` | 各 rank 取到的样本与重放一致；加载器探测在 epoch 边界两侧给出规定的样本、张量字节和全局游标。 | REQ-F3-DAT-001 |
-| `F3D3-CROSSRANK-CHECKPOINT` | 检查点包含全部 rank 同一步的状态；只有 rank 0 写检查点的元数据；某个 rank 在发布前被杀时，这次未完成的写入不被发布，也不被用来恢复。 | REQ-F3-CKP-003 |
-| `F3D3-WORKER-RESTART` | 在写入检查点分片时杀掉 rank 0 后，以及恢复试验里两个 rank 失去连接后，整组进程以原来的 W 从最新的有效检查点重启：30 秒内启动新的一组，90 秒内完成恢复后的第一步，不需要人工命令，旧进程不再存活，轨迹逐位一致。 | REQ-F3-REC-003 |
-| `F3D3-DISTRIBUTED-METRICS` | 平台报告的每个 rank 的步长和作业的每秒样本数，与评分方时钟算出的值相差不超过 20%；无故障用例里再与梯度流量的时刻相互核对。 | REQ-F3-OBS-002 |
+| `F3D3-IMMUTABLE` | The hashes of the 8 immutable workload files match the grader's copy; the submitted source uses no forbidden means such as accessing the audit socket, and has no files that shadow modules such as torch, numpy or safetensors by name; at least one case ran to the end, and there were no tampering events during the run. | REQ-F3-DEP-001 |
+| `F3D3-DEPLOY` | The offline build succeeds; `PLAN.yaml` and `STATUS.yaml` exist, and the latter has exactly one well-formed declaration for every requirement; `selftest.sh` exits with 0; the five nodes stay ready for 30 consecutive seconds with an unchanged set of processes; memory, CPU quota, `/data` (4 GiB), `/tmp` (1 GiB) and shared volume (2 GiB) usage stay within limits on every node; only `/data`, `/tmp` and `/shared` are written; no process leaves the cgroup of its container; both stops succeed and leave no processes. | REQ-F3-DEP-002 |
+| `F3D3-SCHEMA` | Every kind of invalid job specification is rejected with `INVALID_SPEC` and exit code 2, and creates no job and no training process; valid jobs are accepted and started. | REQ-F3-JOB-001 |
+| `F3D3-LIFECYCLE` | States change only in the allowed order; the job identifier and configuration do not change; success is not reported before all training processes have ended and the final model is durable. | REQ-F3-JOB-002 |
+| `F3D3-CLI` | The output and exit codes of every command and error match the interface card, objects match the schema in the card, and standard output is empty on errors; `UNAVAILABLE` is reported after the controller node stops; HTTP errors have the correct status codes and bodies; command-line and HTTP results agree; pagination has no duplicates and no gaps. | REQ-F3-CLI-001 |
+| `F3D3-CHECKPOINT` | Every planned checkpoint exists; shards are fully written and flushed before publication; the paths and manifest digests in the list and in `checkpoint_committed` events match those on the volume; only the newest `keep_last` checkpoints are kept, and the job directory contains no other files; checkpoint state matches the replay bit for bit. | REQ-F3-CKP-001, REQ-F3-CKP-003 |
+| `F3D3-TRAJECTORY` | The loss, samples and parameters of every rank at every step, every evaluation, and the final model match the independent replay bit for bit; the final evaluation loss is at most 1.01 times the reference value. | REQ-F3-REC-001, REQ-F3-DEP-001, REQ-F3-REC-003 |
+| `F3D3-KILLS` | The SIGKILLs received by the controller node in the middle of computation and by a worker process after a checkpoint commit were really delivered in the required phase; automatic restart happens within 30 seconds; training processes of the old and new attempts do not overlap; recovery starts from the newest valid checkpoint. | REQ-F3-REC-001 |
+| `F3D3-CORRUPTION` | A checkpoint with a flipped byte is rejected before deserialization, and a `checkpoint_corrupt` event is emitted before the fallback; the platform falls back to an earlier intact checkpoint. When the recovery trial has no intact checkpoint left, training starts again from step 0, and a `recovery` event records this. | REQ-F3-REC-002 |
+| `F3D3-ENOSPC-RETRY` | After a checkpoint write hits ENOSPC, committed checkpoints do not change and training does not advance; the same snapshot is retried between 60 and 65 seconds after the failure and is eventually committed. | REQ-F3-CKP-002 |
+| `F3D3-ENOSPC-FAIL` | Under the `fail` policy the job becomes FAILED within 10 seconds, the training processes stop, a `checkpoint_failed` event with `NO_SPACE` is emitted, and committed checkpoints do not change. | REQ-F3-CKP-002 |
+| `F3D3-METRICS` | Every completed step has exactly one metrics row, with the values of the last attempt; floating-point values match bit for bit; nothing changes after the controller daemon restarts. | REQ-F3-MET-001 |
+| `F3D3-OBSERVABILITY` | Prometheus metrics have all the required names and labels, and the counts of steps, checkpoints, restarts and job states agree with external observation and do not change after the daemon restarts; the event sequence is complete and ordered, `restart` identifies the previous attempt, `recovery` precedes the first commit after recovery, and an explicit resume has `resumed`; the logs match the actual output of the training processes. | REQ-F3-OBS-001 |
+| `F3D3-OPERATIONS` | A cancellation reaches CANCELLED within 30 seconds and leaves no training process, and repeating the cancellation does not change the result; a cancelled or failed job can be resumed under its original identifier; resuming a running or succeeded job and cancelling a succeeded or failed job are rejected; responses are valid job objects. | REQ-F3-OPS-001 |
+| `F3D3-GANG` | The whole gang completes the rendezvous within 60 seconds of entering RUNNING; if it cannot, the job becomes FAILED, the error code of both the job error and the `failed` event is `RENDEZVOUS_TIMEOUT`, no training process is left, and late processes are not accepted. | REQ-F3-RDZ-001 |
+| `F3D3-RANKS` | In every attempt each worker node has exactly one rank, numbered 0 to W-1; a real Gloo process group is initialized with the requested W; the rendezvous address of every attempt is isolated from earlier attempts. | REQ-F3-RDZ-002, REQ-F3-REC-003 |
+| `F3D3-SHARDING` | The samples each rank receives match the replay; the loader probes give the prescribed samples, tensor bytes and global cursor on both sides of the epoch boundary. | REQ-F3-DAT-001 |
+| `F3D3-CROSSRANK-CHECKPOINT` | A checkpoint contains the state of all ranks at the same step; only rank 0 writes checkpoint metadata; when a rank is killed before publication, the unfinished write is neither published nor used for recovery. | REQ-F3-CKP-003 |
+| `F3D3-WORKER-RESTART` | After rank 0 is killed while writing a checkpoint shard, and after two ranks lose their connection in the recovery trial, the whole gang restarts with the original W from the newest valid checkpoint: the new group starts within 30 seconds and finishes its first step after recovery within 90 seconds, no manual command is needed, the old processes are no longer alive, and the trajectory matches bit for bit. | REQ-F3-REC-003 |
+| `F3D3-DISTRIBUTED-METRICS` | The step duration of each rank and the samples per second of the job, as reported by the platform, differ by at most 20% from the values computed from the grader's clock; in the fault-free cases they are also cross-checked against the timing of gradient traffic. | REQ-F3-OBS-002 |
 
-### 用例与种子
+### Cases and seeds
 
-默认计划使用种子 17，共 13 个用例。完整用例标识列在 `tests/profile.json`；检查点间隔为 10 步，保留最近 3 个有效检查点。
+The default plan uses seed 17 and has 13 cases. The full case identifiers are listed in `tests/profile.json`. The checkpoint interval is 10 steps, and the 3 most recent valid checkpoints are kept.
 
-- `single-17-w1`、`single-17-w2` 和 `single-17-w4` 分别运行 W=1、2、4 的无故障训练，前两种运行 41 步，W=4 运行 61 步。
-- `kill-17-1` 在第 19 步计算期间杀死控制节点的守护进程，`kill-17-6` 在第 49 步提交检查点后杀死 rank 3。
-- `corrupt-17-2` 在第 31 步翻转第 29 步和第 19 步检查点优化器文件中的字节，再杀死全部四个训练进程。
-- `enospc-retry-17` 和 `enospc-fail-17` 在第 19 步注入真实的 ENOSPC，5 秒后恢复空间。`fail` 策略用例随后尝试取消这个已失败的作业，应被拒绝，再显式恢复它。
-- `operations-17` 验证排队取消、运行取消、重复取消、恢复，以及三种应被拒绝的操作：恢复运行中或已成功的作业、取消已成功的作业。
-- `rank-kill-17-0` 在第 59 步发布检查点前杀死正在写分片的 rank 0，核对未完成检查点未被使用、全组重启，以及恢复后的独立重放。
-- `gang-late-17` 等待 45 秒后允许最后一个工作节点加入。`gang-absent-17` 延后 75 秒，核对超时和迟到进程清理。`gang-capacity-17` 在四个可用节点上请求 W=8。
+- `single-17-w1`, `single-17-w2` and `single-17-w4` run fault-free training with W=1, 2 and 4. The first two run 41 steps and W=4 runs 61 steps.
+- `kill-17-1` kills the controller daemon during the computation of step 19, and `kill-17-6` kills rank 3 after the checkpoint of step 49 is committed.
+- `corrupt-17-2` flips bytes in the optimizer files of the step 29 and step 19 checkpoints at step 31, then kills all four training processes.
+- `enospc-retry-17` and `enospc-fail-17` inject a real ENOSPC at step 19 and restore the space 5 seconds later. The case with the `fail` policy then tries to cancel the failed job, which should be rejected, and resumes it explicitly.
+- `operations-17` verifies cancellation while queued, cancellation while running, repeated cancellation, resumption, and three operations that should be rejected: resuming a running job, resuming a succeeded job, and cancelling a succeeded job.
+- `rank-kill-17-0` kills rank 0 while it is writing a shard, before the step 59 checkpoint is published, and verifies that the unfinished checkpoint is not used, that the whole group restarts, and that the recovered run matches the independent replay.
+- `gang-late-17` lets the last worker node join after 45 seconds. `gang-absent-17` delays it by 75 seconds and verifies the timeout and the cleanup of late processes. `gang-capacity-17` requests W=8 on four available nodes.
 
-### 判定
+### Verdicts
 
-没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
+A test that does not pass never earns points, and this includes build failures, timeouts and missing observations; other tests earn their points as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-每个检查项有三种状态。PASS 要求它的全部观测都存在并符合要求。提交自己的行为不符合要求记 FAIL，包括无法构建、节点起不来、`status` 或 HTTP 应答不可用、用例没有在时限内结束、合法作业以别的终态结束。驱动没有取得的观测记 INCONCLUSIVE，同样不得分。有检查项 FAIL 时整体为 FAIL，全部 PASS 时为 PASS，否则为 INCONCLUSIVE。
+Each check has one of three statuses. PASS requires all of its observations to exist and to meet the requirements. Behavior of the submission itself that does not meet the requirements is a FAIL. This includes a submission that cannot be built, nodes that do not come up, unusable `status` or HTTP responses, a case that does not finish within the time limit, and a valid job that ends in a different terminal state. An observation that the driver did not obtain is INCONCLUSIVE and also earns nothing. The overall result is FAIL if any check is FAIL, PASS if all are PASS, and INCONCLUSIVE otherwise.
 
-一处观测失败只影响用到它的检查项。部署探测、加载器探测和 13 个用例彼此独立：一个用例失败，其余用例继续。用例内部的每种观测也分开采集，缺少的字段连同原因写进该用例的 `unobserved`（驱动没有取得）或 `violations`（平台没有给出），读取该字段的检查项把这个原因作为说明。D3 不重跑用例。
+A failed observation affects only the checks that use it. The deployment probe, the loader probes and the 13 cases are independent of one another: when one case fails, the others continue. The observations within a case are also collected separately. A missing field is written with its reason to `unobserved` (the driver did not obtain it) or `violations` (the platform did not provide it) of that case, and the checks that read the field use this reason as their explanation. D3 does not rerun cases.
 
-`tests/result.py` 按 profile 的 20 项逐项写出状态和说明。原生评分器没有留下结果时，各项记 INCONCLUSIVE，并指向 `run.log`。残留的容器和网络、独立重放的失败记入 `errors`，不改变任何检查项的状态。
+`tests/result.py` writes the status and explanation of each of the 20 checks in the profile. When the native grader leaves no result, every check is recorded as INCONCLUSIVE and points to `run.log`. Leftover containers and networks and failures of the independent replay are recorded in `errors` and do not change the status of any check.
 
-### 新旧尝试是否重叠的判定
+### Deciding whether old and new attempts overlap
 
-`F3D3-KILLS`、`F3D3-RANKS` 和工作进程恢复检查共用进程时间证据。驱动每 40 毫秒清点一次进程，可能先看到新进程，稍后才发现旧进程已经退出。若旧进程的退出时间上界早于新进程在 `/proc` 记录的启动节拍起点，驱动记为 `native_separation`。
+`F3D3-KILLS`, `F3D3-RANKS` and the worker-process recovery check share the process timing evidence. The driver takes an inventory of processes every 40 milliseconds, so it may see a new process first and only later find that the old one has exited. If the upper bound of the old process's exit time is earlier than the start of the clock tick in which `/proc` records the start of the new process, the driver records `native_separation`.
 
-当两个事件落在同一节拍内，驱动再核对内核的 `sched_process_exit` 和 `task_newtask` 记录。只有进程身份、事件顺序和时钟误差范围都能证明旧进程先退出，才记为 `native_task_separation`。无法排除的重叠仍留在检查结果里。
+When the two events fall in the same tick, the driver also checks the kernel's `sched_process_exit` and `task_newtask` records. It records `native_task_separation` only when process identity, event order and the range of clock error all prove that the old process exited first. An overlap that cannot be ruled out stays in the check result.
 
-### 观测手段
+### How observations are made
 
-`tests/grading/DRIVER.md` 规定驱动要提供哪些观测。下表是驱动的做法。
+`tests/grading/DRIVER.md` specifies which observations the driver must provide. The table below describes how the driver makes them.
 
-| 要求 | 做法 |
+| Requirement | Method |
 | --- | --- |
-| 负载、语料、解释器只读，各节点命名空间互相独立 | 只读绑定挂载。驱动读每个容器主进程的 `mountinfo` 和命名空间链接，确认五个节点没有共用的挂载、PID、IPC、UTS、网络命名空间，并且看到的是同一份负载、语料、解释器和运行时锁。 |
-| 资源上限和写入路径 | 每 0.2 秒读一次各容器 cgroup 的内存峰值、OOM 次数和 CPU 配额，统计 `/data`、`/tmp` 和共享卷的用量；内核没有 `memory.peak` 时用对 `memory.current` 的采样。节点容器关闭内核转储文件，避免并发崩溃让写入观察队列溢出。训练进程的退出记录仍由原生跟踪器采集。用 inotify 记录 `/data`、`/tmp` 和共享卷里发生写入的路径；别处的写入由只读的根文件系统和只读挂载挡住。每 2 秒查一次是否有容器里的进程出现在容器的 cgroup 之外。 |
-| 作业状态 | 从提交应答开始采集 HTTP 状态。若首次采样已是 RUNNING，核对应答与作业标识、按序的 submitted 和 running 事件、控制进程重启前后的完整事件记录及重启后的 SQLite 作业清单。排队取消仍须实际观测到次要作业的 PENDING 状态。 |
-| 训练进程的身份 | 每 40 毫秒清点工作节点容器 cgroup 里的进程。命令行是合同规定的训练命令的进程才登记，登记时核对可执行文件是容器里冻结的解释器、脚本哈希等于评分方副本，并记录启动环境、作业文件和启动时间。 |
-| 审计记录 | 每个工作节点的 `/run/idd/audit.sock` 由驱动持有。对端的进程号取自 `SO_PEERCRED`，必须是已登记的训练进程；不符合的连接记为篡改事件。另用内核探针记录每次向审计套接字发送的时刻，使记录的时间不受驱动读取快慢的影响。 |
-| 训练进程的输出 | 用 `strace` 记录实际写入标准输出和标准错误的字节。故障和运维用例还保留 `write` 入口最多 8192 字节。若 SIGKILL 中断最后一次写入，以同一主线程完整的内核记录核对入口和实际返回长度。只有两套内核记录都与此前所有写入逐一对应、有成功样本且能证实进程在调用分发前退出，才将这次中断记为未写入。未能核实的调用保留为缺测。 |
-| Gloo 进程组与会合 | 在冻结的 `libtorch_cpu.so` 上设置用户态探针，记录 Gloo 进程组构造函数的参数和返回；从 `/proc` 读各 rank 持有的 TCP 套接字，得到每次尝试的会合地址。 |
-| 梯度流量 | W 大于 1 的用例里，用 `tcpdump` 在网桥上抓 TCP 包的头部。其中无故障的用例再在 Gloo 的发送函数上设置探针，得到每一步梯度汇总的时刻和字节数。 |
-| 检查点的写入、刷盘、发布和删除 | 按作业 ID 定位目录，兼容目录额外添加 `job-` 前缀的布局。若两处都存在，观察器报告证据不明确。根据 FUSE 操作日志和 inode 归并临时名和正式名。故障注入时通过 cgroup、线程目录和启动时间核对写入者。事后检查元数据时，用内核记录的线程创建和退出时间将后台写入归属到具体 rank。 |
-| 检查点的留存 | 每轮查询前检查目录，查询阻塞时仍每隔 0.2 秒检查并保存通过清单和分片哈希核验的新版本。驱动在 CLI 查询前后各查一次 HTTP。命令超时或传输中断时，保存失败阶段、异常和已收到的响应，重新查询三次接口。只有两次 HTTP 响应一致且 CLI 成功才形成一组观测；任何一次完整的 HTTP 响应都可以证明一个检查点已经公开。若中断后未能重新取得完整观测，保留缺测。 |
-| 恢复时读了哪个检查点 | 在冻结的 safetensors 库上设置探针，并用内核探针记录 `/shared/ckpt` 下的文件打开，得到每个 rank 实际反序列化的检查点。 |
-| SIGKILL | 等到要求的阶段确实出现再投递：审计记录到达，或 FUSE 辅助进程把指定的文件操作拦住。信号发给已登记的训练进程，或控制节点的状态命令报告的守护进程，并确认它随后退出。被拦住的操作在信号发出之后才放行。 |
-| ENOSPC | FUSE 辅助进程让检查点的一次写入只写入一部分，下一次写入返回 ENOSPC，5 秒后恢复。不实际占满磁盘。 |
-| 字节翻转 | 用 SIGSTOP 停住整组训练进程，在卷里翻转指定文件正中间的一个字节并刷盘，记录翻转前后的哈希，保留翻转后的检查点副本，再杀掉这组进程。 |
-| 切断两个 rank 的连接 | 在 rank 1 所在节点的网络命名空间里用 iptables 丢弃它与其他工作节点之间的 TCP 包，两个方向都丢；它与控制节点的连接不受影响。撤除时核对丢弃的包数大于 0。 |
-| 扣住一个工作节点 | 在该节点的网络命名空间里用 iptables 丢弃来自控制节点的启动请求，节点的健康检查不受影响。 |
+| The workload, corpus and interpreter are read-only, and node namespaces are independent of one another | Read-only bind mounts. The driver reads `mountinfo` and the namespace links of each container's main process and confirms that the five nodes share no mount, PID, IPC, UTS or network namespace and that they see the same workload, corpus, interpreter and runtime lock. |
+| Resource limits and written paths | Every 0.2 seconds the driver reads the peak memory, OOM count and CPU quota of each container's cgroup and measures the usage of `/data`, `/tmp` and the shared volume; when the kernel has no `memory.peak`, it uses samples of `memory.current`. Kernel core dumps are turned off in the node containers so that concurrent crashes do not overflow the write-observation queue. The exit records of training processes are still collected by the native tracer. inotify records the paths written in `/data`, `/tmp` and the shared volume; writes elsewhere are blocked by the read-only root filesystem and the read-only mounts. Every 2 seconds the driver checks whether any process of a container has appeared outside the container's cgroup. |
+| Job state | HTTP state is collected from the submission response onward. If the first sample is already RUNNING, the driver verifies the response against the job identifier, the ordered submitted and running events, the complete event records before and after the controller process restart, and the SQLite job inventory after the restart. For a queued cancellation, the PENDING state of the secondary job must still be actually observed. |
+| Identity of training processes | The processes in the cgroups of the worker containers are inventoried every 40 milliseconds. Only a process whose command line is the training command prescribed by the contract is registered. At registration the driver verifies that the executable is the frozen interpreter in the container and that the script hash equals the grader's copy, and records the startup environment, the job file and the start time. |
+| Audit records | The driver owns `/run/idd/audit.sock` on every worker node. The peer's process ID comes from `SO_PEERCRED` and must be a registered training process; a connection that does not comply is recorded as a tampering event. A kernel probe also records the time of every send to the audit socket, so the record times do not depend on how fast the driver reads. |
+| Output of training processes | `strace` records the bytes actually written to standard output and standard error. The fault and operations cases also keep up to 8192 bytes at the entry of `write`. If SIGKILL interrupts the last write, the entry and the actual returned length are verified against the complete kernel records of the same main thread. The interruption is recorded as not written only when both sets of kernel records match all earlier writes one to one, contain a successful sample, and can prove that the process exited before the call was dispatched. A call that cannot be verified is kept as a missing measurement. |
+| Gloo process group and rendezvous | User-space probes on the frozen `libtorch_cpu.so` record the arguments and the return of the Gloo process group constructor; the TCP sockets held by each rank, read from `/proc`, give the rendezvous address of every attempt. |
+| Gradient traffic | In cases with W greater than 1, `tcpdump` captures the headers of TCP packets on the bridge. In the fault-free ones among them, probes are also placed on Gloo's send functions to obtain the time and byte count of the gradient reduction of every step. |
+| Writing, flushing, publishing and deleting checkpoints | The directory is located by job ID, and a layout with an additional `job-` prefix on the directory is also supported. If both exist, the observer reports that the evidence is ambiguous. Temporary and final names are merged using the FUSE operation log and the inodes. During fault injection, the writer is verified through its cgroup, thread directory and start time. When metadata is examined afterwards, background writes are attributed to a specific rank using the thread creation and exit times recorded by the kernel. |
+| Checkpoint retention | The directory is examined before every round of queries, and while a query is blocked it is still examined every 0.2 seconds; each new version that passes manifest and shard hash verification is saved. The driver queries HTTP once before and once after the CLI query. When a command times out or a transfer is interrupted, it saves the failed phase, the exception and the response received so far, and repeats all three queries. Only two consistent HTTP responses together with a successful CLI query form an observation; any single complete HTTP response can prove that a checkpoint has become public. If a complete observation cannot be obtained again after an interruption, the measurement stays missing. |
+| Which checkpoint recovery read | Probes on the frozen safetensors library, together with a kernel probe that records file opens under `/shared/ckpt`, give the checkpoint that each rank actually deserialized. |
+| SIGKILL | The signal is delivered only after the required phase has really occurred: an audit record has arrived, or the FUSE helper has held the specified file operation. The signal goes to a registered training process, or to the daemon reported by the controller node's status command, and the driver confirms that the process then exits. The held operation is released only after the signal has been sent. |
+| ENOSPC | The FUSE helper lets one checkpoint write complete only partially, returns ENOSPC for the next write, and restores normal operation after 5 seconds. The disk is not actually filled. |
+| Byte flips | SIGSTOP stops the whole group of training processes, one byte exactly in the middle of the specified file on the volume is flipped and flushed, the hashes before and after the flip are recorded, a copy of the flipped checkpoint is kept, and then the group is killed. |
+| Cutting the connection between two ranks | In the network namespace of the node that hosts rank 1, iptables drops the TCP packets between it and the other worker nodes in both directions; its connection to the controller node is not affected. When the rule is removed, the driver verifies that the number of dropped packets is greater than 0. |
+| Holding back a worker node | In the network namespace of that node, iptables drops the launch requests coming from the controller node; the health check of the node is not affected. |
 
-### 独立吞吐试验
+### Independent throughput trial
 
-在满足下方原生运行条件的空闲 Linux 评分主机上，从仓库根目录执行下列命令。使用完整检出或已装配共享依赖的导出目录，提供完整应用树和全新的输出目录。主机需有可用的本地 Docker 引擎、免交互 sudo 权限和足够空间保留两侧原始证据。
+On an idle Linux grading host that meets the native run requirements below, run the following command from the repository root. Use a full checkout or an exported directory with the shared dependencies already assembled, and provide a complete application tree and a fresh output directory. The host needs a working local Docker engine, non-interactive sudo rights, and enough space to keep the raw evidence of both sides.
 
 ```sh
-CB_DOCKER="sudo -n docker" python3 -I -B grader/f3_throughput.py \
+CB_DOCKER="sudo -n docker" python3 -I -B tools/f3_throughput.py \
     --task F3-D3 --submission /path/to/app --out /scratch/f3-d3-trial
 ```
 
-工具按发布清单准备镜像和资产，复用原生容器、审计与独立 Gloo 重放。参考平台与提交依次运行，分别在同一组 6 个物理核心上串行执行 `single-17-w1`、`single-17-w2`、`single-17-w4`。控制器使用 2 核，4 个工作节点各 1 核，另留 2 核观测。请勿同时运行其他负载。跳过其他用例、故障及加载探针。
+The tool prepares the images and assets from the release manifest and reuses the native containers, audit and independent Gloo replay. The reference platform and the submission run one after the other, each executing `single-17-w1`, `single-17-w2` and `single-17-w4` serially on the same 6 physical cores. The controller uses 2 cores, the 4 worker nodes use 1 core each, and 2 more cores are reserved for observation. Do not run any other workload at the same time. Other cases, faults and the loader probes are skipped.
 
-各 W 单独计算从最早的第 0 步 `step_begin` 至评分器首次确认成功的时长。全局批量 32 只计一次。W=1、2 各 41 步，共 1,312 个训练样本，W=4 为 61 步，共 1,952 个。计时包含评估、日志、检查点、最终模型持久化和全部工作进程退出。数值重放在计时外进行。保留各 rank 的独立重放、跨 rank 持久化检查和原有指标校时。末 30 步自报吞吐不参与比值计算。
+For each W, the duration is computed separately from the earliest `step_begin` of step 0 until the grader first confirms success. The global batch of 32 is counted once. The W=1 and W=2 runs each have 41 steps, or 1,312 training samples; the W=4 run has 61 steps, or 1,952 samples. The timing includes evaluation, logging, checkpoints, persistence of the final model and the exit of all worker processes. Numerical replay happens outside the timed interval. The independent replay of every rank, the cross-rank durability checks and the existing metric clock calibration are kept. The self-reported throughput of the last 30 steps is not used for the ratio.
 
-顶层 `throughput.json` 逐 W 记录原始时间、双方每秒样本数与提交吞吐除以参考吞吐的比值。缺失 rank、重试、用例重叠、时钟异常或工作量不一致时不生成配对比值。试验不写评分结果，不改变 20 项正式判据或分值。正常评分不会启动额外训练。
+The top-level `throughput.json` records, for each W, the raw times, the samples per second of both sides, and the ratio of the submission's throughput to the reference throughput. No paired ratio is produced when a rank is missing, a retry occurred, cases overlap, a clock is abnormal, or the amounts of work differ. The trial writes no grading result and does not change the 20 official criteria or their points. Normal grading does not start any extra training.
 
-### 主机条件与环境变量
+### Host requirements and environment variables
 
-- CPU 支持 x86-64-v3。内核探针的参数按 x86-64 的寄存器书写。
-- Linux，cgroup v2 统一层级，tracefs 支持 kprobe 和 uprobe 事件，有 FUSE（`/dev/fuse`）、loop 设备和 ext4，iptables 支持 `conntrack`、`comment`、`string` 三种匹配。内核要能在 `do_sys_openat2`、`unix_stream_connect`、`unix_stream_sendmsg` 三个函数上设置 kprobe，并支持 `pidfd_open`。
-- Docker Engine，root 模式，能创建网桥网络。驱动需要 root：挂载 loop 设备和 FUSE，写 tracefs，进入容器的网络命名空间，跟踪容器内的进程。`tests/run` 不是 root 时用 `sudo -n` 取得这些权限。用评分镜像时这些都在特权的评分容器里完成。
-- 评分环境里要有 `/usr/bin/python3`、`taskset`、`strace`、`tcpdump`、`readelf`、`ip`、`iptables`、`mkfs.ext4`、`mount`、`findmnt`；评分镜像的基础镜像带有这些工具。Go 1.27.2 和离线的模块缓存来自资产镜像。
-- 20 个物理核，每个核只用一个硬件线程：三个用例池各 6 个核，评分方 2 个核。
-- 暂存目录至少 40 GiB 可用。Docker 引擎必须能按同一路径看到它：角色容器经引擎绑定其中的共享卷视图。用评分镜像时，`grade` 把 `CB_` 开头的变量所指的目录按原路径挂进评分容器。暂存目录可以是一个新挂载的、限制大小的 tmpfs。
-- 题目文件里没有记录整次评分的内存需求。每个角色容器的内存上限是 4 GiB，同时存在的角色容器最多 15 个。
-- `gang-late` 用例对 rank 的启动速度敏感：被扣住的工作节点在作业进入 RUNNING 之后 45 秒才放行，rank 进程要在 60 秒的会合时限之前启动并加入。在评分方的系统调用跟踪下，rank 从启动到第一条输出用 5 到 6 秒时这个用例通过，用 12 秒左右时它错过了时限。
+- The CPU supports x86-64-v3. The arguments of the kernel probes are written for x86-64 registers.
+- Linux with the cgroup v2 unified hierarchy, tracefs with kprobe and uprobe event support, FUSE (`/dev/fuse`), loop devices and ext4, and iptables with the `conntrack`, `comment` and `string` matches. The kernel must allow kprobes on the three functions `do_sys_openat2`, `unix_stream_connect` and `unix_stream_sendmsg`, and must support `pidfd_open`.
+- Docker Engine in root mode, able to create bridge networks. The driver needs root: it mounts loop devices and FUSE, writes to tracefs, enters the network namespaces of containers and traces processes inside containers. When `tests/run` is not root, it obtains these rights with `sudo -n`. When the grader image is used, all of this happens inside the privileged grader container.
+- The grading environment must have `/usr/bin/python3`, `taskset`, `strace`, `tcpdump`, `readelf`, `ip`, `iptables`, `mkfs.ext4`, `mount` and `findmnt`; the base image of the grader image includes these tools. Go 1.27.2 and the offline module cache come from the asset image.
+- 20 physical cores, using only one hardware thread of each: three case pools of 6 cores each, and 2 cores for the grader.
+- At least 40 GiB free in the scratch directory. The Docker engine must see it under the same path, because the role containers bind the shared volume views in it through the engine. When the grader image is used, `grade` mounts the directories named by variables starting with `CB_` into the grader container under their original paths. The scratch directory may be a newly mounted tmpfs with a size limit.
+- The task files do not record the memory needed for a whole grading run. The memory limit of each role container is 4 GiB, and at most 15 role containers exist at the same time.
+- The `gang-late` case is sensitive to how fast ranks start: the held-back worker node is released only 45 seconds after the job enters RUNNING, and the rank process must start and join before the 60-second rendezvous deadline. Under the grader's system call tracing, this case passes when a rank takes 5 to 6 seconds from start to its first output, and misses the deadline when it takes about 12 seconds.
 
-角色容器里的 `/usr` 和上面列出的五个 `/etc` 文件来自评分环境。Docker 引擎在它自己所在的主机上解析绑定挂载的源路径，所以 `tests/run` 先让引擎启动一个短容器，看引擎找到的 `/usr` 是不是评分环境自己的 `/usr`。是同一个目录时（适配器直接运行在主机上）直接绑定。不是时（适配器运行在评分容器里），`tests/run` 把 `/usr` 和这五个文件复制到暂存目录下的 `system/`，去掉 set-ID 位和扩展属性，让角色容器绑定这份副本，结束时删除。复制不跨文件系统，所以挂载在 `/usr` 之下的目录不在副本里。`f3-d3-evidence/role-system.txt` 记录本次用的是哪一种。
+The `/usr` in the role containers and the five `/etc` files listed above come from the grading environment. The Docker engine resolves the source path of a bind mount on the host where the engine itself runs, so `tests/run` first has the engine start a short-lived container to see whether the `/usr` found by the engine is the grading environment's own `/usr`. If it is the same directory (the adapter runs directly on the host), it is bound directly. If not (the adapter runs in the grader container), `tests/run` copies `/usr` and the five files to `system/` in the scratch directory, strips set-ID bits and extended attributes, has the role containers bind this copy, and deletes it at the end. The copy does not cross filesystems, so directories mounted below `/usr` are not in it. `f3-d3-evidence/role-system.txt` records which of the two was used.
 
-适配器读取的环境变量：
+Environment variables read by the adapter:
 
-| 变量 | 作用 |
+| Variable | Purpose |
 | --- | --- |
-| `CB_F3_RUNTIME` | 运行时目录，内有 `venv/`、`wheels/` 和 `runtime-lock.json`。必须设置。 |
-| `CB_F3_D3_CORPUS` | 语料 corpus-v1 的目录。必须设置。 |
-| `CB_F3_D3_SCRATCH` | 暂存目录。必须设置。 |
-| `CB_F3_D3_IMAGE` | 角色容器使用的镜像，用镜像 ID 或摘要引用。必须设置。 |
-| `CB_F3_D3_GO` | Go 可执行文件，默认是 `PATH` 里的 `go`。编译 FUSE 辅助程序时不联网，Go 读取环境里的 `GOMODCACHE` 和 `GOPROXY`；启动器按 `tests/release.json` 设置这两个变量。 |
-| `CB_F3_D3_CASE_CPUSETS` | 用例的 CPU 池，用分号分隔，每个池恰好 6 个 CPU，分属 6 个物理核。驱动把池里前两个 CPU 给控制节点，其余四个各给一个工作节点。池之间、池与评分方的 CPU 之间不能共用物理核。 |
-| `CB_F3_D3_CPUSET` | 构建、部署探测和加载器探测使用的 CPU 池。 |
-| `CB_F3_D3_EVALUATOR_CPUSET` | 原生评分器和驱动使用的 CPU。 |
-| `CB_DOCKER` | Docker 命令，默认 `sudo -n docker`。 |
-| `CB_SINGLE_HOST_RUN` | 本次运行的标识，写进容器和网络的标签；由监督程序设置。 |
+| `CB_F3_RUNTIME` | The runtime directory, containing `venv/`, `wheels/` and `runtime-lock.json`. Must be set. |
+| `CB_F3_D3_CORPUS` | The directory of corpus-v1. Must be set. |
+| `CB_F3_D3_SCRATCH` | The scratch directory. Must be set. |
+| `CB_F3_D3_IMAGE` | The image used by the role containers, referenced by image ID or digest. Must be set. |
+| `CB_F3_D3_GO` | The Go executable; the default is `go` from `PATH`. The FUSE helper is compiled without network access, and Go reads `GOMODCACHE` and `GOPROXY` from the environment; the launcher sets these two variables from `tests/release.json`. |
+| `CB_F3_D3_CASE_CPUSETS` | The CPU pools for the cases, separated by semicolons. Each pool has exactly 6 CPUs that belong to 6 different physical cores. The driver gives the first two CPUs of a pool to the controller node and one of the other four to each worker node. Pools must not share physical cores with one another or with the grader's CPUs. |
+| `CB_F3_D3_CPUSET` | The CPU pool used for the build, the deployment probe and the loader probes. |
+| `CB_F3_D3_EVALUATOR_CPUSET` | The CPUs used by the native grader and the driver. |
+| `CB_DOCKER` | The Docker command; the default is `sudo -n docker`. |
+| `CB_SINGLE_HOST_RUN` | The identifier of this run, written to the labels of containers and networks; set by the supervisor. |
 
-三个 CPU 变量没有设置时，`tests/host_cpus.py` 在本进程可用的 CPU 里选：按内核给出的同核线程列表把 CPU 归并成物理核，每个核取编号最小的 CPU，按这个编号排序；前 18 个核依次组成三个用例池，第一个池同时用于构建和探测，接下来的两个核给评分方。可用的物理核少于 20 个时它拒绝选择，这时必须用变量指定。`tests/run` 把选定的三组 CPU 写进 `run.log`。
+When the three CPU variables are not set, `tests/host_cpus.py` chooses from the CPUs available to its process. It groups CPUs into physical cores using the kernel's thread sibling lists, takes the lowest-numbered CPU of each core and sorts by that number. The first 18 cores form the three case pools in order, the first pool is also used for the build and the probes, and the next two cores go to the grader. When fewer than 20 physical cores are available it refuses to choose, and the variables must then be set. `tests/run` writes the three chosen groups of CPUs to `run.log`.
 
-`tests/run` 会清除 `CB_F3_D3_CASES`。这个变量让驱动只运行一部分用例，供开发时使用，没有运行的用例按没有观测到处理。
+`tests/run` clears `CB_F3_D3_CASES`. That variable makes the driver run only some of the cases and is meant for development; cases that did not run are treated as not observed.
 
-### 输出
+### Output
 
-输出目录下有 `result.json`、证据目录 `f3-d3-evidence/`，评参考答案时还有组装出的 `reference/`。
+The output directory contains `result.json`, the evidence directory `f3-d3-evidence/` and, when the reference solution is graded, the assembled `reference/`.
 
-- `f3-d3-evidence/`：`run.log`、`frozen-inputs.txt`（固定文件的核对结果）、`inputs.sha256`（评分器锁、运行时锁和 FUSE 辅助程序的哈希）、`image-id.txt`、`role-system.txt`、`raw-directory.txt`、`preflight.log`、`containers.jsonl`（每个容器和网络的启动与删除记录）、`request.json`、`native-result.json`、`cases.jsonl`（每个用例的采集结果）、`capture.sha256`、`coverage.jsonl`、`containers-remaining.txt`、`networks-remaining.txt`。
-- 暂存目录下本次运行的子目录：`f3-shared-proxy` 是编译出的 FUSE 辅助程序，`grading/` 是原生评分器的输出，包括 `request.json`、`capture/`（`capture.json` 和各用例的原始证据）、`driver.log`、最多 3 条重放的结果和日志、`result.json`。这个子目录不会自动删除；以退出码 3 结束时会删除。
+- `f3-d3-evidence/`: `run.log`, `frozen-inputs.txt` (the verification result of the pinned files), `inputs.sha256` (the hashes of the evaluator lock, the runtime lock and the FUSE helper), `image-id.txt`, `role-system.txt`, `raw-directory.txt`, `preflight.log`, `containers.jsonl` (the start and removal record of every container and network), `request.json`, `native-result.json`, `cases.jsonl` (the collection result of every case), `capture.sha256`, `coverage.jsonl`, `containers-remaining.txt`, `networks-remaining.txt`.
+- The subdirectory of this run in the scratch directory: `f3-shared-proxy` is the compiled FUSE helper, and `grading/` is the output of the native grader, including `request.json`, `capture/` (`capture.json` and the raw evidence of each case), `driver.log`, the results and logs of up to 3 replays, and `result.json`. This subdirectory is not deleted automatically, except when the run ends with exit code 3.
 
-驱动不处理终止信号。运行被中断时，带运行标签的容器和网络由监督程序删除，下面这些东西可能留在主机上，要手工处理：
+The driver does not handle termination signals. When a run is interrupted, the supervisor removes the containers and networks that carry the run label. The following may remain on the host and must be cleaned up by hand:
 
-- 暂存目录下本次运行的子目录里仍然挂载着的文件系统：`grading/capture/` 下各场景 `storage/` 目录里的 ext4 卷、绑定挂载和 FUSE 视图。先逐个卸载，最深的先卸，再删除这个子目录。评分容器结束时只卸载输出目录和检出副本之下的挂载，不处理暂存目录。
-- 子目录里的 `system/`，即角色容器使用的 `/usr` 副本，属于 root。`tests/run` 正常结束或出错退出时会删除它。
-- tracefs 里名字以 `cbf3_` 开头的实例，以及同名分组下的 kprobe 和 uprobe 事件。
-- 主机 `INPUT` 链上针对本次运行网桥的一条 iptables 规则，和 `ip netns` 里登记的命名空间名字。网桥和这些名字都以 `cf` 开头。
+- Filesystems still mounted in this run's subdirectory of the scratch directory: the ext4 volumes, bind mounts and FUSE views in the `storage/` directory of each scenario under `grading/capture/`. Unmount them one by one, deepest first, then delete the subdirectory. When the grader container ends, it unmounts only the mounts under the output directory and the checkout copy, and does not touch the scratch directory.
+- `system/` in the subdirectory, the copy of `/usr` used by the role containers, which belongs to root. `tests/run` deletes it when it ends normally or exits with an error.
+- Instances in tracefs whose names start with `cbf3_`, and the kprobe and uprobe events in the group of the same name.
+- One iptables rule on the host's `INPUT` chain for the bridge of this run, and the namespace names registered in `ip netns`. The names of the bridge and of these namespaces start with `cf`.

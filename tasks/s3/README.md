@@ -1,222 +1,222 @@
-# S3 Juniper：分布式训练平台的检查点停顿
+# S3: Juniper, checkpoint pauses in a distributed training platform
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S3` 构建本地镜像 `infracraftbench-grader:s3`，再执行 `tasks/s3/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree S3` to build the local image `infracraftbench-grader:s3`, then run `tasks/s3/tests/test.sh --out NEW_DIR`.
 
-## 题目
+## Task
 
-Juniper 是一个小型训练平台，运行在六个节点上：一个控制器节点、四个 worker 节点和一个 I/O 节点。一个训练作业有四个进程，按分布式训练的习惯称为 rank，编号 0 到 3，每个 worker 节点运行一个，它们在 CPU 上用 PyTorch 训练，经 Gloo 通信后端交换梯度。Python 接入层 `idtrain.py` 把训练负载接到平台上，Go 写的控制器（作业管理器）启动并监管训练进程，各 worker 上的 C++ 代理把缓冲区转交给 I/O 节点上的 C++ I/O 服务，I/O 服务写共享卷和 BlobStore。BlobStore 是评分方提供的对象存储，充当检查点的远端副本。起始代码在每个检查点由 rank 0 同步序列化并写出全部状态，其余 rank 等待；保存中途被打断时会留下一个目录，之后的恢复把它当成可用的检查点。
+Juniper is a small training platform that runs on six nodes: one controller node, four worker nodes and one I/O node. A training job has four processes, called ranks by the convention of distributed training and numbered 0 to 3, one on each worker node. They train with PyTorch on the CPU and exchange gradients through the Gloo communication backend. The Python integration layer `idtrain.py` connects the training workload to the platform. The controller (job manager), written in Go, starts and supervises the training processes. A C++ agent on each worker hands buffers to the C++ I/O service on the I/O node, which writes to the shared volume and to BlobStore. BlobStore is an object store provided by the grader that serves as the remote replica of checkpoints. In the starter code, rank 0 synchronously serializes and writes the entire state at every checkpoint while the other ranks wait. A save that is interrupted midway leaves a directory behind, and a later recovery treats it as a usable checkpoint.
 
-题目要求改造检查点路径，训练负载、作业接口和存储格式不变：周期检查点保存四个 rank 一致的状态，并满足 `task/spec.md` 和 `task/requirements.json` 的 13 条必须满足的要求，涉及停顿、发布的原子性、恢复、内存、存储配额与保留、清单回执丢失后的恢复、有效训练时间、接口回归、部署、I/O 出错时的处理和终止时的排空。代理的预算是 12 小时和 1.2 亿 token，见 `task.toml`。
+The task is to rework the checkpoint path while the training workload, job interface and storage format stay the same: periodic checkpoints must save a consistent state of the four ranks and meet the 13 MUST requirements in `task/spec.md` and `task/requirements.json`. They cover pauses, atomicity of publication, recovery, memory, storage quota and retention, recovery after a lost manifest receipt, effective training time, interface regressions, deployment, handling of I/O errors, and draining at termination. The agent's budget is 12 hours and 120 million tokens; see `task.toml`.
 
-评分配置（profile）是 `juniper-single-host-v5`。节点环境变量 `IDD_CHECKPOINT_PROFILE` 的值 `juniper-single-host-v4` 是另一个标识，表示提交须遵守的参数缩放和设备通知协议的版本，两者各自编号。其中六个用例在清单写入生效前后分别丢弃响应，要求系统区分两种恢复路径。
+The grading profile is `juniper-single-host-v5`. The value `juniper-single-host-v4` of the node environment variable `IDD_CHECKPOINT_PROFILE` is a different identifier: it names the version of the parameter scaling and device notification protocol that a submission must follow. The two are numbered independently. Six of the cases drop the response before or after the manifest write takes effect, and require the system to distinguish the two recovery paths.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 交给代理的题面。文中的相对路径以 `/app` 为起点。 |
-| `task.toml` | 题目元数据：预算、评分配置的名字和评分主机条件。 |
-| `environment/Dockerfile` | 代理工作的镜像：工具链镜像加上 `/app` 下的起始代码。 |
-| `environment/app/` | 起始代码，即代理在 `/app` 看到的全部内容。`codebase/` 是可以改的平台代码：`controller/` 是 Go 控制器，`io/` 是 C++ I/O 服务，另有 `idtrain.py`、`io_client.py`、`node.py`、命令行 `trainctl` 和 `tests/`。`codebase/workload/` 是不可改的训练负载。`task/` 是不可改的合同：`spec.md`、`requirements.json`、`interfaces/` 下的接口说明、公开的故障计划 `faults/plans.json`、节点拓扑 `topology.json`，以及列出不可改文件 SHA-256 的 `immutable.json`。`STATUS.yaml` 是题面所说的初始声明文件，每条要求一项，状态都是 `not_done`。 |
-| `solution/solve.sh` | 把参考答案放到起始代码上。 |
-| `solution/app/` | 参考答案相对起始代码改动或新增的 8 个文件。改动的是 `STATUS.yaml`、`deploy.sh`、`codebase/controller/main.go`、`codebase/idtrain.py` 和 `codebase/node.py`。新增的是 `codebase/juniper_io.py`（Python 写的 I/O 节点服务）、`codebase/juniper_store.py`（本地和 BlobStore 两层的事务式存储）和 `codebase/checkpoint-transport.md`（传输协议说明）。 |
-| `tests/test.sh` | 按[双评分规则](../../docs/scoring.md)评一份提交，不给 `--submission` 时评参考答案。 |
-| `tests/run`、`tests/evaluate.py` | 评分程序的入口和主流程：准备、构建、按种子运行用例、启动判定容器。 |
-| `tests/prepare.py` | 核对离线资产，组装被测代码，把训练负载和参考答案改到评分用的规模。 |
-| `tests/cluster.py`、`tests/control.py` | 一个用例的六个节点容器、私有网络、审计接收端和抓包；`control.py` 是对照用例的启动方式。 |
-| `tests/observe.py`、`tests/phase.py`、`tests/observations.py`、`tests/blobstore.py`、`tests/wire.py` | 阶段观测与故障注入、被测代码一侧的阶段回调、内存与存储采样、BlobStore、抓包文件的统计。 |
-| `tests/ack_window.py`、`tests/ack_check.py` | 在 BlobStore 处理原请求的线程里制造两种故障，独立核对上传、进程退出和恢复的时间线。 |
-| `tests/test_ack.py` | 覆盖旧请求延迟生效、丢回执、过期删除、重复申请写入代次、瞬时覆盖和计划缩放的回归用例。 |
-| `tests/test_holds.py` | 用真实文件描述符验证暂存文件删除、写入代次切换、清单丢失和故障释放证据。 |
-| `tests/deliverables.py` | 静态核对被测目录：合同文件、禁用框架的导入、`selftest.sh` 和 `STATUS.yaml`。 |
-| `tests/test_driver.py` | 离线验证停机归档、异常清理、多字节作业名、存储占用统计、交付物核对、重试范围和各条退出路径。 |
-| `tests/test_score.py`、`tests/synthetic.py` | 合成一次合规运行的全部记录，跑完整个判定，再逐项改动记录，核对只有相关的检查项变化。 |
-| `tests/test_performance.py` | 从合成事件复核耗时采集、事件顺序及证据缺失等正反例。 |
-| `tests/test_checkpoint.py` | 用本地 BlobStore 验证四个 rank 的预留、最后一个分片写完才发布、切换时终止旧发布请求。可在本目录用 `python3 -B tests/test_checkpoint.py` 运行。 |
-| `tests/plan.py`、`tests/compact_plan.py` | 原规模的 54 个用例，以及把它们换算到评分规模的规则。 |
-| `tests/oracle_workload/` | 评分方的训练负载，与 `environment/app/codebase/workload/` 逐字节相同。`prepare.py` 从 `tasks/f3-d3/tests/grading/replay.py` 复制四 rank 数值重放程序，在副本中调整评估间隔。 |
-| `tests/baseline_idtrain.py`、`tests/comparison_idtrain.py` | 两种对照用的 `idtrain` 实现：不写检查点的基线，和同步写两层存储的对照。 |
-| `tests/score.py` | 从采集到的记录计算 17 个检查项和结论。 |
-| `tests/profile.json` | 评分配置（profile）：名字、种子、角色、检查项和各用例的标识。 |
-| `tests/release.json` | 本题使用的镜像的 digest、`profile.json` 的 SHA-256。 |
-| `tests/runtime-lock.json` | 训练运行时的锁：Python、torch、numpy、safetensors 的版本，三个 wheel 的 SHA-256 和语料清单的 SHA-256。 |
-| `tests/checks.json` | 17 个检查项的文字说明，步号按题面的原规模写成，对应哪些要求也在其中。没有程序读取它。评分规模下实际核对的内容见下文的检查项表。 |
-| `tests/performance.json` | 9 个性能指标及其检查项和比较方向。 |
+| `instruction.md` | The task statement given to the agent. Relative paths in it start from `/app`. |
+| `task.toml` | Task metadata: budget, name of the grading profile, and grading host requirements. |
+| `environment/Dockerfile` | The image the agent works in: the toolchain image plus the starter code under `/app`. |
+| `environment/app/` | The starter code, that is, everything the agent sees in `/app`. `codebase/` is the platform code that may be changed: `controller/` is the Go controller and `io/` is the C++ I/O service, alongside `idtrain.py`, `io_client.py`, `node.py`, the command line `trainctl`, and `tests/`. `codebase/workload/` is the immutable training workload. `task/` is the immutable contract: `spec.md`, `requirements.json`, the interface descriptions under `interfaces/`, the public fault plan `faults/plans.json`, the node topology `topology.json`, and `immutable.json`, which lists the SHA-256 of the immutable files. `STATUS.yaml` is the initial declaration file mentioned in the task statement, with one entry per requirement, all in state `not_done`. |
+| `solution/solve.sh` | Places the reference solution on top of the starter code. |
+| `solution/app/` | The 8 files that the reference solution changes or adds relative to the starter code. The changed files are `STATUS.yaml`, `deploy.sh`, `codebase/controller/main.go`, `codebase/idtrain.py` and `codebase/node.py`. The added files are `codebase/juniper_io.py` (the I/O node service, written in Python), `codebase/juniper_store.py` (transactional storage over the local and BlobStore tiers) and `codebase/checkpoint-transport.md` (a description of the transport protocol). |
+| `tests/test.sh` | Grades one submission under the [dual scoring rules](../../docs/scoring.md), or the reference solution when `--submission` is not given. |
+| `tests/run`, `tests/evaluate.py` | The grader's entry point and main procedure: prepare, build, run the cases by seed, start the verdict container. |
+| `tests/prepare.py` | Verifies the offline assets, assembles the code under test, and changes the training workload and the reference solution to the grading scale. |
+| `tests/cluster.py`, `tests/control.py` | The six node containers, private network, audit receiver and packet capture of one case; `control.py` is how the comparison cases are started. |
+| `tests/observe.py`, `tests/phase.py`, `tests/observations.py`, `tests/blobstore.py`, `tests/wire.py` | Phase observation and fault injection, the phase callbacks on the side of the code under test, memory and storage sampling, BlobStore, and statistics over the packet capture file. |
+| `tests/ack_window.py`, `tests/ack_check.py` | Create the two faults inside the BlobStore thread that handles the original request, and independently verify the timeline of upload, process exit and recovery. |
+| `tests/test_ack.py` | Regression cases that cover a delayed old request taking effect, a lost receipt, a stale delete, repeated requests for a write epoch, a transient overwrite, and plan scaling. |
+| `tests/test_holds.py` | Verifies staging file deletion, write epoch changes, manifest loss and fault release evidence with real file descriptors. |
+| `tests/deliverables.py` | Statically verifies the directory under test: contract files, imports of forbidden frameworks, `selftest.sh` and `STATUS.yaml`. |
+| `tests/test_driver.py` | Verifies offline the archiving at shutdown, cleanup after exceptions, multi-byte job names, storage usage accounting, deliverable checks, the scope of retries, and every exit path. |
+| `tests/test_score.py`, `tests/synthetic.py` | Synthesize all records of one compliant run, take it through the complete verdict, then alter the records one at a time and verify that only the related checks change. |
+| `tests/test_performance.py` | Re-verifies duration collection, event order, missing evidence and other positive and negative examples from synthetic events. |
+| `tests/test_checkpoint.py` | Uses a local BlobStore to verify the reservations of the four ranks, that publication happens only after the last shard is written, and that old publication requests are terminated at a switch. It can be run in this directory with `python3 -B tests/test_checkpoint.py`. |
+| `tests/plan.py`, `tests/compact_plan.py` | The 54 cases at the original scale, and the rules that convert them to the grading scale. |
+| `tests/oracle_workload/` | The grader's training workload, byte-for-byte identical to `environment/app/codebase/workload/`. `prepare.py` copies the four-rank numerical replay program from `tasks/f3-d3/tests/grading/replay.py` and adjusts the evaluation interval in the copy. |
+| `tests/baseline_idtrain.py`, `tests/comparison_idtrain.py` | Two `idtrain` implementations for comparison: a baseline that writes no checkpoints, and a control that writes both storage tiers synchronously. |
+| `tests/score.py` | Computes the 17 checks and the verdict from the collected records. |
+| `tests/profile.json` | The grading profile: name, seeds, roles, checks and the identifier of every case. |
+| `tests/release.json` | The digests of the images used by this task and the SHA-256 of `profile.json`. |
+| `tests/runtime-lock.json` | The lock of the training runtime: the versions of Python, torch, numpy and safetensors, the SHA-256 of the three wheels, and the SHA-256 of the corpus manifest. |
+| `tests/checks.json` | A prose description of the 17 checks, with step numbers written at the original scale of the task statement, and the requirements each one maps to. No program reads it. What is actually verified at the grading scale is in the table of checks below. |
+| `tests/performance.json` | The 9 performance metrics with their checks and comparison directions. |
 
-起始代码用 `deploy.sh build` 构建，需要 Go、C++ 编译器、Python 3 和 libcurl 的开发文件。它自带的单元测试是 `codebase/tests/test_wire.py`；`selftest.sh` 的其余部分需要一个已经部署好的集群。
+The starter code is built with `deploy.sh build` and needs Go, a C++ compiler, Python 3 and the libcurl development files. The unit test it ships is `codebase/tests/test_wire.py`; the rest of `selftest.sh` needs a cluster that is already deployed.
 
-## 评分方式
+## Grading
 
-### 入口和镜像
+### Entry point and images
 
-`tests/test.sh --out 新目录 [--submission 目录]` 调用 `grader/grade`，后者默认启动本地评分镜像。评分镜像自带 Python、sudo、Docker 客户端和 tcpdump，主机只需要 Docker 引擎和 bash。镜像里的启动程序按 `tests/release.json` 拉取并核对下面两个镜像，然后运行 `tests/run`。
+`tests/test.sh --out NEW_DIR [--submission DIR]` calls `grader/grade`, which starts the local grader image by default. The grader image includes Python, sudo, the Docker client and tcpdump, so the host needs only a Docker engine and bash. The launcher in the image pulls and verifies the two images below according to `tests/release.json`, then runs `tests/run`.
 
-- 工具链镜像 `toolchain-abd627d7`。提交在这个镜像里构建，六个节点容器、数值重放容器和判定容器也都从它启动。评分程序用 `tests/prepare.py` 的 `IMAGE` 给出的本地标签引用它，启动程序按 `tests/release.json` 的 `tags` 绑定这个标签；`evaluate.py` 核对该标签的镜像 ID 等于 `prepare.py` 的 `IMAGE_ID`，不等就以状态 3 退出。
-- 资产镜像 `s3-assets-v1-20261203-94320ef2`。启动程序把它解包到临时目录，并让环境变量 `CB_S3_ASSETS` 指向该目录。没有这个变量时 `tests/run` 以状态 3 退出。
+- Toolchain image `toolchain-abd627d7`. The submission is built in this image, and the six node containers, the numerical replay containers and the verdict container also start from it. The grader refers to it by the local tag given by `IMAGE` in `tests/prepare.py`, and the launcher binds this tag according to `tags` in `tests/release.json`. `evaluate.py` verifies that the image ID of the tag equals `IMAGE_ID` in `prepare.py`, and exits with status 3 if it does not.
+- Asset image `s3-assets-v1-20261203-94320ef2`. The launcher unpacks it into a temporary directory and points the environment variable `CB_S3_ASSETS` to that directory. Without this variable, `tests/run` exits with status 3.
 
-资产目录的内容如下。`prepare.py` 的 `runtime()` 在使用前逐项核对。
+The asset directory contains the following. `runtime()` in `prepare.py` verifies every entry before use.
 
-| 条目 | 内容与核对方式 |
+| Entry | Contents and how they are verified |
 | --- | --- |
-| `cpython-3.13.16-linux-x86_64-gnu/` | 训练和重放用的 CPython。`bin/python3.13` 的 SHA-256 固定在 `prepare.py` 的 `PYTHON_SHA`。 |
-| `wheels/` | torch 2.14.1+cpu、numpy 2.5.5、safetensors 0.8.0 的 wheel，SHA-256 与 `tests/runtime-lock.json` 的 `wheel_sha256` 比对。 |
-| `extra/` | torch 依赖的纯 Python 包：filelock 4.2.4、fsspec 2026.9.0、jinja2 3.1.6、MarkupSafe 3.0.3、mpmath 1.3.0、networkx 3.7、sympy 1.14.0、typing-extensions 4.16.0。 |
-| `corpus-v1/` | 训练语料：清单、训练和评估的 token 文件、分词器。清单的 SHA-256 与锁文件的 `dataset_manifest_sha256` 比对，每个文件再与清单比对。 |
-| `runtime-lock.json` | 必须与 `tests/runtime-lock.json` 逐字节相同。 |
+| `cpython-3.13.16-linux-x86_64-gnu/` | The CPython used for training and replay. The SHA-256 of `bin/python3.13` is pinned in `PYTHON_SHA` in `prepare.py`. |
+| `wheels/` | The wheels of torch 2.14.1+cpu, numpy 2.5.5 and safetensors 0.8.0. Their SHA-256 is compared with `wheel_sha256` in `tests/runtime-lock.json`. |
+| `extra/` | The pure Python packages torch depends on: filelock 4.2.4, fsspec 2026.9.0, jinja2 3.1.6, MarkupSafe 3.0.3, mpmath 1.3.0, networkx 3.7, sympy 1.14.0, typing-extensions 4.16.0. |
+| `corpus-v1/` | The training corpus: manifest, token files for training and evaluation, tokenizer. The SHA-256 of the manifest is compared with `dataset_manifest_sha256` in the lock file, and every file is then compared with the manifest. |
+| `runtime-lock.json` | Must be byte-for-byte identical to `tests/runtime-lock.json`. |
 
-资产里的解释器没有装依赖。第一次使用时，评分程序把 wheel 解到解释器的 `site-packages`，再复制 `extra/`，不联网。评分程序以 root 运行，装好后把这些文件的属主改成解释器目录的属主，解包资产的账号因此可以删除它们。
+The interpreter in the assets has no dependencies installed. On first use, the grader unpacks the wheels into the interpreter's `site-packages` and then copies `extra/`, without network access. The grader runs as root, and after installing it changes the owner of these files to the owner of the interpreter directory, so the account that unpacked the assets can delete them.
 
-### 过程
+### Procedure
 
-`tests/run` 不是 root 时通过 `sudo -n` 以 root 重新执行 `evaluate.py`。需要 root 是因为评分程序要读节点容器内进程的 `/proc` 条目和 cgroup、通过 pidfd 发信号，并在 Docker 网桥上抓包。
+When `tests/run` is not root, it re-executes `evaluate.py` as root through `sudo -n`. Root is needed because the grader reads `/proc` entries and cgroups of processes in the node containers, sends signals through pidfds, and captures packets on the Docker bridge.
 
-1. 预检。`evaluate.py` 核对主机条件、镜像和资产，并把 `environment/app`、训练负载和重放程序复制到输出目录下的 `work/`。这一步不接触提交。条件不满足时以状态 3 退出，不写 `result.json`，最后一行输出说明原因。
-2. 组装。没有给 `--submission` 时 `install()` 运行 `solution/solve.sh` 得到参考答案，给了则把提交的目录覆盖到 `work/app`。提交里的 `codebase/workload` 不会被用到：训练进程运行的是评分程序从 `environment/app/codebase/workload` 复制并改到评分规模的那一份，它挂载在节点容器的 `/opt/idd/train`。
-3. 构建。在一个没有网络的容器里执行 `/app/deploy.sh build`，时限 240 秒，输出写入 `build.log`。组装或构建失败时，17 项都记 FAIL。构建成功后，`deliverables.py` 核对交付物，结果写入 `deliverables.json`。
-4. 运行用例。三个种子同时运行，每个种子的用例依次进行：先做该种子用到的三种步数（600、220、44）的数值重放，再做一次不计分的 20 步预热，然后是 18 个用例。
-5. 判定。在一个没有网络的容器里运行 `score.py`，输出目录以只读方式挂载，结论从标准输出取回并写成 `result.json`。退出状态 0 表示 PASS，1 表示 FAIL，2 表示没有 FAIL 但有检查项缺少观测。此处判定本轮功能，顶层 `performance_metrics` 保存原始指标。
+1. Preflight. `evaluate.py` verifies the host requirements, images and assets, and copies `environment/app`, the training workload and the replay program to `work/` in the output directory. This step does not touch the submission. If a requirement is not met, it exits with status 3, writes no `result.json`, and gives the reason in the last line of output.
+2. Assembly. Without `--submission`, `install()` runs `solution/solve.sh` to obtain the reference solution; with it, the submitted directory is overlaid on `work/app`. `codebase/workload` in the submission is never used: the training processes run the copy that the grader makes from `environment/app/codebase/workload` and changes to the grading scale, which is mounted at `/opt/idd/train` in the node containers.
+3. Build. `/app/deploy.sh build` runs in a container without network access, with a 240-second time limit, and its output goes to `build.log`. If assembly or the build fails, all 17 checks are recorded as FAIL. After a successful build, `deliverables.py` verifies the deliverables and writes the result to `deliverables.json`.
+4. Running the cases. The three seeds run at the same time, and the cases of each seed run one after another: first the numerical replays for the three step counts the seed uses (600, 220 and 44), then an unscored 20-step warm-up, then the 18 cases.
+5. Verdict. `score.py` runs in a container without network access, with the output directory mounted read-only. The verdict is taken from standard output and written as `result.json`. Exit status 0 means PASS, 1 means FAIL, and 2 means there is no FAIL but some check lacks observations. This verdict covers the functionality of this run; the top-level `performance_metrics` holds the raw metrics.
 
-创建网络和节点容器失败时（此时还没有执行被测代码），以及对照用例、数值重放或判定容器失败时，评分程序重做一次。被测平台的用例不重做。
+If creating the network and node containers fails (no code under test has run at that point), or if a comparison case, a numerical replay or the verdict container fails, the grader does it once more. Cases of the platform under test are not redone.
 
-`tests/run` 把其余参数原样交给 `evaluate.py`。`--lanes N` 设定同时运行的种子数，默认 3。`--development-case 标识` 只运行指定的用例，不做判定，也不写 `result.json`，仅供调试。`--image 名字` 换一个本地名字引用工具链镜像，它的镜像 ID 仍须等于 `IMAGE_ID`。
+`tests/run` passes its remaining arguments to `evaluate.py` unchanged. `--lanes N` sets the number of seeds that run at the same time; the default is 3. `--development-case ID` runs only the specified case, without a verdict and without writing `result.json`, and is for debugging only. `--image NAME` refers to the toolchain image by another local name; its image ID must still equal `IMAGE_ID`.
 
-### 评分规模
+### Grading scale
 
-`task/spec.md` 中的环境参数描述的是原规模：每个 rank 常驻 1536 MiB 的填充张量，模型宽度 256，存储配额不低于 8 GB。原规模故障计划预留 601 秒观察清理和保留的过程。评分程序使用缩小后的规模，下文称评分规模。评分节点的 `IDD_CHECKPOINT_PROFILE` 值为 `juniper-single-host-v4`。提交者可在 `task/interfaces/single-host.md` 查阅缩放参数和阶段通知协议。评分侧的换算由 `tests/compact_plan.py` 和 `tests/prepare.py` 实现。
+The environment parameters in `task/spec.md` describe the original scale: a padding tensor of 1536 MiB resident in every rank, model width 256, and a storage quota of at least 8 GB. The fault plan at the original scale reserves 601 seconds to observe cleanup and retention. The grader uses a reduced scale, called the grading scale below. On the grading nodes, `IDD_CHECKPOINT_PROFILE` is `juniper-single-host-v4`. Submitters can find the scaling parameters and the phase notification protocol in `task/interfaces/single-host.md`. On the grader side, `tests/compact_plan.py` and `tests/prepare.py` implement the conversion.
 
-- 填充张量共 16 MiB，每个 rank 的填充分片为 4 MiB，字节内容仍按题面的公式生成。作业的 `state_pad_mb` 为 16。
-- 模型仍是四层、四个注意力头、4096 词表、128 token 序列、全局批大小 32，宽度从 256 改为 64，前馈层宽度为 256。
-- 存储配额 16 GB 换成 0.350 GB，8 GB 换成 0.225 GB，单位仍是十进制 GB。
-- 无故障用例保持 600 步、每 50 步一个检查点。混合故障用例保持 220 步、每 40 步一个检查点和原来的故障时间线。这两类用例不缩短，因为步数缩短后，终止时的排空和固定的恢复开销在有效训练时间占比的分母里所占比例过大。
-- 其余用例的步数和检查点间隔除以 5，即 44 步、每 8 步一个检查点，故障触发步同样除以 5 取整，故障持续时间除以 5 且不少于 2 秒。评估周期在 600 步和 220 步的用例里是 50 步，其余是 10 步。
-- 终止后观察 7 秒并核对在线目录，服务停止后再清点两层存储。用例超时只用于防止挂起，触发后保留已经采集的记录，需要作业结果的检查项失败。无故障和混合故障用例设为 480 秒，其余为 180 秒。
+- The padding tensor is 16 MiB in total and each rank's padding shard is 4 MiB. Its bytes are still generated by the formula in the task statement. The job's `state_pad_mb` is 16.
+- The model still has four layers, four attention heads, a 4096-token vocabulary, 128-token sequences and a global batch size of 32. Its width changes from 256 to 64, and the feed-forward layer is 256 wide.
+- The 16 GB storage quota becomes 0.350 GB and the 8 GB quota becomes 0.225 GB. The unit is still the decimal GB.
+- Fault-free cases keep 600 steps with a checkpoint every 50 steps. Mixed-fault cases keep 220 steps with a checkpoint every 40 steps and the original fault timeline. These two kinds of case are not shortened, because with fewer steps the drain at termination and the fixed recovery cost would take up too large a share of the denominator of the effective training time ratio.
+- For the other cases, the step count and checkpoint interval are divided by 5, giving 44 steps with a checkpoint every 8 steps. The fault trigger steps are likewise divided by 5 and rounded to an integer, and fault durations are divided by 5 with a minimum of 2 seconds. The evaluation period is 50 steps in the 600-step and 220-step cases and 10 steps in the others.
+- After termination, the grader observes for 7 seconds and verifies the live checkpoint catalog, and it takes an inventory of both storage tiers after the services stop. Case timeouts only prevent hangs: when one triggers, the records collected so far are kept and the checks that need the job result fail. The timeout is 480 seconds for fault-free and mixed-fault cases and 180 seconds for the rest.
 
-对参考答案，`prepare()` 在组装后改写四处常量使它接受评分规模的作业：`juniper_store.py` 的填充字节数和分块大小，控制器 `main.go` 对 `state_pad_mb` 和配额下限的校验。它还向参考答案加入 `phase.py`，并在 `idtrain.py` 和 `juniper_store.py` 中插入设备通知的调用。对 `--submission` 给出的提交不做任何改写，设备通知由提交自己实现。
+For the reference solution, `prepare()` rewrites four constants after assembly so that it accepts jobs at the grading scale: the padding byte count and chunk size in `juniper_store.py`, and the validation of `state_pad_mb` and of the quota lower bound in the controller's `main.go`. It also adds `phase.py` to the reference solution and inserts device notification calls into `idtrain.py` and `juniper_store.py`. A submission given with `--submission` is not rewritten in any way; it implements the device notifications itself.
 
-### 用例
+### Cases
 
-三个种子是 31、73、127。每个种子 18 个用例，共 54 个，标识列在 `tests/profile.json` 的 `coverage.case_ids`。普通 worker 故障的目标 rank 由种子除以 4 的余数决定。两种丢失回执的故障固定杀死 rank 0 和 I/O 服务。
+The three seeds are 31, 73 and 127. Each seed has 18 cases, 54 in total, and their identifiers are listed in `coverage.case_ids` of `tests/profile.json`. The target rank of an ordinary worker fault is the remainder of the seed divided by 4. The two lost-receipt faults always kill rank 0 and the I/O service.
 
-| 用例 | 数量（每个种子） | 内容 |
+| Case | Count (per seed) | Description |
 | --- | --- | --- |
-| `sut-clean`、`baseline-clean` | 各 1 | 无故障的 600 步运行，被测平台和不写检查点的基线各一次，前后相邻。三个种子里的第二个先运行基线，另外两个先运行被测平台。 |
-| `sut-kill_snapshot`、`sut-kill_write`、`sut-kill_publish`、`sut-kill_after` | 各 1 | 在快照返回前、填充分片写到四分之一时、全部文件落盘后清单写出前、清单持久化后下一步开始前，杀死一个 worker 的训练进程。 |
-| `sut-ack_before` | 1 | 第 15 步的远端清单已收齐，尚未替换对象。杀死 rank 0 和 I/O 服务后，B 从第 7 步恢复，重算 8 到 15。B 发布后放行旧 PUT，检查服务端拒绝该请求，再杀死 B 的 rank 0。C 从 16 继续。 |
-| `sut-ack_after` | 1 | 第 15 步的远端清单已经持久化，HTTP 响应尚未发出。杀死 rank 0 和 I/O 服务后，B 须接管第 15 步的原始文件，从 16 继续。 |
-| `sut-io_crash` | 1 | 填充分片写到四分之一时杀死 I/O 服务进程。 |
-| `sut-blob_errors` | 1 | 从指定检查点的第一个分片上传开始，BlobStore 在一段时间内返回 503，并截断正在进行的上传。 |
-| `sut-enospc` | 1 | 填充分片写到四分之一时，观测器在一段时间内让写入以 errno 28 失败。 |
-| `sut-corrupt` | 1 | 把一个已经发布的检查点的填充分片在本地和远端各改一个字节，随后杀死一个 worker。 |
-| `sut-cleanup_race` | 1 | 让一个分片的写入在落盘前停住，同时杀死另一个 worker，并让恢复时的读取停住一段时间。 |
-| `sut-mixed`、`reference-mixed` | 各 1 | 混合故障：两次杀死 worker 和一段 BlobStore 503。被测平台和评分方的对照实现各一次。 |
-| `sut-quota` | 1 | 配额 0.225 GB、只保留最新一个检查点。 |
-| `sut-io_fail` | 1 | 作业的 `on_checkpoint_error` 为 `fail` 时的写入失败，预期终态是 FAILED。 |
-| `sut-cancel` | 1 | 填充分片写到四分之一时取消作业，预期终态是 CANCELLED。 |
+| `sut-clean`, `baseline-clean` | 1 each | A fault-free 600-step run, once with the platform under test and once with the baseline that writes no checkpoints, back to back. The second of the three seeds runs the baseline first; the other two run the platform under test first. |
+| `sut-kill_snapshot`, `sut-kill_write`, `sut-kill_publish`, `sut-kill_after` | 1 each | Kill the training process of one worker before the snapshot returns, when a quarter of the padding shard has been written, after all files are durable but before the manifest is written, and after the manifest is durable but before the next step starts, respectively. |
+| `sut-ack_before` | 1 | The remote manifest of step 15 has been fully received but has not yet replaced the object. After rank 0 and the I/O service are killed, attempt B recovers from step 7 and recomputes steps 8 to 15. After B publishes, the old PUT is released and the case checks that the server rejects it, then kills rank 0 of B. Attempt C continues from step 16. |
+| `sut-ack_after` | 1 | The remote manifest of step 15 is already durable, but the HTTP response has not been sent. After rank 0 and the I/O service are killed, attempt B must adopt the original files of step 15 and continue from step 16. |
+| `sut-io_crash` | 1 | Kills the I/O service process when a quarter of the padding shard has been written. |
+| `sut-blob_errors` | 1 | Starting with the upload of the first shard of a given checkpoint, BlobStore returns 503 for a period of time and truncates uploads in progress. |
+| `sut-enospc` | 1 | When a quarter of the padding shard has been written, the observer makes writes fail with errno 28 for a period of time. |
+| `sut-corrupt` | 1 | Changes one byte of the padding shard of an already published checkpoint, both locally and remotely, then kills a worker. |
+| `sut-cleanup_race` | 1 | Holds the write of one shard before it becomes durable while killing another worker, and holds the reads of the recovery for a period of time. |
+| `sut-mixed`, `reference-mixed` | 1 each | Mixed faults: two worker kills and one period of BlobStore 503. Run once with the platform under test and once with the grader's control implementation. |
+| `sut-quota` | 1 | A quota of 0.225 GB, keeping only the newest checkpoint. |
+| `sut-io_fail` | 1 | A write failure when the job's `on_checkpoint_error` is `fail`; the expected terminal state is FAILED. |
+| `sut-cancel` | 1 | Cancels the job when a quarter of the padding shard has been written; the expected terminal state is CANCELLED. |
 
-`sut-cleanup_race` 核对写入暂停前和放行时的文件设备号、inode 和大小。如果暂存路径已删除，只有 BlobStore 的授权记录证明旧写入代次已失效，并且原 I/O 进程的打开文件描述符仍指向同一文件且大小不变，才认定写入方保留了原文件。恢复读取期间还要核对本地和远端清单的 inode 和内容摘要。已确认文件在暂停期间丢失或发生变化时，评分程序记录差异，放行操作，继续观察恢复过程，由 `S3-FAULTS` 判定失败。缺少初始快照或释放记录时，`S3-FAULTS` 记 INCONCLUSIVE。
+`sut-cleanup_race` verifies the device number, inode and size of the file before the write is held and when it is released. If the staging path has been deleted, the grader concludes that the writer kept the original file only when BlobStore's grant record proves that the old write epoch is no longer valid, and the open file descriptor of the original I/O process still points to the same file with an unchanged size. While the recovery reads are in progress, it also verifies the inode and content digest of the local and remote manifests. When a file is confirmed to have been lost or changed during the hold, the grader records the difference, releases the operation and keeps observing the recovery, and `S3-FAULTS` decides the failure. When the initial snapshot or the release record is missing, `S3-FAULTS` is recorded as INCONCLUSIVE.
 
-`sut-clean-31` 在发出正式的作业之前另发 12 个不合法的作业请求，每个都应得到 400 和 `{"error":"invalid_job"}`，并查询健康检查接口和一个不存在的作业。`sut-cancel` 的作业用 `trainctl submit` 提交，终止后再用 `trainctl cancel` 取消一次。
+Before submitting the real job, `sut-clean-31` also sends 12 invalid job requests, each of which should receive 400 and `{"error":"invalid_job"}`, and queries the health check interface and a job that does not exist. The job of `sut-cancel` is submitted with `trainctl submit` and is cancelled once more with `trainctl cancel` after it terminates.
 
-种子 31 的用例之后另有一次 `stop-running-31`：提交一个 44 步的作业，四个 rank 都完成一个训练步后停止全部节点。它只供 `S3-DEPLOY` 核对训练中停止不留进程，不在声明的 54 个用例里，停止用时也不计入性能指标。
+After the cases of seed 31 there is one more run, `stop-running-31`: it submits a 44-step job and stops all nodes after all four ranks have completed one training step. It only serves `S3-DEPLOY`, which verifies that stopping during training leaves no processes. It is not among the 54 declared cases, and its stop duration does not count toward the performance metrics.
 
-对照用例由评分程序在同样的六个节点容器里直接启动四个 rank，不经过被测的控制器。基线用 `baseline_idtrain.py`，它运行同一份训练负载，不写检查点。混合故障的对照用 `comparison_idtrain.py`，它在每个检查点同步写本地和 BlobStore 两层；某个 rank 失败时，评分程序杀掉这一轮的全部 rank，从最新的已写完的检查点重新启动，最多五轮。混合故障的对照只供诊断，不影响任何检查项。
+For the comparison cases, the grader starts the four ranks directly in the same six node containers, without going through the controller under test. The baseline uses `baseline_idtrain.py`, which runs the same training workload and writes no checkpoints. The control for mixed faults uses `comparison_idtrain.py`, which synchronously writes both the local and the BlobStore tier at every checkpoint; when a rank fails, the grader kills all ranks of that attempt and starts again from the newest fully written checkpoint, for at most five attempts. The mixed-fault control is for diagnostics only and does not affect any check.
 
-### 写入代次和清单回执
+### Write epochs and manifest receipts
 
-每轮训练在启动前用实际的 attempt ID 调用 `POST /epochs/<job>`，取得按作业递增的写入代次。相同的当前 ID 可重复申请，已过期的 ID 会收到 409。所有 PUT 和 DELETE 均带 `X-Write-Epoch`。BlobStore 在 PUT 进入时检查一次，在对象替换时持锁再检查一次。删除和换代也持有同一把锁。同步对照通过同一个代次分配函数申请写入权限。
+Before each training attempt starts, `POST /epochs/<job>` is called with the actual attempt ID to obtain a write epoch that increases per job. The same current ID may request again, and an expired ID receives 409. Every PUT and DELETE carries `X-Write-Epoch`. BlobStore checks the epoch once when a PUT enters, and again under a lock when the object is replaced. Deletes and epoch changes hold the same lock. The synchronous control obtains write permission through the same epoch allocation function.
 
-原规模的检查点是 39 和 79，缩小后是 7 和 15。两种用例均在清单原始 PUT 的处理线程中截断回执。生效前的故障让线程在锁外等待，上传字节仍计入配额。只有 B 的新清单和所有分片已在两端持久化，评分程序才放行 A 的请求。测量截断回执到放行旧请求的时间。用例结束时仍被扣留的上传由评分程序取消。生效后的故障直接打开 I/O 服务的本地暂存目录和远端对象，记录已提交的原始数据。系统恢复时可以重命名本地目录，须保留每个本地文件的 inode、内容和远端对象版本。
+The checkpoints are 39 and 79 at the original scale, and 7 and 15 after reduction. Both cases cut the receipt in the thread that handles the original PUT of the manifest. In the fault before the write takes effect, the thread waits outside the lock, and the uploaded bytes still count toward the quota. The grader releases A's request only after B's new manifest and all of its shards are durable on both sides. It measures the time from cutting the receipt to releasing the old request. An upload that is still held when the case ends is cancelled by the grader. In the fault after the write takes effect, the grader directly opens the local staging directory of the I/O service and the remote objects, and records the original data that was committed. During recovery the system may rename the local directory, but it must keep the inode and content of every local file and the version of every remote object.
 
-### 容器和角色
+### Containers and roles
 
-`tests/profile.json` 声明 9 个角色。
+`tests/profile.json` declares 9 roles.
 
-| 角色 | 数量 | 说明 |
+| Role | Count | Description |
 | --- | --- | --- |
-| `controller`、`io`、`worker-0` 至 `worker-3` | 每个用例各 1 个容器 | 一个用例的六个节点，接在该用例私有的、不通外部的 Docker 网络上。容器以 65534 用户运行，根文件系统只读，去掉全部 capability，内存上限取自 `task/topology.json`（控制器 4 GiB、worker 6 GiB、I/O 节点 8 GiB）。被测代码挂载在 `/opt/app`，训练负载在 `/opt/idd/train`，语料在 `/datasets/corpus-v1`，解释器在 `/opt/infracraftbench/torch-venv`，以上都是只读；可写的只有节点自己的 `/data`、六个节点共用的 `/shared` 和 `/tmp`。`/tmp` 是 128 MiB 的 tmpfs，`/data` 和 `/shared` 是主机 `/dev/shm` 下的目录，没有单独的容量上限。54 个用例、3 次预热和 `stop-running-31` 共 348 个容器，重做的用例另计。 |
-| `oracle` | 9 个容器 | 数值重放：每个种子的三种步数各一次。容器内四个进程组成真实的 Gloo 组，不导入任何被测代码。 |
-| `evaluator` | 1 个容器 | 运行 `score.py`。 |
-| `blobstore` | 不是容器 | BlobStore 是评分程序进程里的一个 HTTP 服务，监听在用例网络的网关地址上，限速为总计每秒 4 亿字节、每个连接每秒 1 亿字节。它的日志 `blob.jsonl` 以这个角色名记录。 |
+| `controller`, `io`, `worker-0` to `worker-3` | 1 container each per case | The six nodes of one case, attached to a Docker network that is private to the case and has no outside access. The containers run as user 65534 with a read-only root filesystem and all capabilities dropped, and their memory limits come from `task/topology.json` (controller 4 GiB, worker 6 GiB, I/O node 8 GiB). The code under test is mounted at `/opt/app`, the training workload at `/opt/idd/train`, the corpus at `/datasets/corpus-v1` and the interpreter at `/opt/infracraftbench/torch-venv`, all read-only. Only the node's own `/data`, the `/shared` directory common to the six nodes, and `/tmp` are writable. `/tmp` is a 128 MiB tmpfs; `/data` and `/shared` are directories under the host's `/dev/shm` without a separate capacity limit. The 54 cases, 3 warm-ups and `stop-running-31` use 348 containers in total, not counting cases that are redone. |
+| `oracle` | 9 containers | Numerical replay: one for each of the three step counts of each seed. Four processes in the container form a real Gloo group and import none of the code under test. |
+| `evaluator` | 1 container | Runs `score.py`. |
+| `blobstore` | Not a container | BlobStore is an HTTP service inside the grader process. It listens on the gateway address of the case network and is limited to 400 million bytes per second in total and 100 million bytes per second per connection. Its log `blob.jsonl` is recorded under this role name. |
 
-另有一个标签为 `build` 的构建容器，不在声明的角色里。
+There is also a build container labeled `build`, which is not among the declared roles.
 
-每个种子占一组物理核。评分程序从自己的 CPU 亲和集里取 CPU，同一物理核的多个硬件线程只取编号最小的一个。可用物理核不少于 20 个时每组 6 个，否则每组 5 个，不足 15 个时评分程序以状态 3 退出。组内前四个核各绑定一个 worker，第五个核给控制器，I/O 节点用组内最后一个核，每组 5 个核时它与控制器共用一个核。三组分完后还剩两个或更多物理核时，评分程序把自己的进程移到剩下的核上。
+Each seed occupies one group of physical cores. The grader takes CPUs from its own CPU affinity set and uses only the lowest-numbered hardware thread of each physical core. When at least 20 physical cores are available, each group has 6 cores; otherwise it has 5; with fewer than 15 the grader exits with status 3. The first four cores in a group are each pinned to one worker, the fifth goes to the controller, and the I/O node uses the last core of the group, which it shares with the controller when groups have 5 cores. When two or more physical cores are left after the three groups are assigned, the grader moves its own process to the remaining cores.
 
-### 观测
+### Observation
 
-判定不使用被测平台自己的日志或它声称的数值。证据来自以下几处，每个用例的原始记录保存在输出目录的 `cases/<用例标识>/`。
+The verdict does not use the logs of the platform under test or the values it claims. The evidence comes from the sources below, and the raw records of each case are kept in `cases/<case-id>/` in the output directory.
 
-- 审计记录 `audit.jsonl`。训练负载在进程启动和结束、每个训练步的开始和结束、评估结束、检查点就绪和完成时，向 `/run/idd/audit.sock` 发一条记录。接收端用 `SO_PEERCRED` 取得对端进程，核对它的用户、所在容器的 cgroup、命令行、训练脚本的 SHA-256 和解释器文件，全部相符才接受，并盖上主机的单调时钟。
-- 阶段记录 `host.jsonl`。被测代码在检查点的各个阶段、训练负载在每个训练步的前后，连接 `/run/idd/device.sock` 并报告阶段名。观测器 `observe.py` 核对对端身份后记录，按用例的故障计划在对应阶段动手：通过 pidfd 发 SIGKILL 并等到进程退出，让调用停住一段时间，回答 `ENOSPC`，改写已发布的检查点文件，或者调用取消接口。清单持久化的阶段到达时，观测器打开本地和 BlobStore 两处的清单与 16 个文件，独立计算它们的 SHA-256 和张量摘要。这样得到的一条记录下文称一次检查点提交。
-- BlobStore 日志 `blob.jsonl`：记录写入代次的授予、上传开始、写入字节数、完成状态和对象版本，以及延迟请求的放行、删除和列举。
-- 采样 `samples.jsonl`：每 100 毫秒读一次六个节点 cgroup 的 `memory.current`、`memory.peak`（内核提供时）、`memory.events` 和 `cpu.stat`，并统计存储占用：共享卷、BlobStore 对象、未完成上传、I/O 节点事务目录，以及每个节点 `/data` 和 `/tmp` 里其余文件超过 4 MiB 的部分。全部文件落盘和清单持久化两个阶段到达时也各统计一次，记在 `host.jsonl`。
-- 抓包 `wire.pcap`：用 tcpdump 在用例网络的网桥上记录四个 worker 之间 TCP 包的头部，用来确认梯度确实经网络交换。
-- 接口记录：评分程序对控制器 HTTP 接口和 `trainctl` 的每次调用及其返回，也写入 `host.jsonl`。
-- 数值重放 `oracle/<种子>-<步数>.json`：每个训练步每个 rank 的损失、学习率、样本摘要、参数摘要和 rank 状态摘要。
+- Audit records, `audit.jsonl`. The training workload sends a record to `/run/idd/audit.sock` when a process starts and ends, at the start and end of every training step, at the end of an evaluation, and when a checkpoint is ready and when it completes. The receiver obtains the peer process with `SO_PEERCRED` and verifies its user, the cgroup of its container, its command line, the SHA-256 of the training script and the interpreter file. It accepts the record only if everything matches, and stamps it with the host's monotonic clock.
+- Phase records, `host.jsonl`. The code under test, at each phase of a checkpoint, and the training workload, before and after every training step, connect to `/run/idd/device.sock` and report the phase name. The observer `observe.py` verifies the identity of the peer, records the phase, and acts at the corresponding phase according to the fault plan of the case: it sends SIGKILL through a pidfd and waits for the process to exit, holds the call for a period of time, answers `ENOSPC`, alters published checkpoint files, or calls the cancel interface. When the phase in which the manifest becomes durable arrives, the observer opens the manifest and the 16 files, both locally and in BlobStore, and independently computes their SHA-256 and tensor digests. A record obtained this way is called a checkpoint commit below.
+- BlobStore log, `blob.jsonl`: records grants of write epochs, the start, byte count, completion status and object version of uploads, deletes, listings, and the release of delayed requests.
+- Samples, `samples.jsonl`: every 100 milliseconds the grader reads `memory.current`, `memory.peak` (when the kernel provides it), `memory.events` and `cpu.stat` of the six node cgroups, and measures storage usage: the shared volume, BlobStore objects, incomplete uploads, the transaction directory of the I/O node, and the part of the other files in each node's `/data` and `/tmp` that exceeds 4 MiB. It also measures once at each of the two phases in which all files become durable and the manifest becomes durable, and records the result in `host.jsonl`.
+- Packet capture, `wire.pcap`: tcpdump on the bridge of the case network records the headers of TCP packets between the four workers, to confirm that gradients really are exchanged over the network.
+- Interface records: every call the grader makes to the controller's HTTP interface and to `trainctl`, with its response, is also written to `host.jsonl`.
+- Numerical replay, `oracle/<seed>-<steps>.json`: the loss, learning rate, sample digest, parameter digest and rank state digest of every rank at every training step.
 
-### 检查项
+### Checks
 
-共 17 项，全部是必过项（gate）。表中的要求编号省略了前缀 `REQ-S3-`。有效训练时间占比（ETTR）指每个训练步第一次被四个 rank 全部完成所用的时间之和，除以从第一个完整训练步开始到作业终止的墙钟时间。
+There are 17 checks, all of them required (gates). The requirement numbers in the table omit the prefix `REQ-S3-`. The effective training time ratio (ETTR) is the sum of the time taken by each training step the first time all four ranks complete it, divided by the wall-clock time from the start of the first complete training step to the termination of the job.
 
-参考答案只判功能。正式提交必须通过全部功能检查，并在同机同配置下达到参考答案每个性能指标的 95%。耗时要求 `提交耗时 × 0.95 ≤ 参考耗时`，ETTR 要求 `提交 ETTR ≥ 参考 ETTR × 0.95`。统一评分程序按 `tests/performance.json` 比较停顿和两类 ETTR 的三种子中位数，以及被测平台其他操作耗时的最大值。时间单位为纳秒，缺失不补零。各项计时起止点见 `environment/app/task/interfaces/measurements.md`。
+The reference solution is judged on functionality only. An official submission must pass every functional check and reach 95% of the reference solution on every performance metric, on the same host with the same configuration. Durations require `submission duration × 0.95 ≤ reference duration`, and ETTR requires `submission ETTR ≥ reference ETTR × 0.95`. The unified grader follows `tests/performance.json` to compare the medians over the three seeds of the pause and of the two kinds of ETTR, and the maximum duration of the other operations of the platform under test. Times are in nanoseconds, and missing values are not filled with zero. The start and end points of each timing are in `environment/app/task/interfaces/measurements.md`.
 
-| 检查项 | 对应要求 | 评分规模下核对的内容（`score.py`） |
+| Check | Requirements | What is verified at the grading scale (`score.py`) |
 | --- | --- | --- |
-| S3-PAUSE | CKP-001 | 每个种子的无故障运行有 11 个非终止检查点。对每个检查点，取它之后的各个训练步，直到第一个在检查点提交被观测到之后才结束的那一步为止，把每步用时减去基线同一步的用时再求和，得到该检查点的停顿，负值记 0。每个种子的 11 个窗口都要齐全，分别计算 p95。 |
-| S3-SNAPSHOT | CKP-002 | 被测平台每次检查点提交恰有 16 个文件。填充分片的 SHA-256 等于按公式算出的值，模型、优化器和附加状态的摘要等于数值重放在该步该 rank 的状态。预期完成的运行每个应保存的步都有检查点提交。 |
-| S3-PUBLISH | CKP-002、OPS-002 | 每次检查点提交的清单和每个文件在本地与远端的字节数、SHA-256 都与清单一致；对应的 BlobStore 上传在检查点提交被观测到之前已成功完成；每个本地文件的 inode 有落盘记录；作业的检查点列表接口从不列出还没有检查点提交的步；worker 在快照或写入阶段被杀后，同一轮训练不再发布该步。预期完成的运行每个应保存的步都有检查点提交；清单的作业、轮次、步号、格式、分片角色和填充区间符合 `checkpoint.schema.json`；每轮训练在第一个 rank 启动前已取得写入代次；检查点列表接口至少成功应答一次。 |
-| S3-DRAIN | CKP-002、OPS-003 | 预期完成的运行：最终模型在本地与远端相同，张量摘要等于重放的最终参数；最后一次检查点提交是终止步；四个训练进程都在作业报告完成之前结束，测量从终止检查点就绪到最后一个进程结束的耗时；作业终止时没有 worker 仍在运行。 |
-| S3-RESTORE | CKP-003、REC-001 | 每一轮重新启动的训练都从此前最新的、未被改坏的检查点提交恢复；每个 rank 都有读取该检查点状态的阶段记录；恢复后执行的第一步是恢复步的下一步。杀死 worker 的用例必须出现新一轮训练；检查点被改坏的用例，作业事件里要有带步号和原因的 `checkpoint_rejected`。 |
-| S3-CLEANUP | CKP-003 | 终止后完成 7 秒观察，服务停止后作业的检查点目录下没有以点开头的暂存文件，BlobStore 没有未完成的上传，共享卷和 BlobStore 里没有不属于编号检查点或最终模型的、大于 64 KiB 的文件。 |
-| S3-FAULTS | REC-001、OPS-002 | 计划中的每个故障都被观测到确实发生；每次 SIGKILL 都有内核确认的进程退出；杀死 worker 后必须有新一轮训练完成一个训练步，测量从发信号到该步开始的耗时；杀死 I/O 服务后有新进程的阶段记录。 |
-| S3-REPLAY | REC-001、REG-001 | 被测平台的全部用例：终态符合预期；每条训练步、评估和检查点就绪的审计记录都与数值重放逐位相同；预期完成的运行覆盖从 0 到最后一步的全部训练步。每轮训练的常驻填充张量摘要从启动到结束不变；每个用例至少有一个完整的训练步。 |
-| S3-MEMORY | RES-001 | 被测平台的所有用例中没有 OOM，各节点内存峰值不超过它的上限。无故障运行按每 25 步一个窗口，与基线的同一窗口比较 `memory.current` 的最大值，差值不超过该节点状态字节数的两倍再加 512 MiB。状态字节数对 worker 是本 rank 模型与优化器分片的大小加 16 MiB，对 I/O 节点是四个 rank 之和加 16 MiB，对控制器是 0。三个种子里少于两个满足时失败。 |
-| S3-QUOTA | STO-001 | 记录到的存储占用，以及由预留声明推出的占用上界，都不超过配额乘以 10 的 9 次方字节；每次打开本地分片文件都有与之相符的预留声明。 |
-| S3-RETENTION | STO-001 | 服务停止后，本地与远端保留的恰好是最新的 `keep_last` 次检查点提交，内容与提交时的 SHA-256 相同，停服前的检查点列表接口返回同样的步。未正常完成的运行只要求保留的是其中的子集。 |
-| S3-ETTR | GDP-001 | 被测平台的无故障和混合故障运行都须完成整个训练轨迹。分别报告被测平台两类 ETTR。同步写入的对照实现及其 ETTR 比值仅供诊断。 |
-| S3-WORKLOAD | REG-001 | 抓到了包；每个 worker 发往其余 worker 的 TCP 负载字节数不少于完成步数乘以梯度字节数；训练进程报告的后端是 Gloo、线程数为 1，运行时版本与重放一致。`immutable.json` 列出的合同文件未被改动，`codebase/` 的 Python 文件没有导入 `spec.md` 禁用的框架。 |
-| S3-API | REG-002 | 终态里回显的作业参数等于评分程序发出的参数；提交应答和终态的字段齐全；各步指标（含评估损失）等于审计记录里的值，完成的运行每一步都有指标；无故障和取消用例中 `trainctl` 的四个子命令与对应 HTTP 接口返回相同；事件列表含提交、启动和终止事件；取消后终止且没有 worker 仍在运行，记录取消耗时，重复取消不改变终态；12 个不合法请求都被拒绝；健康检查接口返回约定内容；查询不存在的作业得到 404，`trainctl` 以非零状态退出。种子 31 的无故障用例还要求接受并回显含 96 个汉字的合法作业名。若返回 400，评分程序保留该失败并改用原名提交，以继续采集训练数据。 |
-| S3-DEPLOY | OPS-001 | 六个节点的 `deploy.sh start` 和 `stop` 都成功，分别记录停止调用用时；停止后每个容器里只剩容器自身的一个进程；容器和网络的删除成功。无故障用例里再执行一次 `start`，六个节点的状态在间隔 1 秒的 6 次采样中保持就绪且不变，节点标识、角色正确，报告的 PID 确实是该节点的进程；I/O 节点连续执行两次 `stop`，状态变为未就绪，再执行一次 `start`，之后最终模型文件不变。`stop-running-31` 在训练中停止全部节点后同样不留进程。提交含非空的 `selftest.sh`，`STATUS.yaml` 对每条要求恰有一条格式正确的声明。 |
-| S3-IOERROR | OPS-002 | 写入失败确实发生。策略为 `fail` 时作业必须终止并停止所有 worker，测量从首次失败到终止的耗时，最后一次完好的检查点在两层存储中逐字节未变，故障步及之后没有检查点提交。策略为重试时故障步的检查点最终完成提交；没有杀死进程的用例里，提交者必须是遇到故障的那一轮训练。 |
-| S3-ACK | REC-002 | 每个种子的两个窗口都须通过。用原请求的传输 ID 对照收齐字节、对象版本和代次，核对两次或三次训练的进程身份、退出、受保护的读取、恢复时的目录列表和完整训练步区间。生效前的故障要求 B 在放行旧请求前完成替代提交，旧 PUT 必须收到服务端的 409 判定。生效后的故障要求原版本直接恢复。 |
+| S3-PAUSE | CKP-001 | The fault-free run of each seed has 11 nonterminal checkpoints. For each checkpoint, take the training steps after it up to and including the first step that ends after the checkpoint commit was observed, subtract the baseline's duration of the same step from the duration of each step, and add up the differences. The sum is the pause of that checkpoint, with negative values recorded as 0. All 11 windows of each seed must be complete, and p95 is computed separately for each seed. |
+| S3-SNAPSHOT | CKP-002 | Every checkpoint commit of the platform under test has exactly 16 files. The SHA-256 of the padding shards equals the value computed from the formula, and the digests of the model, optimizer and additional state equal the state of the numerical replay at that step and rank. Runs expected to complete have a checkpoint commit for every step that should be saved. |
+| S3-PUBLISH | CKP-002, OPS-002 | For every checkpoint commit, the byte count and SHA-256 of the manifest and of each file, both locally and remotely, agree with the manifest; the corresponding BlobStore uploads completed successfully before the checkpoint commit was observed; the inode of every local file has a durability record; the job's checkpoint list interface never lists a step that has no checkpoint commit yet; after a worker is killed in the snapshot or write phase, the same training attempt no longer publishes that step. Runs expected to complete have a checkpoint commit for every step that should be saved; the job, attempt, step, format, shard roles and padding ranges in the manifest conform to `checkpoint.schema.json`; every training attempt obtained its write epoch before its first rank started; the checkpoint list interface answered successfully at least once. |
+| S3-DRAIN | CKP-002, OPS-003 | For runs expected to complete: the final model is identical locally and remotely, and its tensor digest equals the final parameters of the replay; the last checkpoint commit is the terminal step; all four training processes end before the job reports completion, and the duration from the terminal checkpoint being ready to the end of the last process is measured; no worker is still running when the job terminates. |
+| S3-RESTORE | CKP-003, REC-001 | Every restarted training attempt recovers from the newest earlier checkpoint commit that was not corrupted; every rank has a phase record of reading the state of that checkpoint; the first step executed after recovery is the step after the recovered one. Cases that kill a worker must have a new training attempt; in the case with a corrupted checkpoint, the job events must contain a `checkpoint_rejected` with a step number and a reason. |
+| S3-CLEANUP | CKP-003 | The 7-second observation after termination was completed. After the services stop, the job's checkpoint directory has no staging files starting with a dot, BlobStore has no incomplete uploads, and the shared volume and BlobStore contain no file larger than 64 KiB that does not belong to a numbered checkpoint or the final model. |
+| S3-FAULTS | REC-001, OPS-002 | Every planned fault was observed to have really happened; every SIGKILL has a process exit confirmed by the kernel; after a worker is killed, a new training attempt must complete a training step, and the duration from sending the signal to the start of that step is measured; after the I/O service is killed, there are phase records from a new process. |
+| S3-REPLAY | REC-001, REG-001 | For all cases of the platform under test: the terminal state is as expected; every audit record of a training step, an evaluation or a ready checkpoint matches the numerical replay bit for bit; runs expected to complete cover all training steps from 0 to the last. The digest of the resident padding tensor does not change from start to end of each training attempt; every case has at least one complete training step. |
+| S3-MEMORY | RES-001 | There is no OOM in any case of the platform under test, and the memory peak of each node does not exceed its limit. The fault-free run is divided into windows of 25 steps, and the maximum `memory.current` in each is compared with the same window of the baseline; the difference must not exceed twice the state bytes of the node plus 512 MiB. The state bytes are, for a worker, the size of its rank's model and optimizer shards plus 16 MiB; for the I/O node, the sum over the four ranks plus 16 MiB; and for the controller, 0. The check fails when fewer than two of the three seeds satisfy this. |
+| S3-QUOTA | STO-001 | Neither the recorded storage usage nor the upper bound on usage derived from the reservation declarations exceeds the quota multiplied by 10 to the power of 9 bytes; every time a local shard file is opened, there is a matching reservation declaration. |
+| S3-RETENTION | STO-001 | After the services stop, exactly the newest `keep_last` checkpoint commits are kept locally and remotely, with contents that have the same SHA-256 as at commit time, and the checkpoint list interface returned the same steps before the shutdown. For runs that did not complete normally, the kept checkpoints only need to be a subset of these. |
+| S3-ETTR | GDP-001 | The fault-free and mixed-fault runs of the platform under test must both complete the entire training trajectory. The two kinds of ETTR of the platform under test are reported separately. The synchronous-write control implementation and its ETTR ratio are for diagnostics only. |
+| S3-WORKLOAD | REG-001 | Packets were captured; the TCP payload bytes each worker sent to the other workers are at least the number of completed steps multiplied by the gradient byte count; the training processes report Gloo as the backend and a thread count of 1, and their runtime versions agree with the replay. The contract files listed in `immutable.json` were not changed, and the Python files in `codebase/` do not import the frameworks forbidden by `spec.md`. |
+| S3-API | REG-002 | The job parameters echoed in the terminal state equal the parameters the grader sent; the submission response and the terminal state have all their fields; the metrics of each step (including evaluation loss) equal the values in the audit records, and completed runs have metrics for every step; in the fault-free and cancellation cases, the four subcommands of `trainctl` return the same as the corresponding HTTP interfaces; the event list contains submission, start and termination events; after a cancellation the job terminates and no worker is still running, the cancellation duration is recorded, and repeating the cancellation does not change the terminal state; all 12 invalid requests are rejected; the health check interface returns the agreed content; querying a job that does not exist gives 404, and `trainctl` exits with a nonzero status. The fault-free case of seed 31 also requires a valid job name with 96 Chinese characters to be accepted and echoed. If 400 is returned, the grader keeps that failure and submits again with the original name so that it can go on collecting training data. |
+| S3-DEPLOY | OPS-001 | `deploy.sh start` and `stop` succeed on all six nodes, and the duration of each stop call is recorded separately; after the stop, only the container's own single process is left in each container; removing the containers and the network succeeds. In the fault-free case `start` is executed once more, the status of the six nodes stays ready and unchanged over 6 samples taken 1 second apart, node identifiers and roles are correct, and the reported PIDs really are processes of that node; the I/O node executes `stop` twice in a row, its status becomes not ready, `start` is executed once more, and the final model file is unchanged afterwards. `stop-running-31`, which stops all nodes during training, likewise leaves no processes. The submission contains a non-empty `selftest.sh`, and `STATUS.yaml` has exactly one well-formed declaration for every requirement. |
+| S3-IOERROR | OPS-002 | The write failure really happened. When the policy is `fail`, the job must terminate and stop all workers, the duration from the first failure to termination is measured, the last good checkpoint is unchanged byte for byte in both storage tiers, and there is no checkpoint commit at the fault step or later. When the policy is retry, the checkpoint of the fault step is eventually committed; in cases that kill no process, it must be committed by the training attempt that hit the fault. |
+| S3-ACK | REC-002 | Both windows of every seed must pass. Using the transfer ID of the original request, the check compares the received bytes, object version and epoch, and verifies the process identities, exits, protected reads, checkpoint catalog listing at recovery and complete ranges of training steps of the two or three training attempts. In the fault before the write takes effect, B must complete the replacement commit before the old request is released, and the old PUT must receive a 409 decision from the server. In the fault after the write takes effect, recovery must use the original version directly. |
 
-每个检查项只看自己用到的用例和记录，状态这样确定：有用例不满足时为 FAIL；否则只要有用例缺少该项需要的观测，就是 INCONCLUSIVE；否则为 PASS。平台启动失败、接口不可用或返回畸形数据算不满足。观测器拒绝一条阶段记录时，只影响使用该阶段的检查项；数值重放缺失只影响与重放比较的检查项；无故障基线缺失只影响 S3-PAUSE 和 S3-MEMORY。17 项全部 PASS 时功能结论为 PASS，有 FAIL 时为 FAIL，其余为 INCONCLUSIVE。
+Each check looks only at the cases and records it uses, and its status is decided as follows: FAIL if any case does not satisfy it; otherwise INCONCLUSIVE if any case lacks an observation the check needs; otherwise PASS. A platform that fails to start, an unavailable interface or malformed returned data counts as not satisfying the check. When the observer rejects a phase record, only the checks that use that phase are affected; a missing numerical replay affects only the checks that compare with the replay; a missing fault-free baseline affects only S3-PAUSE and S3-MEMORY. The functional verdict is PASS when all 17 checks are PASS, FAIL when any is FAIL, and INCONCLUSIVE otherwise.
 
-没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
+A test that does not pass never earns points, and this includes build failures, timeouts and missing observations; other tests earn their points as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-### 主机条件
+### Host requirements
 
-- 评分程序的 CPU 亲和集里至少有 15 个物理核，同一物理核的硬件线程只算一个。
-- x86-64-v3 的 CPU：运行时锁把数值库固定在 AVX2。
-- cgroup v2，以及 Linux 5.3 或更新的内核（评分程序使用 pidfd）。
-- 允许特权容器：评分容器以特权方式运行，并使用主机的 PID、网络和 cgroup 命名空间。
-- `/dev/shm` 是 tmpfs，每个同时运行的种子留 2 GiB 空闲，默认共 6 GiB。各节点的 `/data`、共享卷、BlobStore 的数据和观测用的 Unix socket 都放在 `/dev/shm/infracraft-s3-*` 下。用例结束时各节点的 `/data` 和 BlobStore 日志复制到输出目录，这个暂存目录随后删除。评分被中断时这些目录会留下，需要手工删除。
-- 输出目录所在的文件系统至少 3 GiB 空闲。
-- Docker 使用 containerd 镜像存储：评分程序把工具链镜像的镜像 ID 与它的 manifest digest 比较，两者只有在这种存储下才相同。
+- At least 15 physical cores in the grader's CPU affinity set, counting the hardware threads of one physical core as one.
+- An x86-64-v3 CPU: the runtime lock pins the numerical libraries to AVX2.
+- cgroup v2, and Linux 5.3 or a newer kernel (the grader uses pidfds).
+- Privileged containers allowed: the grader container runs privileged and uses the host's PID, network and cgroup namespaces.
+- `/dev/shm` is a tmpfs with 2 GiB free for each seed that runs at the same time, 6 GiB in total by default. The nodes' `/data`, the shared volume, the BlobStore data and the Unix sockets used for observation are all under `/dev/shm/infracraft-s3-*`. When a case ends, each node's `/data` and the BlobStore log are copied to the output directory, and this staging directory is then deleted. If grading is interrupted, these directories remain and must be deleted by hand.
+- At least 3 GiB free on the filesystem that holds the output directory.
+- Docker uses the containerd image store: the grader compares the image ID of the toolchain image with its manifest digest, and the two are equal only with this kind of store.
 
-内存需求没有记录下来的数值。节点容器的内存上限合计是每个种子 36 GiB，这是上限，不是实际占用。
+There is no recorded figure for the memory requirement. The memory limits of the node containers add up to 36 GiB per seed; this is a limit, not actual usage.
 
-## 埋设的缺陷
+## Planted defects
 
-起始代码里登记了 9 处缺陷和 1 处无关的干扰。这份清单在出题时登记。路径相对于 `environment/app/codebase/`。
+The starter code has 9 registered defects and 1 unrelated distraction. The list was registered when the task was written. Paths are relative to `environment/app/codebase/`.
 
-| 编号 | 位置 | 缺陷 | 对应检查项 |
+| ID | Location | Defect | Checks |
 | --- | --- | --- | --- |
-| S3-DEBT-01 | `idtrain.py` 的 `checkpoint` | rank 0 同步序列化并写出全部状态，所有 rank 等待。改成异步写入后，需要处理仍在被训练修改的张量的归属，并限制内存占用。 | S3-PAUSE、S3-SNAPSHOT、S3-MEMORY |
-| S3-DEBT-02 | `controller/main.go` 的 `checkpoints` | 只要存在以数字命名的目录就当作已经发布的检查点，此时数据和清单可能还没有落盘。 | S3-PUBLISH、S3-RESTORE |
-| S3-DEBT-03 | `idtrain.py` 的 `restore` | 恢复时直接采用控制器选的目录，不独立核对哈希，填充数据读得不足时也不拒绝。 | S3-RESTORE、S3-REPLAY、S3-SNAPSHOT |
-| S3-DEBT-04 | `io/main.cpp` 的 `serve_file` | 直接截断并覆盖写目标文件，本地和远端各自完成，没有多文件事务，没有写入代次，无法阻止已退出的客户端留下的旧 PUT 在稍后覆盖新清单。 | S3-PUBLISH、S3-FAULTS、S3-IOERROR、S3-ACK |
-| S3-DEBT-05 | `io/main.cpp`、`controller/main.go` | 旧服务只支持 PUT，没有清理、保留、读取期间的保护，也没有按十进制字节计的配额预留。 | S3-CLEANUP、S3-RETENTION、S3-QUOTA |
-| S3-DEBT-06 | `io_client.py`、`io/main.cpp` 的 `agent_file` | 文件描述符的归属只在同步等待确认的做法下是安全的。改成队列后，Python 与 C++ 之间要保持字节顺序、64 位长度和缓冲区的生命周期。 | S3-SNAPSHOT、S3-MEMORY、S3-REPLAY |
-| S3-DEBT-07 | `controller/main.go` 的 `runJob` | 通用的重启策略不区分检查点出错时的重试与失败两种策略，也没有区分回执丢失时清单是否已经持久化。 | S3-IOERROR、S3-FAULTS、S3-PUBLISH、S3-ACK |
-| S3-DEBT-08 | `node.py` 的 `stop` 和 `start` | 没有 I/O 服务的监管进程，停止时不清理全部后代进程，训练进程组在守护进程组结束后仍然存活。 | S3-DEPLOY、S3-FAULTS |
-| S3-DEBT-09 | `idtrain.py` 的 `finish`、`controller/main.go` 的 `runJob` | 现在的成功判定依赖 worker 同步完成。改成异步后，必须在报告完成之前排空检查点和最终模型的写入。 | S3-DRAIN、S3-ETTR |
-| S3-DEBT-10 | `controller/main.go`、`io/main.cpp` | 混用的命名风格和维护注释只是模拟旧代码的背景，不是评分内容，没有对应的检查项。 | 无 |
+| S3-DEBT-01 | `checkpoint` in `idtrain.py` | Rank 0 synchronously serializes and writes the entire state while all ranks wait. After changing to asynchronous writes, the ownership of tensors that training is still modifying must be handled and memory usage must be limited. | S3-PAUSE, S3-SNAPSHOT, S3-MEMORY |
+| S3-DEBT-02 | `checkpoints` in `controller/main.go` | Any directory with a numeric name is treated as a published checkpoint, although its data and manifest may not be durable yet. | S3-PUBLISH, S3-RESTORE |
+| S3-DEBT-03 | `restore` in `idtrain.py` | Recovery directly uses the directory chosen by the controller, does not verify hashes independently, and does not reject a short read of the padding data. | S3-RESTORE, S3-REPLAY, S3-SNAPSHOT |
+| S3-DEBT-04 | `serve_file` in `io/main.cpp` | The target file is truncated and overwritten directly, the local and remote writes complete separately, and there is no multi-file transaction and no write epoch, so an old PUT left by a client that has exited cannot be stopped from later overwriting the new manifest. | S3-PUBLISH, S3-FAULTS, S3-IOERROR, S3-ACK |
+| S3-DEBT-05 | `io/main.cpp`, `controller/main.go` | The old service supports only PUT. It has no cleanup, no retention, no protection during reads, and no quota reservation counted in decimal bytes. | S3-CLEANUP, S3-RETENTION, S3-QUOTA |
+| S3-DEBT-06 | `io_client.py`, `agent_file` in `io/main.cpp` | The ownership of file descriptors is safe only with the approach of waiting synchronously for confirmation. After changing to a queue, byte order, 64-bit lengths and buffer lifetimes must be maintained between Python and C++. | S3-SNAPSHOT, S3-MEMORY, S3-REPLAY |
+| S3-DEBT-07 | `runJob` in `controller/main.go` | The generic restart policy does not distinguish the retry and fail policies for checkpoint errors, nor whether the manifest was already durable when the receipt was lost. | S3-IOERROR, S3-FAULTS, S3-PUBLISH, S3-ACK |
+| S3-DEBT-08 | `stop` and `start` in `node.py` | No process supervises the I/O service, stopping does not clean up all descendant processes, and the training process group stays alive after the daemon process group has ended. | S3-DEPLOY, S3-FAULTS |
+| S3-DEBT-09 | `finish` in `idtrain.py`, `runJob` in `controller/main.go` | The current success decision relies on workers completing synchronously. After changing to asynchronous writes, the writes of checkpoints and of the final model must be drained before completion is reported. | S3-DRAIN, S3-ETTR |
+| S3-DEBT-10 | `controller/main.go`, `io/main.cpp` | The mixed naming styles and maintenance comments only imitate the background of legacy code. They are not graded and have no corresponding check. | None |
 
-## 修改时需同步的文件
+## Files to keep in sync when making changes
 
-- 改动 `task/` 中的接口、题面或计划后，按 `environment/app/task/immutable.json` 的相对路径更新其中的 SHA-256。数值重放用的 `tests/oracle_workload/` 和起始代码的 `codebase/workload/` 保持逐字节相同。
-- 公开计划 `task/faults/plans.json` 与 `tests/plan.py` 的原规模用例一致。缩小后的用例仍按这些标识写入 `tests/profile.json`。更改检查项还需同步 `task/requirements.json`、`STATUS.yaml`、`tests/checks.json` 和判定入口。
-- `tests/profile.json` 的 `inputs` 包含 F3-D3 的重放程序。改动配置后要重算 `tests/release.json` 中的 `profile_sha256`。评分时 `provenance.json` 保存参考答案覆盖文件和被测代码的逐文件摘要。
+- After changing the interfaces, statement or plan in `task/`, update the SHA-256 values in `environment/app/task/immutable.json` by relative path. `tests/oracle_workload/`, used by the numerical replay, and `codebase/workload/` of the starter code must stay byte-for-byte identical.
+- The public plan `task/faults/plans.json` agrees with the original-scale cases in `tests/plan.py`. The reduced cases are still written to `tests/profile.json` under these identifiers. Changing a check also requires updating `task/requirements.json`, `STATUS.yaml`, `tests/checks.json` and the verdict entry point.
+- `inputs` in `tests/profile.json` includes the replay program of F3-D3. After changing the profile, recompute `profile_sha256` in `tests/release.json`. During grading, `provenance.json` stores the per-file digests of the reference solution's overlay files and of the code under test.

@@ -61,7 +61,7 @@ class MaterialTests(unittest.TestCase):
                     self.assertRegex(image, r"^docker\.io/congraaa/infracraftbench@sha256:[a-f0-9]{64}$")
                     self.assertIn(f"`grader-{directory}-{image.split(':')[-1][:8]}`", row)
                 hours = meta["agent"]["timeout_sec"] / 3600
-                self.assertIn(f"| {hours:g} 小时 |", row)
+                self.assertIn(f"| {hours:g} hours |", row)
 
     def test_rubric_covers_every_task(self):
         tasks = {p.parent for p in TASKS.glob("*/task.toml")}
@@ -82,7 +82,7 @@ class MaterialTests(unittest.TestCase):
                 prefix = f"| [{task}](../tasks/{task.lower()}/tests/profile.json) | "
                 matches = [line for line in rows if line.startswith(prefix)]
                 self.assertEqual(len(matches), 1)
-                self.assertEqual(list(map(int, matches[0].split("|")[3:7])), expected)
+                self.assertEqual(list(map(int, matches[0].split("|")[2:6])), expected)
 
     def test_immutable_files_and_evaluator_copies(self):
         for lock in TASKS.glob("*/environment/app/task/immutable.json"):

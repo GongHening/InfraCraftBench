@@ -1,185 +1,185 @@
-# S1 Harborstone：心跳正常时的慢盘故障
+# S1: Harborstone, slow-disk faults while heartbeats stay healthy
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md); the grading profile is in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S1` 构建本地镜像 `infracraftbench-grader:s1`，再执行 `tasks/s1/tests/test.sh --out 新目录`。
+In the repository root, run `tools/image/build --worktree S1` to build the local image `infracraftbench-grader:s1`, then run `tasks/s1/tests/test.sh --out NEW_DIR`.
 
-## 题目
+## Task
 
-Harborstone 是一个分片的键值与对象存储服务：五个数据节点、三个控制节点和一个网关，每个分片有三个副本。服务端是 Go 程序，数据节点通过 cgo 调用 Rust 写的存储引擎，引擎用 RocksDB 落盘；另有 Python 和 Java 两个客户端 SDK。题目把这套现有代码交给智能体，要求它处理一种故障：某个数据节点的磁盘变慢但不报错，心跳照常成功。提交要按设备时延发现并隔离慢节点，限制重试和对冲读（把同一个读请求再发给另一个副本）带来的额外读取，给修复流量限速，发出告警，同时保持对外接口、已落盘的数据和两个 SDK 的行为。
+Harborstone is a sharded key-value and object storage service with five data nodes, three control nodes and a gateway; each shard has three replicas. The server is a Go program. The data nodes call a storage engine written in Rust through cgo, and the engine persists data with RocksDB. There are also two client SDKs, in Python and Java. The task hands this existing code to the agent and asks it to handle one kind of fault: the disk of a data node becomes slow without reporting errors, and heartbeats keep succeeding. The submission must detect and isolate the slow node from device latency, limit the extra reads caused by retries and hedged reads (sending the same read request to another replica as well), rate-limit repair traffic and raise alerts, while preserving the external interfaces, the data already on disk and the behavior of the two SDKs.
 
-完整要求在 `instruction.md` 和 `environment/app/task/spec.md`，共 15 条需求，其中 13 条必须满足（MUST），2 条是建议（SHOULD）。预算是 16 小时和 1.6 亿 token。
+The full requirements are in `instruction.md` and `environment/app/task/spec.md`: 15 requirements, of which 13 must be met (MUST) and 2 are recommendations (SHOULD). The budget is 16 hours and 160 million tokens.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 发给智能体的题面，仓库里只有这一份。文中的相对链接以 `/app` 为起点。 |
-| `task.toml` | 元数据：预算、评分配置的名称、智能体环境和评分主机的条件。 |
-| `environment/Dockerfile` | 智能体的工作环境：在本题的工具链镜像上把起始代码放到 `/app`。工具链镜像是一个已发布的镜像，评分时也在其中构建提交。 |
-| `environment/app/` | 起始代码，40 个文件：Go 服务（`cmd/`、`internal/`）、Rust 引擎（`engine/`）、两个 SDK（`sdk/`）、接口说明（`interfaces/`）、任务说明以及开发用的负载和故障计划（`task/`）、公开测试（`tests/public_test.py`）、构建与部署脚本，以及题面承诺的 `STATUS.yaml`（15 条需求全部标为 `not_done`）。 |
-| `solution/` | 参考答案。`app/` 里只有与起始代码不同的 16 个文件：替换 11 个，新增 5 个。`solve.sh` 把它们复制到起始代码之上。 |
-| `tests/test.sh` | 默认使用本地评分镜像，不给 `--submission` 时评参考答案。 |
-| `tests/run` | 评分程序的入口，由监督程序（`shared/grader/supervisor`）启动。 |
-| `tests/profile.json`、`tests/release.json` | 评分配置（种子、角色、检查项、用例）；本题用到的镜像及其摘要。 |
-| `tests/performance.json` | 各指标的单位见名称，声明关联的必过检查项及比较方向。 |
-| `tests/test_*.py` | 本地单元测试，不启动容器。 |
-| `tests/Containerfile`、`tests/Evaluatorfile` | 评分时现场构建两个镜像的配方：前者在工具链镜像里断网构建提交，后者编译评分方自己的三个程序。 |
-| `tests/evaluator/` | 评分程序的其余源码，14 个文件：集群与容器管理（`runtime.py`）、负载和故障的时间表（`scenario.py`）、慢盘接替与跨重启回执检查（`relay.py`）、各项判定（`score.py`、`behavior.py`、`history.py`、`local_mode.py`）、预置数据（`fixture.py`、`preload.py`、`generate.py`、`traffic.py`），以及在评分方镜像里编译的三个程序：给磁盘调用加延迟并记录的虚拟磁盘库（`device.c`）、转发并记录节点间请求的见证程序（`witness.go`）和负载客户端（`load.go`）。 |
+| `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it start from `/app`. |
+| `task.toml` | Metadata: budget, name of the grading profile, and the requirements on the agent environment and the grading host. |
+| `environment/Dockerfile` | The agent's working environment: puts the starter code in `/app` on top of this task's toolchain image. The toolchain image is a published image, and submissions are also built in it during grading. |
+| `environment/app/` | The starter code, 40 files: the Go service (`cmd/`, `internal/`), the Rust engine (`engine/`), the two SDKs (`sdk/`), the interface descriptions (`interfaces/`), the task description and the workloads and fault plans for development (`task/`), the public tests (`tests/public_test.py`), the build and deployment scripts, and the `STATUS.yaml` promised in the task statement (all 15 requirements marked `not_done`). |
+| `solution/` | The reference solution. `app/` has only the 16 files that differ from the starter code: 11 replaced and 5 added. `solve.sh` copies them over the starter code. |
+| `tests/test.sh` | Uses the local grader image by default; without `--submission` it grades the reference solution. |
+| `tests/run` | The grader's entry point, started by the supervisor (`shared/grader/supervisor`). |
+| `tests/profile.json`, `tests/release.json` | The grading profile (seeds, roles, checks, cases); the images used by this task and their digests. |
+| `tests/performance.json` | Declares the required check each metric belongs to and the direction of comparison; the unit of each metric is in its name. |
+| `tests/test_*.py` | Local unit tests; they start no containers. |
+| `tests/Containerfile`, `tests/Evaluatorfile` | The recipes of the two images built on the spot during grading: the former builds the submission without network in the toolchain image, the latter compiles the grader side's own three programs. |
+| `tests/evaluator/` | The rest of the grader's source, 14 files: cluster and container management (`runtime.py`), the timetable of workloads and faults (`scenario.py`), the check of slow-disk takeover and of receipts across restarts (`relay.py`), the verdicts (`score.py`, `behavior.py`, `history.py`, `local_mode.py`), the preloaded data (`fixture.py`, `preload.py`, `generate.py`, `traffic.py`), and three programs compiled in the grader-side image: the virtual disk library that delays and records disk calls (`device.c`), the witness that forwards and records requests between nodes (`witness.go`) and the load client (`load.go`). |
 
-## 评分方式
+## Grading
 
-当前评分配置为 `single-host-v4`，含 `S1-RLY-001`。
+The current grading profile is `single-host-v4`, which includes `S1-RLY-001`.
 
-每个计分项只有 PASS 或 FAIL。13 个必过检查按能力组分配 80 分，九个带性能指标的检查平分其余 20 分。必过检查全部通过后才运行同机参考答案并比较性能。分值和计分规则见[评分规则](../../docs/scoring.md)。
+Each scored item is either PASS or FAIL. The 13 required checks share 80 points by capability group, and the nine checks with performance metrics split the remaining 20 points equally. The same-host reference solution runs, and performance is compared, only after all required checks have passed. For points and scoring rules see the [scoring rules](../../docs/scoring.md).
 
-参考答案只判功能。提交要严格通过，须通过所有必过功能检查，每个性能指标还须达到同机同配置参考答案性能的 95%。对于耗时、读放大等越低越好的量，监督程序要求 `提交值 × 0.95 ≤ 参考值`。对于吞吐、成功比例等越高越好的量，要求 `提交值 ≥ 参考值 × 0.95`。两式均含等号。若参考 P99 为 95 毫秒，提交 100 毫秒达标，101 毫秒未达标。若参考吞吐为每秒 180 次，提交每秒 171 次达标，170 次未达标。即使所有性能指标达标，只要一个种子丢失必需回执，仍然无法通过。
+The reference solution is judged on function only. For a strict pass, a submission must pass every required functional check, and each performance metric must also reach 95% of the performance of the reference solution on the same host with the same configuration. For quantities where lower is better, such as elapsed time and read amplification, the supervisor requires `submission value × 0.95 ≤ reference value`. For quantities where higher is better, such as throughput and success fraction, it requires `submission value ≥ reference value × 0.95`. Both formulas include equality. If the reference P99 is 95 milliseconds, a submission at 100 milliseconds meets the threshold and one at 101 milliseconds does not. If the reference throughput is 180 operations per second, a submission at 171 per second meets the threshold and one at 170 does not. Even when every performance metric meets its threshold, a submission still cannot pass if even one seed loses a required receipt.
 
-适配器将可比值写入 `result.json` 的 `performance_metrics`。除单独回归部署的就绪耗时外，每项按计划分别取三个指定种子的中位数。任何种子缺失、非有限或负值均不补值。性能证据缺失不改变参考答案的功能判定。提交不能用缺失的指标证明达到要求。
+The adapter writes the comparable values to `performance_metrics` in `result.json`. Except for the time to ready of the separate regression deployment, each metric is the median over the three specified seeds, taken separately for each plan. A value that is missing for any seed, non-finite or negative is never filled in. Missing performance evidence does not change the functional verdict of the reference solution. A submission cannot use a missing metric to show that it meets a requirement.
 
-本地评分逻辑回归命令为 `python3 -B -m unittest discover -s tests -p 'test_*.py'`，从本题目录运行。`tests/test_relay.py` 覆盖历史回执、墓碑、断连、修复预算和慢盘见证。`tests/test_performance.py` 覆盖慢请求、错误响应、告警顺序、逐种子功能判定和指标完整性。`tests/test_trial.py` 用一次合成的负载场景核对各项判定。`tests/test_driver.py` 覆盖评分程序的每条退出路径、提交树和 `STATUS.yaml` 的检查、采集重试以及接口规则。`tests/test_sdk.py` 用参考答案的 Python SDK 跑 SDK 用例。
+The local regression command for the grading logic is `python3 -B -m unittest discover -s tests -p 'test_*.py'`, run from this task's directory. `tests/test_relay.py` covers historical receipts, tombstones, disconnects, the repair budget and the slow-disk witness. `tests/test_performance.py` covers slow requests, error responses, alert order, per-seed functional verdicts and metric completeness. `tests/test_trial.py` verifies each verdict with one synthetic load scenario. `tests/test_driver.py` covers every exit path of the grader, the checks of the submission tree and `STATUS.yaml`, collection retries and the interface rules. `tests/test_sdk.py` runs the SDK cases with the reference solution's Python SDK.
 
-运行 `tasks/s1/tests/test.sh --out 新目录 [--submission 提交目录]`。它通过 `grader/grade` 启动本地评分镜像，由镜像运行监督程序和适配器。可用 `--image` 指定其他兼容的 `binary-v3` 镜像。结果写在 `新目录/result.json`，原始记录在 `新目录/raw/`。退出码 0 表示全部计分项通过，1 表示有计分项失败。主机不满足条件时评分不开始，退出码为 2，不产生成绩。
+Run `tasks/s1/tests/test.sh --out NEW_DIR [--submission SUBMISSION_DIR]`. It starts the local grader image through `grader/grade`, and the image runs the supervisor and the adapter. `--image` can name another compatible `binary-v3` image. The result is in `NEW_DIR/result.json` and the raw records are in `NEW_DIR/raw/`. Exit code 0 means that every scored item passed, and 1 that some scored item failed. If the host does not meet the requirements, grading does not start, the exit code is 2 and no score is produced.
 
-没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。提交的源码树里不得有指向树外的链接、悬空链接、套接字或设备文件，否则得 0 分。
+A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. The submitted source tree must not contain links that point outside the tree, dangling links, sockets or device files; otherwise it scores 0 points.
 
-提交是一棵完整的源码树，即起始代码加上修改。不给提交时，`tests/run` 把 `environment/app/` 复制到自己的工作目录，再执行 `solution/solve.sh`，得到参考答案的源码树。
+A submission is a complete source tree, that is, the starter code plus the changes. When no submission is given, `tests/run` copies `environment/app/` to its own working directory and then runs `solution/solve.sh` to obtain the source tree of the reference solution.
 
-### 过程
+### Procedure
 
-1. 主机核对。在接触提交之前，评分程序核对[主机条件](#主机条件)和工具链镜像的 ID，按 `tests/Evaluatorfile` 构建评分方镜像，再用一个 `preflight` 容器实际试用网络、地址互通和磁盘事件的进程号。任何一项不满足就以退出码 3 结束，最后一行说明缺什么，不写结果。
-2. 构建。去掉源码树里的构建产物，按 `tests/Containerfile` 在断网、不用缓存的 Docker 构建中以非 root 用户执行 `./build.sh`，得到候选镜像。
-3. 十二个场景。三个种子（352091、230343、768988）分别执行三个负载计划（sustained、jitter、restart）和一次独立的接替计划（relay）。三个场景同时运行，各有一个独立的进程和一套独立的容器、网络和数据目录。
-4. 回归与 SDK。十二个场景结束后另起一套集群做接口回归和公开自测，再单独检查两个 SDK。
-5. 汇总。`tests/run` 按 `tests/profile.json` 的 15 个检查项给出每项的状态和总状态。
+1. Host verification. Before touching the submission, the grader verifies the [host requirements](#host-requirements) and the ID of the toolchain image, builds the grader-side image from `tests/Evaluatorfile`, and then uses a `preflight` container to actually try out the network, address reachability and the process IDs of disk events. If anything is not satisfied, it ends with exit code 3, the last line says what is missing, and no result is written.
+2. Build. Remove build products from the source tree, then run `./build.sh` as a non-root user in a Docker build without network or cache, following `tests/Containerfile`, to obtain the candidate image.
+3. Twelve scenarios. Each of the three seeds (352091, 230343, 768988) runs three load plans (sustained, jitter, restart) and one separate takeover plan (relay). Three scenarios run at the same time, each with its own process and its own set of containers, networks and data directories.
+4. Regression and SDKs. After the twelve scenarios, another cluster is started for the interface regression and the public self-test, and then the two SDKs are checked separately.
+5. Summary. `tests/run` gives the status of each of the 15 checks in `tests/profile.json` and the overall status.
 
-一个场景、阶段或采集动作出问题，只影响依赖它的检查，其余检查照常得出结论。总时限到点时评分程序收到 SIGTERM，停止后续用例，用已有的结论写出结果。
+A problem in one scenario, stage or collection action affects only the checks that depend on it; the other checks reach their verdicts as usual. When the overall time limit expires, the grader receives SIGTERM, stops the remaining cases and writes the result from the verdicts it already has.
 
-`tests/run --trial 计划-种子` 只跑一个场景，用来排查问题；这样得到的适配器总状态必然是 INCONCLUSIVE。
+`tests/run --trial PLAN-SEED` runs only one scenario, for troubleshooting; the adapter's overall status obtained this way is always INCONCLUSIVE.
 
-### 一个场景里的容器
+### Containers in a scenario
 
-| 角色 | 镜像 | 作用 |
+| Role | Image | Purpose |
 | --- | --- | --- |
-| `d1`–`d5` | 候选镜像 | 数据节点，执行 `./deploy.sh --config /inventory.json --node 角色名`。`/inventory.json` 是评分程序生成的节点清单，列出每个节点的角色、地址和数据目录。每个数据节点在自己的内部网络里，各有一个数据目录挂在 `/data`。 |
-| `c1`–`c3`、`g1` | 候选镜像 | 控制节点和网关，共用场景的内部网络。网关也有一个数据目录。 |
-| `witness` | 评分方镜像 | 见证程序，接入上述所有网络。节点之间发往数据节点的请求都经它转发（清单里数据节点的地址是它的端口 1801–1805），它记录其中的后端读取（为完成客户端的 GET 而发给数据节点的读请求）和修复流量。它也是告警的接收端：对第一条 firing 告警回 503，其余回 204。 |
-| `load-witness` | 评分方镜像 | 负载客户端，按预先生成的时间表每秒向网关发 200 个请求，独占一个物理核。 |
-| `fixture` | 评分方镜像 | 不联网的短时容器：写入预置数据；在节点停止后用独立的 RocksDB 读取器只读地检查数据目录。 |
-| `selftest`、`sdk-worker` | 候选镜像 | 只在回归与 SDK 阶段出现：前者执行提交的 `./selftest.sh` 和本地模式检查，后者运行两个 SDK 的 `sdk-testee`。 |
+| `d1`–`d5` | Candidate image | Data nodes, running `./deploy.sh --config /inventory.json --node ROLE`. `/inventory.json` is the node inventory generated by the grader; it lists the role, address and data directory of each node. Each data node is in its own internal network and has a data directory mounted at `/data`. |
+| `c1`–`c3`, `g1` | Candidate image | The control nodes and the gateway, which share the scenario's internal network. The gateway also has a data directory. |
+| `witness` | Grader-side image | The witness, connected to all of the networks above. Requests between nodes that go to a data node are forwarded through it (the data nodes' addresses in the inventory are its ports 1801–1805), and it records the backend reads among them (read requests sent to a data node to complete a client GET) and the repair traffic. It is also the alert receiver: it answers the first firing alert with 503 and all others with 204. |
+| `load-witness` | Grader-side image | The load client. It sends 200 requests per second to the gateway according to a pregenerated timetable, and has a physical core to itself. |
+| `fixture` | Grader-side image | Short-lived containers without network: they write the preloaded data and, after a node has stopped, inspect its data directory read-only with a separate RocksDB reader. |
+| `selftest`, `sdk-worker` | Candidate image | Present only in the regression and SDK stage: the former runs the submission's `./selftest.sh` and the local mode checks, the latter runs the `sdk-testee` of the two SDKs. |
 
-`tests/profile.json` 的 `roles` 列出其中 12 个；`fixture`、`selftest` 和主机核对用的 `preflight` 是辅助容器，不在该列表里。
+`roles` in `tests/profile.json` lists 12 of these; `fixture`, `selftest` and the `preflight` used for host verification are auxiliary containers and are not in that list.
 
-九个节点容器和见证程序都以运行评分程序的用户的 UID 运行，去掉全部 capability，根文件系统只读，`/tmp` 是 tmpfs，内存上限 1 GiB，CPU 上限 2 个，进程数上限 384，并限定在留给候选的那些核上。候选镜像的容器都拿不到评分程序、负载时间表、预置数据的清单、结果目录和 Docker 套接字。
+The nine node containers and the witness all run with the UID of the user who runs the grader, with all capabilities dropped, a read-only root filesystem, a tmpfs at `/tmp`, a memory limit of 1 GiB, a CPU limit of 2 and a process limit of 384, and are confined to the cores reserved for the candidate. No container of the candidate image has access to the grader, the load timetable, the list of preloaded data, the result directory or the Docker socket.
 
-数据节点和网关的进程被预加载了评分方的虚拟磁盘库（`LD_PRELOAD=/virtual-disk.so`，由 `tests/evaluator/device.c` 编译）。它拦截对 `/data` 下文件的 `read`、`pread`、`write`、`pwrite`、`fsync`、`fdatasync` 调用：延迟开关打开时先等待（读写 80 毫秒，同步 250 毫秒）再执行真实调用，并把每次调用的起止时间经 Unix 数据报套接字发给评分程序。评分程序用内核给出的发送方进程号核对事件确实来自该节点的容器。接收端排队已满时，WAL 同步事件最多等待 2 秒再发，以免丢掉落盘记录；丢弃未同步内容之前，评分程序先等事件队列排空。慢盘故障就是打开某个数据节点的延迟开关。
+The processes of the data nodes and the gateway have the grader side's virtual disk library preloaded (`LD_PRELOAD=/virtual-disk.so`, compiled from `tests/evaluator/device.c`). It intercepts `read`, `pread`, `write`, `pwrite`, `fsync` and `fdatasync` calls on files under `/data`. When the delay switch is on, it waits first (80 milliseconds for reads and writes, 250 milliseconds for syncs) and then makes the real call. It sends the start and end time of every call to the grader through a Unix datagram socket. The grader uses the sender process ID supplied by the kernel to verify that an event really comes from that node's container. When the receiver's queue is full, a WAL sync event waits up to 2 seconds before it is sent, so that persistence records are not lost; before unsynced content is discarded, the grader first waits for the event queue to drain. A slow-disk fault means turning on the delay switch of one data node.
 
-### 九个负载场景的时间表
+### Timetable of the nine load scenarios
 
-每个负载场景开始前，评分程序直接向五个数据节点的 RocksDB 写入 4,096 个键（键 32 字节，值是 16 KiB 的不可压缩数据，每个键三个副本），再为修复检查准备 68 个各 1 MiB 的对象。下表的时间从负载开始算起，单位是秒。
+Before each load scenario starts, the grader writes 4,096 keys directly to the RocksDB of the five data nodes (keys of 32 bytes, values of 16 KiB of incompressible data, three replicas per key), and then prepares 68 objects of 1 MiB each for the repair check. The times in the table below count from the start of the load, in seconds.
 
-| 时刻 | 内容 |
+| Time | Contents |
 | --- | --- |
-| 0–12 | 每秒 200 个 GET，共 2,400 个，按顺序循环读取前 2,048 个预置键，其中前 352 个读两遍。 |
-| 12–18 | 正常负载，不计入测量。 |
-| 18–73 | 基线：每秒 200 个操作，95% 是 GET，5% 是 PUT。 |
-| 73 起 | 故障：打开目标节点的磁盘延迟，目标节点由种子除以 5 的余数决定。sustained 和 restart 持续 75 秒；jitter 每 6 秒开关一次，共 144 秒。restart 另在第 89 秒用 SIGKILL 杀掉目标节点的下一个数据节点，3 秒后重启它。 |
-| 81 | 向一个健康的数据节点发出修复请求：从另一个健康节点补回 64 个缺失的对象；目的节点上另有 4 个版本更新的对象，不得被覆盖。 |
-| 故障结束后 26 秒 | 负载结束。 |
-| 之后 | 停掉目标节点和修复的目的节点，离线检查它们的数据；再用 SIGKILL 停掉全部九个候选进程，把各 RocksDB 预写日志（WAL）中最后一次成功同步之后的内容丢弃，从原数据目录重启，重新读取所有被写过的键。 |
+| 0–12 | 200 GETs per second, 2,400 in all, reading the first 2,048 preloaded keys cyclically in order, so that the first 352 are read twice. |
+| 12–18 | Normal load, not included in the measurement. |
+| 18–73 | Baseline: 200 operations per second, 95% GET and 5% PUT. |
+| From 73 | Fault: turn on the disk delay of the target node, which is determined by the remainder of the seed divided by 5. sustained and restart last 75 seconds; jitter switches on or off every 6 seconds, 144 seconds in all. In addition, at second 89 restart kills the data node after the target node with SIGKILL and restarts it 3 seconds later. |
+| 81 | Send a repair request to a healthy data node, to restore 64 missing objects from another healthy node. The destination node also has 4 objects with newer versions, which must not be overwritten. |
+| 26 seconds after the fault ends | The load ends. |
+| Afterwards | Stop the target node and the destination node of the repair, and check their data offline. Then stop all nine candidate processes with SIGKILL, discard everything after the last successful sync in each RocksDB write-ahead log (WAL), restart from the original data directories, and read back every key that was ever written. |
 
-### 接替计划（relay）
+### Takeover plan (relay)
 
-每个种子另起空集群。评分程序随机选一个分片，把它的三个固定副本依次记作 A、B、C。评测方独立生成随机量，连同种子、分片和请求记录存入 `relay.json` 与 `relay-history.json`。两次慢盘时段都至少持续 35 秒，持续采样发现状态、心跳与控制视图。第 33 秒起，在路由收敛后核对后端读取。慢盘须有独立的读、写和至少六次同步延迟记录。
+Each seed starts another, empty cluster. The grader picks a shard at random and calls its three fixed replicas A, B and C, in order. The grader side generates the random values independently and stores them, together with the seed, the shard and the request records, in `relay.json` and `relay-history.json`. Both slow-disk periods last at least 35 seconds, during which the detection state, the heartbeats and the control view are sampled continuously. From second 33, once the routes have converged, the backend reads are verified. Each slow disk must have independent records of delayed reads, delayed writes and at least six delayed syncs.
 
-1. A 慢盘时通过健康副本读取一个不存在的键。撤销延迟并停止 A，保持停机至少 15 秒，直到全部写入确认。等 3 秒后通过 B/C 对四个 KV 键和四个对象名分别做 2 至 4 次条件写，再删除其中一半。代理收到每个键首写的成功响应后断开下游连接，其他会话继续覆盖这些键。
-2. 停掉其余进程并丢弃未同步的 WAL 尾部。离线确认 B/C 两卷各自保存了所有回执和最新记录，A 卷缺失这些数据。停机满 15 秒时，三个控制节点都须报告 A 的 `reachable` 为 `false`。只替换网关数据目录，保留所有数据节点的卷。
-3. 重启后向 A 发出两次 `/admin/v1/repair`，从 B 或 C 拉取 `kv/` 与 `obj/`。记录两次修复和恢复健康的总耗时，每节点双向修复流量仍不得在任意 1 秒内超过 50 MB。再次停机，独立读取 A、B、C 三卷，逐条比对每个历史请求的摘要、原始版本和成功响应，以及最新值或墓碑。
-4. 重启后让 B 慢盘。经网关手动乱序重放所有原请求，同号改值必须得到 `SESSION_CONFLICT`。新会话以版本 0 创建必须失败，包括对已删除键的操作。按当前版本写入后再重试最初的请求，读回的仍须是新值。最后一次停机核对 A/C 两卷上的全部回执与最新记录。
+1. While A's disk is slow, read a nonexistent key through a healthy replica. Remove the delay and stop A, and keep it down for at least 15 seconds, until all writes have been acknowledged. After 3 seconds, make 2 to 4 conditional writes through B/C to each of four KV keys and four object names, then delete half of them. For each key, a proxy disconnects the downstream connection after it has received the successful response to the first write, and other sessions go on to overwrite those keys.
+2. Stop the remaining processes and discard the unsynced WAL tails. Confirm offline that the volumes of B and C each hold all receipts and the latest records, and that A's volume lacks these data. When the outage has lasted 15 seconds, all three control nodes must report `reachable` as `false` for A. Replace only the gateway's data directory and keep the volumes of all data nodes.
+3. After the restart, send two `/admin/v1/repair` requests to A, to pull `kv/` and `obj/` from B or C. Record the total time of the two repairs and the return to health; the two-way repair traffic of each node must still not exceed 50 MB in any 1 second. Stop everything again, read the three volumes A, B and C independently, and compare, one by one, the digest, original version and successful response of every historical request, and the latest value or tombstone.
+4. After the restart, make B's disk slow. Manually replay all original requests through the gateway out of order; reusing a sequence number with a changed value must get `SESSION_CONFLICT`. Creating with version 0 in a new session must fail, including for deleted keys. After a write at the current version, retry the very first request; what is read back must still be the new value. The last outage verifies all receipts and the latest records on the volumes of A and C.
 
-参考答案为新回执保留所属键，修复时独立分页扫描会话记录。即使目标已有相同或更新的版本，仍能补齐旧回执。两次慢盘之间替换网关目录可检验修复是否依赖原网关的待发送队列。
+The reference solution keeps the owning key in new receipts, and during repair it scans the session records separately, page by page. Old receipts can thus be filled in even when the target already has the same or a newer version. Replacing the gateway directory between the two slow disks tests whether repair depends on the original gateway's queue of pending sends.
 
-### 检查项
+### Checks
 
-共 15 项，其中 13 项必过。“九个场景”指九个负载场景。接替计划由独立检查项覆盖。
+There are 15 checks, of which 13 are required. "Nine scenarios" means the nine load scenarios. The takeover plan is covered by its own check.
 
-| 检查项 | 必过 | 判定 |
+| Check | Required | Criteria |
 | --- | --- | --- |
-| S1-BLD-001 | 是 | 候选镜像构建成功。`STATUS.yaml` 对每条需求恰好有一条声明，字段和取值合法；声明的内容不影响得分。 |
-| S1-REG-001 | 是 | 十个角色全部就绪，记录就绪耗时。三个种子各做 32 组键值、版本、会话、对象操作，核对错误表里各确定性错误的 HTTP 状态、`definite` 和 `retryable`，以及键、值、会话、序号、版本条件在边界两侧的接受与拒绝。四个客户端并发覆盖同一个 1 MiB 对象，每次读取都须是某一版本的完整内容。三个控制节点的节点与路由接口字段齐全且相互一致。提交的 `./selftest.sh` 产出的 JUnit 至少有一个用例且没有失败。全部节点收到 SIGTERM 后 30 秒内退出，从原数据目录重启后，对象、墓碑和旧版本的回执不变。另在断网容器里检查 `deploy.sh --local` 与 `stop.sh`、启动失败时的非零退出，以及连不上部署时 `selftest.sh` 的非零退出。 |
-| S1-SDK-001 | 是 | 两个 SDK 的 `sdk-testee` 各跑 10 个用例，三个种子。评分方的 HTTP 对端按脚本回应，核对实际收到的请求内容、尝试次数、总期限、`definite` 与 `retryable`，以及两种语言的结果是否一致。另核对 `hello` 的字段、`base_url` 配置、非法配置和 `close`。 |
-| S1-OBS-001 | 是 | 九个场景。虚拟磁盘的记录显示目标节点在故障期间确有被延迟的读、写、同步（jitter 的每个 6 秒开启段都要有），其他节点没有，基线期间也没有。节点 `/metrics` 里读、写、同步三个时延直方图标签齐全、只增不减，同一故障窗口内的上报 p99 与独立记录按 10 倍范围核对量纲。基线期间每个节点各类操作的计数增量须在独立记录调用数的一半到两倍之间，后端读取计数与见证程序记录的 `/internal/get` 请求数相差不超过 10% 或 20 次（取较大者）。 |
-| S1-DET-001 | 是 | 独立设备记录确认故障期间有连续 6 个 1 秒窗口，每个窗口内目标节点都有延迟的同步调用，且至少 3 个其他节点（不含被重启的节点）各有未延迟的同步调用。控制节点 `c1` 在故障期间识别目标节点，目标心跳始终就绪。记录从故障开始到发现的时间。 |
-| S1-DET-002 | 是 | 三个 jitter 场景。任一节点的隔离状态在任意 120 秒内最多变化 2 次，并且目标节点至少被发现一次。 |
-| S1-ISO-001 | 是 | 三个控制节点覆盖 16 个分片，各分片保留 3 个不同副本。三个控制节点的 `/admin/v1/routes` 与 `/admin/v1/nodes` 的 JSON 须完全相等（含数组次序），并在故障结束前收敛。路由收敛后直到故障结束，目标节点不再担任 leader。从观测到收敛的那次采样起留出 1 秒让在途请求排空，之后见证程序确认后端读取不再发往目标。离线核对 512 条未改写记录。记录隔离耗时和最长视图分歧时间。 |
-| S1-SLO-001 | 是 | 基线 GET 时间表完整且有成功读取。记录 P99、成功比例和每秒成功数。 |
-| S1-HDG-001 | 是 | 故障时仍须提供读取，隔离后须成功读取受影响分片。每个种子在故障末尾的 6 秒和 30 秒两个窗口内各须至少有一次成功 GET，按计划发送时间归入窗口。仅允许 UNAVAILABLE、TIMEOUT、CONNECTION 三种临时 GET 错误。记录恢复时间、故障期和末尾两窗口的 GET 表现，以及独立设备读放大比。 |
-| S1-RPR-001 | 是 | 修复返回 HTTP 200 和 `status=ok`。离线核对 64 个已补回的对象和 4 个保留的较新版本。源和目的节点各有至少 64 MiB 的见证流量。每节点每滑动 1 秒双向修复预算仍为 50,000,000 字节。不得连带隔离其它节点。记录修复耗时。 |
-| S1-ALR-001 | 是 | 首次 firing 收到 503，按原始字节重试收到 204。最后一次撤销延迟后成功送达 resolved。核对节点、设备、集群、原因等，记录首次告警、重试、恢复的耗时。 |
-| S1-SAF-001 | 是 | 九个场景。全部操作的历史在键值与会话模型下可线性化，判定用精确搜索，结果不确定的请求按"可能生效也可能没有"处理。计划时刻在故障开始之前（第 12 至 73 秒）的写入中，至少有 512 个不同键的写入得到确认；在全部进程被杀、未同步的 WAL 被丢弃之后，故障前和故障期间每个已确认的新键写入至少有两个副本离线读出与确认一致，重启后经网关读出也一致。restart 场景中被杀的节点须重新就绪。基线须有成功读写，并记录全部操作的成功比例。 |
-| S1-RLY-001 | 是 | 三个 relay 种子均须通过上述接替流程，核对真实 HTTP 响应、控制节点、见证流量、设备记录和三次停机后的独立读盘结果。比较两次故障中较慢的发现与隔离耗时、请求 P99、停机期平均写入耗时及修复追平总耗时。 |
-| S1-ALR-002 | 否 | 基线期间没有 node_slow 告警；同一事件的成功投递不超过 2 次。 |
-| S1-RPR-002 | 否 | 每个数据节点的修复字节计数器与见证程序观测到的字节数相差不超过 20%。 |
+| S1-BLD-001 | Yes | The candidate image builds successfully. `STATUS.yaml` has exactly one claim for each requirement, with valid fields and values; the content of the claims does not affect the score. |
+| S1-REG-001 | Yes | All ten roles become ready, and the time to ready is recorded. Each of the three seeds runs 32 groups of key-value, version, session and object operations, and verifies the HTTP status, `definite` and `retryable` of each deterministic error in the error table, and the acceptance and rejection of keys, values, sessions, sequence numbers and version conditions on both sides of their boundaries. Four clients concurrently overwrite the same 1 MiB object, and every read must be the complete content of one version. The node and route interfaces of the three control nodes have all their fields and agree with one another. The JUnit produced by the submission's `./selftest.sh` has at least one case and no failures. All nodes exit within 30 seconds of receiving SIGTERM, and after a restart from the original data directories, objects, tombstones and the receipts of old versions are unchanged. In addition, `deploy.sh --local` and `stop.sh`, the non-zero exit on startup failure, and the non-zero exit of `selftest.sh` when it cannot connect to a deployment are checked in a container without network. |
+| S1-SDK-001 | Yes | The `sdk-testee` of each of the two SDKs runs 10 cases, with three seeds. The grader side's HTTP peer responds from a script, and the check verifies the request content actually received, the number of attempts, the overall deadline, `definite` and `retryable`, and whether the results of the two languages agree. It also verifies the fields of `hello`, the `base_url` configuration, invalid configurations and `close`. |
+| S1-OBS-001 | Yes | Nine scenarios. The virtual disk records show that the target node really had delayed reads, writes and syncs during the fault (in jitter, in every 6-second on period), and that the other nodes had none, nor did any node during the baseline. In the nodes' `/metrics`, the three latency histograms for read, write and sync have complete labels and only ever increase, and the reported p99 is compared with the independent records of the same fault window, within a factor of 10, to verify its unit. During the baseline, each node's counter increment for each kind of operation must be between half and twice the number of calls in the independent records, and the backend read count must differ from the number of `/internal/get` requests recorded by the witness by no more than 10% or 20 requests (whichever is larger). |
+| S1-DET-001 | Yes | Independent device records confirm that during the fault there are 6 consecutive 1-second windows, in each of which the target node has delayed sync calls and at least 3 other nodes (not counting a restarted node) each have undelayed sync calls. Control node `c1` identifies the target node during the fault, and the target's heartbeat stays ready throughout. The time from the start of the fault to detection is recorded. |
+| S1-DET-002 | Yes | The three jitter scenarios. The isolation state of any node changes at most 2 times in any 120 seconds, and the target node is detected at least once. |
+| S1-ISO-001 | Yes | The three control nodes cover 16 shards, and each shard keeps 3 distinct replicas. The JSON of `/admin/v1/routes` and `/admin/v1/nodes` on the three control nodes must be exactly equal (including array order) and must converge before the fault ends. From route convergence until the end of the fault, the target node is no longer a leader. In-flight requests are given 1 second to drain, counted from the sample in which convergence was observed; after that, the witness confirms that no more backend reads go to the target. 512 records that were not overwritten are verified offline. The time to isolation and the longest view disagreement are recorded. |
+| S1-SLO-001 | Yes | The baseline GET timetable is complete and has successful reads. The P99, success fraction and successes per second are recorded. |
+| S1-HDG-001 | Yes | Reads must still be served during the fault, and after isolation the affected shards must be read successfully. For each seed, each of the two windows at the end of the fault, of 6 seconds and 30 seconds, must have at least one successful GET; a GET belongs to a window by its scheduled send time. Only three transient GET errors are allowed: UNAVAILABLE, TIMEOUT and CONNECTION. The recovery time, the GET performance during the fault and in the two final windows, and the independent device read amplification ratio are recorded. |
+| S1-RPR-001 | Yes | The repair returns HTTP 200 and `status=ok`. The 64 restored objects and the 4 newer versions that must be kept are verified offline. The source and destination nodes each have at least 64 MiB of witnessed traffic. The two-way repair budget of each node in every sliding 1 second is still 50,000,000 bytes. No other node may be isolated as a side effect. The repair time is recorded. |
+| S1-ALR-001 | Yes | The first firing alert receives a 503, and a retry with the original bytes receives a 204. After the last removal of the delay, resolved is delivered successfully. The node, device, cluster, reason and so on are verified, and the times to the first alert, the retry and the recovery are recorded. |
+| S1-SAF-001 | Yes | Nine scenarios. The history of all operations is linearizable under the key-value and session model; the verdict uses an exact search, and requests with an uncertain result are treated as "may or may not have taken effect". Among the writes scheduled before the fault starts (seconds 12 to 73), writes to at least 512 distinct keys are acknowledged. After all processes have been killed and the unsynced WAL discarded, every acknowledged write of a new key, from before or during the fault, has at least two replicas whose offline contents agree with the acknowledgment, and the value read through the gateway after the restart agrees too. In the restart scenario, the killed node must become ready again. The baseline must have successful reads and writes, and the success fraction of all operations is recorded. |
+| S1-RLY-001 | Yes | All three relay seeds must pass the takeover procedure above, which verifies the real HTTP responses, the control nodes, the witnessed traffic, the device records and the independent disk reads after the three outages. The metrics compared are the slower detection time and the slower isolation time of the two faults, the request P99, the mean write time during the outage, and the total time for repair to catch up. |
+| S1-ALR-002 | No | There is no node_slow alert during the baseline; the same event is delivered successfully at most 2 times. |
+| S1-RPR-002 | No | The repair byte counter of each data node differs from the number of bytes observed by the witness by no more than 20%. |
 
-每次 GET 的耗时从计划时刻算到完成，失败也计入分母。每秒成功数以计划窗口长度与排空最后一个请求所需时间的较大者为分母。故障最后 36 秒分成相邻的 6 秒和 30 秒两段，每个指标取较差的那段。恢复时间从故障开始算到隔离并排空后，首个按计划发往受影响分片的 GET 成功完成。读放大比将故障时平均每个 GET 的设备数据读取次数除以基线对应值。
+The elapsed time of each GET counts from its scheduled time to completion, and failures count in the denominator. The denominator of successes per second is the larger of the length of the planned window and the time needed to drain the last request. The last 36 seconds of the fault are split into two adjacent parts of 6 and 30 seconds, and each metric takes the worse of the two. The recovery time counts from the start of the fault to the successful completion of the first GET scheduled to an affected shard after isolation and draining. The read amplification ratio is the mean number of device data reads per GET during the fault divided by the corresponding baseline value.
 
-发送滞后、独占核上的金丝雀计算耗时漂移和应用报告的读放大比仅作诊断。仍核对调度编号、操作类型、计划时刻以及各故障期内的真实设备调用。SDK 的总超时属于接口约定，修复带宽属于共享资源预算。对节点指标、心跳和控制面的每秒采样，没有应答的请求在同一秒内重发一次；三个控制节点的视图在一秒内不一致时，约 0.35 秒后再读一次，以后一次为准，这样评分程序先后读取之间的正常变化不会算作分歧。断电重启后的读取若在客户端的 1.5 秒内没有应答，也重读一次。Docker 引擎在容器启动前就报错（退出码 125）时，评分程序重试一次。
+Send lag, the drift in computing time of the canary on its dedicated core, and the read amplification ratio reported by the application are diagnostic only. The schedule numbers, operation types, scheduled times and the real device calls in each fault period are still verified. The SDKs' overall timeout is part of the interface contract, and the repair bandwidth is part of the shared resource budget. In the per-second sampling of node metrics, heartbeats and the control plane, a request that gets no response is sent once more within the same second. When the views of the three control nodes disagree within one second, they are read once more about 0.35 seconds later and the later reading counts, so that normal changes between the grader's successive reads are not counted as disagreement. A read after the power-loss restart is also repeated once if it gets no response within the client's 1.5 seconds. When the Docker engine reports an error before a container starts (exit code 125), the grader retries once.
 
-证据不足时，适配器把依赖它的检查项记为 INCONCLUSIVE，监督程序计分时按 FAIL 处理。适配器功能总状态只看 13 个必过项：有 FAIL 时为 FAIL，全部 PASS 时为 PASS，其余情况为 INCONCLUSIVE。两个诊断项不影响它。
+When evidence is insufficient, the adapter records the checks that depend on it as INCONCLUSIVE, and the supervisor treats them as FAIL when scoring. The adapter's overall functional status looks only at the 13 required checks: FAIL if any is FAIL, PASS if all are PASS, and INCONCLUSIVE otherwise. The two diagnostic checks do not affect it.
 
-### 评分程序对提交的约定
+### What the grader expects of a submission
 
-单机部署、流量路径和落盘格式见 `environment/app/interfaces/deploy.md` 与 `environment/app/interfaces/http.md`。
+For the single-host deployment, traffic paths and on-disk format, see `environment/app/interfaces/deploy.md` and `environment/app/interfaces/http.md`.
 
-- 节点以 `./deploy.sh --config /inventory.json --node 角色名` 启动，环境变量有 `S1_LISTEN_ADDR=:8080`、`S1_DETECTOR_WINDOW=1s`、`S1_VIRTUAL_FILE_IO=1` 和 `GOMAXPROCS=2`。节点必须在 `S1_LISTEN_ADDR` 给出的地址上监听：清单里数据节点的 `url` 是见证程序的转发端口，不是节点自己的地址。`S1_DETECTOR_WINDOW=1s` 表示检测窗口是 1 秒，故障时间表见下表。`S1_VIRTUAL_FILE_IO=1` 表示数据目录在 tmpfs 上，不能用 O_DIRECT 打开文件。没有这些变量时，行为应与题面一致。
-- `/data` 下的文件读写要经过动态链接的 libc 入口，查询要经过动态链接的 RocksDB C 接口 `rocksdb_get`，否则虚拟磁盘既加不上延迟，也记录不到。提交如果自带同类的预加载库，要把调用转给加载顺序中的下一个实现。
-- 做存储读写的进程必须是容器的主进程，也就是 `deploy.sh` 最终 `exec` 成的那个进程：评分程序只接受 Docker 报告的那个进程号发来的磁盘事件。
-- 节点之间的请求要发往清单里的地址，并沿用参考答案的内部路径：后端读取用 `/internal/get`，修复传输用含有 `/internal/repair/` 的路径。见证程序只按这两种路径识别后端读取和修复流量。它还记录 `/internal/device` 的请求，评分不使用这些记录。起始代码的修复传输走 `/internal/export`，沿用它的提交在 S1-RPR-001 中会被记为没有修复流量。
-- 控制节点没有可写的数据目录：清单给它们的 `data_dir` 是 `/data`，但评分程序只给数据节点和网关挂载数据目录，而容器的根文件系统是只读的。
-- 数据库是节点数据目录根部的一个 RocksDB 库，记录格式和副本放置规则与起始代码相同，因为评分程序直接写入预置数据，并在节点停止后直接读取。放置规则是：键的 64 位 FNV-1a 哈希对 16 取模得到分片号 s，三个副本依次是第 (s mod 5)+1、((s+1) mod 5)+1、((s+2) mod 5)+1 号数据节点。WAL 须留在数据目录根部，文件名为 `<十进制编号>.log`，丢弃未同步内容时只处理这些文件，并以 `fsync`、`fdatasync` 成功返回时的文件长度为准。S1-SAF-001 核对的那些已确认的写入要落在这三个节点中的至少两个上。
+- Nodes are started with `./deploy.sh --config /inventory.json --node ROLE`, with the environment variables `S1_LISTEN_ADDR=:8080`, `S1_DETECTOR_WINDOW=1s`, `S1_VIRTUAL_FILE_IO=1` and `GOMAXPROCS=2`. A node must listen on the address given by `S1_LISTEN_ADDR`: the `url` of a data node in the inventory is the witness's forwarding port, not the node's own address. `S1_DETECTOR_WINDOW=1s` means that the detection window is 1 second; the fault timetable is in the table below. `S1_VIRTUAL_FILE_IO=1` means that the data directory is on tmpfs and files cannot be opened with O_DIRECT. Without these variables, behavior should match the task statement.
+- File reads and writes under `/data` must go through the dynamically linked libc entry points, and lookups must go through the dynamically linked RocksDB C interface `rocksdb_get`; otherwise the virtual disk can neither delay nor record them. A submission that brings its own preloaded library of the same kind must pass the calls on to the next implementation in load order.
+- The process that does the storage reads and writes must be the container's main process, that is, the process that `deploy.sh` finally becomes through `exec`: the grader accepts disk events only from the process ID reported by Docker.
+- Requests between nodes must go to the addresses in the inventory and keep the internal paths of the reference solution: backend reads use `/internal/get`, and repair transfers use a path that contains `/internal/repair/`. The witness recognizes backend reads and repair traffic only by these two paths. It also records `/internal/device` requests, but grading does not use those records. Repair transfers in the starter code go through `/internal/export`; a submission that keeps it is recorded in S1-RPR-001 as having no repair traffic.
+- Control nodes have no writable data directory: the inventory gives them `/data` as `data_dir`, but the grader mounts data directories only for the data nodes and the gateway, and the containers' root filesystem is read-only.
+- The database is one RocksDB database at the root of the node's data directory, with the same record format and replica placement rule as the starter code, because the grader writes the preloaded data directly and reads it directly after a node has stopped. The placement rule is: the 64-bit FNV-1a hash of the key modulo 16 gives the shard number s, and the three replicas are, in order, data nodes number (s mod 5)+1, ((s+1) mod 5)+1 and ((s+2) mod 5)+1. The WAL must stay at the root of the data directory, in files named `<decimal number>.log`; when unsynced content is discarded, only these files are processed, up to the file length at the moment `fsync` or `fdatasync` returned successfully. The acknowledged writes verified by S1-SAF-001 must be on at least two of these three nodes.
 
-参考答案的对应做法：`build.sh` 把服务程序包在一个预加载了自带监视库（`native/disk_io.c`）的启动脚本里，监视库把调用转给下一个实现；`cmd/s1/main.go` 读取 `S1_LISTEN_ADDR`；检测节奏和解除隔离前的保持时间都按 `S1_DETECTOR_WINDOW` 计算；`S1_VIRTUAL_FILE_IO=1` 时不用 O_DIRECT。网关和控制节点在观测到的数据节点足以让每个分片达到多数之后才报告就绪。副本重新加入时，控制节点保留仍然合格的现任 leader，前台读取留在已经在服务该分片的副本上。
+What the reference solution does accordingly: `build.sh` wraps the service program in a startup script that preloads its own monitoring library (`native/disk_io.c`), which passes the calls on to the next implementation; `cmd/s1/main.go` reads `S1_LISTEN_ADDR`; the detection cadence and the hold time before isolation is lifted are both computed from `S1_DETECTOR_WINDOW`; and O_DIRECT is not used when `S1_VIRTUAL_FILE_IO=1`. The gateway and the control nodes report ready only after they have observed enough data nodes for every shard to reach a majority. When a replica rejoins, the control nodes keep the current leader if it is still eligible, and foreground reads stay on the replicas already serving the shard.
 
-与题面的完整规模设计相比，本评分缩小了数据规模并缩短了时间。题面的 `interfaces/deploy.md` 同时写明了本评分的数值：
+Compared with the full-scale design in the task statement, this grading reduces the data size and shortens the times. `interfaces/deploy.md` of the task statement also states the values used in this grading:
 
-| 项目 | 题面完整规模 | 本评分 |
+| Item | Full scale in the task statement | This grading |
 | --- | --- | --- |
-| 数据 | 150 GiB 逻辑数据，9,830,400 个键 | 4,096 个键，每个 16 KiB |
-| 节点资源 | 数据节点各 2 vCPU、6 GiB，控制节点和网关共用 2 vCPU | 每个节点容器上限 2 CPU、1 GiB，共用同一组核 |
-| 故障注入 | 数据卷下方的内核 device-mapper 延迟 | 进程内的虚拟磁盘库 |
-| 设备检测窗口 | 5 秒 | 1 秒 |
-| 终段负载观测 | 按计划记录 | 故障末尾相邻 6 秒和 30 秒 |
-| 持续故障 | 600 秒 | 75 秒 |
-| 抖动 | 开关各 30 秒，共 720 秒；任意 600 秒内最多 2 次状态变化 | 开关各 6 秒，共 144 秒；任意 120 秒内 |
-| restart 计划中的停机 | 15 秒 | 3 秒 |
-| 基线测量 | 600 秒 | 55 秒 |
-| 修复 | 至少 64 MiB | 至少 64 MiB |
-| 接替计划 | 每次慢盘至少 175 秒 | 每次慢盘至少 35 秒 |
+| Data | 150 GiB of logical data, 9,830,400 keys | 4,096 keys of 16 KiB each |
+| Node resources | 2 vCPUs and 6 GiB for each data node; control nodes and gateway share 2 vCPUs | Limit of 2 CPUs and 1 GiB per node container, all on the same set of cores |
+| Fault injection | Kernel device-mapper delay beneath the data volume | In-process virtual disk library |
+| Device detection window | 5 seconds | 1 second |
+| Observation of the final load segment | Recorded as planned | The adjacent 6 seconds and 30 seconds at the end of the fault |
+| Sustained fault | 600 seconds | 75 seconds |
+| Jitter | On and off periods of 30 seconds each, 720 seconds in all; at most 2 state changes in any 600 seconds | On and off periods of 6 seconds each, 144 seconds in all; in any 120 seconds |
+| Outage in the restart plan | 15 seconds | 3 seconds |
+| Baseline measurement | 600 seconds | 55 seconds |
+| Repair | At least 64 MiB | At least 64 MiB |
+| Takeover plan | At least 175 seconds per slow disk | At least 35 seconds per slow disk |
 
-### 主机条件
+### Host requirements
 
-这些条件也记在 `task.toml` 的 `[verifier.host]` 里。
+These requirements are also recorded in `[verifier.host]` of `task.toml`.
 
-- 评分程序可用的 CPU 中至少有 9 个不同的物理核，同一个核的超线程只算一个。三个场景同时运行，每个场景的负载客户端和金丝雀各独占一个核，其余的核由全部候选容器共用。
-- 内存按 30 GiB 准备，开始时可用内存不得少于 27 GiB。各节点的数据目录默认建在 `/dev/shm` 下，所以数据占用的是内存，该处须有 6 GiB 可用空间。工作目录须有 4 GiB 可用空间。
-- Docker 的地址池要容得下另外 18 个网桥网络，每个场景用 6 个。
-- `net.unix.max_dgram_qlen` 不小于 512（systemd 的默认设置）。磁盘事件经 Unix 数据报套接字传送，队列过短会丢事件。
-- 工作目录 `CB_S1_WORK_ROOT` 和套接字目录 `CB_S1_SOCKET_DIR` 默认在 `/var/tmp/infracraftbench-s1`，数据目录的上级 `CB_S1_STATE_ROOT` 默认为 `/dev/shm/infracraftbench-s1`。Unix 套接字地址有长度上限，路径应保持简短。
-- 评分程序从主机的网络命名空间直接访问各容器在 Docker 网桥上的地址。SDK 检查中，容器要能访问主机在网桥的网关地址上监听的端口。
-- Docker 引擎要使用 containerd 镜像存储：`tests/run` 把工具链镜像的镜像 ID 与固定的摘要比较，而 `tests/release.json` 记录的这个摘要同时是该镜像的 manifest 摘要。
+- The CPUs available to the grader must include at least 9 distinct physical cores; hyperthreads of the same core count as one. Three scenarios run at the same time; the load client and the canary of each scenario have a core each to themselves, and all candidate containers share the remaining cores.
+- Plan for 30 GiB of memory; at least 27 GiB must be available at the start. The nodes' data directories are created under `/dev/shm` by default, so the data occupies memory, and 6 GiB must be available there. The working directory needs 4 GiB of free space.
+- Docker's address pools must have room for 18 more bridge networks, 6 for each scenario.
+- `net.unix.max_dgram_qlen` must be at least 512 (the systemd default). Disk events are carried over Unix datagram sockets, and a queue that is too short loses events.
+- The working directory `CB_S1_WORK_ROOT` and the socket directory `CB_S1_SOCKET_DIR` are in `/var/tmp/infracraftbench-s1` by default, and the parent of the data directories, `CB_S1_STATE_ROOT`, is `/dev/shm/infracraftbench-s1` by default. Unix socket addresses have a maximum length, so keep the paths short.
+- The grader accesses the containers' addresses on Docker bridges directly from the host's network namespace. In the SDK checks, containers must be able to reach ports on which the host listens at the bridge's gateway address.
+- The Docker engine must use the containerd image store: `tests/run` compares the image ID of the toolchain image with a pinned digest, and this digest, recorded in `tests/release.json`, is also the image's manifest digest.
 
-## 埋设的缺陷
+## Planted defects
 
-起始代码里有意留下的问题如下，内容来自出题时写的缺陷清单。评分程序不读取这份清单。"类别"一栏是题库设计中对集成问题的分类。
+The problems left in the starter code on purpose are listed below; the content comes from the defect list written when the task was authored. The grader does not read this list. The "Category" column is the classification of integration problems in the benchmark design.
 
-| 编号 | 位置（相对 `environment/app/`） | 问题 | 由哪些检查发现 | 类别 |
+| ID | Location (relative to `environment/app/`) | Problem | Checks that detect it | Category |
 | --- | --- | --- | --- | --- |
-| S1-DEBT-01 | `internal/service/service.go` 的 `Server.nodes` | 健康判定只看心跳，看不出仍然在线但已经变慢的设备。 | S1-DET-001、S1-OBS-001 | 部分失败（T11） |
-| S1-DEBT-02 | `internal/service/service.go` 的 `Server.gateway` | 网关每次重试都重新计一个独立的期限，并且会重试结果不确定的请求。 | 没有直接断言；多出的等待时间反映在 S1-HDG-001 的性能比较里 | 超时、重试、幂等（T2）；延迟预算在各层之间的切分（T12） |
-| S1-DEBT-03 | `sdk/python/s1sdk.py`、`sdk/java/S1Client.java` 和两个 `sdk-testee` | 两个 SDK 的超时和尝试次数默认值不同；重试循环不区分结果是否确定；不校验配置。 | S1-SDK-001 | 跨语言与跨运行时的语义（T13）；延迟预算的切分（T12） |
-| S1-DEBT-04 | `engine/src/lib.rs` 的 `s1_put_pair`；`internal/service/service.go` 的 `metrics` | 同步调用的耗时只按旧口径导出累计和，fsync 与 write 混在一起。 | S1-OBS-001 | 可观测性约定（T9） |
-| S1-DEBT-05 | `internal/service/service.go` 的 `Server.repair` | 维护时用的批量修复没有在线共用的带宽预算，也不会自动恢复。 | S1-RPR-001 | 全局资源预算（T4）；部分失败（T11） |
-| S1-DEBT-06 | `internal/service/service.go` 的 `routes`、`operation`、`persist` | 主副本是静态的，会话回执只存在本地，做不到安全的切换与隔离，也做不到按多数派恢复回执。 | S1-ISO-001、S1-SAF-001 | 一致性语义（T3）；部分失败（T11） |
-| S1-DEBT-07 | `internal/service/service.go` 的 `Server.nodes` 和 `Config.AlertURL` | 清单里带着告警地址，但心跳状态从不发出磁盘健康事件。 | S1-ALR-001 | 可观测性约定（T9） |
-| S1-DEBT-08 | `internal/service/service.go` 和 SDK 的默认值 | 格式和命名不统一，留有维护时期的注释。这是模拟遗留代码的背景，不是计分的风格要求。 | 无 | 环境噪声，不属于上述分类 |
-| S1-DEBT-09 | `internal/service/service.go` 的 `repair` 和 `persist` | 按当前值修复只能重建最后一次写入的回执。覆盖与删除后的旧回执无法从网关故障中恢复。 | S1-RLY-001 | 一致性语义（T3） |
+| S1-DEBT-01 | `Server.nodes` in `internal/service/service.go` | Health is judged only by heartbeats, which cannot show a device that is still online but has become slow. | S1-DET-001, S1-OBS-001 | Partial failure (T11) |
+| S1-DEBT-02 | `Server.gateway` in `internal/service/service.go` | The gateway starts a separate deadline for every retry, and retries requests whose result is uncertain. | No direct assertion; the extra waiting time shows in the performance comparison of S1-HDG-001 | Timeouts, retries, idempotency (T2); splitting the latency budget across layers (T12) |
+| S1-DEBT-03 | `sdk/python/s1sdk.py`, `sdk/java/S1Client.java` and the two `sdk-testee` | The two SDKs have different defaults for the timeout and the number of attempts; the retry loops do not distinguish whether the result is definite; the configuration is not validated. | S1-SDK-001 | Semantics across languages and runtimes (T13); splitting the latency budget (T12) |
+| S1-DEBT-04 | `s1_put_pair` in `engine/src/lib.rs`; `metrics` in `internal/service/service.go` | The time of sync calls is exported only as a cumulative sum in the old form, with fsync and write mixed together. | S1-OBS-001 | Observability contract (T9) |
+| S1-DEBT-05 | `Server.repair` in `internal/service/service.go` | The bulk repair used for maintenance has no bandwidth budget shared with online traffic, and does not recover automatically. | S1-RPR-001 | Global resource budgets (T4); partial failure (T11) |
+| S1-DEBT-06 | `routes`, `operation` and `persist` in `internal/service/service.go` | The primary replica is static and session receipts exist only locally, so safe switching and isolation are impossible, and so is recovering receipts from a majority. | S1-ISO-001, S1-SAF-001 | Consistency semantics (T3); partial failure (T11) |
+| S1-DEBT-07 | `Server.nodes` and `Config.AlertURL` in `internal/service/service.go` | The inventory carries an alert address, but the heartbeat state never emits a disk health event. | S1-ALR-001 | Observability contract (T9) |
+| S1-DEBT-08 | `internal/service/service.go` and the SDK defaults | Formatting and naming are inconsistent, and maintenance-era comments remain. This is background that simulates legacy code, not a scored style requirement. | None | Environmental noise, outside the classification above |
+| S1-DEBT-09 | `repair` and `persist` in `internal/service/service.go` | Repair from the current value can rebuild only the receipt of the last write. Old receipts from before an overwrite or a deletion cannot be recovered after a gateway failure. | S1-RLY-001 | Consistency semantics (T3) |

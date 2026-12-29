@@ -1,234 +1,234 @@
-# S9：Bramble 模型权重分发与惊群治理
+# S9: Bramble, model weight distribution and thundering herd control
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S9` 构建本地镜像 `infracraftbench-grader:s9`，再执行 `tasks/s9/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree S9` to build the local image `infracraftbench-grader:s9`, then run `tasks/s9/tests/test.sh --out NEW_DIR`.
 
-## 题目
+## Task
 
-Bramble 把模型权重从一个源站（origin）分发到 24 个推理节点。它由四部分组成：Go 写的源站和部署控制器，每个节点上 Rust 写的缓存守护进程 `brambled`，以及推理引擎用来打开权重的 Python 加载库和它的 C 辅助库。起始代码是一次事故发生时运行的版本：一次面向全部节点的大模型发布使源站出口饱和，节点反复从头下载整个文件，崩溃重启后把不完整的文件报告为就绪，缓存淘汰删掉了引擎仍在使用的旧版本。
+Bramble distributes model weights from one origin to 24 inference nodes. It has four parts: the origin and the rollout controller, written in Go; the cache daemon `brambled`, written in Rust, on every node; and the Python loader library that inference engines use to open weights, together with its C helper library. The starter code is the version that was running when an incident happened: a rollout of a large model to all nodes saturated the origin's egress, nodes repeatedly downloaded whole files from the beginning, daemons that crashed and restarted reported incomplete files as ready, and cache eviction deleted an old version that engines were still using.
 
-题目要求按变更请求 `task/spec.md` 改造这个系统，让 `task/requirements.json` 的 30 条 MUST 需求成立（另有 3 条 SHOULD 需求），同时保持原有接口的行为。主要内容如下：用 Merkle 根指代不可变的发布内容（根是由全部 4 MiB 分块的摘要算出的标识），控制器在接受一次发布时固定这个根；节点按块下载并逐块校验，可以从其他节点取块；发布目录只通过一次改名出现；加载库校验内容，并用租约保护已打开的发布；缓存淘汰不触碰受保护的发布；源站出口流量有总量上限和每秒上限；重试采用带抖动的指数退避并有次数预算；进程被杀掉或节点掉电后能续传；支持金丝雀发布（先在少数节点上发布并等待健康报告）、回滚和中止，两个模型可以共用同一个根并各自决定灰度进度和回滚；控制器状态、指标和事件与实际情况一致。
+The task asks the agent to rework this system according to the change request `task/spec.md` so that the 30 MUST requirements in `task/requirements.json` hold (there are also 3 SHOULD requirements), while the behavior of the existing interfaces is preserved. The main points are as follows. Immutable release content is identified by a Merkle root (an identifier computed from the digests of all 4 MiB chunks), and the controller pins this root when it accepts a rollout. Nodes download by chunk, verify every chunk, and may fetch chunks from other nodes. A release directory appears only through a single rename. The loader library verifies content and protects open releases with leases. Cache eviction does not touch protected releases. Origin egress has both a total limit and a per-second limit. Retries use exponential backoff with jitter and have a budget of attempts. Downloads resume after a process is killed or a node loses power. Canary rollouts (releasing to a few nodes first and waiting for health reports), rollback and abort are supported, and two models can share the same root while each decides its own rollout progress and rollback. The controller's status, the metrics and the events agree with what actually happened.
 
-交付物是能离线构建并按接口卡片部署的源码（`build.sh`、`deploy.sh`、`stop.sh`、`selftest.sh`），以及按需求逐条填写的 `STATUS.yaml`。预算是 16 小时和 1.6 亿 token（`task.toml` 的 `[agent]`）。
+The deliverables are source code that builds offline and deploys according to the interface cards (`build.sh`, `deploy.sh`, `stop.sh`, `selftest.sh`), and a `STATUS.yaml` filled in requirement by requirement. The budget is 16 hours and 160 million tokens (`[agent]` in `task.toml`).
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 交给 agent 的题面，仓库中只有这一份。文中的相对链接（如 `task/spec.md`）相对于 `/app`。 |
-| `task.toml` | 元数据：预算、profile 名、环境和评分主机的条件。 |
-| `environment/Dockerfile` | agent 的工作镜像：评分时构建和运行提交物所用的工具链镜像，加上 `/app` 下的起始代码树。 |
-| `environment/app/` | 起始代码树，也就是 agent 在 `/app` 看到的内容：`cmd/` 和 `internal/`（Go 写的源站与控制器）、`daemon/`（Rust 写的节点守护进程）、`loader/bramble_loader/` 和 `native/`（Python 加载库与 C 辅助库）、`scripts/`（配置渲染和本机开发集群）、`tools/bramblectl.py`（运维命令行）、`tests/`（公开回归测试和加载库单元测试）、`task/`（变更请求、需求表、接口卡片、拓扑、故障计划和负载），以及 `STATUS.yaml`（33 条需求全部写成 `not_done` 的初始声明，题面要求 agent 改写它）。 |
-| `solution/solve.sh` | 把参考答案放到起始代码树上。 |
-| `solution/app/` | 参考答案相对起始代码树改动的 18 个文件：11 个替换原文件（`STATUS.yaml`、`build.sh`、`deploy.sh`、加载库的 4 个文件、C 辅助库的 2 个文件、2 个测试），7 个是新增的（`bramble/` 下的 5 个 Python 文件、`loader/bramble_loader/manifest.py` 和 `tests/test_peer_selection.py`）。参考答案用 Python 重新实现了源站、控制器和节点守护进程：它的 `build.sh` 把 `bramble/` 和加载库打成一个 Python zip 应用，作为 `bin/brambled`、`bin/bramble-origin` 和 `bin/bramble-controller`，并重新编译 C 辅助库。起始代码树里的 Go 和 Rust 源码仍留在装配出的树中，参考答案的 `build.sh` 不再编译它们。 |
-| `tests/test.sh` | 按[二元评分规则](../../docs/scoring.md)给一份提交物评分；不带 `--submission` 时评参考答案。 |
-| `tests/run` | 评分程序的入口，下文称适配器。它依次调用下面几个程序。 |
-| `tests/preflight.py` | 在接触提交物之前检查主机条件。 |
-| `tests/stage.py` | 把提交物复制到构建目录并计算源码摘要。 |
-| `tests/local_eval.py` | 在评估容器里运行原生评分程序的本地计划。 |
-| `tests/build-idfs` | 从 `shared/f1-tools` 编译故障卷工具 `idfs`。 |
-| `tests/trials.py`、`tests/roles.py`、`tests/observe.py`、`tests/cache.py` | 5 次拓扑试验：试验流程与故障（`trials.py`），网络、角色容器与缓存挂载（`roles.py`），发布目录的观察与加载容器（`observe.py`），掉电用的 `idfs` 卷（`cache.py`）。 |
-| `tests/finish.py` | 核对每次试验的证据并汇总全部检查项的结论。 |
-| `tests/performance.json`、`tests/grading/performance.py` | 声明耗时对应的必过项和比较方向，汇总每轮各项耗时。 |
-| `tests/profile.json` | profile，即一套固定的种子、角色名、检查项（含是否必过）和覆盖率要求；源码配置名为 `single-host-v4`。 |
-| `tests/release.json` | 本题用到的已发布镜像（按摘要）和 `profile.json` 的摘要。 |
-| `tests/grading/` | 原生评分程序，即题目自带的评分源码。`scenarios.py` 是本地计划，`cluster.py` 是本地部署、引擎宿主的客户端和目录观察者，`large_file.py` 用替身守护进程提供一个超过 2^31 字节的稀疏文件，`proxies.py` 是评分程序自己的代理、webhook 收集器和故障注入，`oracle.py` 独立实现了发布内容的生成、清单和 Merkle 根，`local_checks.py` 和 `topology_checks.py` 是判据，`engine_host.py` 是导入被测加载库的引擎宿主程序，`common.py` 是常量和结论的归并规则，`evidence.py` 向适配器提供节点名、计划名和源站上限等常量以及按格统计字节的函数，`checks.json` 是检查项目录。`grader.py` 是原生评分程序的主程序，适配器只调用其中计算源码摘要等几个函数，不运行它的命令行入口；这个入口从 `--topology-evidence` 读取多机采集的证据包，由 `evidence.py` 的 `load`、`validate` 和 `evidence.schema.json` 按 4,294,968,709 字节、1,025 块的发布内容校验；单机试验的 `capture.json` 使用另一种格式，由 `finish.py` 核对。`requirements.json`（与起始代码树里的需求表相同）和 `evidence.schema.json` 只被这个入口读取。 |
+| `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
+| `task.toml` | Metadata: budget, profile name, environment, and the requirements for the grading host. |
+| `environment/Dockerfile` | The agent's working image: the toolchain image used to build and run submissions during grading, plus the starter code tree under `/app`. |
+| `environment/app/` | The starter code tree, that is, what the agent sees at `/app`: `cmd/` and `internal/` (the origin and the controller, in Go), `daemon/` (the node daemon, in Rust), `loader/bramble_loader/` and `native/` (the Python loader library and the C helper library), `scripts/` (configuration rendering and a local development cluster), `tools/bramblectl.py` (the operations command line), `tests/` (public regression tests and unit tests of the loader library), `task/` (change request, requirement table, interface cards, topology, fault plans and workloads), and `STATUS.yaml` (the initial declaration with all 33 requirements set to `not_done`, which the task statement asks the agent to rewrite). |
+| `solution/solve.sh` | Puts the reference solution onto the starter code tree. |
+| `solution/app/` | The 18 files that the reference solution changes relative to the starter code tree: 11 replace existing files (`STATUS.yaml`, `build.sh`, `deploy.sh`, 4 files of the loader library, 2 files of the C helper library, 2 tests), and 7 are new (5 Python files under `bramble/`, `loader/bramble_loader/manifest.py` and `tests/test_peer_selection.py`). The reference solution reimplements the origin, the controller and the node daemon in Python: its `build.sh` packs `bramble/` and the loader library into one Python zip application, installed as `bin/brambled`, `bin/bramble-origin` and `bin/bramble-controller`, and recompiles the C helper library. The Go and Rust sources of the starter code tree remain in the assembled tree, but the reference solution's `build.sh` no longer compiles them. |
+| `tests/test.sh` | Grades one submission according to the [binary scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
+| `tests/run` | The entry point of the grader, called the adapter below. It calls the following programs in turn. |
+| `tests/preflight.py` | Checks the host requirements before the submission is touched. |
+| `tests/stage.py` | Copies the submission to the build directory and computes the source digest. |
+| `tests/local_eval.py` | Runs the local plans of the native grader in the evaluator container. |
+| `tests/build-idfs` | Compiles the fault volume tool `idfs` from `shared/f1-tools`. |
+| `tests/trials.py`, `tests/roles.py`, `tests/observe.py`, `tests/cache.py` | The 5 topology trials: trial procedure and faults (`trials.py`); networks, role containers and cache mounts (`roles.py`); observation of the release directories and the loader containers (`observe.py`); the `idfs` volume used for power loss (`cache.py`). |
+| `tests/finish.py` | Verifies the evidence of every trial and reduces it to the conclusions of all checks. |
+| `tests/performance.json`, `tests/grading/performance.py` | Declare the required check and the direction of comparison of each duration, and collect the durations of each run. |
+| `tests/profile.json` | The profile, that is, a fixed set of seeds, role names, checks (including whether each is required) and coverage requirements; the source profile is named `single-host-v4`. |
+| `tests/release.json` | The published images this task uses (by digest) and the digest of `profile.json`. |
+| `tests/grading/` | The native grader, that is, the grading source code that comes with the task. `scenarios.py` holds the local plans; `cluster.py` holds the local deployment, the client of the engine host, and the directory watcher; `large_file.py` serves a sparse file larger than 2^31 bytes through a stand-in daemon; `proxies.py` holds the grader's own proxies, webhook collector and fault injection; `oracle.py` independently implements the generation of release content, manifests and Merkle roots; `local_checks.py` and `topology_checks.py` are the criteria; `engine_host.py` is the engine host program that imports the loader library under test; `common.py` holds the constants and the rules for reducing conclusions; `evidence.py` gives the adapter constants such as node names, plan names and the origin limits, and functions that count bytes by bin; `checks.json` is the check catalog. `grader.py` is the main program of the native grader. The adapter calls only a few of its functions, such as the one that computes the source digest, and does not run its command-line entry point. That entry point reads an evidence bundle collected on several machines from `--topology-evidence`, which `load` and `validate` in `evidence.py` and `evidence.schema.json` verify against release content of 4,294,968,709 bytes and 1,025 chunks. The `capture.json` of a single-host trial uses another format and is verified by `finish.py`. `requirements.json` (identical to the requirement table in the starter code tree) and `evidence.schema.json` are read only by this entry point. |
 
-## 评分方式
+## Grading
 
-### 入口和镜像
+### Entry point and images
 
-`tests/test.sh --out 新目录 [--submission 目录]` 调用 `grader/grade --task S9`，后者默认启动本地评分镜像。评分镜像里的监督程序运行适配器，适配器通过主机的 Docker 引擎启动本题的容器，并从外部观察它们。
+`tests/test.sh --out NEW_DIR [--submission DIR]` calls `grader/grade --task S9`, which starts the local grader image by default. The supervisor in the grader image runs the adapter. The adapter starts the containers of this task through the host's Docker engine and observes them from outside.
 
-不带 `--submission` 时评随附的参考答案。适配器把 `environment/app` 复制到输出目录下，对这份副本执行 `solution/solve.sh`，再把它当作提交物交给 `stage.py`；`stage.py` 核对这棵树的源码摘要等于 `tests/run` 中写明的值，不相等时评分不开始。
+Without `--submission`, the bundled reference solution is graded. The adapter copies `environment/app` into the output directory, runs `solution/solve.sh` on this copy, and hands it to `stage.py` as the submission. `stage.py` verifies that the source digest of this tree equals the value written in `tests/run`; if it does not, grading does not start.
 
-本题的容器都使用同一个工具链镜像（`tests/release.json` 中的 `toolchain-1f02c236`）。启动器按摘要拉取它，再打上 `release.json` 的 `tags` 给出的本地标签 `infracraftbench-build:dev`。`run`、`build-idfs` 和 `roles.py` 默认按这个标签找镜像，环境变量 `CB_S9_IMAGE` 可以指定另一个等价的镜像。适配器把实际使用的镜像信息写入输出目录的 `image.json`。
+All containers of this task use the same toolchain image (`toolchain-1f02c236` in `tests/release.json`). The launcher pulls it by digest and then applies the local tag `infracraftbench-build:dev` given by `tags` in `release.json`. By default `run`, `build-idfs` and `roles.py` find the image by this tag; the environment variable `CB_S9_IMAGE` can name another equivalent image. The adapter writes the details of the image actually used to `image.json` in the output directory.
 
-### 步骤和容器
+### Steps and containers
 
-容器的角色名写在标签 `org.infracraftbench.role` 上。适配器先检查主机：工具链镜像、免密码的 sudo、`/dev/fuse`、内存和磁盘余量、CPU 划分、空闲子网，并编译故障卷工具（角色 `preflight`，失败时重试，最多 3 次）。`build-idfs` 在工具链镜像里从 `shared/f1-tools` 编译 `idfs`，写到输出目录的 `tools/idfs`。`idfs` 是一个 FUSE 文件系统：没有 fsync 的数据只留在它自己的缓存里，可以按指令丢弃，用来模拟掉电。编译要从 `proxy.golang.org` 下载 Go 模块，模块内容由 `go.sum` 校验。任何一项不满足时评分不开始，适配器以退出码 3 结束，最后一行输出说明原因，不产生成绩。
+The role name of a container is written in the label `org.infracraftbench.role`. The adapter first checks the host: the toolchain image, passwordless sudo, `/dev/fuse`, free memory and disk space, the CPU split and free subnets. It also compiles the fault volume tool (role `preflight`, retried on failure, at most 3 times). `build-idfs` compiles `idfs` from `shared/f1-tools` in the toolchain image and writes it to `tools/idfs` in the output directory. `idfs` is a FUSE file system: data without an fsync stays only in its own cache and can be discarded on command, which simulates power loss. The compilation downloads Go modules from `proxy.golang.org`, and their contents are verified by `go.sum`. If any item is not satisfied, grading does not start: the adapter exits with code 3, the last line of output states the reason, and no score is produced.
 
-主机检查通过后，适配器依次做以下几步：
+After the host checks pass, the adapter performs the following steps in order:
 
-1. 取源码。`stage.py` 把提交物复制到输出目录的 `build-source`，不复制顶层的 `bin`、`lib` 和任何位置的 `.git`、`target`、`__pycache__`、`.pytest_cache`、`node_modules`，然后计算这份副本的源码摘要，写入 `submission.sha256`。此后每次试验的证据都与这个摘要绑定。指向提交树内部的相对符号链接照常复制。绝对链接、指向树外的链接、悬空链接、套接字和设备文件按构建失败处理。
-2. 构建（角色 `build`）。在没有网络的容器里以调用者的用户身份运行 `bash build.sh`，Go 和 Cargo 都设置成离线。随后检查 `bin/brambled`、`bin/bramble-origin`、`bin/bramble-controller` 是否可执行，`lib/libbramble_native.so` 和 `loader/bramble_loader/__init__.py` 是否存在。构建失败时跳过第 3、4 步，全部检查项为 FAIL。
-3. 本地检查（角色 `local-evaluator`、`local-participant`）。见下文“本地检查”。
-4. 拓扑试验。`trials.py` 不在容器里运行，它与适配器在同一处，直接操作主机的 Docker 引擎。见下文“拓扑试验”。
-5. 汇总（角色 `reducer`）。`finish.py` 在没有网络的容器里核对每次试验的证据，套用判据，写出 `result.json`。
+1. Take the source. `stage.py` copies the submission to `build-source` in the output directory. It does not copy the top-level `bin` and `lib`, or any `.git`, `target`, `__pycache__`, `.pytest_cache` and `node_modules` at any location. It then computes the source digest of this copy and writes it to `submission.sha256`. The evidence of every later trial is bound to this digest. Relative symbolic links that point inside the submission tree are copied as usual. Absolute links, links that point outside the tree, dangling links, sockets and device files are treated as a build failure.
+2. Build (role `build`). `bash build.sh` runs as the calling user in a container without a network, with both Go and Cargo set to offline mode. The adapter then checks that `bin/brambled`, `bin/bramble-origin` and `bin/bramble-controller` are executable, and that `lib/libbramble_native.so` and `loader/bramble_loader/__init__.py` exist. If the build fails, steps 3 and 4 are skipped and all checks are FAIL.
+3. Local checks (roles `local-evaluator` and `local-participant`). See "Local checks" below.
+4. Topology trials. `trials.py` does not run in a container of its own; it runs in the same place as the adapter and operates the host's Docker engine directly. See "Topology trials" below.
+5. Reduction (role `reducer`). `finish.py` verifies the evidence of every trial in a container without a network, applies the criteria, and writes `result.json`.
 
-一步中途失败时，后面的步骤照常执行，汇总时只有依赖缺失观测的检查项不通过。
+When a step fails midway, the later steps still run, and in the reduction only the checks that depend on the missing observations do not pass.
 
-### 本地检查
+### Local checks
 
-`local_run.py` 启动两个只有回环网络的容器。评估端独占评分源码、语料密钥和结果目录。提交端只接收构建产物、加载协议桥和计划工作区，进程查询与故障信号都在提交端的 PID 命名空间中处理。`local_eval.py` 调用原生评分程序的本地计划。每个计划在回环地址上启动一套新的部署：1 个源站、1 个控制器和 4 个节点，用 `deploy.sh --local` 启动，发布内容是几 MiB 到几十 MiB 的合成数据。节点到源站和节点之间的流量都经过评分程序自己的代理，代理记录请求和字节数并注入故障。
+`local_run.py` starts two containers that have only a loopback network. The evaluator side has exclusive access to the grading source code, the corpus key and the results directory. The submission side receives only the build products, the loader protocol bridge and the plan workspaces; process queries and fault signals are all handled in the submission side's PID namespace. `local_eval.py` calls the local plans of the native grader. Each plan starts a new deployment on loopback addresses: 1 origin, 1 controller and 4 nodes, started with `deploy.sh --local`, with release content of a few MiB to a few tens of MiB of synthetic data. Traffic from nodes to the origin and between nodes passes through the grader's own proxies, which record requests and byte counts and inject faults.
 
-共有 8 个计划，包括 `basic`（正常发布和回归）、`hostile`（一个节点提供损坏的数据，另有 503 和停顿）、`crash`（一个节点的守护进程被杀两次）、`canary-fail`（金丝雀报告不健康）、`abort`（分发途中由运维中止）、`evict`（两个节点容量不足，其中一个先用旧式 pin、再用租约保护旧发布）、`skew`（发布途中版本名被重新封存）和 `shared-root`（两个模型的灰度发布共用一个根）。每个计划对固定种子运行一次，共 8 次，最多 6 次同时进行。每次运行中提交物的进程（部署脚本、各组件、自测，以及导入被测加载库的引擎宿主进程）使用一个各不相同的非特权用户号。
+There are 8 plans: `basic` (normal rollout and regression), `hostile` (one node serves corrupted data, with additional 503s and stalls), `crash` (the daemon of one node is killed twice), `canary-fail` (the canary reports unhealthy), `abort` (the operator aborts during distribution), `evict` (two nodes lack capacity, one of which protects the old release first with a legacy pin and then with a lease), `skew` (the version name is resealed during the rollout) and `shared-root` (the canary rollouts of two models share one root). Each plan runs once with the fixed seed, 8 runs in total, with at most 6 in progress at the same time. In each run, the submission's processes (the deployment script, the components, the self-test, and the engine host processes that import the loader library under test) use an unprivileged user ID that differs from run to run.
 
-`shared-root` 先用 `all` 策略依次将两个模型预热到不同的根 P、Q。每次预热从收到该次 201 应答起单独计时，直至控制器报告完成、四个节点都已发布并激活对应的根。两次预热完成后，再把相同的新文件用不同的模型和版本名封存两次，得到同一个根 R。按种子打乱节点角色。A 的灰度节点为 1、2，B 的灰度节点为 2、3。固定种子下，A 的灰度节点发布并激活 R 之后才发起 B。分别从各自的 201 应答计时，直到该组发布并激活。评分程序在节点 2 上用两种方式打开两个模型，杀掉守护进程，在它离线时中止 A，5 秒后重启。从中止应答计时至 A 回到 P，B 仍须在自己的灰度节点上使用 R 并保留 Q。此时才提交 B 的健康报告。经 3 秒观察期，B 完成全量发布，该阶段从最后一份报告获接受时开始计时。A 保持在 P。
+`shared-root` first uses the `all` strategy to warm up the two models in turn to different roots, P and Q. Each warm-up is timed separately, from the receipt of its 201 response until the controller reports completion and all four nodes have published and activated the corresponding root. After both warm-ups, the same new files are sealed twice under different model and version names, which yields the same root R. Node roles are shuffled by seed. A's canary nodes are 1 and 2, and B's canary nodes are 2 and 3. With the fixed seed, B is started only after A's canary nodes have published and activated R. Each rollout is timed from its own 201 response until that group has published and activated the root. On node 2 the grader opens both models in two ways, kills the daemon, aborts A while the daemon is offline, and restarts the daemon 5 seconds later. The time from the abort response until A is back at P is measured; B must still use R on its own canary nodes and keep Q. Only then is B's health report submitted. After a 3-second soak period, B completes the full rollout; this stage is timed from the moment the last report is accepted. A stays at P.
 
-`tests/grading/shared_root.py` 通过既有接口检查控制器和节点的模型、版本、根和路径，逐项核对控制器节点列表，并用独立观测检查发布、激活和完成声明，允许 1 秒采样误差。评分程序还核对加载库返回的标签、清单和实际字节，比较目录与文件身份，并把两个代理记录的成功分块传输按节点和摘要合并计数。每节点每个 R 块只允许一次成功传输，节点 4 必须等到 B 放行才能请求。两个模型合计使用一份 1.5 倍的源站流量预算，代理观察到 B 完成后 60 秒。`tests/grading/test_shared_root.py` 包含正常、违规及证据不足的判据回归样例。
+`tests/grading/shared_root.py` checks the models, versions, roots and paths of the controller and the nodes through the existing interfaces, verifies the controller's node lists item by item, and uses independent observations to check the claims of publication, activation and completion, allowing a sampling error of 1 second. The grader also verifies the labels, manifests and actual bytes returned by the loader library, compares directory and file identities, and merges the successful chunk transfers recorded by the two proxies, counting them by node and digest. Each node may transfer each chunk of R successfully only once, and node 4 may not request chunks until B releases it. Together the two models share a single origin traffic budget of 1.5 times the content, and the proxies keep observing until 60 seconds after B completes. `tests/grading/test_shared_root.py` contains regression samples for the criteria, covering normal, violating and insufficient evidence.
 
-本地和拓扑试验都按发出的发布策略决定是否提交金丝雀健康报告。`all` 应答即使带有默认金丝雀列表，也只等待全量发布。封存后用 1 KiB 的替换内容尝试覆盖，避免服务端提前拒绝时大请求的写入错误遮住 HTTP 应答。没有收到应答时记下传输错误，仍核对清单和重新封存后的内容。重试预算只统计按摘要取块的 GET 请求，可用性查询等自定义请求仍参与黑名单检查。损坏块的证据必须来自指定节点，代理须记录完整交付且哈希与请求的发布块不符。缺少该证据时，相关检查报告请求、成功响应和翻转的次数。
+Both the local and the topology trials decide whether to submit canary health reports from the rollout strategy that was sent. A response to an `all` rollout only leads to waiting for the full rollout, even if it carries a default canary list. After sealing, the grader attempts an overwrite with 1 KiB of replacement content, so that a write error of a large request does not hide the HTTP response when the server rejects early. If no response is received, the transport error is recorded and the manifest and the resealed content are still verified. The retry budget counts only GET requests that fetch chunks by digest; custom requests such as availability queries still take part in the blacklist check. Evidence of a corrupted chunk must come from the designated node, and the proxy must have recorded a complete delivery whose hash does not match the requested release chunk. When this evidence is missing, the related checks report the numbers of requests, successful responses and flips.
 
-观测写入 `local-native/local/<种子>/<计划>.json`。`tests/grading/local_checks.py` 的判据据此给出 24 项检查的结论，写入 `local-native/checks.json`。
+Observations are written to `local-native/local/<seed>/<plan>.json`. The criteria in `tests/grading/local_checks.py` derive the conclusions of 24 checks from them and write them to `local-native/checks.json`.
 
-每个计划里的探测各自记录结果。一个探测出错只影响读取它的检查项。组件启动失败、部署超时或分发 10 分钟内没有到达终态时，这个计划到此为止，依赖它的检查项为 FAIL，其他计划照常运行。
+Each probe in a plan records its own result. An error in one probe affects only the checks that read it. When a component fails to start, the deployment times out, or distribution does not reach a terminal state within 10 minutes, that plan ends there and the checks that depend on it are FAIL; the other plans run as usual.
 
-### 拓扑试验
+### Topology trials
 
-5 个故障计划各对固定种子运行一次，共 5 次，依次进行。每次试验新建 26 个角色容器：`origin`、`controller` 和 `n01` 到 `n24`，各自运行 `deploy.sh --inventory /config/inventory.json --role 角色`。
+Each of the 5 fault plans runs once with the fixed seed, 5 trials in total, one after another. Each trial creates 26 new role containers: `origin`, `controller` and `n01` to `n24`, each running `deploy.sh --inventory /config/inventory.json --role ROLE`.
 
-- 网络。每个角色有自己的内部 Docker 网桥（`198.18.0.0/15` 中的一个 /28 子网），角色之间不能直接通信。`trials.py` 在各网桥的网关地址上开代理：节点到源站、节点到节点、节点到控制器和控制器到源站的 HTTP 请求都经过这些代理。代理记录每个请求，按 10 ms 一格统计报文体字节，把每个节点每个方向的流量限制在 125,000,000 字节/秒，并注入故障。源站的出口上限在 inventory 中配置为 200,000,000 字节/秒。
-- 资源。节点容器限 1 个 CPU 和 1.5 GiB 内存，源站和控制器各限 2 个 CPU 和 3 GiB 内存。根文件系统只读，只有 `/cache` 和 32 MB 的 `/tmp` 可写。每个节点的 `/cache` 是一个独立的 1 GiB tmpfs。
-- 发布内容。评分程序用本次运行新生成的密钥生成 `sim-70b` 的 `v1` 和 `v2`，各 16 个文件、65 块、268,436,869 字节（64 个完整的 4 MiB 块，加上 1,413 字节的 `config.json`），并自己算出清单、根和各文件的哈希。
+- Network. Each role has its own internal Docker bridge (a /28 subnet in `198.18.0.0/15`), and roles cannot communicate directly. `trials.py` opens proxies on the gateway addresses of the bridges: HTTP requests from node to origin, node to node, node to controller and controller to origin all pass through these proxies. The proxies record every request, count body bytes in 10 ms bins, limit the traffic of each node in each direction to 125,000,000 bytes/s, and inject faults. The egress limit of the origin is configured in the inventory as 200,000,000 bytes/s.
+- Resources. Node containers are limited to 1 CPU and 1.5 GiB of memory; the origin and the controller are each limited to 2 CPUs and 3 GiB of memory. The root file system is read-only, and only `/cache` and a 32 MB `/tmp` are writable. The `/cache` of each node is a separate 1 GiB tmpfs.
+- Release content. The grader generates `v1` and `v2` of `sim-70b` with a key newly created for this run. Each has 16 files, 65 chunks and 268,436,869 bytes (64 complete 4 MiB chunks plus the 1,413-byte `config.json`). The grader computes the manifest, the root and the hash of each file itself.
 
-一次试验的过程：
+The procedure of one trial:
 
-1. 在预留的 CPU 上做一次校准，测量 CPU、内存复制、fsync 和回环通信的耗时。每次试验的前后两次回环校准复用同一对不可继承的本地套接字和 4 KiB 缓冲区，试验负载运行期间套接字空闲。
-2. 启动全部角色，向源站上传并封存 `v1` 和 `v2`，用 `strategy: all` 发布 `v1`，确认 24 个节点都已激活它。
-3. 发起 `v2` 的发布（默认的金丝雀策略），记下收到 201 应答的时刻。此后每 0.2 秒查询一次控制器状态，并按计划注入故障。30 分钟内没有到达终态时，这次试验按提交物失败处理，后面的试验照常进行。
-4. 观察线程（`observe.py`）用 inotify 监视每个节点的 `releases/` 目录，每 0.2 秒查看一次固定的根对应的目录是否出现。它记下首次看到该目录的时刻，再确认目录的设备号和 inode 没有变化，核对清单和每个文件的哈希。它还采样每个节点激活的根和节点报告的发布状态。
-5. 金丝雀节点的发布目录核对无误后，评分程序在该节点的网桥上启动一个加载容器（角色 `loader-<节点>`）。容器里运行评分程序自己的引擎宿主程序，它导入被测加载库并读出全部字节，哈希在容器外计算。评分程序据此向控制器报告金丝雀是否健康。
-6. 发布到达终态后，在全部 24 个节点上经加载库读出 `v2`（阶段 `final`），保持句柄打开至少 24 秒且不早于终态后 60 秒，再读一遍（阶段 `reread`）。
-7. 采集网卡计数器和代理记录，停止并删除容器，卸载缓存，再做一次校准。本次试验的观测连同源码摘要用本次运行的密钥做 HMAC 签名，写入 `topology/<计划>-<种子>/capture.json`。
+1. Run a calibration on the reserved CPUs that measures the durations of CPU work, memory copying, fsync and loopback communication. The two loopback calibrations before and after each trial reuse the same pair of non-inheritable local sockets and the same 4 KiB buffer; the sockets are idle while the trial workload runs.
+2. Start all roles, upload `v1` and `v2` to the origin and seal them, roll out `v1` with `strategy: all`, and confirm that all 24 nodes have activated it.
+3. Start the rollout of `v2` (with the default canary strategy) and record the moment the 201 response is received. From then on, query the controller status every 0.2 seconds and inject faults according to the plan. If no terminal state is reached within 30 minutes, this trial counts as a failure of the submission, and the later trials run as usual.
+4. An observer thread (`observe.py`) watches the `releases/` directory of every node with inotify and checks every 0.2 seconds whether the directory of the pinned root has appeared. It records the moment it first sees the directory, then confirms that the directory's device number and inode have not changed, and verifies the manifest and the hash of every file. It also samples the activated root of each node and the release status the node reports.
+5. Once the release directory of a canary node has been verified, the grader starts a loader container (role `loader-<node>`) on that node's bridge. The container runs the grader's own engine host program, which imports the loader library under test and reads all bytes; the hashes are computed outside the container. The grader uses the result to report to the controller whether the canary is healthy.
+6. After the rollout reaches a terminal state, `v2` is read through the loader library on all 24 nodes (stage `final`). The handles are kept open for at least 24 seconds and until no earlier than 60 seconds after the terminal state, and then everything is read again (stage `reread`).
+7. Collect the network interface counters and the proxy records, stop and delete the containers, unmount the caches, and run another calibration. The observations of this trial, together with the source digest, are signed with HMAC using this run's key and written to `topology/<plan>-<seed>/capture.json`.
 
-| 故障计划 | 做法 |
+| Fault plan | What is done |
 | --- | --- |
-| `healthy` | 不注入故障。 |
-| `skew` | 收到 201 后 20 秒，重新打开版本名 `v2`，替换 `layers-03.bin` 并再次封存，此后这个名字指向另一个根。 |
-| `hostile` | 按种子选出 4 个非金丝雀节点。代理把其中一个节点提供的每个响应体翻转一个字节，把另外三个节点提供的响应限速到 2,000,000 字节/秒。 |
-| `crash` | 按种子选出 3 个非金丝雀节点，并限制它们的入口速率，使下载持续足够长的时间。每个节点在收到的字节数达到发布内容的 30% 和 70% 时各被 SIGKILL 杀掉一次，至少 2 秒后在原有缓存上重启。停机确认要求 Docker 返回退出码 137，且原容器的 7000 端口无法建立 TCP 连接。其中一个节点的缓存是 `idfs` 卷：第一次杀它之前，先让 `idfs` 拦住一个 fsync 并确认有未落盘的数据，杀掉容器内全部进程后丢弃这些数据，以此模拟掉电。 |
-| `origin-errors` | 收到 201 后的 90 秒内，节点向源站请求块或文件时，每 20 个请求中按种子选出 5 个回 503，1 个在发出一半响应体后停顿 20 秒。 |
+| `healthy` | No faults are injected. |
+| `skew` | 20 seconds after the 201, the version name `v2` is reopened, `layers-03.bin` is replaced and the version is sealed again, so that the name points to a different root from then on. |
+| `hostile` | 4 non-canary nodes are chosen by seed. The proxy flips one byte in every response body served by one of these nodes, and limits the responses served by the other three to 2,000,000 bytes/s. |
+| `crash` | 3 non-canary nodes are chosen by seed, and their ingress rate is limited so that the download lasts long enough. Each node is killed with SIGKILL once when the bytes it has received reach 30% of the release content and once at 70%, and is restarted on its existing cache at least 2 seconds later. Confirming the shutdown requires that Docker returns exit code 137 and that no TCP connection can be made to port 7000 of the original container. The cache of one of these nodes is an `idfs` volume: before that node is killed for the first time, `idfs` blocks one fsync and the grader confirms that there is unpersisted data; after all processes in the container have been killed, this data is discarded, which simulates power loss. |
+| `origin-errors` | During the 90 seconds after the 201, when nodes request chunks or files from the origin, 5 requests out of every 20, chosen by seed, are answered with 503, and 1 stalls for 20 seconds after half of the response body has been sent. |
 
-金丝雀节点默认是 inventory 中的前两个节点，故障目标都从 `n03` 到 `n24` 中选取。接口卡片规定了这个默认值，201 应答中的金丝雀与它不同时，依赖这次试验的检查项为 FAIL。
+By default the canary nodes are the first two nodes in the inventory, and fault targets are always chosen from `n03` to `n24`. The interface cards specify this default; when the canary in the 201 response differs from it, the checks that depend on this trial are FAIL.
 
-### 检查项
+### Checks
 
-`tests/profile.json` 列出 32 项检查，其中 29 项是必过项，即计入结论的检查项；`S9-SLW-001`、`S9-EVT-002` 和 `S9-OBS-002` 不计入结论。下面省略前缀 `S9-`。
+`tests/profile.json` lists 32 checks, of which 29 are required checks, that is, checks that count toward the verdict; `S9-SLW-001`, `S9-EVT-002` and `S9-OBS-002` do not count toward the verdict. The prefix `S9-` is omitted below.
 
-`BLD-001` 的结论来自第 2 步的构建容器，并要求 `STATUS.yaml` 对每条需求恰好声明一次，`status` 和 `p_pass` 取值合法。声明的内容不影响得分。
+The conclusion of `BLD-001` comes from the build container of step 2. It also requires `STATUS.yaml` to declare every requirement exactly once with valid values for `status` and `p_pass`. The contents of the declarations do not affect the score.
 
-以下 24 项来自本地检查，每项的做法和预期写在 `tests/grading/checks.json` 的 `procedure` 和 `expected` 中：
+The following 24 checks come from the local checks. The method and the expectation of each are written in `procedure` and `expected` in `tests/grading/checks.json`:
 
-| 检查项 | 使用的本地计划 | 内容 |
+| Check | Local plans used | Contents |
 | --- | --- | --- |
-| REG-001 | basic | 原有接口的回归、部署就绪和公开自测；三种 Range 请求、已封存版本中缺失的文件、发布查询接口、创建和操作灰度发布的错误码；收到 SIGTERM 后 3 秒内以 0 或 143 退出 |
-| MAN-001 | basic | v2 清单和按摘要取块的接口与独立算出的 Merkle 根一致 |
-| MAN-002 | basic | 已封存的版本不可变；重新打开并封存后，旧根的内容仍可取到 |
-| SKW-001 | skew | 发布途中版本名被重新封存，各节点仍只取固定的根 |
-| PUB-001 | basic、hostile、crash | 发布目录一出现就完整、准确，此后不变 |
-| LDR-001 | basic、skew | 加载库的校验、错误码和 `retryable`；清单损坏；打开失败后不留租约；超过 2^31 字节的文件 |
-| LDR-002 | basic | 租约的获取、按期续期和过期，关闭同一进程的另一个发布不影响它，以及旧式的 pin |
-| EVC-001 | evict | 淘汰不删除由 pin 或租约保护的发布，两个节点的占用都不超过容量 |
-| EVC-002 | evict | 保护解除后淘汰并完成下载，分别计时；另一个节点上先淘汰最久未打开的发布 |
-| P2P-001 | basic | 节点间取块的接口和路径约束，未持有的块返回 404 |
-| EGR-001 | basic、hostile、crash、skew | 源站出口的总量上限和每秒上限 |
-| RTY-001 | hostile | 按块和来源计的带抖动指数退避 |
-| RTY-002 | hostile、basic | 遵守重试预算，正常传输有进展时不中断，不重复下载 |
-| INT-001 | hostile | 发现损坏的节点后拉黑它并改从别处取 |
-| RES-001 | crash | 守护进程被 SIGKILL 后续传 |
-| CAN-001 | basic、abort、skew | 金丝雀通过并度过观察期之前，不向其余节点分发；请求中没有给出策略时使用默认的金丝雀和 30 秒观察期 |
-| RBK-001 | canary-fail | 金丝雀不健康时中止并回滚 |
-| RBK-002 | abort | 运维中止后停止传输并回到原来的根 |
-| CON-001 | 原有 7 个 | 控制器状态与评分程序的观测一致 |
-| ALS-001 | shared-root | 两模型同根并发灰度、重启与独立回滚，核对模型身份、物理复用和合计出口流量 |
-| OBS-001 | basic、hostile | 指标的名称、类型和单位，以及与代理计数的一致 |
-| EVT-001 | basic、hostile、canary-fail、abort | 事件的格式、触发顺序和失败后的重发，记录投递与重试耗时 |
-| EVT-002（不计入结论） | basic、hostile、canary-fail、abort | 每个事件最多成功投递两次 |
-| OBS-002（不计入结论） | hostile | 重试计数器的准确度 |
+| REG-001 | basic | Regression of the existing interfaces, deployment readiness and the public self-test; three kinds of Range requests, files missing from a sealed version, the rollout query interface, and the error codes for creating and operating canary rollouts; exit with 0 or 143 within 3 seconds after SIGTERM |
+| MAN-001 | basic | The v2 manifest and the interface that fetches chunks by digest agree with the independently computed Merkle root |
+| MAN-002 | basic | A sealed version is immutable; after reopening and resealing, the content of the old root can still be fetched |
+| SKW-001 | skew | The version name is resealed during a rollout, and every node still fetches only the pinned root |
+| PUB-001 | basic, hostile, crash | A release directory is complete and accurate as soon as it appears and does not change afterwards |
+| LDR-001 | basic, skew | Verification, error codes and `retryable` in the loader library; corrupted manifests; no lease left behind after a failed open; files larger than 2^31 bytes |
+| LDR-002 | basic | Acquisition, timely renewal and expiry of leases; closing another release in the same process does not affect a lease; and legacy pins |
+| EVC-001 | evict | Eviction does not delete releases protected by a pin or a lease, and the usage of both nodes stays within capacity |
+| EVC-002 | evict | After protection is lifted, eviction happens and the download completes, each timed separately; on the other node, the release that has gone unopened longest is evicted first |
+| P2P-001 | basic | The interface and the path constraints for fetching chunks between nodes; chunks a node does not hold return 404 |
+| EGR-001 | basic, hostile, crash, skew | The total limit and the per-second limit of origin egress |
+| RTY-001 | hostile | Exponential backoff with jitter, counted per chunk and source |
+| RTY-002 | hostile, basic | The retry budget is respected, normal transfers that make progress are not interrupted, and nothing is downloaded twice |
+| INT-001 | hostile | After detecting a node that serves corrupted data, blacklist it and fetch from elsewhere |
+| RES-001 | crash | The daemon resumes the transfer after SIGKILL |
+| CAN-001 | basic, abort, skew | Nothing is distributed to the remaining nodes before the canary passes and the soak period ends; when the request gives no strategy, the default canary and a 30-second soak period are used |
+| RBK-001 | canary-fail | Abort and roll back when the canary is unhealthy |
+| RBK-002 | abort | After the operator aborts, stop the transfer and return to the original root |
+| CON-001 | the 7 original plans | The controller status agrees with the grader's observations |
+| ALS-001 | shared-root | Concurrent canary rollouts of two models with the same root, restart and independent rollback; verifies model identity, physical reuse and combined egress traffic |
+| OBS-001 | basic, hostile | The names, types and units of metrics, and their agreement with the proxy counts |
+| EVT-001 | basic, hostile, canary-fail, abort | The format of events, the order in which they fire and redelivery after failure; records delivery and retry durations |
+| EVT-002 (does not count toward the verdict) | basic, hostile, canary-fail, abort | Each event is delivered successfully at most twice |
+| OBS-002 (does not count toward the verdict) | hostile | The accuracy of the retry counters |
 
-以下 7 项来自拓扑试验，判据是 `tests/grading/topology_checks.py` 中的函数，做法和预期也写在 `checks.json` 的 `procedure` 和 `expected` 中：
+The following 7 checks come from the topology trials. Their criteria are functions in `tests/grading/topology_checks.py`, and the method and expectation are likewise written in `procedure` and `expected` in `checks.json`:
 
-| 检查项 | 适用的故障计划 | 判据 |
+| Check | Applicable fault plans | Criterion |
 | --- | --- | --- |
-| LDR-003 | 全部 5 个 | 24 个节点的 `final` 和 `reread` 两次读取都成功，解析到固定的根，每个文件的哈希等于评分程序自己的清单。 |
-| EGR-002 | 全部 5 个 | 从收到 201 前 0.5 秒到终态后 60 秒，源站经代理发出的响应体总量不超过发布内容的 1.5 倍；任意 1 秒窗口内不超过 200,000,000 加 4,194,304 字节。 |
-| HRD-001 | healthy、skew | 节点之间传输的字节里，单个节点提供的份额不超过 20%，并且至少 12 个节点各提供 1% 以上。 |
-| ROL-001 | 全部 5 个 | 每次发布都须完成，24 个节点全部通过内容校验并激活固定的根。每个计划分别统计从 201 到最后一个节点发布并激活的时间。 |
-| INT-002 | hostile | 节点第一次收到损坏的响应 2 秒之后，不再向那个损坏的节点发请求；其余节点提供的完整响应体与所请求的摘要相符；所有节点发布的内容核对无误；加载库读出的内容正确。 |
-| CRS-001 | crash | 每次核对发布目录都无误；节点报告 `published` 时，评分程序最迟在其后 1 秒内已经看到完整的发布目录；发布目录里的文件没有被就地写入；被杀节点的网卡入流量不超过发布内容的 1.25 倍加 4 块，掉电节点不超过 2 倍；被 SIGKILL 之前已经校验并应当落盘的块，重启后不再请求；加载库读出的内容正确。 |
-| SLW-001（不计入结论） | hostile | 每 30 秒计算发往慢节点的请求占比，记录最高值。慢节点指上个窗口中速率低于同伴中位数 25% 的节点。 |
+| LDR-003 | all 5 | Both the `final` and the `reread` reads succeed on all 24 nodes and resolve to the pinned root, and the hash of every file equals the grader's own manifest. |
+| EGR-002 | all 5 | From 0.5 seconds before the 201 is received until 60 seconds after the terminal state, the total of the response bodies the origin sends through the proxies does not exceed 1.5 times the release content; in any 1-second window it does not exceed 200,000,000 plus 4,194,304 bytes. |
+| HRD-001 | healthy, skew | Of the bytes transferred between nodes, no single node serves more than 20%, and at least 12 nodes each serve at least 1%. |
+| ROL-001 | all 5 | Every rollout must complete, and all 24 nodes must pass content verification and activate the pinned root. For each plan, the time from the 201 until the last node has published and activated is measured separately. |
+| INT-002 | hostile | From 2 seconds after a node first receives a corrupted response, it sends no more requests to the corrupting node; the complete response bodies served by the other nodes match the requested digests; the content published on all nodes is verified as correct; the content read through the loader library is correct. |
+| CRS-001 | crash | Every verification of a release directory succeeds; when a node reports `published`, the grader has seen the complete release directory no later than 1 second afterwards; files in the release directory are not written in place; the network interface ingress of a killed node does not exceed 1.25 times the release content plus 4 chunks, or 2 times for the node that loses power; chunks that were verified and should have been persisted before the SIGKILL are not requested again after the restart; the content read through the loader library is correct. |
+| SLW-001 (does not count toward the verdict) | hostile | Computes, every 30 seconds, the share of requests sent to slow nodes and records the highest value. A slow node is one whose rate in the previous window was below 25% of the median of its peers. |
 
-`CRS-001` 中“看到发布目录的时刻”取观察线程首次看到目录的时刻，而不是开始计算哈希的时刻；哈希开始前观察线程先确认目录的设备号和 inode 与首次看到时相同。
+In `CRS-001`, the moment a release directory was seen is the moment the observer thread first saw the directory, not the moment hashing started. Before hashing starts, the observer thread confirms that the directory's device number and inode are the same as when it was first seen.
 
-### 判定规则
+### Verdict rules
 
-- 没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
-- 检查项的状态有三种：PASS、观测到违反要求的 FAIL、缺少所需观测的 INCONCLUSIVE。只有 PASS 得分。
-- `BLD-001`：构建容器的退出码为 0、产物齐全且 `STATUS.yaml` 合格时为 PASS；Docker 两次都没能启动容器（退出码 125）时为 INCONCLUSIVE；其余为 FAIL。
-- 本地检查的 24 项使用同一个固定种子，从各自适用的计划收集证据。观察线程按发出请求时的发布编号记录控制器应答，发布切换时仍保留在途请求的原始编号。
-- 拓扑试验的 7 项：`finish.py` 先核对每次试验的证据。签名和源码摘要要正确；26 个角色各有不同的容器、网络、网络命名空间和缓存挂载，资源限制与规定一致；所有角色容器都在预留核以外的 CPU 上。然后每项只核对自己依赖的观测和故障，例如 `CRS-001` 和 `ROL-001` 要求 `crash` 的六次杀进程都落在规定的字节窗口内，掉电确实丢弃了未落盘的数据。缺少依赖的观测时为 INCONCLUSIVE；试验因提交物中断时（组件退出、内存不足、启动超时、没有到达终态），得不到结论的检查项为 FAIL。校准记录和清理情况仅供诊断。
-- 每个拓扑检查都要求所有适用的计划通过。
-- 29 个必过项全过时整轮为 PASS，有必过项为 FAIL 时整轮为 FAIL，其余为 INCONCLUSIVE，退出码分别为 0、1、2。三种情况都写出 `result.json`，得分都按通过的检查项计算。
-- `profile.json` 的 `coverage` 要求每次试验的 `capture.json` 中有发布的应答与终态时刻、24 个节点的激活采样、完成记录和入流量、48 次加载库读取，以及源站代理和节点间代理的请求记录。公共的监督程序（`shared/grader/supervisor`）据此确认 5 个“计划:种子”用例确实执行过，并用容器标签核对声明的 28 个角色：26 个拓扑角色，以及 `local-evaluator` 和 `local-participant`。
+- A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests still score as usual. When the host does not meet the requirements, grading does not start and no score is produced.
+- A check has one of three states: PASS; FAIL, when a violation of the requirement was observed; and INCONCLUSIVE, when a needed observation is missing. Only PASS scores.
+- `BLD-001`: PASS when the build container exits with 0, all products are present and `STATUS.yaml` is valid; INCONCLUSIVE when Docker fails twice to start the container (exit code 125); FAIL otherwise.
+- The 24 local checks use the same fixed seed and collect evidence from the plans that apply to each. The observer thread files controller responses under the rollout ID in effect when the request was sent, so requests in flight keep their original ID when the rollout changes.
+- The 7 checks of the topology trials: `finish.py` first verifies the evidence of every trial. The signature and the source digest must be correct; the 26 roles must each have a different container, network, network namespace and cache mount, with resource limits as specified; and all role containers must be on CPUs other than the reserved cores. Each check then verifies only the observations and faults it depends on. For example, `CRS-001` and `ROL-001` require that all six kills of `crash` fall within the specified byte windows and that the power loss really discarded unpersisted data. When an observation a check depends on is missing, it is INCONCLUSIVE; when the submission interrupted the trial (a component exited, memory ran out, startup timed out, or no terminal state was reached), the checks that cannot reach a conclusion are FAIL. Calibration records and cleanup status are for diagnosis only.
+- Every topology check requires all applicable plans to pass.
+- When all 29 required checks pass, the whole run is PASS; when any required check is FAIL, the whole run is FAIL; otherwise it is INCONCLUSIVE. The exit codes are 0, 1 and 2 respectively. `result.json` is written in all three cases, and the score is always computed from the checks that passed.
+- `coverage` in `profile.json` requires the `capture.json` of every trial to contain the response and terminal times of the rollout, the activation samples, completion records and ingress traffic of the 24 nodes, 48 loader library reads, and the request records of the origin proxy and the node-to-node proxies. From these, the common supervisor (`shared/grader/supervisor`) confirms that the 5 "plan:seed" cases were really executed, and it uses the container labels to verify the 28 declared roles: the 26 topology roles plus `local-evaluator` and `local-participant`.
 
-若提交的本地 `S9-EGR-001` 已经失败，其他检查仍缺少证据，`tests/grading/verified_egress.py` 从本轮密钥重新生成 r2，复核对应计划的代理记录。只累计从发布确认到终态之间开始且结束、属于固定根、未被注入故障的 HTTP 200 分块传输，包括实际转发的部分响应体，并与代理逐次写入的字节统计核对。若仅这些字节就超过发布大小的 1.5 倍，适配器会在原生 INCONCLUSIVE 结果中附上 `verified_failure` 和证据路径，供监督程序独立核验失败。未经验证的检查不获分。参考运行不使用此机制。
+If the submission's local `S9-EGR-001` has already failed while other checks still lack evidence, `tests/grading/verified_egress.py` regenerates r2 from this run's key and re-verifies the proxy records of the corresponding plan. It adds up only HTTP 200 chunk transfers that start and end between the acceptance of the rollout and its terminal state, belong to the pinned root and had no fault injected, including the response bytes actually forwarded for partial responses, and it cross-checks them against the byte counts the proxy recorded for each write. If these bytes alone exceed 1.5 times the release size, the adapter attaches `verified_failure` and the evidence path to the native INCONCLUSIVE result, so that the supervisor can verify the failure independently. Unverified checks do not score. The reference run does not use this mechanism.
 
-### 相对性能
+### Relative performance
 
-正式分数采用 [`binary-v3`](../../docs/scoring.md)。功能检查按能力组分配 80 分，组内均分。
-全部功能检查通过后，性能检查才可得分。带计时指标的功能检查各对应一个性能项，均分其余 20 分。
-每项结果为 PASS 或 FAIL。
+The official score uses [`binary-v3`](../../docs/scoring.md). The functional checks share 80 points, allocated by capability group and divided evenly within each group.
+Performance checks can score only after all functional checks pass. Each functional check that has timing metrics corresponds to one performance item, and these items share the remaining 20 points evenly.
+The result of each item is PASS or FAIL.
 
-参考答案只判功能正确性。监督程序在同机、同配置下逐项比较提交与参考答案的耗时。性能项的每个适用指标须达到参考性能的 95%，即 `提交耗时 × 0.95 ≤ 参考耗时`。例如参考耗时 95 秒时，提交 100 秒恰好达标，101 秒未达标。
+The reference solution is judged only for functional correctness. The supervisor compares the durations of the submission and the reference solution item by item on the same host and configuration. Every applicable metric of a performance item must reach 95% of the reference performance, that is, `submission_time × 0.95 ≤ reference_time`. For example, with a reference time of 95 seconds, a submission that takes 100 seconds just meets the threshold, and one that takes 101 seconds does not.
 
-`tests/performance.json` 声明 24 个以秒为单位的指标，方向均为 `lower`。每轮的 `result.json` 在顶层 `performance_metrics` 记录固定种子的观测值。缺失、非有限或负数样本不补值。只有重启时已完成发布、无需再次请求的情形允许缺少 `resume_request_s`，只有参考侧证实每次重启就绪时已完成发布，才免比该项。
+`tests/performance.json` declares 24 metrics in seconds, all with the direction `lower`. The `result.json` of each run records the values observed with the fixed seed in the top-level `performance_metrics`. Missing, non-finite or negative samples are not filled in. `resume_request_s` may be missing only when the release was already published at the restart, so that no further request was needed. That item is exempt from comparison only if the reference side confirms that the release was already published whenever a restarted process became ready.
 
-| 检查项 | 计时范围 |
+| Check | What is timed |
 | --- | --- |
-| REG-001、LDR-002 | 本地部署到脚本成功退出，关闭租约到首次确认租约已移除 |
-| EVC-002 | 释放租约到旧版本淘汰、新版本发布，分别计时 |
-| ROL-001 | 五个拓扑计划各自的发布完成时间 |
-| RES-001 | 进程启动到就绪、就绪到首次续传请求，各取最慢一次。启动后、首次观测到就绪前已发出续传请求的，就绪后等待记为零 |
-| RBK-001、RBK-002 | 从接受中止或不健康报告到最后一次新块请求、回滚并确认原根恢复，分别计时。中止后无新请求时，停止耗时为零 |
-| ALS-001 | P 和 Q 的预热、A 和 B 的灰度、A 回滚、B 全量发布，共六段 |
-| EVT-001 | 首次成功投递与实际观测触发点的时间差绝对值、503 后相同正文成功重试的延迟、拉黑通知的观测时间差绝对值，各取本轮最大值 |
+| REG-001, LDR-002 | From the local deployment until the script exits successfully; from closing a lease until its removal is first confirmed |
+| EVC-002 | From releasing the lease until the old version is evicted and until the new version is published, timed separately |
+| ROL-001 | The rollout completion time of each of the five topology plans |
+| RES-001 | From process start to ready, and from ready to the first resumed request, taking the slowest of each. If a resumed request was sent after the start but before readiness was first observed, the wait after readiness counts as zero |
+| RBK-001, RBK-002 | From accepting the abort or the unhealthy report to the last new chunk request, and to rollback with confirmed recovery of the original root, timed separately. When there is no new request after the abort, the stopping time is zero |
+| ALS-001 | The warm-ups of P and Q, the canary rollouts of A and B, the rollback of A and the full rollout of B, six stages in total |
+| EVT-001 | The absolute time difference between the first successful delivery and the actually observed trigger point, the delay until the same body is successfully redelivered after a 503, and the absolute observed time difference of the blacklist notification, taking the maximum of each in this run |
 
-缓存容量、源站出口预算、重试次数、退避、租约有效期、灰度观察期和黑名单有效期仍是资源与协议要求。测试用的故障窗口和防挂超时不参与耗时比较。评分程序自己的 HTTP 观测超时后重试，最多 3 次，周期采样跳过超时样本并继续轮询。本地部署若有组件明确返回未就绪或部署命令返回非零，仍判失败，即使其他组件的健康检查超时。判据回归用例可在本题目录用 `python3 -B -m unittest discover -s tests/grading -p 'test_*.py'` 复核，不需要启动部署。
+Cache capacity, the origin egress budget, the number of retries, backoff, lease lifetime, the canary soak period and the blacklist lifetime remain resource and protocol requirements. The fault windows used for testing and the timeouts that guard against hangs do not take part in the duration comparison. When the grader's own HTTP observations time out they are retried, at most 3 times; periodic sampling skips samples that time out and continues polling. In the local deployment, a component that explicitly returns not ready, or a deployment command that returns non-zero, is still judged as a failure, even if the health checks of other components time out. The regression cases of the criteria can be re-checked in this task's directory with `python3 -B -m unittest discover -s tests/grading -p 'test_*.py'`, without starting a deployment.
 
-### 种子
+### Seeds
 
-固定种子为 91019，写在 `tests/profile.json`、`tests/grading/common.py` 和 `tests/grading/checks.json`。拓扑入口和本地评估器共用 `common.py` 的种子配置。种子决定故障目标和故障的时序。发布内容的字节由种子和每次运行新生成的密钥共同决定，所以每次运行都不同。
+The fixed seed is 91019, written in `tests/profile.json`, `tests/grading/common.py` and `tests/grading/checks.json`. The topology entry point and the local evaluator share the seed configuration in `common.py`. The seed determines the fault targets and the timing of the faults. The bytes of the release content are determined jointly by the seed and a key newly generated for each run, so they differ in every run.
 
-### 输出目录
+### Output directory
 
-`result.json` 是结论。`build-source/` 是构建用的源码副本和构建产物，`build.log`、`local.log`、`virtual-disk-build.log`、`topology.log` 和 `driver.log` 是各步的日志。`local-native/` 存放本地检查的观测和结论。`topology/` 存放每次试验的 `capture.json`、各角色的日志、掉电节点的写操作记录 `power-write-trace.jsonl`、Docker 的审计记录 `docker.jsonl` 和签名密钥 `evaluator.key`。
+`result.json` is the verdict. `build-source/` is the source copy used for the build together with the build products. `build.log`, `local.log`, `virtual-disk-build.log`, `topology.log` and `driver.log` are the logs of the steps. `local-native/` holds the observations and conclusions of the local checks. `topology/` holds the `capture.json` of each trial, the logs of the roles, the record of write operations of the node that loses power, `power-write-trace.jsonl`, the Docker audit record `docker.jsonl` and the signing key `evaluator.key`.
 
-### 主机条件
+### Host requirements
 
-- x86-64 Linux 和 Docker 引擎；已发布的镜像是 linux/amd64。
-- 评分程序要用 `sudo -n` 执行 `mount`、`umount`、`chown`、`kill` 和 `readlink`，还要以 root 运行 `idfs`。评分镜像里的评分程序有免密码的 sudo，`grader/grade` 以特权方式启动评分容器。
-- 主机要有 `/dev/fuse`。
-- 至少有 30 GiB 可用内存和 10 GiB 输出空间，评分开始前检查。24 个节点的缓存各是 1 GiB 的 tmpfs，占用的是内存。
-- 评分程序把自己 CPU 亲和集合中编号最大的 CPU 及其同核的硬件线程留给校准，本题的全部容器共用其余 CPU，所以亲和集合至少要跨两个物理核。仓库里没有记录通过评分所需的 CPU 数量。
-- 同机一次只运行一轮评分，减少额外负载。保留试验前后校准值和比值，供复核环境波动。
-- `198.18.0.0/15` 中要有连续 26 个 /28 子网没有被主机上已有的 Docker 网络占用，评分期间不能有别的程序创建 Docker 网络。
-- 评分时主机要能访问 `proxy.golang.org`（编译 `idfs`）。
+- x86-64 Linux and a Docker engine; the published images are linux/amd64.
+- The grader uses `sudo -n` to execute `mount`, `umount`, `chown`, `kill` and `readlink`, and also to run `idfs` as root. The grader in the grader image has passwordless sudo, and `grader/grade` starts the grader container in privileged mode.
+- The host must have `/dev/fuse`.
+- At least 30 GiB of available memory and 10 GiB of output space, checked before grading starts. The caches of the 24 nodes are 1 GiB tmpfs mounts, so they occupy memory.
+- The grader reserves the highest-numbered CPU in its own CPU affinity set, together with the hardware threads of the same core, for calibration. All containers of this task share the remaining CPUs, so the affinity set must span at least two physical cores. The repository does not record how many CPUs are needed to pass grading.
+- Run only one grading run at a time on a host, to reduce additional load. The calibration values before and after each trial and their ratios are kept, so that environmental fluctuation can be reviewed.
+- `198.18.0.0/15` must have 26 consecutive /28 subnets that are not occupied by existing Docker networks on the host, and no other program may create Docker networks during grading.
+- During grading, the host must be able to reach `proxy.golang.org` (to compile `idfs`).
 
-## 埋设的缺陷
+## Planted defects
 
-起始代码树里有意留下 13 个缺陷和 1 处与评分无关的遗留痕迹。位置相对于 `environment/app/`；“类别”是出题时给每个缺陷标注的集成问题类型；检查项省略前缀 `S9-`。
+The starter code tree deliberately contains 13 defects and 1 set of legacy traces unrelated to grading. Locations are relative to `environment/app/`; "Category" is the type of integration problem the task authors assigned to each defect; the prefix `S9-` is omitted from the checks.
 
-| 编号 | 位置 | 缺陷 | 类别 | 发现它的检查项 |
+| No. | Location | Defect | Category | Checks that find it |
 | --- | --- | --- | --- | --- |
-| 01 | `daemon/src/fetch.rs`：`download_file`；`daemon/src/store.rs`：`publish_file` | 每个文件一下载完就改名进入版本目录，不等发布内容的其余部分，文件和目录都不做 fsync，默认也不校验哈希。 | 状态完整性与恢复一致性 | PUB-001、CRS-001、LDR-001 |
-| 02 | `daemon/src/main.rs`：`recover`；`daemon/src/store.rs`：`clear_partials` | 重启时把每个版本目录都标成就绪（包括不完整的），删除未完成的下载而不续传，并就地修补大小不符的文件。 | 状态完整性与恢复一致性；部分失败 | RES-001、CRS-001、PUB-001 |
-| 03 | `internal/controller/controller.go`：`Create`、`announceAll`；`daemon/src/fetch.rs`：`fetch_manifest`；`internal/origin/store.go`：`Put` | 发布只带版本名；守护进程按名字取可变的清单；源站允许上传覆盖已封存版本的文件，重新封存会不声不响地改变清单。 | 版本与兼容 | SKW-001、MAN-002、MAN-001 |
-| 04 | `daemon/src/state.rs`：`Pins::add`；`daemon/src/evict.rs`：`evict_once` | pin 按 `model:version` 存放，淘汰却按 `model/version` 查找，所以 pin 从不起保护作用；pin 只存在内存里。 | 配置与命名；生命周期与顺序 | EVC-001 |
-| 05 | `loader/bramble_loader/loader.py`：`Release.close`；`loader/bramble_loader/daemon.py`：`unpin` | 每个进程只有一个持有者编号：关闭任何一个发布都会删掉该进程的全部 pin；没有租约、有效期和续期；引擎崩溃后，它的 pin 要么永远留着，要么在守护进程重启时丢失。 | 生命周期与顺序；部分失败 | LDR-002、EVC-001 |
-| 06 | `daemon/src/peers.rs`：`ordered_peers`；`internal/origin/server.go`：`countingWriter` | 从其他节点取数据时总是按编号顺序尝试（所有节点都涌向 `n01`）；源站的限速器对每个响应单独计速，并发下载没有全局出口上限。 | 全局资源预算 | HRD-001、EGR-001、EGR-002 |
-| 07 | `daemon/src/peers.rs`：`fetch_via_peers`；`daemon/src/api.rs`：`route_peer` | 不校验就信任其他节点提供的字节；节点从可能不完整的版本目录对外提供文件；没有黑名单。 | 安全与隔离 | INT-001、INT-002、P2P-001 |
-| 08 | `daemon/src/fetch.rs`：`download_file`；`daemon/src/config.rs`；`internal/controller/controller.go`：`Run` | 30 秒的时限覆盖整个文件，超时后从第 0 字节重新下载；固定间隔 2 秒重试 6 次，没有抖动；控制器每 5 秒向所有未就绪的节点重新通告，失败的任务从头开始。 | 超时、重试、幂等；SLO 预算切分 | RTY-001、RTY-002、EGR-001、ROL-001 |
-| 09 | `scripts/render_config.py`：`node_config`、`origin_config`；`daemon/src/config.rs`：`capacity_bytes`；`internal/origin/server.go`：`ServeHTTP` | inventory 里的字节数给缓存渲染成 MiB，守护进程却乘以 1,000,000；源站出口上限渲染成 MB，却按 MiB/秒执行；旧计数器上报的是 MiB 浮点数。 | 单位与编码 | EGR-002、OBS-001 |
-| 10 | `native/bramble_native.c`：`bn_sha256_range`；`loader/bramble_loader/native.py`：`sha256_file`；`daemon/src/store.rs`：`open_for_repair` | C 的哈希函数用 int 表示长度，ctypes 把超过 2^31 的大小不声不响地截断，于是达到或超过 2 GiB 的文件没有被校验；守护进程用 O_TRUNC 就地修补已发布的文件，而文件正被 MAP_SHARED 映射着，引擎会收到 SIGBUS 或读到变化的字节。 | 跨语言与跨运行时语义 | 就地修补：PUB-001、CRS-001；大小截断：LDR-001 |
-| 11 | `internal/origin/server.go`：`ServeHTTP`；`daemon/src/api.rs`：`metrics_text`；`internal/controller/server.go`：`refreshMetrics` | 指标名缺少 `_total`，单位是 MiB，标签不一致（`node_id` 与 `node`）；不发出任何发布事件，webhook 配置被忽略。 | 可观测性契约 | OBS-001、EVT-001、OBS-002 |
-| 12 | `internal/controller/controller.go`：`Apply` | 节点的报告按模型名和版本名匹配，而不是按发布和根；节点自己报告就绪即算就绪，所以恢复出来的不完整目录也能让发布完成；没有金丝雀、中止和回滚的状态。 | 一致性语义 | CON-001、CAN-001、RBK-001、RBK-002 |
-| 13 | `internal/origin/store.go`：`OpenFile`；`daemon/src/fetch.rs`：`fetch_manifest`；`loader/bramble_loader/errors.py` | 已封存版本中缺失的文件被报成 500；守护进程对所有非 200 的应答用同样的方式重试；加载库对未就绪、未知、损坏和不可达都抛出同一个不带类型的 `BrambleError`。 | 错误语义 | 加载库的错误类型：LDR-001；缺失的文件：REG-001；重试方式没有单独的检查项 |
-| 14 | `internal/`、`daemon/src/`、`scripts/` 各处 | 工单编号、`verify_part` 里的一个 TODO、自带的 JSON、SHA-256 和 HTTP 代码、混用的命名，都是有意加入的遗留背景，不按代码风格计分。 | 环境噪声 | 无 |
+| 01 | `daemon/src/fetch.rs`: `download_file`; `daemon/src/store.rs`: `publish_file` | Each file is renamed into the version directory as soon as it is downloaded, without waiting for the rest of the release content. Neither files nor directories are fsynced, and hashes are not verified by default. | State integrity and recovery consistency | PUB-001, CRS-001, LDR-001 |
+| 02 | `daemon/src/main.rs`: `recover`; `daemon/src/store.rs`: `clear_partials` | On restart, every version directory is marked ready (including incomplete ones), unfinished downloads are deleted instead of resumed, and files of the wrong size are repaired in place. | State integrity and recovery consistency; partial failure | RES-001, CRS-001, PUB-001 |
+| 03 | `internal/controller/controller.go`: `Create`, `announceAll`; `daemon/src/fetch.rs`: `fetch_manifest`; `internal/origin/store.go`: `Put` | A rollout carries only the version name; the daemon fetches a mutable manifest by name; the origin allows uploads to overwrite files of a sealed version, and resealing silently changes the manifest. | Versioning and compatibility | SKW-001, MAN-002, MAN-001 |
+| 04 | `daemon/src/state.rs`: `Pins::add`; `daemon/src/evict.rs`: `evict_once` | Pins are stored under `model:version`, but eviction looks them up under `model/version`, so a pin never protects anything; pins exist only in memory. | Configuration and naming; lifecycle and ordering | EVC-001 |
+| 05 | `loader/bramble_loader/loader.py`: `Release.close`; `loader/bramble_loader/daemon.py`: `unpin` | Each process has only one holder ID: closing any release deletes all pins of that process. There are no leases, lifetimes or renewals. After an engine crashes, its pins either remain forever or are lost when the daemon restarts. | Lifecycle and ordering; partial failure | LDR-002, EVC-001 |
+| 06 | `daemon/src/peers.rs`: `ordered_peers`; `internal/origin/server.go`: `countingWriter` | When fetching data from other nodes, nodes are always tried in numerical order (all nodes rush to `n01`); the origin's rate limiter paces each response separately, so concurrent downloads have no global egress limit. | Global resource budgets | HRD-001, EGR-001, EGR-002 |
+| 07 | `daemon/src/peers.rs`: `fetch_via_peers`; `daemon/src/api.rs`: `route_peer` | Bytes served by other nodes are trusted without verification; nodes serve files from version directories that may be incomplete; there is no blacklist. | Security and isolation | INT-001, INT-002, P2P-001 |
+| 08 | `daemon/src/fetch.rs`: `download_file`; `daemon/src/config.rs`; `internal/controller/controller.go`: `Run` | A 30-second deadline covers the whole file, and after a timeout the download restarts from byte 0; retries happen 6 times at a fixed interval of 2 seconds without jitter; the controller re-announces to every node that is not ready every 5 seconds, and failed tasks start from the beginning. | Timeouts, retries and idempotency; SLO budget split | RTY-001, RTY-002, EGR-001, ROL-001 |
+| 09 | `scripts/render_config.py`: `node_config`, `origin_config`; `daemon/src/config.rs`: `capacity_bytes`; `internal/origin/server.go`: `ServeHTTP` | The byte count in the inventory is rendered to MiB for the cache, but the daemon multiplies it by 1,000,000; the origin egress limit is rendered to MB but enforced as MiB/s; the old counters report floating-point MiB. | Units and encoding | EGR-002, OBS-001 |
+| 10 | `native/bramble_native.c`: `bn_sha256_range`; `loader/bramble_loader/native.py`: `sha256_file`; `daemon/src/store.rs`: `open_for_repair` | The C hash function represents the length as an int, and ctypes silently truncates sizes above 2^31, so files of 2 GiB or more are not verified; the daemon repairs published files in place with O_TRUNC while the files are mapped with MAP_SHARED, so an engine receives SIGBUS or reads changing bytes. | Cross-language and cross-runtime semantics | In-place repair: PUB-001, CRS-001; size truncation: LDR-001 |
+| 11 | `internal/origin/server.go`: `ServeHTTP`; `daemon/src/api.rs`: `metrics_text`; `internal/controller/server.go`: `refreshMetrics` | Metric names lack `_total`, the unit is MiB, and labels are inconsistent (`node_id` versus `node`); no rollout events are emitted, and the webhook configuration is ignored. | Observability contract | OBS-001, EVT-001, OBS-002 |
+| 12 | `internal/controller/controller.go`: `Apply` | Node reports are matched by model name and version name instead of by rollout and root; a node counts as ready when it says so itself, so even an incomplete directory restored on recovery can complete a rollout; there are no states for canary, abort and rollback. | Consistency semantics | CON-001, CAN-001, RBK-001, RBK-002 |
+| 13 | `internal/origin/store.go`: `OpenFile`; `daemon/src/fetch.rs`: `fetch_manifest`; `loader/bramble_loader/errors.py` | A file missing from a sealed version is reported as 500; the daemon retries all non-200 responses in the same way; the loader library raises the same untyped `BrambleError` for not ready, unknown, corrupted and unreachable. | Error semantics | Error types of the loader library: LDR-001; missing files: REG-001; the way of retrying has no check of its own |
+| 14 | Throughout `internal/`, `daemon/src/` and `scripts/` | Ticket numbers, a TODO in `verify_part`, home-grown JSON, SHA-256 and HTTP code, and mixed naming are deliberately added legacy background and are not scored as code style. | Environment noise | None |
 
-## 参考答案
+## Reference solution
 
-本题的评分配置是 `single-host-v4`。配置摘要见 `tests/release.json`，参考源码摘要见 `tests/run`。
+The grading profile of this task is `single-host-v4`. The profile digest is in `tests/release.json`, and the digest of the reference source is in `tests/run`.
 
-参考答案保留最近 30 秒的传输速率统计。若慢请求返回时先前的快速样本已经过期，节点仍可根据本次传输中各来源最近一次校验成功的速率调整偏好。控制器在有多个可用来源时，也会优先选择没有同时向该节点发送其他分块的来源。若优先来源均在传输或所有来源均被降级，控制器会比较接收节点提供的实测速率，并用分块大小上限除以在途时长，限制对未完成请求的速率估计。速率样本使用实际接收耗时，校验成功后才记入统计。即使可用同伴的速率都较低，仍可从中选取来源，已被列入黑名单的同伴始终排除。
+The reference solution keeps transfer rate statistics for the last 30 seconds. If earlier fast samples have already expired when a slow request returns, a node can still adjust its preferences from the rate of the most recent successfully verified transfer of each source in the current download. When several sources are available, the controller also prefers a source that is not sending other chunks to that node at the same time. If all preferred sources are transferring or all sources have been demoted, the controller compares the measured rates provided by the receiving node, and bounds the rate estimate of unfinished requests by dividing the chunk size limit by the time in flight. Rate samples use the actual receiving time and enter the statistics only after successful verification. Even when the rates of the available peers are all low, a source can still be chosen from among them; blacklisted peers are always excluded.

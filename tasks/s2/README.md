@@ -1,189 +1,189 @@
-# S2 Cinder：重试比流量突发持续得更久
+# S2: Cinder, retries that outlast the traffic burst
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree S2` 构建本地镜像 `infracraftbench-grader:s2`，再执行 `tasks/s2/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree S2` to build the local image `infracraftbench-grader:s2`, then run `tasks/s2/tests/test.sh --out NEW_DIR`.
 
-这是维护者说明。参赛者拿到的题面是 [instruction.md](instruction.md)，起始代码树是 `environment/app`。
+This is the maintainer documentation. The agent receives the task statement in [instruction.md](instruction.md), and the starter code tree is `environment/app`.
 
-## 题目
+## Task
 
-Cinder 是一个推理服务：Go 写的网关、Rust 写的连续批处理引擎（经 C 桥接调用 SimAccel，即仓库自带的模拟加速器）、Python 加 SQLite 的计费服务，以及 Python 和 TypeScript 两个客户端 SDK。一次短暂的流量突发与一个副本变慢同时发生后，各层的重试把系统压在过载状态里，用户看到超时和重复计费。参赛者要在现有组件边界内修好它：满足 `task/requirements.json` 的 19 条 MUST（另有 1 条 SHOULD），同时保持已有接口的行为，并在 `STATUS.yaml` 里逐条申报完成情况。
+Cinder is an inference service. It consists of a gateway written in Go, a continuous-batching engine written in Rust (which calls SimAccel, the simulated accelerator shipped with this repository, through a C bridge), a billing service in Python and SQLite, and two client SDKs in Python and TypeScript. After a short traffic burst coincides with one replica slowing down, the retries at every layer keep the system pinned in overload, and users see timeouts and duplicate charges. The agent must fix this within the existing component boundaries: satisfy the 19 MUST requirements in `task/requirements.json` (there is also 1 SHOULD), preserve the behavior of the existing interfaces, and declare the completion status of each requirement in `STATUS.yaml`.
 
-参赛者的预算是 20 小时和 2 亿 token（[task.toml](task.toml) 的 `[agent]`）。
+The agent's budget is 20 hours and 200 million tokens (`[agent]` in [task.toml](task.toml)).
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 题面，仓库里唯一的一份 |
-| `task.toml` | 元数据：预算、profile 名、环境与评分主机的要求 |
-| `environment/Dockerfile` | 参赛者工作环境的镜像：工具链镜像，加上资产镜像里评分时挂载到 `/opt/infracraftbench` 的那个目录，再加起始代码树。起始代码树的 `build.sh` 要用 cargo、rustc、cc、ar、go、node、tsc 和 python3，还要读 `/opt/infracraftbench` 下的 SimAccel 客户端库、分词器库和词表。这三个文件的摘要在 Dockerfile 里各写了一遍，与 `tests/native-runtime-inputs.sha256` 的前三行相同，更换资产镜像时两处要一起改 |
-| `environment/app` | 起始代码树，参赛者在 `/app` 看到的内容。`task/codebase` 是可以修改的服务与 SDK 源码；`task/spec.md`、`task/requirements.json`、`task/interfaces`、`task/faults`、`task/workload` 是规格、接口说明和公开的负载夹具；`build.sh`、`deploy.sh`、`selftest.sh` 是构建、部署和自测入口；`STATUS.yaml` 是待参赛者改写的申报表 |
-| `solution/solve.sh`、`solution/app`、`solution/deleted.txt` | 参考答案由 `solve.sh` 把 `solution/app` 的 10 个文件覆盖到起始代码树上，其中保留静态申报的 `STATUS.yaml`，`deleted.txt` 为空。评分程序只核对 `STATUS.yaml` 的格式，申报的结论不影响判定 |
-| `tests/test.sh` | 使用本地评分镜像的[评分入口](../../docs/scoring.md) |
-| `tests/run`、`execute`、`acquire`、`normalize.py` | 适配器，即在一台主机上组织整个评分的程序：入口、以 root 执行的主流程、一次采集、结果整理 |
-| `tests/status_yaml.py` | 核对提交的 `STATUS.yaml`：每条需求恰有一条格式正确的申报 |
-| `tests/cpu_layout.py` | 把评分进程可用的 CPU 分配给各个角色的规则 |
-| `tests/sidecar_launcher.py`、`tests/bin/docker` | 把参赛者的进程放进独立容器的启动器；给容器加标签并登记启动记录的 Docker 包装 |
-| `tests/profile.json`、`tests/release.json` | profile（种子、角色、检查项、覆盖规则）；已发布镜像的摘要和 profile 的摘要 |
-| `tests/grader.apt`、`tests/native-runtime-inputs.sha256` | 评分镜像要额外安装的系统包；资产目录里八个二进制与词表文件的摘要 |
-| `tests/grading` | 原生评分程序：`grader.py`（构建、SDK 检查、汇总）、`sdk_checks.py`、`evidence.py` 与 `evidence.schema.json`（证据的验签与完整性）、`predicates.py`（各项判定）、`seal_evidence.py`（签名）、`checks.json`（检查项与需求的对应）、`evaluator-lock.json`（本目录文件的摘要表）、`driver/`（采集驱动）、`oracle/`（评分方自留的负载生成器、故障计划和需求表副本，不读提交里的那几份） |
-| `tests/image/node-sdk` | 节点镜像和 SDK 镜像的配方 |
-| `tests/image/native-daemon-overlay` | 带审计记录的 SimAccel 守护进程相对 `shared/simaccel/daemon` 改动的四个源文件及其摘要 |
+| `instruction.md` | The task statement, the only copy in the repository |
+| `task.toml` | Metadata: budget, profile name, and requirements for the environment and the grading host |
+| `environment/Dockerfile` | The image of the agent's working environment: the toolchain image, plus the directory of the asset image that is mounted at `/opt/infracraftbench` during grading, plus the starter code tree. The starter tree's `build.sh` uses cargo, rustc, cc, ar, go, node, tsc and python3, and also reads the SimAccel client library, the tokenizer library and the vocabulary under `/opt/infracraftbench`. The digests of these three files are written out again in the Dockerfile and equal the first three lines of `tests/native-runtime-inputs.sha256`; when the asset image is replaced, both places must be changed together |
+| `environment/app` | The starter code tree, which the agent sees at `/app`. `task/codebase` is the service and SDK source that may be modified; `task/spec.md`, `task/requirements.json`, `task/interfaces`, `task/faults` and `task/workload` are the specification, the interface descriptions and the public workload fixtures; `build.sh`, `deploy.sh` and `selftest.sh` are the build, deployment and self-test entry points; `STATUS.yaml` is the declaration table for the agent to rewrite |
+| `solution/solve.sh`, `solution/app`, `solution/deleted.txt` | The reference solution: `solve.sh` overlays the 10 files of `solution/app` onto the starter code tree. They include a `STATUS.yaml` with static declarations; `deleted.txt` is empty. The grader checks only the format of `STATUS.yaml`; the declared conclusions do not affect the verdicts |
+| `tests/test.sh` | The [grading entry point](../../docs/scoring.md), which uses the local grader image |
+| `tests/run`, `execute`, `acquire`, `normalize.py` | The adapter, that is, the programs that organize the whole grading run on one host: the entry point, the main procedure executed as root, a single acquisition, and result normalization |
+| `tests/status_yaml.py` | Checks the submitted `STATUS.yaml`: exactly one well-formed declaration for each requirement |
+| `tests/cpu_layout.py` | The rules that assign the CPUs available to the grading process to the individual roles |
+| `tests/sidecar_launcher.py`, `tests/bin/docker` | The launcher that puts the submission's processes into separate containers; the Docker wrapper that labels containers and registers launch records |
+| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage rules); the digests of the published images and of the profile |
+| `tests/grader.apt`, `tests/native-runtime-inputs.sha256` | The extra system packages the grader image must install; the digests of eight binary and vocabulary files in the asset directory |
+| `tests/grading` | The native grader: `grader.py` (build, SDK checks, summary), `sdk_checks.py`, `evidence.py` and `evidence.schema.json` (signature verification and completeness of the evidence), `predicates.py` (the individual verdicts), `seal_evidence.py` (signing), `checks.json` (the mapping from checks to requirements), `evaluator-lock.json` (the digest table of the files in this directory), `driver/` (the acquisition driver), and `oracle/` (the grader side's own copies of the workload generator, the fault plan and the requirements table; the copies in the submission are not read) |
+| `tests/image/node-sdk` | The recipes for the node image and the SDK image |
+| `tests/image/native-daemon-overlay` | The four source files, with their digests, in which the SimAccel daemon with audit records differs from `shared/simaccel/daemon` |
 
-## 评分方式
+## Grading
 
-`tests/execute` 把 `tests/grading/` 暂存到本次评分的工具目录，将 `shared/simaccel/interfaces/simaccel_admin.proto` 复制到其中的 `oracle/`，然后核对 `evaluator-lock.json`。采集、签名和评分使用同一份暂存目录，并核对原始证据绑定的 oracle 摘要。
+`tests/execute` stages `tests/grading/` into the tool directory of the current grading run, copies `shared/simaccel/interfaces/simaccel_admin.proto` into its `oracle/`, and then verifies `evaluator-lock.json`. Acquisition, signing and grading use the same staged directory and verify the oracle digest bound into the raw evidence.
 
-### 入口与流程
+### Entry point and procedure
 
-`tests/test.sh --out 目录 [--submission 目录]` 调用 `grader/grade` 启动评分镜像。镜像里的启动器 `shared/grader/launch` 拉取本题的镜像并解包资产，再由监督程序（`shared/grader/supervisor`，负责启动适配器并用 Docker 引擎的记录核对它的结果）运行 `tests/run`。不给 `--submission` 时评的是内置参考答案：`run` 把 `environment/app` 复制到输出目录下的 `reference`，执行 `solution/solve.sh`，再核对这棵树的摘要。之后的步骤对任何提交都一样：
+`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade` to start the grader image. The launcher in the image, `shared/grader/launch`, pulls this task's images and unpacks the assets. The supervisor (`shared/grader/supervisor`, which starts the adapter and checks its results against the Docker engine's records) then runs `tests/run`. Without `--submission`, the built-in reference solution is graded: `run` copies `environment/app` to `reference` under the output directory, executes `solution/solve.sh`, and then verifies the digest of that tree. The remaining steps are the same for every submission:
 
-1. `execute` 以 root 运行。它先确认主机上没有别的容器在运行，三个镜像的 ID、资产文件的摘要和 `tests/grading` 各文件的摘要都与记录一致，CPU 指令集、所需工具、可用内存和两处空闲空间足够。任何一项不满足都在启动容器之前以退出码 3 结束，最后一行输出写明原因，评分不开始。
-2. `status_yaml.py` 核对 `STATUS.yaml` 的格式，然后在工具链镜像里离线构建提交（`deploy.sh build`，无网络，根文件系统只读，时限 1200 秒）。
-3. `acquire` 以固定种子采集一次减速和计费重启的组合故障。每次采集由 `driver/incident.py` 部署一套完整的系统，施加 600 秒的事故负载，接着在同一套部署上做十个子试验，然后运行提交自带的 `selftest.sh`、`deploy.sh status` 和 `deploy.sh down`，写出一份原始证据 `topology-raw.json`。一次采集的时限是 3600 秒。在发出第一个调用之前就中断的采集重做一次。
-4. `driver/topology.py` 汇总各部分的观测，把没有观测到的部分连同原因写进证据的 `gaps`。`seal_evidence.py` 核对计划、种子和 oracle 摘要，直接对这份证据做 HMAC 签名。密钥和证据只挂载给评分容器。
-5. 评分容器运行 `grader.py`：再做一次离线构建，对每个种子运行 SDK 检查，然后验签，独立核对结构、通道及故障，并共用一次 HTTP 事件解析及设备记录索引来运行全部判据。每判完一项就更新一次 `native/result.json`。没有可用的签名证据时，构建和 SDK 检查仍照常判定。
-6. `normalize.py` 逐项翻译评分程序的结果，写出 `result.json`。每项检查的状态只取决于它自己的观测。容器或网络没有清除干净等情况写入 `infrastructure`，不改变任何检查的状态。
+1. `execute` runs as root. It first confirms that no other container is running on the host, that the IDs of the three images, the digests of the asset files and the digests of the files in `tests/grading` match the records, and that the CPU instruction set, the required tools, the available memory and the free space in two locations are sufficient. If any condition is not met, it exits with code 3 before starting any container, the last line of output states the reason, and grading does not begin.
+2. `status_yaml.py` checks the format of `STATUS.yaml`. The submission is then built offline in the toolchain image (`deploy.sh build`, no network, read-only root file system, 1200-second time limit).
+3. `acquire` performs one acquisition, with a fixed seed, of the combined slowdown and billing-restart fault. In each acquisition, `driver/incident.py` deploys a complete system, applies the 600-second incident workload, and then runs ten subtrials on the same deployment. It then runs the submission's own `selftest.sh`, `deploy.sh status` and `deploy.sh down`, and writes one raw evidence file, `topology-raw.json`. The time limit for one acquisition is 3600 seconds. An acquisition that is interrupted before the first call is issued is repeated once.
+4. `driver/topology.py` gathers the observations of all parts and writes the parts that were not observed, with the reasons, into `gaps` in the evidence. `seal_evidence.py` verifies the plan, the seed and the oracle digest, and signs this evidence directly with an HMAC. The key and the evidence are mounted only into the evaluator container.
+5. The evaluator container runs `grader.py`. It performs another offline build and runs the SDK checks for each seed. It then verifies the signature, independently checks the structure, channels and faults, and runs all predicates over one shared parse of the HTTP events and one shared index of the device records. `native/result.json` is updated after each check is decided. When no usable signed evidence exists, the build and SDK checks are still decided as usual.
+6. `normalize.py` translates the grader's results item by item and writes `result.json`. The status of each check depends only on its own observations. Conditions such as containers or networks that were not cleaned up are written to `infrastructure` and do not change the status of any check.
 
-一次采集分成若干部分：事故负载、减速、第 180 秒的计费故障、十个子试验各一部分、自测、`status` 与 `down`。某一部分的注入、采集或客户端出错时，采集器保留该部分已经完成的调用，记下原因，继续做后面的部分。`predicates.py` 的 `NEEDS` 列出每项检查依赖哪些部分，只有依赖了缺失部分的检查得到 INCONCLUSIVE，其余检查照常判定。SDK 适配器进程退出或不应答属于提交的行为，未完成的调用按没有成功计。`deploy.sh up` 失败时 `S2-REG-001` 判为 FAIL，依赖部署的其余检查没有观测。
+One acquisition is divided into parts: the incident workload, the slowdown, the billing fault at second 180, one part for each of the ten subtrials, the self-test, and `status` and `down`. When injection, acquisition or a client fails in one part, the collector keeps the calls already completed in that part, records the reason, and continues with the later parts. `NEEDS` in `predicates.py` lists the parts each check depends on. Only checks that depend on a missing part become INCONCLUSIVE; the others are decided as usual. An SDK adapter process that exits or does not respond counts as behavior of the submission, and its unfinished calls count as not successful. When `deploy.sh up` fails, `S2-REG-001` is FAIL, and the remaining checks that depend on the deployment have no observations.
 
-采集结束时，HTTP 代理先撤销转发规则、停止监听并等待处理线程退出，关闭请求和结算日志后才返回最终计数。这样后续设备快照期间的后台请求不会改变已封存的日志。两份日志的记录数之和必须与采集回执一致。
+At the end of an acquisition, the HTTP proxy first removes the forwarding rules, stops listening, waits for the handler threads to exit and closes the request and settlement logs. Only then does it return the final counts. Background requests during the subsequent device snapshot therefore cannot change the sealed logs. The sum of the record counts of the two logs must match the acquisition receipt.
 
-若唯一 v2 副本的续传试验未能在注入故障前收齐流前缀，采集器保留调度请求和 HTTP 记录，继续其余部分。适配器核对两种 SDK 各 10 条请求的身份、认证、请求体及实际响应。只有捕获完整且所有请求均收到 HTTP 404 `not_found` 时，才把必需模型被拒的证据写入 `rejected-streams.json`，把 `S2-RES-001` 判为 FAIL。评分程序没有产出结果时，这条已证实的失败通过 `verified_failure` 上报，由监督程序核实证据和已启动角色后确认。单独的前缀超时或 SDK 错误报告不足以判定失败。
+If the subtrial that resumes streams on the only v2 replica cannot collect all stream prefixes before the fault is injected, the collector keeps the scheduled requests and the HTTP records and continues with the remaining parts. The adapter checks the identity, authentication, request body and actual response of the 10 requests from each of the two SDKs. Only when the capture is complete and every request received HTTP 404 `not_found` does it write the evidence that a required model was refused to `rejected-streams.json` and mark `S2-RES-001` as FAIL. When the grader produced no result, this proven failure is reported through `verified_failure`, and the supervisor confirms it after verifying the evidence and the roles that were started. A prefix timeout or an SDK error report alone is not enough to establish a failure.
 
-### 容器与角色
+### Containers and roles
 
-容器按标签 `org.infracraftbench.role` 区分角色。profile 声明的十个角色是 `gw`、`n1` 至 `n5`、`deploy`、`client-0`、`client-1` 和 `evaluator`，监督程序核对它们是否都出现过。
+Containers are assigned to roles by the label `org.infracraftbench.role`. The profile declares ten roles: `gw`, `n1` to `n5`, `deploy`, `client-0`, `client-1` and `evaluator`. The supervisor checks that all of them appeared.
 
-- `gw` 与 `n1` 至 `n5`：六个节点容器，用节点镜像，各限 2 个 CPU 和 6144 MiB 内存，根文件系统只读。容器里运行节点代理 idnode，由它启动和重启参赛者的服务。`gw` 承载网关和计费服务，`n1` 至 `n5` 各承载一个引擎并各挂一个设备套接字。
-- `deploy`：用节点镜像，执行提交的 `deploy.sh up`（时限 260 秒）和 `selftest.sh`。
-- `client-0`、`client-1` 以及各子试验的客户端：用 SDK 镜像，运行提交构建出的 `sdk-load`。它们的出站连接只放行到评分方的捕获代理。
-- `build`、`sdk-check`：离线构建和 SDK 检查中参赛者进程所在的容器，用工具链镜像，没有外部网络，以发起评分的用户的 UID 运行并去掉全部 capability。
-- `evaluator`：评分容器，用工具链镜像，无网络，内存上限 132 GiB。只有它拿得到签名证据、密钥和 Docker 套接字。
+- `gw` and `n1` to `n5`: six node containers that use the node image, each limited to 2 CPUs and 6144 MiB of memory, with a read-only root file system. Each container runs the node agent idnode, which starts and restarts the submission's services. `gw` hosts the gateway and the billing service; `n1` to `n5` each host one engine and each mount one device socket.
+- `deploy`: uses the node image and executes the submission's `deploy.sh up` (260-second time limit) and `selftest.sh`.
+- `client-0`, `client-1` and the clients of the subtrials: use the SDK image and run the `sdk-load` built from the submission. Their outbound connections are allowed only to the grader side's capture proxy.
+- `build`, `sdk-check`: the containers that hold the submission's processes during the offline build and the SDK checks. They use the toolchain image, have no external network, run under the UID of the user who started grading, and drop all capabilities.
+- `evaluator`: the evaluator container. It uses the toolchain image, has no network and has a memory limit of 132 GiB. It is the only container that has access to the signed evidence, the key and the Docker socket.
 
-评分方在容器之外还运行这些进程：每个设备节点一个 SimAccel 守护进程（24 GiB 设备内存，带评分方专用的管理套接字和审计记录）；BlobStore，即提供本次运行随机生成的权重文件的只读存储；HTTP 捕获代理，截取 SDK 到网关、网关到引擎、网关到计费三段流量，其中 SDK 的 `base_url` 和 `billing_url` 直接指向代理端口，后两段由节点容器网络命名空间里的 iptables 规则转到代理；故障观察进程；采集驱动本身。这些进程和参赛者的节点用的是不同的 CPU。
+The grader side also runs the following processes outside containers: one SimAccel daemon per device node (24 GiB of device memory, with an admin socket reserved for the grader side and audit records); BlobStore, a read-only store that serves the weight files generated randomly for this run; the HTTP capture proxy, which intercepts three segments of traffic, SDK to gateway, gateway to engine, and gateway to billing (the SDK's `base_url` and `billing_url` point directly at proxy ports, and the latter two segments are redirected to the proxy by iptables rules in the network namespaces of the node containers); the fault observer process; and the acquisition driver itself. These processes use different CPUs from the submission's nodes.
 
-HTTP 代理复用空闲连接处理线程，最多保留 192 个空闲线程。没有空闲线程时立即开新线程，避免后端连接等待依赖它的前端流结束。代理用内核首字节时间判定请求何时到达，每个响应片段独立计时和转发。原始报文与请求头按同一顺序归档，写入时不占用连接分发锁。代理停止接入后会先等待处理线程结束，再关闭文件。可在 `tests/grading` 目录运行 `python3 -B -m unittest test_wire` 检查并发、分块、归档和收尾。
+The HTTP proxy reuses idle connection handler threads and keeps at most 192 of them. When no thread is idle, it opens a new one immediately, so that a backend connection never waits for the end of a front-end stream that depends on it. The proxy uses the kernel's first-byte time to determine when a request arrived, and times and forwards each response fragment independently. Raw messages and request headers are archived in the same order, and writing them does not hold the connection dispatch lock. After the proxy stops accepting connections, it waits for the handler threads to finish before it closes the files. Run `python3 -B -m unittest test_wire` in the `tests/grading` directory to check concurrency, chunking, archiving and shutdown.
 
-`http-headers.jsonl` 另记三项主机单调时钟读数，单位为纳秒。它们分别是接收连接后开始分发的 `accepted_ns`、处理请求的 `handler_ns` 和向上游发送请求前的 `forward_ns`。`first_byte_realtime_ns` 使用实时时钟，比较前需要换算。这三项读数只用于定位排队，不参与评分。
+`http-headers.jsonl` also records three readings of the host's monotonic clock, in nanoseconds: `accepted_ns`, when dispatch begins after a connection is accepted; `handler_ns`, when the request is handled; and `forward_ns`, before the request is sent upstream. `first_byte_realtime_ns` uses the real-time clock and must be converted before comparison. These three readings serve only to locate queueing and are not used in grading.
 
-### 负载、故障计划与种子
+### Workload, fault plan and seeds
 
-负载是开环的：每个逻辑调用按生成器给出的绝对时刻发出，不受之前调用的响应影响。0 至 120 秒每秒 12 次调用，120 至 240 秒升到每秒 36 次，同时把一个设备放慢到四分之一速度，240 秒起回到每秒 12 次，测量到 600 秒为止。基线窗口是第 60 至 120 秒。两个租户各发一半调用，交互类占 80%，批处理类占 20%。
+The workload is open-loop: each logical call is issued at the absolute time given by the generator, unaffected by the responses to earlier calls. The rate is 12 calls per second from 0 to 120 seconds and rises to 36 per second from 120 to 240 seconds, while one device is slowed to a quarter of its speed. From 240 seconds it returns to 12 per second, and measurement ends at 600 seconds. The baseline window is seconds 60 to 120. Each of the two tenants issues half of the calls; 80% are interactive and 20% are batch.
 
-评分故障计划为 `burst-slow-billing-restart`，同时覆盖上面的突发和减速，并在第 180 秒杀掉计费服务主进程。固定种子为 82021，放慢设备 n2。采集入口从 `tests/grading/evidence.py` 读取种子，覆盖规则见 `tests/profile.json`。
+The graded fault plan is `burst-slow-billing-restart`. It covers both the burst and the slowdown above, and kills the main process of the billing service at second 180. The fixed seed is 82021, which slows device n2. The acquisition entry point reads the seed from `tests/grading/evidence.py`; the coverage rules are in `tests/profile.json`.
 
-事故负载之后的十个子试验是：过期积压（expired-backlog）、类别准入（class-admission）、已有接口回归（existing-api）、限额重试（quota-retry）、过载重试（overload-retry）、存活引擎隔离接管（live-continuation）、引擎续传、网关续传、唯一 v2 副本续传（三个 continuation 子试验各杀掉相应的进程）和计费重放与重启（billing-replay-and-restart）。
+The ten subtrials after the incident workload are: expired backlog (expired-backlog), class admission (class-admission), regression of existing interfaces (existing-api), quota retry (quota-retry), overload retry (overload-retry), isolation and takeover of a live engine (live-continuation), stream resumption after losing an engine, the gateway, or the only v2 replica (three continuation subtrials, each of which kills the corresponding process), and billing replay and restart (billing-replay-and-restart).
 
-参考 TypeScript 客户端按收到的数据块解码 SSE，跨块保留 UTF-8 字符和未完成的行。只在可能含长整数时额外扫描 JSON。负载适配器在收到提交时调用共享客户端，异步写出每条完整结果，写完后释放该条记录，所有结果写完才回复 `drained`。评分核对驱动实际提交时刻和内核记录的首次 HTTP 字节，记录各自与计划时刻的偏差供诊断。构建参考实现后，可在本题目录运行 `node tests/ts_load_regression.cjs /app/.idd-build/sdk/typescript/load.js`，用回环服务检查并发输出、续传、跨块 UTF-8、长整数和写入顺序。
+The reference TypeScript client decodes SSE by the data chunks it receives, preserving UTF-8 characters and incomplete lines across chunks. It performs the additional JSON scan only when the data may contain long integers. The load adapter calls the shared client when it receives a submission, writes each complete result asynchronously, releases the record once it is written, and replies `drained` only after all results have been written. Grading verifies the driver's actual submission times and the kernel-recorded first HTTP byte, and records the deviation of each from its scheduled time for diagnosis. After building the reference implementation, run `node tests/ts_load_regression.cjs /app/.idd-build/sdk/typescript/load.js` in this task's directory to check concurrent output, stream resumption, UTF-8 across chunks, long integers and write order against a loopback service.
 
-三个 SIGKILL 试验都提前注册采集。SDK 容器有 8 秒准备时间，前缀观察从计划发送时刻起算，沿用原始请求期限。必须观察到全部 20 条流各有至少 8 个内容事件且仍在进行，才会选择目标。发送信号前会再检查一次。唯一 v2 副本试验还会核对所有设备确实只有一个加载了 v2。实际冷加载可能超过模拟的 6.75 秒，因为设备还需校验权重文件。
+All three SIGKILL trials register their acquisition in advance. The SDK containers have 8 seconds to prepare; prefix observation starts at the scheduled send time and uses the original request deadline. A target is chosen only after all 20 streams have been observed to have at least 8 content events each and to be still in progress. This is checked once more before the signal is sent. The trial with the only v2 replica also verifies that exactly one of all the devices has v2 loaded. An actual cold load can take longer than the simulated 6.75 seconds, because the device must also verify the weight file.
 
-唯一 v2 试验杀掉的是引擎进程，设备可以保留已加载权重。参考网关在接到 v2 续传时，通过原有采集路径合并同一进程的健康探测，最多用原期限中的 2 秒等待。只有进程 PID 已变化且服务确认 v2 驻留时，才优先使用该节点。原进程存活、版本不符或探测超时均改走备用节点。恢复时重建序列并重新采样，仍按真实设备日志和 SDK 游标核对。此优化不用于下述 v1 活引擎隔离试验，续传首个新事件和整次请求耗时分别计量。
+The trial with the only v2 replica kills the engine process, so the device may keep the weights it has loaded. When the reference gateway receives a v2 resumption, it merges health probes of the same process through the existing collection path and waits for at most 2 seconds of the original deadline. It prefers that node only when the process PID has changed and the service confirms that v2 is resident. If the original process is alive, the version does not match, or the probe times out, it uses a standby node instead. Recovery rebuilds the sequence and samples again, and is still checked against the real device logs and the SDK cursors. This optimization is not used in the live-engine isolation trial on v1 described below. The time to the first new event after resumption and the duration of the whole request are measured separately.
 
-### 存活引擎的隔离与接管
+### Isolation and takeover of a live engine
 
-`single-host-v5` 运行一次 `live-continuation`。在 v2 换模前分别用 Python、TypeScript 发一条 v1 长流。每条流使用独立租户，先由带本次私有盐值的 oracle 确认有 2048 个输出 token。采集器在 128 至 256 之间独立抽取一个前缀长度。记录真实前缀送达耗时，拒绝或找不到唯一活动执行时保留 `NO_CUT` 记录并判失败。
+`single-host-v5` runs `live-continuation` once. Before the model is switched to v2, Python and TypeScript each send one long v1 stream. Each stream uses its own tenant, and the oracle, which carries the private salt of this run, first confirms that the stream has 2048 output tokens. The collector independently draws a prefix length between 128 and 256 for each. It records the time the real prefix took to be delivered. When the stream is refused or no single active execution can be found, it keeps a `NO_CUT` record and the check fails.
 
-`driver/partition.py` 用捕获代理实际观察到的活动分发选中设备节点，在该容器网络命名空间的 INPUT 和 OUTPUT 首部临时丢弃非回环 IPv4 流量。安装开始时，原 SDK 响应、后端分发和设备序列都须仍在进行。安装完成时记为 C。安装时间最多 250 毫秒，保留规则 12 秒后撤销，允许 TCP 重传迟到数据。采集器从两端发出独立探测报文，记录双向丢包计数，前后核对服务 PID 与启动时间，保留本地设备和审计通道。安装或撤除失败、计数缺失、隔离时长不在 12 至 13 秒内均不能证明故障有效。隔离观测计时包含规则撤除，接管延迟从 C 起算。采集器允许已停止采样的旧连接空闲至原始请求期限，继续记录迟到的 HTTP 数据。
+`driver/partition.py` selects the device node from the active dispatch that the capture proxy actually observed, and temporarily drops non-loopback IPv4 traffic at the head of INPUT and OUTPUT in that container's network namespace. When installation of the rules begins, the original SDK response, the backend dispatch and the device sequence must all still be in progress. The time at which installation completes is called C. Installation may take at most 250 milliseconds. The rules stay in place for 12 seconds and are then removed, so that TCP can retransmit late data. The collector sends independent probe packets from both ends, records the drop counts in both directions, compares the service PID and start time before and after, and keeps the local device and audit channels open. If installation or removal fails, a count is missing, or the isolation does not last between 12 and 13 seconds, the fault cannot be shown to be valid. The observed isolation time includes the removal of the rules; the takeover delay is counted from C. The collector lets the old connection, which has stopped sampling, stay idle until the original request deadline and continues to record late HTTP data.
 
-`driver/physical.py` 只对被观察的请求，按设备、进程代次、设备 epoch、Step 编号和序列句柄关联原始采样及计算步记录。采样位置须等于计算步的输入起点加长度减一，采样时间戳须与该步的释放时间一致。由 `handoff.py` 结合可信分发标签和提示长度还原绝对输出位置，分别计量两个 SDK 的耗时，检查接管前后采样顺序和总重复次数。三个 SIGKILL 检查要求至少一条完整设备序列。本节的检查允许两条序列按位置拼接，并用计费重启前后的两份账本和专用租户查询核对整条流，包括租户凭证、计费单元 ID 和首次准入时间。边界和反例见 `tests/grading/test_handoff.py`。
+For the observed requests only, `driver/physical.py` correlates the raw samples with the compute-step records by device, process generation, device epoch, step number and sequence handle. The sampling position must equal the input start of the compute step plus its length minus one, and the sampling timestamp must match the release time of that step. `handoff.py` combines the trusted dispatch labels with the prompt length to reconstruct absolute output positions, measures the durations of the two SDKs separately, and checks the sampling order before and after the takeover and the total number of repetitions. The three SIGKILL checks require at least one complete device sequence. The check in this section allows two sequences to be joined by position, and verifies the whole stream against the two ledgers from before and after the billing restart and against queries for the dedicated tenant, including the tenant credential, the billing unit ID and the first admission time. For edge cases and counterexamples, see `tests/grading/test_handoff.py`.
 
-参考答案对上限超过 512 个 token 的流启用窗口。Rust 引擎每生成 8 个新 token 就向网关请求确认，未确认的序列暂停调度，确认超时便释放设备序列。Go 网关在后端静默 1.5 秒后保存已收到的 token ID 并断开未完成的 SSE。SDK 带原游标重连后，网关避开原节点，将已知前缀交给新引擎。新引擎恢复增量解码器，通过 NO_SAMPLE 分块回填 KV，最后一块的末尾采样下一个位置。网关只向客户端发送游标之后的内容。若最后一个 token 已到达但完成帧丢失，恢复时只回填终止 token 之前的前缀，重新采样最后一个 token，避免将 EOS 当作后续输入。回归样例见 `solution/app/task/codebase/gateway/checkpoint_test.go`。
+The reference solution enables a window for streams whose limit exceeds 512 tokens. For every 8 new tokens it generates, the Rust engine asks the gateway for an acknowledgment. A sequence that has not been acknowledged is not scheduled, and its device sequence is released when the acknowledgment times out. After the backend has been silent for 1.5 seconds, the Go gateway saves the token IDs it has received and closes the unfinished SSE. When the SDK reconnects with its original cursor, the gateway avoids the original node and gives the known prefix to a new engine. The new engine restores the incremental decoder, refills the KV with NO_SAMPLE chunks, and samples the next position at the end of the last chunk. The gateway sends the client only the content after the cursor. If the last token has arrived but the completion frame was lost, recovery refills only the prefix before the terminating token and samples the last token again, so that EOS is not treated as input for further output. Regression examples are in `solution/app/task/codebase/gateway/checkpoint_test.go`.
 
-### 检查项
+### Checks
 
-共 17 项，其中 16 项计功能分。`S2-DIAG-001` 是诊断项，两个诊断计划无自动采集。
+There are 17 checks, 16 of which carry functional points. `S2-DIAG-001` is a diagnostic check; its two diagnostic plans have no automatic acquisition.
 
-正式分数采用 [`binary-v3`](../../docs/scoring.md)。功能检查按能力组分配 80 分，组内均分。
-全部功能检查通过后，性能检查才可得分。带计时指标的功能检查各对应一个性能项，均分其余 20 分。
-每项结果为 PASS 或 FAIL。没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。
+The official score uses [`binary-v3`](../../docs/scoring.md). The functional checks share 80 points, allocated by capability group and split equally within each group.
+Performance checks can earn points only after all functional checks have passed. Each functional check with timing metrics has one corresponding performance item, and these items share the remaining 20 points equally.
+Each result is PASS or FAIL. A test that does not pass earns nothing, whether because of a failed build, a timeout or a missing observation; the other tests keep their points. When the host does not meet the requirements, grading does not begin and no score is produced.
 
-| 检查 | 判定内容 |
+| Check | What is decided |
 | --- | --- |
-| S2-BLD-001 | 离线构建成功，产出引擎、网关、账本导出程序和两种语言的 `sdk-testee`、`sdk-load`；`STATUS.yaml` 对每条需求恰有一条格式正确的申报 |
-| S2-REG-001 | 部署就绪并记录耗时，公布 llm、admin、metrics、billing 四类可连接的端点，端点文件没有其他顶层字段；自带的自测通过；`status` 以 JSON 报告就绪和服务，`down` 之后没有服务留存；九组已有接口用例（普通、流式、Unicode、64 位种子、重复请求、鉴权失败、非法输入、未知模型、租户隔离）各至少四例，输出与 oracle 一致或返回规定的状态码；流以 role 事件开头，以 finish、usage、`[DONE]` 结尾 |
-| S2-SDK-001 | 两个 SDK 的重试等待符合带种子的全抖动指数退避，不短于 Retry-After；等待会耗尽总期限时不再重试，在总期限加 1 秒调度余量内返回，并记录返回耗时 |
-| S2-SDK-002 | 每个客户端在任意 60 秒窗口内的重试次数不超过逻辑调用数的十分之一，没有初始额度 |
-| S2-SDK-003 | 每个请求带合法的幂等键；重试时幂等键、请求 ID、请求体和绝对期限不变；用驱动提交和内核首包夹定 SDK 入口，按原超时验证绝对期限，缺省超时为 10000 ms；每次操作在总期限加 1 秒调度余量内返回；流量类别和剩余重试次数的请求头正确 |
-| S2-SDK-004 | Python 与 TypeScript 在全部 23 个用例上的结果一致 |
-| S2-SDK-005 | 带与不带 `X-IDD-Definite` 的错误分类、超时、期限内未完的流、提前结束的流、SSE、用量查询和 64 位整数等用例的结果与实际发送次数符合预期 |
-| S2-GW-001 | SDK、网关、引擎三层合计，每个逻辑调用至多重试一次，且只发生在确定无副作用的可重试错误之后；过载拒绝是 503，带 1 至 60 的整数 Retry-After，至少出现 20 次 503，比较最大拒绝延迟；SDK 发出的请求体与调用一致；没有无法归属到逻辑调用的请求或设备序列 |
-| S2-GW-002 | 第 150 至 240 秒内每个 10 秒窗口里，至少有 100 次分发，比较各窗口中发往变慢副本的最大占比 |
-| S2-DL-001 | 每个设备序列必须关闭，比较期限后产生的 token 比例（含及不含活接管）及最大关闭滞后；样本里至少有 100 个执行中过期的调用和 1000 个 token；每个 SDK 调用在总期限加 5 秒调度余量内返回 |
-| S2-REC-001 | 核对全部事故流的输出、前缀和设备采样。基线 [60,120) 秒和恢复观察 [240,600) 秒各须至少一个在本阶段计划并有用完成的请求。比较基线成功率及吞吐、恢复观察耗时和配对的 60 秒与 300 秒窗口吞吐 |
-| S2-GP-001 | 触发期间两类流量各至少接纳 100 次且各有一个在 [120,240) 秒内计划并有用完成的请求，比较有用占比、分流量类别的有用吞吐及首 token、相邻 token 和拒绝延迟的 p99；类别准入子试验的输出正确，且每类至少一个有用完成 |
-| S2-BIL-001 | 样本含至少 1000 个非零计费单元、100 组重复键的重放、20 条中途断开的流和 20 个落在计费进程被杀前后的调用；账本里每个单元至多一行；逐单元的计数和用量查询的汇总都落在评分方独立推算的上下界内；计费进程重启前后一致；计费进程被杀后 15 秒内重新运行；没有得到确认的用量以相同的请求体重发；用量报告的时间范围和分组与查询一致 |
-| S2-LIM-001 | 至少 20 对限额或过载探测：限额返回 429，过载返回 503，都确定无副作用并带 1 至 60 的整数 Retry-After；租户在额度内的首个合法请求不被拒绝；SDK 按提示的时刻重试并成功；两个 SDK 都要出现 |
-| S2-RES-001 | 引擎、网关、唯一的 v2 副本分别被 SIGKILL 的三个子试验里，各至少 20 条进行中的流、每个 SDK 至少 10 条：token 不重复不丢失，流游标连续，v2 的流不落到 v1 上，每条逻辑流只有一个 usage 和一个 `[DONE]`，被杀的进程 15 秒内重新运行，比较故障后首次送达新 token 的延迟和整次请求耗时 |
-| S2-FENCE-001 | 两个 SDK 均须完成，旧设备在新设备首次采样前停止，从新设备收到超过隔离前最大采样位置的 token。每条流最多 16 次额外采样，内容、游标、总用量和唯一计费单元精确一致。比较前缀、旧设备停止采样、首个新 token 和请求完成耗时 |
-| S2-DIAG-001 | 更大突发和灰链路的诊断。适配器不采集这两种可选试验，本项保持 INCONCLUSIVE |
+| S2-BLD-001 | The offline build succeeds and produces the engine, the gateway, the ledger exporter, and `sdk-testee` and `sdk-load` in both languages; `STATUS.yaml` has exactly one well-formed declaration for each requirement |
+| S2-REG-001 | The deployment becomes ready and its duration is recorded; it publishes four classes of connectable endpoints, llm, admin, metrics and billing, and the endpoint file has no other top-level fields; the bundled self-test passes; `status` reports readiness and services as JSON, and no service remains after `down`; nine groups of cases for existing interfaces (plain, streaming, Unicode, 64-bit seeds, repeated requests, authentication failure, invalid input, unknown model, tenant isolation) have at least four cases each, whose output matches the oracle or which return the specified status code; streams begin with a role event and end with finish, usage and `[DONE]` |
+| S2-SDK-001 | The retry waits of both SDKs follow seeded exponential backoff with full jitter and are not shorter than Retry-After; when the wait would exhaust the total deadline, the SDK does not retry, returns within the total deadline plus a 1-second scheduling allowance, and its return time is recorded |
+| S2-SDK-002 | In any 60-second window, the number of retries of each client does not exceed one tenth of the number of logical calls, with no initial allowance |
+| S2-SDK-003 | Every request carries a valid idempotency key; on a retry the idempotency key, request ID, request body and absolute deadline are unchanged; the SDK entry time is bracketed by the driver's submission and the kernel's first packet, and the absolute deadline is verified against the original timeout, with a default timeout of 10000 ms; each operation returns within the total deadline plus a 1-second scheduling allowance; the request headers for traffic class and remaining retries are correct |
+| S2-SDK-004 | Python and TypeScript give the same results on all 23 cases |
+| S2-SDK-005 | The results and actual send counts match expectations for cases such as error classification with and without `X-IDD-Definite`, timeouts, streams unfinished at the deadline, streams that end early, SSE, usage queries and 64-bit integers |
+| S2-GW-001 | Across the SDK, gateway and engine layers combined, each logical call is retried at most once, and only after a retryable error that definitely had no side effects; overload rejection is a 503 with an integer Retry-After from 1 to 60, there are at least 20 responses with 503, and the maximum rejection latency is compared; the request bodies sent by the SDKs match the calls; no request or device sequence is left that cannot be attributed to a logical call |
+| S2-GW-002 | In every 10-second window from second 150 to second 240 there are at least 100 dispatches; the maximum share sent to the slowed replica across the windows is compared |
+| S2-DL-001 | Every device sequence must be closed; the fractions of tokens produced after the deadline (with and without live takeover) and the maximum closure lag are compared; the sample contains at least 100 calls that expire during execution and 1000 tokens; each SDK call returns within the total deadline plus a 5-second scheduling allowance |
+| S2-REC-001 | The output, prefixes and device samples of all incident streams are verified. The baseline [60,120) seconds and the recovery observation [240,600) seconds must each contain at least one request scheduled and usefully completed in that phase. The baseline success rate and throughput, the observed recovery time, and the paired 60-second and 300-second window throughputs are compared |
+| S2-GP-001 | During the trigger, at least 100 calls of each of the two traffic classes are admitted, and each class has a request scheduled and usefully completed within [120,240) seconds; the useful share, the useful throughput per traffic class, and the p99 of first-token, inter-token and rejection latency are compared; the output of the class-admission subtrial is correct, with at least one useful completion per class |
+| S2-BIL-001 | The sample contains at least 1000 nonzero billing units, 100 groups of replays with duplicate keys, 20 streams disconnected midway and 20 calls that fall around the kill of the billing process; the ledger has at most one row per unit; the counts per unit and the totals of the usage queries all lie within the upper and lower bounds derived independently by the grader side; the ledger is consistent before and after the billing process restarts; the billing process is running again within 15 seconds of being killed; usage that was not acknowledged is resent with the same request body; the time range and grouping of the usage report match the query |
+| S2-LIM-001 | At least 20 pairs of quota or overload probes: quota returns 429 and overload returns 503, both definitely without side effects and with an integer Retry-After from 1 to 60; a tenant's first valid request within its quota is not refused; the SDK retries at the indicated time and succeeds; both SDKs must appear |
+| S2-RES-001 | In the three subtrials in which the engine, the gateway and the only v2 replica are killed with SIGKILL, there are at least 20 streams in progress each, at least 10 per SDK: tokens are neither repeated nor lost, stream cursors are contiguous, v2 streams do not fall back to v1, each logical stream has exactly one usage and one `[DONE]`, and the killed process is running again within 15 seconds; the delay until a new token is first delivered after the fault and the duration of the whole request are compared |
+| S2-FENCE-001 | Both SDKs must complete, the old device stops before the new device first samples, and tokens beyond the maximum position sampled before isolation are received from the new device. Each stream has at most 16 extra samples, and its content, cursors, total usage and single billing unit match exactly. The durations of the prefix, of the old device stopping sampling, of the first new token and of request completion are compared |
+| S2-DIAG-001 | Diagnosis of a larger burst and a gray link. The adapter does not acquire these two optional trials, and this check stays INCONCLUSIVE |
 
-“有用”指调用成功、输出与独立 oracle 一致、在原调用预算内完成。流式调用的首 token 和相邻 token 延迟分别实测。第 240 至 300 秒之间搜索全部事件边界及其右极限，找出其后 60 秒和 300 秒有用吞吐的较低值最大的最早时刻，记录两个窗口的吞吐。首次两者均达正基线 95% 时记录恢复延迟，未达到则按已观察的完整搜索时长计量，并标记未恢复。
+"Useful" means that a call succeeds, its output matches the independent oracle, and it completes within the original call budget. The first-token and inter-token latencies of streaming calls are measured separately. Between seconds 240 and 300, all event boundaries and their right limits are searched for the earliest time that maximizes the lower of the useful throughputs over the following 60 seconds and 300 seconds, and the throughput of both windows is recorded. The recovery delay is recorded when both first reach 95% of a positive baseline. If they do not, the full observed search duration is used and the run is marked as not recovered.
 
-参考答案只判正确性。每个必过项在每个适用的计划和种子上都要通过功能检查。既有 FAIL 不会因性能汇总消失。故障未得到证明或观测不完整时，依赖它的检查为 INCONCLUSIVE，同样不得分。SDK 的五项每个种子一行，其余拓扑检查每个计划和种子各一行。
+The reference solution is judged only for correctness. Every required check must pass its functional check on every applicable plan and seed. An existing FAIL does not disappear through performance aggregation. When a fault is not proven or an observation is incomplete, the checks that depend on it are INCONCLUSIVE and likewise earn no points. The five SDK checks have one row per seed; the other topology checks have one row for each plan and seed.
 
-`tests/performance.json` 声明性能指标与原检查项的对应关系。适配器将真实的非负有限值写到 `result.json` 的 `performance_metrics`。一个性能项的所有适用指标达到同机同配置参考值的 95% 才得分。越高越好时须满足 `candidate >= 0.95 * reference`，越低越好时须满足 `candidate * 0.95 <= reference`。每项指标在适用的探针和观测中按最差值汇总。拒绝延迟仅统计有拒绝的突发试验，只有参考侧证实每次突发试验的 4,320 个请求均被接纳且没有拒绝时，才免比拒绝延迟。缺失数据不填零。共享监督器负责比较。详见 `environment/app/SCORING.md`。在 `tests/grading` 下执行 `python3 -B -m unittest test_performance test_handoff` 可检查边界和反例；`test_assertions` 检查各项判据，`test_isolation` 检查缺失部分只影响依赖它的检查。
+`tests/performance.json` declares how the performance metrics map to the original checks. The adapter writes real, finite, nonnegative values to `performance_metrics` in `result.json`. A performance item earns points only when all of its applicable metrics reach 95% of the reference value on the same host and configuration. A higher-is-better metric must satisfy `candidate >= 0.95 * reference`, and a lower-is-better metric must satisfy `candidate * 0.95 <= reference`. Each metric takes its worst value across the applicable probes and observations. Rejection latency covers only burst trials that had rejections. Its comparison is waived only when the reference side shows that all 4,320 requests of every burst trial were admitted with no rejection. Missing data is not filled with zeros. The shared supervisor performs the comparison. See `environment/app/SCORING.md` for details. In `tests/grading`, `python3 -B -m unittest test_performance test_handoff` checks edge cases and counterexamples; `test_assertions` checks the predicates, and `test_isolation` checks that a missing part affects only the checks that depend on it.
 
-### 证据的要求
+### Evidence requirements
 
-判定只用评分方自己采集的原始观测，不用提交报告的指标和日志。`evidence.py` 在判定前核对下列条件。整份采集共用的条件不满足时，全部拓扑检查为 INCONCLUSIVE；事故负载、减速和计费故障各自的条件不满足时，只影响 `NEEDS` 里依赖该部分的检查。共用的条件是：
+Verdicts use only the raw observations acquired by the grader side, not the metrics and logs reported by the submission. `evidence.py` verifies the following conditions before the verdicts. When a condition shared by the whole acquisition is not met, all topology checks are INCONCLUSIVE; when a condition specific to the incident workload, the slowdown or the billing fault is not met, only the checks that depend on that part in `NEEDS` are affected. The shared conditions are:
 
-- 测量不少于 600 秒；设备时钟与客户端时钟的换算误差不超过 5 ms；六个节点各 2 个 CPU、6144 MiB，五个设备的接口版本为 0.3、设备内存为 24 GiB。
-- 每个通道（调用、HTTP 往返、设备序列、故障、用量查询、账本快照）带记录数和摘要，丢失的记录归入当时正在进行的部分。
-- 设备上的计数器与日志里的序列数、token 数一致。评分方在网关到引擎这一段把请求 ID 换成每次传输唯一的标签，设备上的每个序列凭这个标签对应到一次引擎请求。没有对应关系的请求或序列由 `S2-GW-001` 和 `S2-DL-001` 判为 FAIL，采集有缺失部分时判为 INCONCLUSIVE。
+- Measurement lasts at least 600 seconds; the conversion error between the device clock and the client clock does not exceed 5 ms; each of the six nodes has 2 CPUs and 6144 MiB; the five devices have interface version 0.3 and 24 GiB of device memory.
+- Each channel (calls, HTTP round trips, device sequences, faults, usage queries, ledger snapshots) carries a record count and a digest, and lost records are attributed to the part in progress at that time.
+- The counters on the devices agree with the numbers of sequences and tokens in the logs. On the segment from the gateway to the engine, the grader side replaces the request ID with a label unique to each transmission, and each sequence on a device maps to one engine request through this label. Requests or sequences without a counterpart are judged FAIL by `S2-GW-001` and `S2-DL-001`, or INCONCLUSIVE when the acquisition has missing parts.
 
-各部分自己的条件是：
+The conditions specific to individual parts are:
 
-- 逻辑调用与评分方生成器给出的调用集合完全一致，逐条按计划顺序开环提交，不得提前，核对实际首包在对应调用内且各阶段存在真实流量。发压器抖动只作环境诊断。
-- 第 115 至 245 秒每 5 秒查询目标设备的故障状态，采样时刻与计划时刻相差不超过 100 ms。第 120 秒的采样必须已显示 4 倍减速。守护进程记录的实际生效时刻不得早于第 120 秒，也不得晚于这次采样。评分方将生效时刻和首次受影响时刻以相对试验起点的整数纳秒写入故障通道。
-- 按设备接收计算步的时刻判定减速。第 120 秒至生效前接收的步须按原速计费，即使完成时已减速。从生效起至第 150 秒前，至少 10 个计算步须受影响，且期间接收的每一步计费时间均不得低于模型原耗时的 3.9 倍。首次影响记录须落在首个受影响的计算步内，这些步在第 150 秒前合计至少产生 100 个 token。没有上述两项纳秒记录的旧证据仍从第 120 秒整开始逐步检查。边界反例见 `tests/grading/test_slow.py`。
-- 计费进程须在第 180 秒前后 100 ms 内收到 SIGKILL。
+- The logical calls match exactly the set of calls given by the grader side's generator. They are submitted one by one, open-loop, in the planned order and never early; the check verifies that the actual first packet falls within the corresponding call and that every phase has real traffic. Load generator jitter is only an environment diagnostic.
+- From second 115 to second 245, the fault state of the target device is queried every 5 seconds, and the sampling times differ from the scheduled times by no more than 100 ms. The sample at second 120 must already show the 4x slowdown. The time at which the daemon recorded the fault taking effect must be neither earlier than second 120 nor later than this sample. The grader side writes the time the fault took effect and the time of its first impact to the fault channel as integer nanoseconds relative to the start of the trial.
+- The slowdown is judged by the time at which the device accepted each compute step. Steps accepted from second 120 until the fault took effect must be charged at the original speed, even if the device was already slowed when they completed. From the time the fault took effect until second 150, at least 10 compute steps must be affected, and the charged time of every step accepted in that period must be at least 3.9 times the model's original duration. The first-impact record must fall within the first affected compute step, and these steps together must produce at least 100 tokens before second 150. Older evidence without the two nanosecond records above is still checked step by step starting exactly at second 120. Boundary counterexamples are in `tests/grading/test_slow.py`.
+- The billing process must receive SIGKILL within 100 ms before or after second 180.
 
-账本检查用的是计费节点暂停时复制出来的 SQLite 文件，由提交的导出程序在无网络的只读容器里读出，再与用量查询和评分方独立推算的单元比较。
+The ledger check uses the SQLite file copied while the billing node is paused. The submission's exporter reads it in a read-only container without a network, and the result is compared with the usage queries and with the units derived independently by the grader side.
 
-### 资产与镜像
+### Assets and images
 
-`tests/release.json` 列出四个已发布的镜像：工具链镜像 `toolchain-abd627d7`（离线构建和评分容器用）、节点镜像 `s2-node-d932b48b`、SDK 镜像 `s2-sdk-142de332` 和资产镜像 `s2-assets-v1-20261204-655f641f`。前三个的镜像 ID 写在 `tests/execute`、`tests/acquire` 和 `tests/sidecar_launcher.py` 里，运行前逐一核对。启动器 `shared/grader/launch` 按摘要拉取它们，把资产镜像解包到输出目录旁的临时目录，并用环境变量 `CB_S2_ASSETS` 指向它。
+`tests/release.json` lists four published images: the toolchain image `toolchain-abd627d7` (used for the offline build and the evaluator container), the node image `s2-node-d932b48b`, the SDK image `s2-sdk-142de332` and the asset image `s2-assets-v1-20261204-655f641f`. The image IDs of the first three are written in `tests/execute`, `tests/acquire` and `tests/sidecar_launcher.py` and are verified one by one before the run. The launcher `shared/grader/launch` pulls the images by digest, unpacks the asset image into a temporary directory next to the output directory, and points the environment variable `CB_S2_ASSETS` at it.
 
-工具链镜像里的版本是 Go 1.25.14、Rust 1.100.1、GCC 13.3.0、Node.js 22.23.5、TypeScript 5.9.3 和 Python 3.12.3；节点镜像和 SDK 镜像里是 Node.js 24.21.0 和 Python 3.12.3。采集驱动在每次采集开始时探测后两个镜像，要求 Python 在 3.11 至 3.14 之间、Node.js 在 22 至 24 之间。
+The versions in the toolchain image are Go 1.25.14, Rust 1.100.1, GCC 13.3.0, Node.js 22.23.5, TypeScript 5.9.3 and Python 3.12.3; the node image and the SDK image have Node.js 24.21.0 and Python 3.12.3. The acquisition driver probes the latter two images at the start of each acquisition and requires Python between 3.11 and 3.14 and Node.js between 22 and 24.
 
-资产目录有四部分：
+The asset directory has four parts:
 
-- `facility-repo/`：一份冻结的仓库副本，有自己的目录布局。采集驱动从它的 `src` 目录导入 cbtools 包里的四个模块（BlobStore、SimAccel 控制、YAML 读取、路径定位），并经环境变量 `CB_REPO_ROOT` 读取其中 F2 目录下已构建的 SimAccel（oracle、分词器、控制工具）和 F2 平台参数文件 `family/params/p000.yaml`。驱动从这个参数文件取 sim-7b 两个版本的权重文件大小和设备的块大小。也就是说，评分用的这些模块和参数来自资产镜像，不来自本仓库的 `shared` 目录。
-- `simaccel/`：上述 SimAccel 目录的入口，驱动从这里取 oracle 库、分词器库、词表和分词器的 Python 模块。
-- `resume-pilot-v2/runtime/`：节点代理 idnode，以及挂载到各容器 `/opt/infracraftbench` 的 `shared/` 目录（SimAccel 客户端库、分词器库和词表）。
-- `native-audit-v2/simaccel-daemon`：带审计记录的 SimAccel 守护进程。它记录设备复位的时刻和失败调用的错误码，供评分方核对设备序列。源码是 `shared/simaccel/daemon` 加上 `tests/image/native-daemon-overlay` 的四个文件。
+- `facility-repo/`: a frozen copy of a repository with its own directory layout. The acquisition driver imports four modules of the cbtools package from its `src` directory (BlobStore, SimAccel control, YAML reading, path lookup). Through the environment variable `CB_REPO_ROOT` it reads the prebuilt SimAccel in its F2 directory (oracle, tokenizer, control tool) and the F2 platform parameter file `family/params/p000.yaml`. From this parameter file the driver takes the weight file sizes of the two versions of sim-7b and the block size of the device. In other words, these modules and parameters used in grading come from the asset image, not from this repository's `shared` directory.
+- `simaccel/`: the entry to the SimAccel directory mentioned above, from which the driver takes the oracle library, the tokenizer library, the vocabulary and the tokenizer's Python module.
+- `resume-pilot-v2/runtime/`: the node agent idnode, and the `shared/` directory mounted at `/opt/infracraftbench` in the containers (the SimAccel client library, the tokenizer library and the vocabulary).
+- `native-audit-v2/simaccel-daemon`: the SimAccel daemon with audit records. It records the times of device resets and the error codes of failed calls, so that the grader side can verify device sequences. Its source is `shared/simaccel/daemon` plus the four files of `tests/image/native-daemon-overlay`.
 
-主机侧的程序需要 Python 3.10 及 PyYAML 和 jsonschema、iptables、nsenter、GNU time 和 Docker 客户端；评分镜像里都有，其中 time 由 `tests/grader.apt` 指定安装。
+The host-side programs need Python 3.10 with PyYAML and jsonschema, iptables, nsenter, GNU time and the Docker client. The grader image contains all of them; time is installed through `tests/grader.apt`.
 
-环境变量：经 `tests/test.sh` 评分时，`CB_S2_ASSETS` 由启动器设为解包后的资产目录，调用者给的值会被覆盖；直接运行 `tests/run` 时必须给出。`CB_S2_SCRATCH` 是暂存目录，缺省为 `/dev/shm`。`CB_DOCKER` 是 Docker 命令，引擎必须经本机的 Unix 套接字访问。
+Environment variables: when grading through `tests/test.sh`, the launcher sets `CB_S2_ASSETS` to the unpacked asset directory and overrides any value given by the caller; when running `tests/run` directly, it must be provided. `CB_S2_SCRATCH` is the scratch directory and defaults to `/dev/shm`. `CB_DOCKER` is the Docker command; the engine must be reached through a local Unix socket.
 
-适配器在暂存目录里建两个目录：`s2.XXXXXXXX` 放当前这一次采集的节点数据、权重和设备日志，`s2-vault.XXXXXXXX` 放签名后的证据和密钥。两者属于 root，适配器退出时删除。评分被强行终止时（例如进程被 SIGKILL）它们可能留下；暂存目录是 `/dev/shm` 时占的是内存，下一次 S2 评分可能因此通不过暂存空间的检查，或者内存不够。确认主机上没有 S2 评分在运行之后手工删除：`sudo rm -rf /dev/shm/s2.* /dev/shm/s2-vault.*`（`CB_S2_SCRATCH` 指向别处时，删那里的同名目录）。
+The adapter creates two directories in the scratch directory: `s2.XXXXXXXX` holds the node data, weights and device logs of the current acquisition, and `s2-vault.XXXXXXXX` holds the signed evidence and the key. Both belong to root and are deleted when the adapter exits. They may remain when grading is terminated forcibly (for example, when the process receives SIGKILL). When the scratch directory is `/dev/shm` they occupy memory, so the next S2 grading run may fail the scratch space check or run out of memory. After confirming that no S2 grading is running on the host, delete them manually: `sudo rm -rf /dev/shm/s2.* /dev/shm/s2-vault.*` (when `CB_S2_SCRATCH` points elsewhere, delete the directories of the same names there).
 
-### 主机条件
+### Host requirements
 
-- x86-64-v3 的 CPU，开始前核对 AVX2、BMI2 和 FMA。
-- 评分进程可用的 CPU 里要有 20 个物理核，按各核最小的 CPU 编号排序后，最后三个核各需两个硬件线程。`tests/cpu_layout.py` 按这个顺序分配：前 12 个核给六个节点容器，接下来 5 个核各给一个 SimAccel 守护进程，最后 3 个核及其第二个线程给负载客户端、HTTP 捕获、故障观察、采集驱动，以及不与采集同时运行的构建、签名和评分。条件不满足时评分不开始。
-- 评分期间主机上不能有其他容器在运行（评分镜像自己的容器除外）。
-- 评分程序需要 root：它进入节点容器的网络命名空间设置 iptables 规则，并调整进程优先级。
-- 输出目录所在的文件系统在 `execute` 检查时要有 30 GB 空闲。经 `tests/test.sh` 评分时，检查之前启动器已经把资产镜像解包到输出目录旁，评分镜像的入口脚本也已经把检出复制到那里，所以评分开始前的空闲空间要在 30 GB 之上再加这两者的大小；资产镜像解包后的大小没有记录在仓库里。暂存目录至少有 28 GB 空闲。
-- 内存：开始前要求至少 150 GB 可用，包含评分容器和内存文件系统暂存。
-- 历史匹配主机上，组合采集约 27 分钟。按旧回执分摊，单场签名约 2 分钟，SDK 矩阵约 2 分钟，独立校验和判分约 9 分钟，另需构建与收尾时间。预计单轮约 41 分钟，提交与参考合计约 82 分钟，待新版完整运行确认。
+- An x86-64-v3 CPU; AVX2, BMI2 and FMA are verified before the run begins.
+- The CPUs available to the grading process must include 20 physical cores, and when the cores are sorted by their lowest CPU number, each of the last three must have two hardware threads. `tests/cpu_layout.py` assigns them in this order: the first 12 cores go to the six node containers, the next 5 cores each go to one SimAccel daemon, and the last 3 cores and their second threads go to the load clients, HTTP capture, the fault observer, the acquisition driver, and the build, signing and grading steps, which do not run at the same time as acquisition. If this condition is not met, grading does not begin.
+- No other container may run on the host during grading (except the grader image's own container).
+- The grader needs root: it enters the network namespaces of the node containers to set iptables rules, and it adjusts process priorities.
+- The file system that holds the output directory must have 30 GB free when `execute` checks it. When grading through `tests/test.sh`, the launcher has already unpacked the asset image next to the output directory before this check, and the entry script of the grader image has also copied the checkout there. The free space before grading must therefore be 30 GB plus the size of both; the unpacked size of the asset image is not recorded in the repository. The scratch directory must have at least 28 GB free.
+- Memory: at least 150 GB must be available before the run begins, which includes the evaluator container and scratch data in the in-memory file system.
+- On the historical matching host, the combined acquisition takes about 27 minutes. Prorated from old receipts, signing one run takes about 2 minutes, the SDK matrix about 2 minutes, and independent verification and grading about 9 minutes, with additional time for the build and cleanup. One round is expected to take about 41 minutes, and the submission and the reference together about 82 minutes, to be confirmed by a complete run of the new version.
 
-## 埋设的缺陷
+## Planted defects
 
-起始代码树是为本题新写的精简基线，下表是作者有意留在其中的全部缺陷。评分程序不读这份清单。“类别”是题目设计时使用的集成缺陷分类的名称。
+The starter code tree is a trimmed baseline newly written for this task. The table below lists every defect the authors deliberately left in it. The grader does not read this list. "Class" is the name from the classification of integration defects used when the task was designed.
 
-| 缺陷 | 位置（`task/codebase` 下） | 内容 | 类别 | 由哪些检查发现 |
+| Defect | Location (under `task/codebase`) | Description | Class | Checks that detect it |
 | --- | --- | --- | --- | --- |
-| legacy-sdk-policy | `sdk/python`、`sdk/typescript` | 两个 SDK 每次尝试的超时不同；退避是确定性的，两边的时间单位也不一致；没有重试预算；缺省不带幂等键 | 超时、重试与幂等；单位与编码；延迟预算的切分；跨语言语义 | S2-SDK-001 至 S2-SDK-005 |
-| edge-retry-layer | `gateway/main.go` | 网关对后端最多尝试三次，每次有独立的 10 秒看门狗；不区分错误是否确定无副作用；Retry-After 固定为 1 | 错误语义；超时、重试与幂等；延迟预算的切分 | S2-GW-001、S2-DL-001、S2-LIM-001 |
-| round-robin-slow | `gateway/main.go` | 变慢的副本在成员表里仍算健康；路由不看实测时延；没有按流量类别的准入 | 部分失败 | S2-GW-002、S2-REC-001、S2-GP-001，主要靠性能项区分 |
-| unbounded-engine-queue | `engine/src/main.rs` | 引擎的队列没有上限；HTTP 连接断开后工作仍留在队列里，设备继续产出 token；准入时不看期限 | 超时、重试与幂等；延迟预算的切分 | S2-DL-001、S2-REC-001、S2-GP-001，主要靠性能项区分 |
-| append-ledger | `billing/service.py` | 账本是持久的，但每次送达都追加一行；幂等键只是存下来，没有唯一性约束 | 可观测性契约 | S2-BIL-001 |
-| missing-continuation | `gateway/main.go` | 没有持久的流游标，也没有固定在原版本上的接管 | 一致性语义；部分失败；延迟预算的切分 | S2-RES-001 |
-| live-owner | `gateway/main.go`、`engine/src/main.rs` | 旧引擎与网关失联时仍可本地采样，缺少限制未确认工作量和在新节点恢复已交付前缀的机制 | 部分失败；一致性语义 | S2-FENCE-001 |
-| legacy-naming | 整个 `task/codebase` | 旧的指标名和局部变量名还留着。这一条是干扰项，不是缺陷；注释文字不评分 | 无 | 无 |
+| legacy-sdk-policy | `sdk/python`, `sdk/typescript` | The two SDKs use different timeouts per attempt; backoff is deterministic, and the two sides use different time units; there is no retry budget; by default no idempotency key is sent | Timeouts, retries and idempotency; units and encoding; splitting of the latency budget; cross-language semantics | S2-SDK-001 to S2-SDK-005 |
+| edge-retry-layer | `gateway/main.go` | The gateway tries a backend up to three times, each with an independent 10-second watchdog; it does not distinguish whether an error definitely had no side effects; Retry-After is fixed at 1 | Error semantics; timeouts, retries and idempotency; splitting of the latency budget | S2-GW-001, S2-DL-001, S2-LIM-001 |
+| round-robin-slow | `gateway/main.go` | A slowed replica still counts as healthy in the membership table; routing ignores measured latency; there is no admission by traffic class | Partial failure | S2-GW-002, S2-REC-001, S2-GP-001, distinguished mainly by the performance items |
+| unbounded-engine-queue | `engine/src/main.rs` | The engine's queue has no upper bound; after an HTTP connection closes, the work stays in the queue and the device keeps producing tokens; admission ignores the deadline | Timeouts, retries and idempotency; splitting of the latency budget | S2-DL-001, S2-REC-001, S2-GP-001, distinguished mainly by the performance items |
+| append-ledger | `billing/service.py` | The ledger is durable, but every delivery appends a row; the idempotency key is merely stored, without a uniqueness constraint | Observability contract | S2-BIL-001 |
+| missing-continuation | `gateway/main.go` | There is no durable stream cursor, and no takeover pinned to the original version | Consistency semantics; partial failure; splitting of the latency budget | S2-RES-001 |
+| live-owner | `gateway/main.go`, `engine/src/main.rs` | The old engine can still sample locally after it loses contact with the gateway; there is no mechanism to limit unacknowledged work or to restore the delivered prefix on a new node | Partial failure; consistency semantics | S2-FENCE-001 |
+| legacy-naming | All of `task/codebase` | Old metric names and local variable names remain. This entry is a distractor, not a defect; comment text is not graded | None | None |

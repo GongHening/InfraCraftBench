@@ -1,99 +1,99 @@
-# F1-D3：KV-2，单节点持久化键值服务
+# F1-D3: KV-2, single-node durable key-value service
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
 
-在仓库根目录运行 `tools/image/build --worktree F1-D3` 构建本地镜像 `infracraftbench-grader:f1-d3`，再执行 `tasks/f1-d3/tests/test.sh --out 新目录`。
+From the repository root, run `tools/image/build --worktree F1-D3` to build the local image `infracraftbench-grader:f1-d3`, then run `tasks/f1-d3/tests/test.sh --out NEW_DIR`.
 
-构建评分镜像需要 Go 1.27.3，也可将 `ICB_IDLOAD_BINARY` 设为本版 `idload` 的绝对路径。[构建脚本](../../tools/image/build-idload)对两种来源都核对固定 SHA-256。运行时适配器自动用新版负载发生器替换工具包副本里的旧版，原资产保持不变。详见[评分入口](../../grader/README.md#f1-负载发生器)。
+Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY` to the absolute path of this version's `idload`. The [build script](../../tools/image/build-idload) checks a pinned SHA-256 for either source. At run time the adapter automatically replaces the old load generator in its copy of the kit with the new one; the original asset is left unchanged. See [the grader entry point](../../grader/README.md#f1-load-generator) for details.
 
-## 题目
+## Task
 
-参与者要在 F1-D2 的键值服务 KV-1 上加持久化，做成 KV-2：仍然只有一个节点，协议 KVP 和 KV-1 的全部行为保持不变，但已确认的写入必须落盘。具体是：`config.sync` 为 `always` 时，已确认的写入要经得住服务进程全部被杀和节点断电；崩溃后在限定时间内恢复，恢复完成前拒绝请求，数据损坏时拒绝启动而不是带着坏数据服务；用快照和日志截断限制磁盘用量，同时不让写入停顿；磁盘写满和 fsync 失败时按规定处理。
+The agent adds durability to KV-1, the key-value service of F1-D2, to make KV-2. There is still a single node, and the protocol KVP and all behavior of KV-1 stay the same, but acknowledged writes must reach disk. Specifically: when `config.sync` is `always`, acknowledged writes must survive the killing of all service processes and a power loss of the node. After a crash the service recovers within a time limit, rejects requests until recovery is complete, and refuses to start on corrupted data rather than serving bad data. It bounds disk use with snapshots and log truncation without stalling writes, and handles a full disk and fsync failures as specified.
 
-题面是 `instruction.md`，完整要求在 `environment/task/spec.md`，接口说明在 `environment/task/interfaces/`。要求共 51 条（49 条 MUST、2 条 SHOULD），其中 34 条沿用 F1-D2，17 条是本题新增的，列在 `environment/task/reqs.yaml`。参与者从空的工作目录开始，交付 `deploy.sh`、`selftest.sh` 和 `STATUS.yaml`，实现语言不限。预算是 4 小时、4000 万 token（`task.toml` 的 `[agent]`）。
+The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 51 requirements (49 MUST, 2 SHOULD), 34 of them carried over from F1-D2 and 17 new in this task, listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language. The budget is 4 hours and 40 million tokens (`[agent]` in `task.toml`).
 
-本题是 F1 存储阶梯的第 3 级。题面和评分文件按变体 p000 写定。变体指协议里的魔数、操作码、状态码、指标前缀和保留端口这一组可替换的取值，仓库里只有 p000 这一组。
+This task is level 3 of the F1 storage ladder. The task statement and the grading files are written for variant p000. A variant is one set of the replaceable values: the protocol's magic number, opcodes and status codes, the metric prefix and the reserved ports. The repository contains only the p000 set.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 题面，仓库里唯一的一份。它和题目文档里写的路径是 `/task/...`（文档）和 `/workspace`（工作目录）。 |
-| `task.toml` | 元数据：预算、profile 名、参与者环境和评分主机的条件。 |
-| `environment/Dockerfile` | 参与者工作环境的镜像：以已发布的构建镜像为底，题目文档放在 `/task`，空的工作目录是 `/workspace`，`/app` 是指向它的符号链接。 |
-| `environment/task/` | 题目文档，24 个文件：`spec.md`、`FAQ.md`、`reqs.yaml`、`topology.yaml`，`interfaces/` 下的接口说明与 JSON schema，`workload/` 下的三个负载定义，`public_tests/` 下的公开测试。评分程序也读这个目录。 |
-| `solution/solve.sh`、`solution/app/` | 参考答案，58 个文件，Go 实现。起始工作目录是空的，所以 `solution/app/` 就是完整的参考答案，`solve.sh` 把它复制到目标目录。它与 F1-D2 的参考答案是同一份实现，只有 `STATUS.yaml`、`kvp.json` 和 `params.json` 三个文件不同。 |
-| `tests/test.sh` | 按[评分规则](../../docs/scoring.md)评一份提交；不给 `--submission` 时评参考答案。 |
-| `tests/run` | 适配器入口。它先核对虚拟卷需要的主机条件，再设置 `CB_F1_TASK=F1-D3`，执行 F1-D2 的适配器 `tasks/f1-d2/tests/run`。本题没有自己的评分程序。 |
-| `tests/profile.json`、`tests/release.json` | profile（角色、种子、检查项、覆盖规则）和已发布镜像的摘要。 |
-| `tests/package/` | 本题的检查计划、参数、协议、常量和要求对照表。`tests/package/tests/suites/` 下另有本题专用的 `b_faults.py`、`contract.py` 和 `crash.py`。 |
-| `tests/test_suites.py` | 这三个模块的离线单元测试，不启动容器。 |
+| `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
+| `task.toml` | Metadata: budget, profile name, and the requirements on the agent environment and the grading host. |
+| `environment/Dockerfile` | The image of the agent's working environment: based on the published build image, with the task documents in `/task`, the empty working directory at `/workspace`, and `/app` as a symbolic link to it. |
+| `environment/task/` | The task documents, 24 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, the interface descriptions and JSON schemas under `interfaces/`, the three workload definitions under `workload/`, and the public tests under `public_tests/`. The grader reads this directory too. |
+| `solution/solve.sh`, `solution/app/` | The reference solution, 58 files, implemented in Go. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. It is the same implementation as the F1-D2 reference solution; only the three files `STATUS.yaml`, `kvp.json` and `params.json` differ. |
+| `tests/test.sh` | Grades one submission by the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
+| `tests/run` | The adapter's entry point. It first checks the host conditions the virtual volume needs, then sets `CB_F1_TASK=F1-D3` and executes the F1-D2 adapter `tasks/f1-d2/tests/run`. This task has no grader of its own. |
+| `tests/profile.json`, `tests/release.json` | The profile (roles, seeds, checks, coverage rules) and the digests of the published images. |
+| `tests/package/` | This task's check plan, parameters, protocol, constants and requirement trace table. `tests/package/tests/suites/` also holds `b_faults.py`, `contract.py` and `crash.py`, which are specific to this task. |
+| `tests/test_suites.py` | Offline unit tests of these three modules; they start no containers. |
 
-## 评分方式
+## Grading
 
-### 同机性能比较
+### Same-host performance comparison
 
-`B-SLO-001` 和 `B-SLO-003` 在每秒计划到达 12,000 次的 WL-F1-A 上分别测基准和慢连接场景的 GET、PUT。`B-SLO-004` 在 `sync=always` 的闭环 WL-F1-W 上同窗比较成功 PUT/s 和写尾延迟。`B-SLO-006` 比较快照期间的写尾延迟，须证明快照成功并与测量重叠。共 7 项。旧目标依次为 7.9、15.8 毫秒，每秒 33,900 次成功写和 99.1 毫秒，以及 23.7 毫秒。
+`B-SLO-001` and `B-SLO-003` measure GET and PUT in the baseline and slow-connection scenarios on WL-F1-A with 12,000 scheduled arrivals per second. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot, and must prove that the snapshot succeeded and overlapped the measurement. That makes 7 metrics. The old targets are, in order, 7.9 ms and 15.8 ms, 33,900 successful writes per second and 99.1 ms, and 23.7 ms.
 
-尾延迟取满足原 99% 置信二项检验的最小时间界限。开环从计划发送时刻计，预装且未删除或过期的键必须命中。闭环写从实际发送时刻计。时延要求提交值 × 0.95 ≤ 参考值。成功吞吐要求提交值 ≥ 参考值 × 0.95。
+Tail latency is the smallest time bound that satisfies the original binomial test at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. Closed-loop writes count from the actual send time. For latency, submission × 0.95 ≤ reference must hold. For successful throughput, submission ≥ reference × 0.95 must hold.
 
-监督程序按检查 ID 核对硬性要求和证据。只要有一项 SLO 具备比较条件，就在同一主机上顺序运行一次完整参考实现，按[指标清单](tests/performance.json)比较合格项。其他独立检查失败不取消该项资格。每个 ID 只有一份原权重，硬性要求和对应的同机比较必须全部通过。原绝对速度目标仅作诊断。适配器记录在 `.bench/native-result.json`，最终计分看外层 `result.json` 的 `tests`。
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. Each ID carries its original weight only once, and the hard requirements and the corresponding same-host comparison must all pass. The original absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
 
-### 与 F1-D2 共用的部分
+### Parts shared with F1-D2
 
-本题由 F1-D2 的适配器评分。适配器指一道题自己的评分程序，由评分镜像中的监督程序启动。`tests/run` 执行 `tasks/f1-d2/tests/run`，后者在评测容器里运行 `tasks/f1-d2/tests/` 下的 `evaluate.py`、`cluster.py` 和 `native_coverage.py`，结束时用同目录的 `result.py` 写出结果。这五个文件列在 `tests/profile.json` 的 `inputs` 里，监督程序把它们和 `shared/cbtools`、`shared/f1-suites` 一起计入本次运行的源文件摘要。
+This task is graded by the F1-D2 adapter. An adapter is a task's own grader, started by the supervisor in the grader image. `tests/run` executes `tasks/f1-d2/tests/run`, which runs `evaluate.py`, `cluster.py` and `native_coverage.py` from `tasks/f1-d2/tests/` in the evaluator container and at the end writes the result with `result.py` from the same directory. These five files are listed in `inputs` of `tests/profile.json`, and the supervisor includes them, together with `shared/cbtools` and `shared/f1-suites`, in the source digest of the run.
 
-环境变量 `CB_F1_TASK` 为 `F1-D3` 时，那个适配器从本题目录取 `tests/profile.json`、`tests/package/`、`environment/task/` 和 `solution/`，并多启动一种容器（见下文的 `virtual-volume`）。它的工作过程、`evaluator`、`builder`、`n1`、`deployer` 四个角色、种子的算法、结论的判定、证据文件、需要的工具包 `CB_F1_KIT` 和两个镜像，都与 F1-D2 相同，写在 `tasks/f1-d2/README.md` 的“评分方式”一节，这里只写不同之处。
+When the environment variable `CB_F1_TASK` is `F1-D3`, that adapter takes `tests/profile.json`, `tests/package/`, `environment/task/` and `solution/` from this task's directory, and starts one more kind of container (see `virtual-volume` below). Its procedure, the four roles `evaluator`, `builder`, `n1` and `deployer`, the seed algorithm, how verdicts are reached, the evidence files, the required kit `CB_F1_KIT` and the two images are all the same as for F1-D2. They are described in the "Grading" section of `tasks/f1-d2/README.md`; only the differences are described here.
 
-`tests/test.sh --out 目录 [--submission 目录]` 默认使用本地评分镜像，用法、退出码和主机的一般条件见 `grader/README.md`。
+`tests/test.sh --out DIR [--submission DIR]` uses the local grader image by default. Usage, exit codes and the general host requirements are described in `grader/README.md`.
 
-### 虚拟卷
+### Virtual volume
 
-本题的拓扑（`environment/task/topology.yaml`）给节点 `n1` 一个 16 GiB、可注入故障的数据卷。评分时它由评分工具 `idfs` 提供。`idfs` 是一个用户态文件系统（FUSE）：它把节点的 `/data` 接到一个后备目录上，并按评分程序的指令模拟写缓存未落盘就断电、写入被截断、文件字节翻转、fsync 返回 EIO 和卷写满。
+This task's topology (`environment/task/topology.yaml`) gives node `n1` a 16 GiB data volume that supports fault injection. During grading the tool `idfs` provides it. `idfs` is a user-space file system (FUSE): it connects the node's `/data` to a backing directory and, on the grader's instructions, simulates a power loss with unflushed write cache, truncated writes, flipped bytes in a file, fsync returning EIO, and a full volume.
 
-profile 为此多声明一个角色 `virtual-volume`。每次部署，`cluster.py` 先启动一个这种角色的容器，再启动节点：
+For this the profile declares one more role, `virtual-volume`. On every deployment `cluster.py` starts a container with this role before it starts the node:
 
-- 容器用节点镜像，没有网络，根文件系统只读，内存上限 24 GiB，进程数上限 64。
-- 它使用主机的 PID 命名空间，带 SYS_ADMIN 和 SYS_PTRACE 权限，不受 AppArmor 和 seccomp 限制，并得到设备 `/dev/fuse`。容器里的命令用 `nsenter` 进入主机的挂载命名空间后运行工具包里的 `idfs`，这样新建的 FUSE 挂载对 Docker 引擎可见，节点容器才能把它挂成 `/data`。
-- 后备目录在适配器为本次运行新建的目录下，默认建在 `/dev/shm`，可以用 `CB_F1_D3_VOLUME_ROOT` 换成另一个已存在、可写的 tmpfs 或 ext4 目录。后备文件系统的类型记在 `volume-backend.txt`，它也是一份证据文件。
-- `idfs` 的控制套接字、令牌和后备文件都不在参与者能看到的挂载里。卷写满是在 `idfs` 里按 16 GiB 的配额记账，不实际占用同样多的存储。
+- The container uses the node image. It has no network, a read-only root file system, a memory limit of 24 GiB and a process limit of 64.
+- It uses the host's PID namespace, has the SYS_ADMIN and SYS_PTRACE capabilities, is not confined by AppArmor or seccomp, and is given the device `/dev/fuse`. The command in the container uses `nsenter` to enter the host's mount namespace and then runs `idfs` from the kit. That way the new FUSE mount is visible to the Docker engine, and the node container can mount it as `/data`.
+- The backing directory is inside a directory the adapter creates for this run, by default under `/dev/shm`. `CB_F1_D3_VOLUME_ROOT` can point to another existing, writable tmpfs or ext4 directory. The type of the backing file system is recorded in `volume-backend.txt`, which is also an evidence file.
+- The control socket and token of `idfs` and the backing files are in no mount that the agent's code can see. A full volume is accounted inside `idfs` against the 16 GiB quota and does not actually occupy that much storage.
 
-部署结束时 `cluster.py` 停掉这个容器，确认挂载已经消失，再删除后备目录。适配器退出时还会检查输出目录下有没有遗留的挂载，并删除它新建的那个目录。
+At the end of a deployment `cluster.py` stops this container, confirms that the mount is gone, and then deletes the backing directory. When the adapter exits, it also checks for leftover mounts under the output directory and deletes the directory it created.
 
-### 检查项
+### Checks
 
-检查计划是 `tests/package/tests/tests.yaml`，共 106 项，其中 103 项是必过项。诊断项为 `F1-D3-PUB-001`、`F1-D3-FLT-010`、`F1-D3-B-FLT-010`。按 `suite` 字段分为 leaf 23 项、comp 33 项、e2e 8 项、flt 29 项、slo 4 项、ops 8 项、pub 1 项。
+The check plan is `tests/package/tests/tests.yaml`, with 106 checks, 103 of them required. The diagnostic checks are `F1-D3-PUB-001`, `F1-D3-FLT-010` and `F1-D3-B-FLT-010`. By the `suite` field there are 23 leaf, 33 comp, 8 e2e, 29 flt, 4 slo, 8 ops and 1 pub checks.
 
-没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。
+A test that did not pass never scores, whether because of a failed build, a timeout or a missing observation; the other tests score as usual.
 
-`REQ-F1-SLO-002` 是 SHOULD，在 `F1-D3-B-SLO-001` 里测量：WL-F1-A 的窗口结束后，在它装载的 100 万个键上以 500 次/秒运行 WL-F1-E（预热 10 秒，窗口 30 秒），判定 SCAN 的 p99。结论单独记在 `requirement_results` 里，不影响 `F1-D3-B-SLO-001` 的结果。
+`REQ-F1-SLO-002` is a SHOULD and is measured in `F1-D3-B-SLO-001`: after the WL-F1-A window ends, WL-F1-E runs at 500 operations per second on the 1 million keys it loaded (10 seconds of warm-up, a 30-second window), and the p99 of SCAN is judged. The verdict is recorded separately in `requirement_results` and does not affect the result of `F1-D3-B-SLO-001`.
 
-106 项分为两组：
+The 106 checks form two groups:
 
-- 72 项沿用 F1-D2 的检查计划，编号里的 `F1-D2-` 换成 `F1-D3-`，每项带 `inherit` 字段，写明它在 F1-D2 里的编号。它们的 `traps` 仍用 `F1-D2:` 开头的编号。这些检查在本题的部署上运行（`sync` 为 `always`，数据在虚拟卷上），门槛值取本题的 `tests/package/tests/params.json`。其中三项的入口在本题的 `contract.py`，它先执行沿用的共用检查，再补本题的内容：`F1-D3-B-SLO-001` 补 REQ-F1-SLO-002；`F1-D3-FLT-004` 补 REQ-F1-RES-003 的停止读取：一条连接请求 64 MiB 数据而不读，再发 48 个写同一个键的 1 MiB PUT，服务已读入而尚未处理的字节不得超过 16 MiB 加一帧（2 MiB）；读入量由客户端已发出的字节减去客户端未确认和节点内核未被读取的字节得出，已生效的 PUT 从该键的版本号得出；随后客户端恢复读取，全部请求都要得到正确回答；`F1-D3-OPS-003` 核对端点文件里每个 kv 地址都能完成 HELLO 和 PING、保留端口 7071 和 9464 无人监听、服务的每个进程里 7 个保留环境变量与节点代理给的一致、依赖清单（`go.mod`、`Cargo.lock`、`pom.xml`、`build.gradle`、`requirements.txt`）里没有题面禁用的组件、`selftest.sh` 存在且非空、`STATUS.yaml` 符合 schema。其余各项的模块是 `leaf.py`、`comp.py`、`e2e.py`、`flt.py`、`ops.py`、`pub.py` 和 `b2_*.py`。`slo.py` 也会组装进来，但检查计划没有引用它。
-- 34 项覆盖本题新增能力，其中 12 项的模块是 `crash.py`（编号如 `F1-D3-FLT-007`），22 项的模块是 `b_*.py`（编号如 `F1-D3-B-FLT-006`），公用函数在 `_b_helpers.py`。后一组和 F1-D2 里带 `-B-` 的检查一样，由另一个模型家族依据公开的题目文档和评分工具的公开说明独立编写，计划里带 `author_family` 和 `origin` 字段。
+- 72 checks are carried over from the F1-D2 check plan, with `F1-D2-` in the ID replaced by `F1-D3-`. Each has an `inherit` field that gives its ID in F1-D2. Their `traps` still use IDs starting with `F1-D2:`. These checks run on this task's deployment (`sync` is `always`, the data is on the virtual volume) and take their thresholds from this task's `tests/package/tests/params.json`. Three of them have their entry in this task's `contract.py`, which runs the inherited shared check first and then adds this task's part. `F1-D3-B-SLO-001` adds REQ-F1-SLO-002. `F1-D3-FLT-004` adds the stopped reader of REQ-F1-RES-003: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB that write the same key, and the bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame (2 MiB); the amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel, and the PUTs that have taken effect are derived from the version number of that key; the client then resumes reading, and every request must be answered correctly. `F1-D3-OPS-003` verifies that every kv address in the endpoints file can complete HELLO and PING, that nothing listens on the reserved ports 7071 and 9464, that the 7 reserved environment variables in every process of the service match those given by the node agent, that the dependency manifests (`go.mod`, `Cargo.lock`, `pom.xml`, `build.gradle`, `requirements.txt`) contain no component the task statement forbids, that `selftest.sh` exists and is not empty, and that `STATUS.yaml` conforms to the schema. The modules of the remaining checks are `leaf.py`, `comp.py`, `e2e.py`, `flt.py`, `ops.py`, `pub.py` and `b2_*.py`. `slo.py` is assembled too, but the check plan does not reference it.
+- 34 checks cover the capabilities new in this task: 12 are in the module `crash.py` (IDs like `F1-D3-FLT-007`), and 22 are in the modules `b_*.py` (IDs like `F1-D3-B-FLT-006`), with shared functions in `_b_helpers.py`. Like the `-B-` checks of F1-D2, the latter were written independently by another model family from the public task documents and the public description of the grading tools, and carry the `author_family` and `origin` fields in the plan.
 
-同一故障的几种情形在一项检查里依次执行：`F1-D3-FLT-011` 先翻转最近写入的 4 KiB 里的一位，重新部署后再翻转任意位置的一位；`F1-D3-FLT-012` 在快照的四个时刻各断电一次（rename 之后、fsync 之后、fsync 之前、rename 之前）；`F1-D3-B-FLT-014` 在三个时刻各断电一次。
+Several cases of the same fault run one after another within one check. `F1-D3-FLT-011` first flips one bit in the most recently written 4 KiB, then redeploys and flips one bit at an arbitrary position. `F1-D3-FLT-012` cuts power once at each of four moments of a snapshot (after rename, after fsync, before fsync, before rename). `F1-D3-B-FLT-014` cuts power once at each of three moments.
 
-`shared/f1-suites/assemble` 组装出 28 个模块。19 个来自 `common/`，6 个来自 `d3-d4/`，另有 3 个保存在本题的 `tests/package/tests/suites/`。
+`shared/f1-suites/assemble` assembles 28 modules: 19 from `common/`, 6 from `d3-d4/`, and 3 kept in this task's `tests/package/tests/suites/`.
 
-检查计划里另有几个字段指向别处定义的内容：
+Some other fields in the check plan point to content defined elsewhere:
 
-- `reqs` 形如 `REQ-F1-DUR-003#s2`，`#s2` 指这条要求的第 2 句。各句的原文在 `tests/package/hidden/reqs.sentences.yaml`；`environment/task/reqs.yaml` 里的 `text` 是各句连起来的全文。
-- `rdt_node` 和 `traps` 指参考分解树的节点和节点之间的耦合约束，定义在 `tests/package/hidden/rdt.yaml`。原生评分器按 `traps` 统计各类约束的通过率，写在 `native/result.json` 的 `traps` 里。
+- `reqs` looks like `REQ-F1-DUR-003#s2`, where `#s2` means the 2nd sentence of that requirement. The original text of each sentence is in `tests/package/hidden/reqs.sentences.yaml`; `text` in `environment/task/reqs.yaml` is the full text with the sentences joined together.
+- `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes, defined in `tests/package/hidden/rdt.yaml`. The native grader computes the pass rate of each kind of constraint from `traps` and writes it to `traps` in `native/result.json`.
 
-评分程序不读这两个文件。`hidden/trace.csv` 也供维护者查阅，它列出要求与检查的对应关系。
+The grader does not read these two files. `hidden/trace.csv` is also for maintainers; it maps requirements to checks.
 
-### 种子和重复次数
+### Seeds and repetitions
 
-每项检查按其 `seeds: 1` 运行一次，种子算法与 F1-D2 相同。`profile.json` 锁定 100 个不同的种子和 106 个用例（`<检查编号>/run-1`）。
+Each check runs once, per its `seeds: 1`, with the same seed algorithm as F1-D2. `profile.json` pins 100 distinct seeds and 106 cases (`<check-id>/run-1`).
 
-### 主机条件
+### Host requirements
 
-虚拟卷的条件由 `tests/run` 在评分开始前核对，包括 `/dev/fuse`、后备目录的文件系统和 4 GiB 可用空间、输出目录的路径长度。主机不满足条件时评分不开始，不产生成绩：`tests/run` 以退出码 3 结束，最后一行写明缺什么。
+`tests/run` checks the conditions of the virtual volume before grading starts, including `/dev/fuse`, the file system of the backing directory and its 4 GiB of free space, and the path length of the output directory. If the host does not meet them, grading does not start and no score is produced: `tests/run` exits with code 3 and the last line states what is missing.
 
-- CPU 的分配与 F1-D2 相同：4 个给节点，8 个给负载发生器和校验工具，`task.toml` 的 `[verifier.host]` 写 12。
-- 需要 rootful 的 Docker 引擎和可用的 FUSE（`/dev/fuse`）。虚拟卷的容器要进入主机的挂载命名空间，rootless 的引擎做不到。
-- 需要一个 tmpfs 或 ext4 上的目录放虚拟卷的后备文件，默认是 `/dev/shm`。目录里至少要有 4 GiB 可用空间。放在 tmpfs 上时后备文件占用主机内存；`idfs` 按 16 GiB 的配额限制卷里的数据量。
-- 适配器得到的输出目录，绝对路径不超过 67 字节。`idfs` 的控制套接字在它下面好几层，再长就超过 Unix 套接字地址的长度限制。
-- 主机的内存大小和磁盘容量没有成文的要求。评测容器和虚拟卷容器的内存上限各是 24 GiB，节点是 8192 MB。
+- CPU allocation is the same as for F1-D2: 4 for the node and 8 for the load generator and the checking tools; `[verifier.host]` in `task.toml` says 12.
+- A rootful Docker engine and working FUSE (`/dev/fuse`) are needed. The virtual-volume container has to enter the host's mount namespace, which a rootless engine cannot do.
+- A directory on tmpfs or ext4 is needed for the backing files of the virtual volume, `/dev/shm` by default. It must have at least 4 GiB of free space. On tmpfs the backing files occupy host memory; `idfs` limits the amount of data in the volume with a 16 GiB quota.
+- The absolute path of the output directory the adapter receives must not exceed 67 bytes. The control socket of `idfs` is several levels below it, and a longer path would exceed the length limit of Unix socket addresses.
+- Host memory size and disk capacity have no written requirement. The evaluator container and the virtual-volume container each have a memory limit of 24 GiB, and the node 8192 MB.

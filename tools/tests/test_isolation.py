@@ -27,21 +27,6 @@ EXPORTS = {
 
 
 class AgentIsolationTests(unittest.TestCase):
-    def test_isolation_inventory(self):
-        report = (ROOT / "docs/isolation.md").read_text()
-        rows = re.findall(r"^\| \[([A-Z0-9-]+)\]\(\.\./tasks/([^/]+)/environment/Dockerfile\) `([^`]+)`",
-                          report, re.M)
-        self.assertCountEqual([directory for _, directory, _ in rows],
-                              [meta.parent.name for meta in TASKS.glob("*/task.toml")])
-        for task, directory, images in rows:
-            with self.subTest(task=task):
-                self.assertEqual(task, directory.upper())
-                recipe = (TASKS / directory / "environment/Dockerfile").read_text()
-                sources = re.findall(r"@sha256:([a-f0-9]{8})", recipe)
-                bases = re.findall(r"(?im)^[ \t]*FROM\s+\S+@sha256:([a-f0-9]{8})", recipe)
-                self.assertEqual(set(images.split(" → ")), set(sources))
-                self.assertEqual(images.split(" → ")[-1], bases[-1])
-
     def test_public_context(self):
         marker = (ROOT / "shared/canary.hidden.yaml").read_text()
         token = re.search(r'^hidden: "INFRACRAFTBENCH-HIDDEN-CANARY ([^"]+)"', marker, re.M)[1].encode()

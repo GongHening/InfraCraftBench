@@ -1,10 +1,10 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
-# Juniper 分布式训练检查点
+# Juniper distributed training checkpoints
 
-Juniper 在四个 CPU 进程上用 PyTorch 和 Gloo 训练 GPT。Go 控制器启动和监管作业，C++ 代理转发共享内存里的状态，I/O 服务将快照写入共享卷和 BlobStore。起始实现同步写入整份状态。被中断的写入会留下目录，恢复逻辑可能误把它当成有效检查点。
+Juniper trains a GPT with PyTorch and Gloo on four CPU processes. A Go controller starts and supervises jobs, a C++ agent forwards state held in shared memory, and an I/O service writes snapshots to the shared volume and the BlobStore. The starting implementation writes the whole state synchronously. An interrupted write leaves a directory behind, and the recovery logic may mistake it for a valid checkpoint.
 
-请先阅读 [任务说明](task/spec.md)、[要求列表](task/requirements.json) 和 [评分规则](SCORING.md)。检查点清单已发送但客户端没有收到回执时，需要判断远端写入是否已经生效。两条恢复路径见 [检查点协议](task/interfaces/checkpoint.md)，写入代次的申请及校验见 [BlobStore 接口](task/interfaces/io.md)。[单机评分协议](task/interfaces/single-host.md) 规定了输入参数的缩放、设备通知和恢复期间的读取保护。
+Start with the [task description](task/spec.md), the [requirement list](task/requirements.json) and the [scoring rules](SCORING.md). When a checkpoint manifest has been sent but the client received no acknowledgment, you have to determine whether the remote write took effect. The two recovery paths are described in the [checkpoint protocol](task/interfaces/checkpoint.md), and acquiring and validating write epochs in the [BlobStore interface](task/interfaces/io.md). The [single-host grading protocol](task/interfaces/single-host.md) specifies the scaling of the input parameters, the device notifications, and read protection during recovery.
 
-平台代码在 `codebase/`。请保留 `codebase/workload/` 和 `task/` 中的文件。用 `deploy.sh build` 离线构建，在评分方提供的集群中对各节点执行 `deploy.sh start|status|stop`。`selftest.sh` 包含单元测试和需要集群的集成检查。
+The platform code is in `codebase/`. Leave the files in `codebase/workload/` and `task/` in place. Build offline with `deploy.sh build`, and run `deploy.sh start|status|stop` for each node in the cluster that the grader side provides. `selftest.sh` contains unit tests and integration checks that need the cluster.
 
-本题是合成场景。原始实现规模、语料及运行时的来源见 [provenance.md](provenance.md)。此版本未做构建、训练或性能校准。
+This task is a synthetic scenario. The scale of the original implementation and the sources of the corpus and the runtime are described in [provenance.md](provenance.md). This version has had no build, training or performance calibration.

@@ -1,37 +1,37 @@
-# X3：在线强化学习后训练平台
+# X3: online reinforcement learning post-training platform
 
-本题使用 [`binary-v3` 和 `paired-v2`](../../docs/scoring.md)，评分配置见 [task.toml](task.toml)。
+This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
 
-## 题目
+## Task
 
-参与者要实现 `rlpost`：一个多租户平台，在 kind（用 Docker 容器充当节点的 Kubernetes 集群）上把题目提供的 rollout 脚本和训练脚本组织成在线强化学习闭环。rollout 指用当前策略为一条提示采样一组补全。平台要管理 rollout 工作进程，实现让每组样本恰好被训练消费一次的经验缓冲、按策略版本数限制样本陈旧度的控制器、经评测方对象存储原子发布并热切换的权重、幂等的奖励调用、检查点与恢复、配额、指标、追踪和事件，并提供 Python、Go、JavaScript 三种语言的 SDK 和命令行工具 `rlpostctl`。
+The agent implements `rlpost`: a multi-tenant platform on kind (Kubernetes clusters that use Docker containers as nodes) that organizes the rollout script and the training script supplied by the task into a closed loop of online reinforcement learning. A rollout samples a group of completions for one prompt with the current policy. The platform manages the rollout worker processes. It implements an experience buffer in which training consumes every sample group exactly once, a controller that limits sample staleness by the number of policy versions, weights that are published atomically through the grader's object store and hot-swapped, idempotent reward calls, checkpoints and recovery, quotas, metrics, traces and events. It also provides SDKs in Python, Go and JavaScript and the command-line tool `rlpostctl`.
 
-本题默认的评分配置为 `single-host-v7`。每个场景使用种子 29。加上 `--full` 时，`single-host-v7-full` 对每个场景使用 13、29、71 三个种子。两种模式均检查先预取并计费、再由租户决定是否收紧陈旧度上限的作业，核对训练轨迹、恢复版本和奖励账本。
+The default grading profile of this task is `single-host-v7`, in which every scenario uses seed 29. With `--full`, `single-host-v7-full` uses the three seeds 13, 29 and 71 for every scenario. Both modes check a job that first prefetches and is billed, after which the tenant decides whether to tighten the staleness bound, and they verify the training trajectory, the recovered version and the reward ledger.
 
-起始代码里的平台和运行库 `rlrt` 都没有实现，`build.sh all` 和 `deploy.sh` 以状态 2 退出；`codebase/workload/` 下的工作负载脚本不许改动。预算是 48 小时和 4.8 亿新 token。
+In the starter code, neither the platform nor the runtime library `rlrt` is implemented, and `build.sh all` and `deploy.sh` exit with status 2. The workload scripts under `codebase/workload/` must not be modified. The budget is 48 hours and 480 million new tokens.
 
-## 目录
+## Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `instruction.md` | 发给参与者的任务说明，仓库里只有这一份。其中的相对链接（如 `task/spec.md`）相对 `/app`。 |
-| `task.toml` | 题目元数据：时间和 token 预算、评分 profile、环境镜像的 Dockerfile、评分主机条件。 |
-| `environment/Dockerfile` | 参与者工作环境的镜像：评分时构建提交物所用的构建镜像，加上 `/app` 下的起始代码。 |
-| `environment/app/` | 起始代码，即参与者在 `/app` 看到的全部文件。`codebase/` 有不可改动的工作负载脚本、未实现的 `rlrt` 和平台、供本地开发用的对象存储与奖励服务、三种语言的 SDK 雏形和命令行工具雏形；`task/` 有规格、需求、接口说明、拓扑、工作负载生成器与向量、公开的故障计划；另有公开测试 `tests/`、`BUDGET.md` 和把每条需求都列为 `not_done` 的 `STATUS.yaml`。 |
-| `solution/solve.sh`、`solution/app/` | 参考答案。`solve.sh` 把 `solution/app/` 的 19 个文件覆盖到起始代码上，包含控制器回归测试、平台（`codebase/platform/`）、`rlrt`、改好的三种 SDK 和命令行工具、`build.sh`、`deploy.sh`、`selftest.sh` 和填好的 `STATUS.yaml`。参考答案不删除起始代码里的任何文件。 |
-| `tests/test.sh` | 用本题的评分镜像检查提交物或内置参考答案，支持 `--full`。 |
-| `tests/run`、`setup.sh`、`preflight.py`、`prepare.py`、`normalize.py`、`docker` | 评分入口及其辅助程序，见“评分方式”。 |
-| `tests/profile.json`、`tests/release.json` | profile（角色、检查项、覆盖要求）和本题各镜像的摘要。 |
-| `tests/kind-image.txt`、`tool-sha256.txt`、`image-evidence.json`、`runtime-lock.json` | 评分时核对的固定值：kind 节点镜像，kind 与 kubectl 的 SHA-256，三个镜像的配置和层，运行时锁（Python 与三个 wheel 的版本和哈希、镜像摘要、数据集清单摘要、初始策略摘要）。 |
-| `tests/grading/` | 原生评分程序 `grader.py`、计划 `plan.py`、判据函数、检查项清单 `checks.json`、证据格式 `evidence.schema.json`、评测方自己的工作负载副本 `oracle_workload/` 和服务 `services/`，以及评分程序与驱动之间的约定 `DRIVER.md`。 |
-| `tests/driver/` | 受信驱动：`collect_cases.py` 为每个用例新建集群并汇总证据，`smoke.py` 执行单个用例，其余模块负责集群创建、故障注入、内核观测和 SDK 实测。 |
-| `tests/image/` | 已发布镜像和资产的制作材料：运行时镜像、构建镜像和观测镜像的 Dockerfile，数据集生成器 `make_dataset.py`，初始策略导出工具 `export_f3_policy.py`，运行时锁生成工具 `lock_runtime.py`，数据集清单的副本 `dataset-manifest.json`。评分时不读取这个目录。 |
+| `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
+| `task.toml` | Task metadata: time and token budgets, grading profile, Dockerfile of the environment image, and the requirements for the grading host. |
+| `environment/Dockerfile` | The image of the agent's working environment: the builder image used to build submissions during grading, plus the starter code under `/app`. |
+| `environment/app/` | The starter code, that is, all files the agent sees at `/app`. `codebase/` has the immutable workload scripts, the unimplemented `rlrt` and platform, an object store and a reward service for local development, and early versions of the SDKs in three languages and of the command-line tool. `task/` has the specification, requirements, interface descriptions, topology, workload generator and vectors, and the public fault plan. There are also the public tests in `tests/`, `BUDGET.md`, and a `STATUS.yaml` that lists every requirement as `not_done`. |
+| `solution/solve.sh`, `solution/app/` | The reference solution. `solve.sh` copies the 19 files of `solution/app/` over the starter code: controller regression tests, the platform (`codebase/platform/`), `rlrt`, the corrected three SDKs and command-line tool, `build.sh`, `deploy.sh`, `selftest.sh` and a completed `STATUS.yaml`. The reference solution deletes no files of the starter code. |
+| `tests/test.sh` | Checks a submission or the bundled reference solution with this task's grader image; supports `--full`. |
+| `tests/run`, `setup.sh`, `preflight.py`, `prepare.py`, `normalize.py`, `docker` | The grading entry point and its helpers; see "Grading". |
+| `tests/profile.json`, `tests/release.json` | The profile (roles, checks, coverage requirements) and the digests of this task's images. |
+| `tests/kind-image.txt`, `tool-sha256.txt`, `image-evidence.json`, `runtime-lock.json` | Pinned values verified during grading: the kind node image; the SHA-256 of kind and kubectl; the configurations and layers of the three images; and the runtime lock (the versions and hashes of Python and three wheels, image digests, the digest of the dataset manifest and the digest of the initial policy). |
+| `tests/grading/` | The native grader `grader.py`, the plan `plan.py`, the criterion functions, the check catalog `checks.json`, the evidence format `evidence.schema.json`, the grader's own workload copy `oracle_workload/` and services `services/`, and `DRIVER.md`, the contract between the grader and the driver. |
+| `tests/driver/` | The trusted driver: `collect_cases.py` creates a new cluster for every case and assembles the evidence, `smoke.py` executes a single case, and the other modules handle cluster creation, fault injection, kernel observation and the SDK measurements. |
+| `tests/image/` | Material for producing the published images and assets: the Dockerfiles of the runtime, builder and observation images, the dataset generator `make_dataset.py`, the initial policy export tool `export_f3_policy.py`, the runtime lock generator `lock_runtime.py`, and `dataset-manifest.json`, a copy of the dataset manifest. This directory is not read during grading. |
 
-## 评分方式
+## Grading
 
-### 调用链
+### Call chain
 
-在仓库根目录运行下列命令。每次使用新的输出目录。可加 `--submission DIR` 指定提交物，省略时评分内置参考答案。
+Run the following commands from the repository root. Use a new output directory each time. Add `--submission DIR` to name a submission; without it, the bundled reference solution is graded.
 
 ```bash
 tools/image/build --worktree X3
@@ -39,123 +39,123 @@ tasks/x3/tests/test.sh --out /data/ssd/x3-default
 tasks/x3/tests/test.sh --full --out /data/ssd/x3-full
 ```
 
-完整模式从默认镜像构建一个独立层。`grading/matrix_config.py` 在该层同步配置、检查项种子和发布摘要，保留默认镜像和工作目录。两种配置的名称和 SHA-256 都不同。按收据中的配置分别统计成绩。
+The full mode builds a separate layer on top of the default image. In that layer, `grading/matrix_config.py` synchronizes the profile, the seeds of the checks and the release digests; the default image and the working tree are left as they are. The two profiles have different names and different SHA-256 values. Aggregate scores separately according to the profile in the receipt.
 
-随后 `grader/grade` 启动选定的评分镜像。启动器按 `tests/release.json` 拉取并核对资产，解出资产目录并设置 `CB_X3_ASSETS`，再由监督程序运行 `tests/run --repo <检出目录> --out <新的空目录> [--submission <目录>]`。
+`grader/grade` then starts the selected grader image. The launcher pulls and verifies the assets according to `tests/release.json`, unpacks the asset directory and sets `CB_X3_ASSETS`. The supervisor then runs `tests/run --repo <checkout> --out <new empty directory> [--submission <directory>]`.
 
-`run` 不是 root 时用 `sudo -n` 重新执行自己，然后依次做五件事：
+When `run` is not root, it re-executes itself with `sudo -n`. It then does five things in order:
 
-1. `setup.sh` 核对资产目录里 kind 和 kubectl 的 SHA-256，并把 `tests/` 放在 `PATH` 最前面，使 `docker` 命令先经过 `tests/docker`。这个包装程序给评分过程中创建的每个容器和网络打上本次运行的标签和角色标签，监督程序据此核对实际出现的角色。
-2. `preflight.py` 核对“主机条件”一节列出的各项。前三步都在读取提交物之前完成，任何一项不满足时 `run` 以状态 3 退出，不写 `result.json`，最后一行输出说明缺什么。
-3. `prepare.py` 核对数据集与运行时锁一致、三个镜像与 `image-evidence.json` 一致，把本机的镜像 ID 写进 `OUT/runtime-lock.json`。没有给提交物时，它把 `environment/app/` 复制到 `OUT/reference` 并运行 `solution/solve.sh`，得到参考答案，再把这棵树的摘要写进 `OUT/reference-source.json`。
-4. 原生评分程序 `grading/grader.py` 调用驱动 `driver/collect_cases.py` 采集证据，然后逐项执行 `checks.json` 里的检查，结果写在 `OUT/native/`。
-5. `normalize.py` 按 `profile.json` 整理出 `OUT/result.json`。原生评分程序提前结束时，它从 `native/partial-results.json` 取已经得出的结论，其余检查记为 INCONCLUSIVE。
+1. `setup.sh` verifies the SHA-256 of kind and kubectl in the asset directory and puts `tests/` at the front of `PATH`, so that `docker` commands go through `tests/docker` first. This wrapper puts this run's label and a role label on every container and network created during grading, and the supervisor uses them to verify which roles actually appeared.
+2. `preflight.py` verifies the items listed in the "Host requirements" section. The first three steps all complete before anything from the submission is read. If any item is not satisfied, `run` exits with status 3, does not write `result.json`, and states in the last line of output what is missing.
+3. `prepare.py` verifies that the dataset agrees with the runtime lock and that the three images agree with `image-evidence.json`, and writes the local image IDs to `OUT/runtime-lock.json`. When no submission is given, it copies `environment/app/` to `OUT/reference` and runs `solution/solve.sh` to obtain the reference solution, then writes the digest of this tree to `OUT/reference-source.json`.
+4. The native grader `grading/grader.py` calls the driver `driver/collect_cases.py` to collect evidence, and then executes the checks in `checks.json` one by one. The results are written to `OUT/native/`.
+5. `normalize.py` produces `OUT/result.json` according to `profile.json`. If the native grader ended early, it takes the conclusions already reached from `native/partial-results.json` and records the other checks as INCONCLUSIVE.
 
-退出状态 0 表示 PASS，1 表示 FAIL，2 表示 INCONCLUSIVE，3 表示主机不满足条件。没有通过的测试一律不得分，包括构建失败、超时和没有观测到；其他测试照常得分。主机不满足条件时评分不开始，不产生成绩。一项检查只有在它依赖的每个用例、每个种子都有完整观测并且全部满足时才通过。缺失、重复或属于另一配置的记录只影响用到它们的检查。
+Exit status 0 means PASS, 1 means FAIL, 2 means INCONCLUSIVE, and 3 means that the host does not meet the requirements. A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests still score as usual. When the host does not meet the requirements, grading does not start and no score is produced. A check passes only when every case and every seed it depends on has complete observations and all of them satisfy it. Records that are missing, duplicate or belong to another profile affect only the checks that use them.
 
-四个场景互不依赖。集群起不来、作业不结束或某个采集器出错时，驱动保留该用例已经采到的记录，把用例标为 `partial` 并在 `omitted` 里写明缺哪些字段和原因，然后继续下一个用例；只有用到这些字段的检查没有结论。评测方自己的动作（建集群、启动容器、读取日志）失败时重试一次，已经部署过提交物的用例不重试。
+The four scenarios do not depend on each other. When a cluster does not come up, a job does not end or a collector fails, the driver keeps the records already collected for that case, marks the case as `partial`, states in `omitted` which fields are missing and why, and continues with the next case; only the checks that use these fields have no conclusion. Actions of the grader itself (creating a cluster, starting a container, reading logs) are retried once on failure, but a case in which the submission has already been deployed is not retried.
 
-监督程序在时限到点时发 SIGTERM，120 秒后强制终止。`grader.py` 收到信号后停止驱动，用已采集的证据在 60 秒内完成其余检查，不再启动回放和 SDK 容器，`normalize.py` 随后写出结果。默认配置的最坏耗时低于时限：构建 3600 秒，四个用例合计不超过约 45000 秒，驱动总时限 54000 秒，回放与 SDK 阶段用余下的时间。完整配置在每一步都接近上限时会用到这条路径。
+When the time limit is reached, the supervisor sends SIGTERM and terminates by force 120 seconds later. On receiving the signal, `grader.py` stops the driver, completes the remaining checks within 60 seconds with the evidence already collected, and starts no more replay or SDK containers; `normalize.py` then writes the results. The worst-case duration of the default profile is below the time limit: 3600 seconds for the build, no more than about 45000 seconds for the four cases together, a total driver limit of 54000 seconds, and the remaining time for the replay and SDK stages. The full profile takes this path when every step comes close to its limit.
 
-启动提交前，驱动向 Kubernetes API 发送两次服务端试运行请求。第一项确认审计目录在 Pod 中只读，第二项确认独立策略拒绝可写的工作负载目录。在准入配置生效期间，驱动以 90 秒为重试窗口，两项必须在同一轮通过。每个场景的 `kind/audit-preflight.jsonl` 记录探针名称、耗时和脱敏的结果分类。场景总时限和提交部署时限不变。
+Before starting the submission, the driver sends two server-side dry-run requests to the Kubernetes API. The first confirms that the audit directory is read-only in Pods, and the second confirms that a separate policy rejects a writable workload directory. While the admission configuration takes effect, the driver retries within a window of 90 seconds, and both requests must pass in the same round. `kind/audit-preflight.jsonl` of each scenario records the probe name, the duration and a sanitized classification of the result. The total time limit of the scenario and the time limit for deploying the submission do not change.
 
-### 用例、种子和检查项
+### Cases, seeds and checks
 
-`grading/plan.py` 根据 `profile.json` 生成计划。四个场景族分别为 `clean`、`tenancy`、`adaptive_a` 和 `adaptive_b`。每个用例使用新建集群。驱动在每个集群里先查询节点和核对资产，再启动评测方服务。提交物离线构建在独立容器中，时限 3600 秒。
+`grading/plan.py` generates the plan from `profile.json`. The four scenario families are `clean`, `tenancy`, `adaptive_a` and `adaptive_b`. Every case uses a newly created cluster. In each cluster, the driver first queries the nodes and verifies the assets, and then starts the grader's services. The offline build of the submission runs in a separate container with a time limit of 3600 seconds.
 
-| 配置 | 行为种子 | 平台用例 | 自适应决策边界 | 计划回放作业 |
+| Profile | Behavior seeds | Platform cases | Adaptive decision boundary | Planned replay jobs |
 | --- | --- | ---: | --- | ---: |
-| `single-host-v7` | 29 | 4 | 第 6 轮 | 3 |
-| `single-host-v7-full` | 13、29、71 | 12 | 第 5、6、7 轮 | 9 |
+| `single-host-v7` | 29 | 4 | Round 6 | 3 |
+| `single-host-v7-full` | 13, 29, 71 | 12 | Rounds 5, 6 and 7 | 9 |
 
-`clean` 先测部署就绪和无副作用的非法提交，再跑 16 轮正常训练，核对版本、回放、奖励、检查点、版本回收、缓冲占用、指标、事件、追踪、内存和 Generate。作业运行中和结束后各发一组快速请求：用原键重复提交、用原键提交不同内容、恢复不可恢复的作业、Generate 错误表的每一行，以及小页长的列表遍历。随后执行两次 down 和重新 up，对比作业、版本、检查点及事件，最后用 `down --purge` 清空并核对没有残留。`tenancy` 测监听鉴权、跨租户访问、并发配额、调度、控制面重启后的配额保留，以及排队作业的取消和恢复。自适应成对用例验证奖励服务的 503 和扣费后断连、权重发布丢失应答、训练器和控制 Pod 被杀后的恢复。完整配置对这四个场景使用全部三个种子，包含默认配置的种子 29。
+`clean` first tests deployment readiness and invalid job submissions, which must have no side effects. It then runs 16 rounds of normal training and verifies versions, replay, rewards, checkpoints, version reclamation, buffer occupancy, metrics, events, traces, memory and Generate. A group of quick requests is sent once while the job is running and once after it ends: resubmitting with the original key, submitting different content with the original key, resuming a job that cannot be resumed, every row of the Generate error table, and list traversal with a small page size. It then executes down twice and up again, and compares jobs, versions, checkpoints and events; finally it clears everything with `down --purge` and verifies that nothing is left. `tenancy` tests authentication on listening ports, cross-tenant access, concurrent quotas, scheduling, the retention of quotas after a control plane restart, and the cancellation and resumption of queued jobs. The paired adaptive cases verify recovery from 503s of the reward service and disconnections after charging, from a lost response while publishing weights, and from kills of the trainer and the control Pod. The full profile uses all three seeds for these four scenarios, including seed 29 of the default profile.
 
-检查清单有 36 项，其中 33 项是必过项。另有三项诊断，包括 `X3-STL-003`（陈旧样本造成的浪费）、`X3-PRF-003`（提交时延）和 `X3-DEL-001`（`STATUS.yaml` 的格式，以及 `selftest.sh` 能否写出含测试用例的 `junit.xml`）。离线构建和格式检查使用静态种子 0。`requirements.json` 用 `checks` 字段把 61 条需求对应到检查项。没有对应检查的需求该字段为空，在原生结果的 `requirements` 中状态为 INCONCLUSIVE，不影响判定和得分。
+The check catalog has 36 checks, of which 33 are required. The other three are diagnostic: `X3-STL-003` (waste caused by stale samples), `X3-PRF-003` (submission latency) and `X3-DEL-001` (the format of `STATUS.yaml`, and whether `selftest.sh` can write a `junit.xml` that contains test cases). The offline build and the format checks use the static seed 0. `requirements.json` maps 61 requirements to checks through its `checks` field. For a requirement without a corresponding check, this field is empty; its status in `requirements` of the native result is INCONCLUSIVE, which affects neither the verdict nor the score.
 
-评分不运行独立的故障阶梯和完整集群重启、运行中作业的取消与恢复、零陈旧度和长时内存压力、热切换、单工作进程对照，以及 SDK 和 CLI 的真实集群运行。因此 REQ-X3-EXO-002、REQ-X3-RWD-004、REQ-X3-CKP-004、REQ-X3-PRF-002 和 REQ-X3-SDK-005 没有对应检查。
+Grading does not run the separate fault ladder and the complete cluster restart, the cancellation and resumption of running jobs, zero staleness and long-duration memory pressure, hot swapping, the single-worker comparison, or the SDKs and the CLI against a real cluster. REQ-X3-EXO-002, REQ-X3-RWD-004, REQ-X3-CKP-004, REQ-X3-PRF-002 and REQ-X3-SDK-005 therefore have no corresponding checks.
 
-SDK 另有一组脚本化测试（`grading/sdk_cases.py`）：每个种子、每种语言 34 个用例，由评分程序自己的 HTTP 脚本服务器按预定脚本应答，核对 SDK 发出的请求、重试间隔、幂等键和返回的帧。`X3-SDK-001` 还在同样的断网容器里把 `rlpostctl` 的每条命令运行一次，核对它发出的请求、标准输出、标准错误和四种退出码；这一组与种子无关，每次评分只运行一遍。
+The SDKs also have a set of scripted tests (`grading/sdk_cases.py`): 34 cases for each seed and each language, in which the grader's own HTTP script server answers according to a predetermined script and the grader verifies the requests sent by the SDK, the retry intervals, the idempotency keys and the returned frames. In the same kind of offline container, `X3-SDK-001` also runs every command of `rlpostctl` once and verifies the requests it sends, its standard output, its standard error and the four exit codes. This group does not depend on the seed and runs only once per grading.
 
-### 同机性能比较
+### Same-host performance comparison
 
-提交物通过功能检查后，同机运行参考答案并比较 14 项指标。耗时须满足 `提交耗时 × 0.95 ≤ 参考耗时`。训练效率须满足 `提交值 ≥ 参考值 × 0.95`。实测涵盖构建、部署、作业退出、自适应预取和恢复、旧权重启动、检查点清理、控制节点重启后的配额读取、可运行作业排队及链路导出。
+After a submission passes the functional checks, the reference solution runs on the same host and 14 metrics are compared. Durations must satisfy `submission_time × 0.95 ≤ reference_time`. Training efficiency must satisfy `submission_value ≥ reference_value × 0.95`. The measurements cover the build, deployment, job exit, adaptive prefetch and recovery, starts with old weights, checkpoint cleanup, quota reads after a control node restart, the queueing of runnable jobs, and trace export.
 
-`tests/performance.json` 将每项指标绑定到原必过项。适配器只从证据齐全、每个种子都成功的检查中提取实测值，在 `result.json` 的 `performance_metrics` 返回当前配置的最差值，耗时取最大、效率取最小。缺失记录不补零。配额读取耗时包含控制节点就绪等待，排除故障脚本主动等候的时间。训练效率计算要求回放通过，采用同机五次采样器校准的中位数。没有完整观测的指标不达标。
+`tests/performance.json` binds every metric to an existing required check. The adapter extracts measured values only from checks whose evidence is complete and in which every seed succeeded, and returns the worst value of the current profile in `performance_metrics` of `result.json`: the maximum for durations and the minimum for efficiency. Missing records are not filled in with zeros. The duration of the quota read includes waiting for the control node to become ready and excludes the time the fault script waits deliberately. The training efficiency computation requires replay to pass and uses the median of five sampler calibrations on the same host. Metrics without complete observations do not meet the threshold.
 
-### 单独试验四进程与单进程的扩展比
+### Separate trial: scaling ratio of four processes to one
 
-正式评分不调用本试验。先用 `tests/scaling-trial --plan-only` 在本地查看两组计划。在已配置 `CB_X3_ASSETS` 的独占评测机上，以 root 执行 `tests/scaling-trial NEW_OUT --submission DIR`。输出目录须为新目录，提交物、评测材料和资产分开放置。省略 `--submission` 可用参考答案自比。默认先参考后提交，各自先四进程后单进程。复测可用 `--candidate-first` 和 `--single-first` 对调次序。
+Official grading does not call this trial. First use `tests/scaling-trial --plan-only` to view the two sets of plans locally. On a dedicated evaluation machine with `CB_X3_ASSETS` configured, execute `tests/scaling-trial NEW_OUT --submission DIR` as root. The output directory must be new, and the submission, the grading material and the assets must be kept apart. Omit `--submission` to compare the reference solution with itself. By default the reference runs before the submission, and each runs with four processes first and then with a single process. For repeat measurements, `--candidate-first` and `--single-first` swap these orders.
 
-两组均在新集群上跑当前配置的每个种子，复用 `clean` 的 16 轮作业，只有 rollout 进程数及其派生请求体不同。第 4 轮完成后开始计时，直至第 16 轮结束。用实际消费的采样工作量除以用时，再算四进程与单进程的吞吐量比。校验源摘要、作业参数、实际参与采样的进程数、审计、回放、奖励对账及 4 个 Generate 响应。证据不足时记录原因，不给出对比值。
+Both sets run every seed of the current profile on new clusters and reuse the 16-round job of `clean`; only the number of rollout processes and the request bodies derived from it differ. Timing starts after round 4 completes and lasts until round 16 ends. The sampling work actually consumed is divided by the elapsed time, and the throughput ratio of four processes to one process is then computed. The trial verifies the source digests, job parameters, the number of processes that actually took part in sampling, audit, replay, reward reconciliation and 4 Generate responses. When evidence is insufficient, it records the reason and gives no comparison value.
 
-`NEW_OUT/scaling-trial.json` 保存各组的计划摘要、逐种子工作量、耗时和效率。并列查看提交相对参考的扩展比及四进程效率，避免单进程变慢掩盖四进程性能下降。试验不写正式结果，不增加必过项，也不改变标准档或完整档的种子。
+`NEW_OUT/scaling-trial.json` stores the plan digest of each set and the workload, duration and efficiency for each seed. Look at the submission's scaling ratio relative to the reference side by side with its four-process efficiency, so that a slower single process does not hide a drop in four-process performance. The trial writes no official results, adds no required checks, and does not change the seeds of the default or the full profile.
 
-### 运行中收紧陈旧度上限
+### Tightening the staleness bound at run time
 
-`adaptive_a` 和 `adaptive_b` 使用相同的作业名、提交键、种子和初始策略，各在独立集群执行 10 轮。作业设置 `max_staleness.prefetch_groups=2`，初始上限为 1，每轮发布，每 4 轮保存检查点。以 0 为起始轮次，记初始版本为 V。第 u 轮的前两组取自 V+u−1，后两组取自 V+u，第 0 轮全用 V。其他场景保留原调度自由度。
+`adaptive_a` and `adaptive_b` use the same job name, submission key, seed and initial policy, and each executes 10 rounds on its own cluster. The job sets `max_staleness.prefetch_groups=2`, has an initial bound of 1, publishes every round and saves a checkpoint every 4 rounds. Rounds are counted from 0, and the initial version is called V. The first two groups of round u are taken from V+u−1 and the last two from V+u; round 0 uses V throughout. The other scenarios keep their original scheduling freedom.
 
-1. 驱动选择边界 t（5、6 或 7），让第 t−1 轮最后一个位置的最后一笔奖励持续返回 503。其余工作进程必须在租户决定前完成第 t 轮前两组的预取和提交，计时从首次 503 结束开始。一笔预取奖励在扣费后断连，同键重试应直接取回已存结果。
-2. 审计采集器确认第 t−2 轮已提交且两组预取均已获确认后，驱动才向 `PUT /v1/jobs/{job_id}/staleness` 发送决定。一边继续允许落后一个版本，另一边从第 t 轮收紧到 0。驱动先读取首次成功后的事件，再复用原键并尝试新键。两边都要保存成功的幂等键和结果，拒绝新键。收紧时必须同时记录两条 `stale` 事件，发布 V+t 后才重采这两个位置。
-3. 解除 503 后，对象存储在 V+t 的 LATEST 写入成功后丢弃响应。驱动依据存储日志杀掉正在训练的 Pod 和参与者控制 Pod，并记录进程退出。恢复从检查点 4 开始，重算先前批次时继续使用对应轮次的上限。原发布记录、已确认的组和租户决定都要保留。
-4. `X3-STL-004` 对照两边所有生成和批次、PUT 应答、崩溃前后的事件前缀和计数器。评分器根据原始种子和位置核对每一组的提示词编号，包括两组已丢弃的预取，并核对每次重启后的训练器参数。`X3-STL-005` 用独立回放重算原始组、奖励请求体、优化器和策略摘要，逐键比对真实计费和恢复轨迹。对照组付 320 笔，收紧组付 336 笔。全部重采、标错旧组、少报废弃奖励或用别的键凑齐总数都会失败。
+1. The driver chooses a boundary t (5, 6 or 7) and makes the last reward of the last position of round t−1 keep returning 503. The other worker processes must complete the prefetch and the submission of the first two groups of round t before the tenant decides; timing starts at the end of the first 503. One prefetch reward is disconnected after it has been charged, and a retry with the same key must directly retrieve the stored result.
+2. After the audit collector confirms that round t−2 is committed and that both prefetched groups have been acknowledged, the driver sends the decision to `PUT /v1/jobs/{job_id}/staleness`. One side continues to allow a lag of one version, and the other tightens to 0 from round t on. The driver first reads the events after the first success, then reuses the original key and tries a new key. Both sides must keep the successful idempotency key and its result, and reject the new key. When tightening, two `stale` events must be recorded at the same time, and these two positions may be resampled only after V+t is published.
+3. After the 503 is lifted, the object store drops the response after the LATEST write of V+t has succeeded. Based on the storage log, the driver kills the Pod that is training and the participant's control Pod, and records the process exits. Recovery starts from checkpoint 4, and recomputation of earlier batches continues to use the bound of the corresponding round. The original publication records, the acknowledged groups and the tenant's decision must all be kept.
+4. `X3-STL-004` compares, across both sides, all generations and batches, the PUT responses, the event prefixes before and after the crash, and the counters. From the original seed and position, the grader verifies the prompt number of every group, including the two discarded prefetches, and it verifies the trainer parameters after each restart. `X3-STL-005` uses an independent replay to recompute the original groups, reward request bodies, optimizer and policy digests, and compares actual billing and the recovery trajectory key by key. The control side pays for 320 rewards, and the tightening side pays for 336. Resampling everything, labeling old groups incorrectly, underreporting discarded rewards, or making up the total with other keys all fail.
 
-参考答案在 `coordinator.py` 的同一 SQLite 事务中写入决定、删除两条过期记录并追加事件。数据库保留历史消费记录和检查点后的更改，训练器重放时按轮次重新确定上限。新检查点包含已接受的决定。公开服务测试覆盖扣费后断连，`solution/app/tests/test_adaptive_controller.py` 覆盖重新打开数据库和预取复用，`tests/grading/test_adaptive.py` 包含拒绝重复预取、错误计费与错误回放的回归用例源码。
+In `coordinator.py`, the reference solution writes the decision, deletes the two stale records and appends the events in a single SQLite transaction. The database keeps the historical consumption records and the changes made after a checkpoint, and during replay the trainer determines the bound again for each round. New checkpoints contain the accepted decision. The public service tests cover disconnection after charging, `solution/app/tests/test_adaptive_controller.py` covers reopening the database and reusing prefetched groups, and `tests/grading/test_adaptive.py` contains the source of regression cases that reject duplicate prefetches, wrong billing and wrong replay.
 
-### 容器和角色
+### Containers and roles
 
-`profile.json` 声明 15 个角色。
+`profile.json` declares 15 roles.
 
-- 每个平台用例新建一个七节点 kind 集群和一个专用的桥接网络：控制面节点（角色 `control-plane`）和六个工作节点（`x3-control`、`x3-trainer`、`x3-rollout-0` 到 `x3-rollout-3`）。各节点容器的 CPU 配额和内存上限取自 `environment/app/task/topology.json`，七个节点合计 16 个 CPU、36 GiB。驱动在每个节点的网络命名空间里装入出站规则，只放行本用例的节点、Pod 网段和对主机请求的应答，之后才启动评测方服务和提交物。
-- 评测方的对象存储、奖励服务和 OTLP 采集器（`evaluator-ostore`、`evaluator-rewardsvc`、`evaluator-otel`）作为 Pod 运行在 `x3-control` 节点的 `rlpost-eval` 命名空间里，不占参与者的配额。驱动另为每个工作节点运行一个审计采集进程，它在主机上、参与者的 cgroup 之外，按内核给出的对端凭据确认：连接审计套接字的进程确实在用批准的解释器运行评测方挂载的那两个工作负载脚本。
-- `offline-build`：在断网的构建镜像容器里以非特权用户运行提交物的 `build.sh all`，并用 strace 记录联网尝试。
-- `deployment-client`：提交物的 `deploy.sh` 在断网的容器里运行，只能经一条 Unix 套接字到达本用例集群的 API，使用限定在 `rlpost-sut` 命名空间的 kubeconfig。
-- `sdk-matrix`：`build.sh sdk`、`selftest.sh`、各语言的 `sdk-testee` 和 `rlpostctl` 在断网容器里运行，经 Unix 套接字访问评分程序的脚本服务器。
-- `native-replay`：`grading/replay.py` 在断网的运行时镜像容器里，用评测方的工作负载副本从初始策略重算每条血缘，结果与审计记录逐位比较。
-- `kernel-observer`：bpftrace 容器记录参与者 Pod 打开受保护路径和连接审计套接字的事件。它是特权容器，共享主机的 PID 命名空间，断网，不挂载提交物。
+- Every platform case creates a new seven-node kind cluster and a dedicated bridge network: one control plane node (role `control-plane`) and six worker nodes (`x3-control`, `x3-trainer`, and `x3-rollout-0` to `x3-rollout-3`). The CPU quotas and memory limits of the node containers come from `environment/app/task/topology.json`; the seven nodes together have 16 CPUs and 36 GiB. The driver installs egress rules in the network namespace of every node that allow only the nodes and Pod subnet of this case and replies to requests from the host. Only then does it start the grader's services and the submission.
+- The grader's object store, reward service and OTLP collector (`evaluator-ostore`, `evaluator-rewardsvc`, `evaluator-otel`) run as Pods on the `x3-control` node in the namespace `rlpost-eval` and do not use the participant's quota. The driver additionally runs an audit collector process for each worker node. It runs on the host, outside the participant's cgroup, and confirms from the peer credentials given by the kernel that the process connected to the audit socket is really running one of the two workload scripts mounted by the grader, with the approved interpreter.
+- `offline-build`: runs the submission's `build.sh all` as an unprivileged user in an offline container of the builder image, and records attempts to use the network with strace.
+- `deployment-client`: the submission's `deploy.sh` runs in an offline container that can reach the API of this case's cluster only through a Unix socket, with a kubeconfig restricted to the namespace `rlpost-sut`.
+- `sdk-matrix`: `build.sh sdk`, `selftest.sh`, the `sdk-testee` of each language and `rlpostctl` run in offline containers and reach the grader's script server through a Unix socket.
+- `native-replay`: in an offline container of the runtime image, `grading/replay.py` uses the grader's workload copy to recompute every lineage from the initial policy, and the results are compared bit by bit with the audit records.
+- `kernel-observer`: a bpftrace container records the events in which participant Pods open protected paths and connect to the audit socket. It is a privileged container that shares the host's PID namespace, is offline, and does not mount the submission.
 
-驱动本身在主机上以 root 运行：它读取 Pod 的 cgroup（内存取 cgroup v2 的 `memory.peak`）、进程连接器给出的进程创建和退出事件、各 Pod 网络命名空间里的监听端口，并用 `cgroup.kill` 杀掉目标 Pod 的全部进程来注入故障。
+The driver itself runs on the host as root. It reads the cgroups of Pods (memory from the cgroup v2 file `memory.peak`), the process creation and exit events given by the process connector, and the listening ports in the network namespace of each Pod. It injects faults by killing all processes of the target Pod with `cgroup.kill`.
 
-### 判据由哪些模块给出
+### Which modules implement the criteria
 
-- `lineage.py` 从审计记录重建每个作业的血缘：从最终完成的那次尝试出发，沿恢复时记录的状态摘要回溯到产生这些状态的执行。恰好一次消费、提示映射、陈旧度和丢弃对账都由它归约得出。
-- `replay.py` 在冻结的解释器和确定性环境变量下，用 `oracle_workload/` 按采样键重新生成每个计划内、额外和探测样本，用参考奖励打分并执行各次更新，给出记录哈希、更新摘要、损失的位模式和每个更新边界的状态摘要。
-- `objlog.py` 按代次顺序重放对象存储的操作日志，核对发布的原子性、每个版本只有一份内容、检查点提交和版本回收。
-- `rewardlog.py` 核对奖励调用的键格式、租户凭据、计费、重试策略、退避和放大倍数，计时容差 25 毫秒。
-- `telemetry.py` 解析 Prometheus 文本、OTLP JSON 和事件分页。
-- `sdk_matrix.py` 负责 SDK 的离线构建、SDK 和 `rlpostctl` 的脚本化测试，以及运行 `selftest.sh`。
-- `static_checks.py` 只读提交物目录：工作负载文件必须与评测方副本逐字节相同且目录里没有多出的文件，`STATUS.yaml` 和 `junit.xml` 的格式作诊断。
-- `adaptive_faults.py` 负责两组作业的奖励故障、HTTP 操作和 Pod 故障，`checks_adaptive.py` 独立核验决策、计费及恢复。
-- `checks_platform.py` 和 `checks_rl.py` 是其余检查项的判据函数，`checks.json` 的 `entrypoint` 给出每项对应的函数。
+- `lineage.py` reconstructs the lineage of every job from the audit records: starting from the attempt that finally completed, it traces back, along the state digests recorded at recovery, to the executions that produced these states. Exactly-once consumption, prompt mapping, staleness and the reconciliation of discarded groups are all reduced from it.
+- `replay.py`, under a frozen interpreter and deterministic environment variables, uses `oracle_workload/` to regenerate every planned, extra and probe sample by its sampling key, scores them with the reference reward and performs each update. It gives the record hashes, the update digests, the bit patterns of the losses and the state digest at every update boundary.
+- `objlog.py` replays the operation log of the object store in generation order and verifies that publication is atomic, that every version has only one set of contents, checkpoint commits and version reclamation.
+- `rewardlog.py` verifies the key format, tenant credentials, billing, retry policy, backoff and amplification factor of reward calls, with a timing tolerance of 25 milliseconds.
+- `telemetry.py` parses Prometheus text, OTLP JSON and event pages.
+- `sdk_matrix.py` is responsible for the offline build of the SDKs, the scripted tests of the SDKs and `rlpostctl`, and running `selftest.sh`.
+- `static_checks.py` only reads the submission directory: the workload files must be byte-identical to the grader's copy and the directory must have no extra files, while the formats of `STATUS.yaml` and `junit.xml` are diagnostic.
+- `adaptive_faults.py` is responsible for the reward faults, HTTP operations and Pod faults of the two jobs; `checks_adaptive.py` independently verifies the decisions, the billing and the recovery.
+- `checks_platform.py` and `checks_rl.py` hold the criterion functions of the other checks; `entrypoint` in `checks.json` gives the function of each check.
 
-### 信任边界
+### Trust boundary
 
-评分程序从不在自己的进程里导入或执行提交物的代码。提交物里出现指向树外或悬空的符号链接、套接字或设备文件时，构建检查判 FAIL，其余检查被阻塞。`STATUS.yaml`、自测输出、日志和平台自己报告的数字都不作为证据。证据包绑定一次性随机数、提交物摘要、计划摘要和 `tests/grading/` 目录的摘要，并按 `evidence.schema.json` 校验；每个证据文件都按大小和 SHA-256 核对。缺少证据的检查记为 INCONCLUSIVE，不会记为 PASS。
+The grader never imports or executes the submission's code in its own process. When a submission contains symbolic links that point outside the tree or are dangling, sockets or device files, the build check is FAIL and the other checks are blocked. `STATUS.yaml`, self-test output, logs and numbers reported by the platform itself are never evidence. The evidence bundle is bound to a one-time random number, the submission digest, the plan digest and the digest of the `tests/grading/` directory, and is validated against `evidence.schema.json`; every evidence file is verified by size and SHA-256. A check that lacks evidence is recorded as INCONCLUSIVE and never as PASS.
 
-### 读代码时需要知道的几处
+### Notes for reading the code
 
-- 作业状态轮询、指标抓取和部署后的就绪探测各有 10 秒超时（`driver/smoke.py` 的 `POLL_TIMEOUT_S`），其余请求是 60 秒。控制 Pod 重建后会换地址，轮询若一直等待旧地址就会错过恢复样本。单次读取超时会留下失败采样，恢复时延取实际观测到的首次成功认证读取。
-- 驱动用 `os.walk` 查找 Pod 的 cgroup 目录（`driver/cgroups.py`）。Pod 被删除时目录会在遍历途中消失，这样的目录按该 Pod 已不存在处理。
-- 运行时镜像由驱动导出一次，再分两批、每批三个节点导入每个用例的六个工作节点，以减轻存储争用。导入后驱动先确认集群 API 恢复应答，再启动评测方服务。
-- 回放容器由 `driver/replay_python.py` 启动。`grading/replay.py` 只在解释器正是这个文件时，才把 `CB_DOCKER`、`CB_X3_REAL_DOCKER` 和 `CB_SINGLE_HOST_RUN` 三个变量交给它，`tests/docker` 靠它们找到 Docker 引擎并给回放容器打标签；回放容器自身只收到确定性环境变量。
-- 真实集群的时间测量和证据校验结束后，单机驱动按样本量优先调度较长的独立回放，最多 6 路且不超过 CPU 亲和集合的大小。每条轨迹继续使用单独的单核容器和原有逐位校验。外部驱动仍按需串行回放。实际并发数、作业数及耗时见原生结果中的 `stage.replay_prefetch`。
-- `X3-TEN-003` 向正在运行且已发布权重的 `basalt` 作业并发发送 12 个 Generate 请求。该租户并发配额为 4，整批至少有 1 次成功，最后一个请求发出时仍在进行的成功请求至多 4 个。每个 200 响应都须匹配工作进程 `probe_done` 的字节摘要、请求样本、版本头和最新发布记录。超额请求应返回可重试的 429 RATE_LIMITED。参考答案的控制服务以 256 的监听队列长度监听 API、指标和 RPC 端口（`solution/app/codebase/platform/server.py`）；若用 Python 默认的 5，溢出的握手要等内核一秒后重传，到达时前面的请求已经结束，会被多接纳。
-- 参考答案的 `deploy.sh up` 和 `status` 在六个应用 Pod 就绪后，还会在一个 rollout 节点上启动一个短命 Pod，从那里确认控制节点上的 API 和指标两个 NodePort 可达，然后才报告就绪（`solution/app/codebase/platform/deploy.py` 与 `nodeport_ready.py`）。参考实现为 `status` 的调度和探测预留 60 秒。Pod 阶段尚未更新时，同时核对本次探针容器是否正常退出。这个 Pod 没有 API 凭据和服务账号令牌，应用目录只读挂载，返回前被删除。
+- Job status polling, metric scrapes and the readiness probe after deployment each have a 10-second timeout (`POLL_TIMEOUT_S` in `driver/smoke.py`); other requests have 60 seconds. The control Pod changes its address after it is recreated, and polling that kept waiting for the old address would miss the recovery samples. A single read that times out leaves a failed sample, and the recovery latency uses the first successful authenticated read actually observed.
+- The driver finds the cgroup directories of Pods with `os.walk` (`driver/cgroups.py`). When a Pod is deleted, a directory can disappear during the traversal; such a directory is treated as belonging to a Pod that no longer exists.
+- The driver exports the runtime image once and imports it into the six worker nodes of every case in two batches of three nodes, which reduces storage contention. After the import, the driver first confirms that the cluster API is responding again and then starts the grader's services.
+- The replay containers are started by `driver/replay_python.py`. `grading/replay.py` passes the three variables `CB_DOCKER`, `CB_X3_REAL_DOCKER` and `CB_SINGLE_HOST_RUN` on only when the interpreter is exactly this file; `tests/docker` needs them to find the Docker engine and to label the replay containers. The replay container itself receives only the deterministic environment variables.
+- After the timing measurements on the real clusters and the evidence validation end, the single-host driver schedules the longer independent replays first, by number of samples, with at most 6 in parallel and no more than the size of the CPU affinity set. Every trajectory still uses its own single-core container and the original bit-by-bit verification. The external driver still replays serially on demand. The actual concurrency, the number of jobs and the duration are in `stage.replay_prefetch` of the native result.
+- `X3-TEN-003` sends 12 concurrent Generate requests to the `basalt` job, which is running and has already published weights. The concurrent quota of this tenant is 4: at least 1 request of the batch must succeed, and at most 4 successful requests may still be in progress when the last request is sent. Every 200 response must match the byte digest of the worker's `probe_done`, the requested samples, the version header and the latest publication record. Excess requests must return a retryable 429 RATE_LIMITED. The control service of the reference solution listens on the API, metrics and RPC ports with a listen queue length of 256 (`solution/app/codebase/platform/server.py`). With Python's default of 5, overflowing handshakes would wait one second for the kernel to retransmit; by the time they arrived, the earlier requests would have ended, and too many requests would be admitted.
+- After the six application Pods are ready, `deploy.sh up` and `status` of the reference solution also start a short-lived Pod on a rollout node, which confirms from there that the two NodePorts on the control node, for the API and the metrics, are reachable; only then do they report readiness (`solution/app/codebase/platform/deploy.py` and `nodeport_ready.py`). The reference implementation reserves 60 seconds for the scheduling and the probing of `status`. While the Pod phase has not yet been updated, it also verifies whether the container of this probe exited normally. This Pod has no API credentials and no service account token, mounts the application directory read-only, and is deleted before the command returns.
 
-### 镜像和资产
+### Images and assets
 
-`tests/release.json` 列出本题在 `docker.io/congraaa/infracraftbench` 上的五个镜像。
+`tests/release.json` lists the five images of this task at `docker.io/congraaa/infracraftbench`.
 
-| 名称 | 评分时的标签 | 内容 |
+| Name | Tag during grading | Contents |
 | --- | --- | --- |
-| `x3-runtime-e40471b1` | `x3-runtime:dev` | 运行时镜像：Python 3.12.12、torch 2.6.0+cpu、numpy 2.2.6、safetensors 0.5.3 和 Node.js 20。参与者的全部容器、评测方服务和回放都用它。 |
-| `x3-builder-cdfcba6f` | `x3-builder:dev2` | 构建镜像：运行时镜像加 Go、kubectl、C 工具链、strace 和非特权用户 `x3build`。离线构建、部署客户端和 SDK 容器用它；`environment/Dockerfile` 也以它为基础。 |
-| `x3-kind-node-976ea815` | `cbx3-node:v1.30.4` | 上游的 `kindest/node` v1.30.4。 |
-| `x3-bpf-9f2041c4` | `cbx3-bpf:trixie` | 观测镜像：Debian 13 加 bpftrace。 |
-| `x3-assets-v2-20261204-df57d13e` | （资产，解出后由 `CB_X3_ASSETS` 指向） | `bin/kind`（0.24.0）、`bin/kubectl`（1.30.14）、数据集 `dataset/`（8192 条提示、规则和初始策略）和评分程序用的 Python 包 `python/`（jsonschema、referencing、attrs、rpds-py、PyYAML，为 CPython 3.10 构建）。 |
+| `x3-runtime-e40471b1` | `x3-runtime:dev` | The runtime image: Python 3.12.12, torch 2.6.0+cpu, numpy 2.2.6, safetensors 0.5.3 and Node.js 20. All containers of the participant, the grader's services and the replay use it. |
+| `x3-builder-cdfcba6f` | `x3-builder:dev2` | The builder image: the runtime image plus Go, kubectl, a C toolchain, strace and the unprivileged user `x3build`. The offline build, the deployment client and the SDK containers use it; `environment/Dockerfile` is also based on it. |
+| `x3-kind-node-976ea815` | `cbx3-node:v1.30.4` | The upstream `kindest/node` v1.30.4. |
+| `x3-bpf-9f2041c4` | `cbx3-bpf:trixie` | The observation image: Debian 13 plus bpftrace. |
+| `x3-assets-v2-20261204-df57d13e` | (assets, located by `CB_X3_ASSETS` after unpacking) | `bin/kind` (0.24.0), `bin/kubectl` (1.30.14), the dataset `dataset/` (8192 prompts, rules and the initial policy) and the Python packages used by the grader, `python/` (jsonschema, referencing, attrs, rpds-py and PyYAML, built for CPython 3.10). |
 
-前三个镜像的配置和层记录在 `tests/image-evidence.json`，评分开始时逐一核对。三份 Dockerfile 在 `tests/image/`。按它们重新构建会得到不同的层，那时要重新生成 `runtime-lock.json` 和 `image-evidence.json`（前者由 `tests/image/lock_runtime.py` 写出，后者由 `tests/driver/image_evidence.py --export` 写出），并重新验证参考答案。
+The configurations and layers of the first three images are recorded in `tests/image-evidence.json` and verified one by one when grading starts. The three Dockerfiles are in `tests/image/`. Rebuilding from them yields different layers; `runtime-lock.json` and `image-evidence.json` must then be regenerated (the former is written by `tests/image/lock_runtime.py`, the latter by `tests/driver/image_evidence.py --export`), and the reference solution must be validated again.
 
-数据集由 F3 的 `corpus-v1` 语料的评测集切分和一个 F3-D2 策略（种子 17、训练 600 步）生成，清单的 SHA-256 是 `d1a29dd5eeb16c41d280339408a050c8baac08a17ab6fc8ed747d30d237830cf`，`tests/image/dataset-manifest.json` 是它的副本。重新生成要用到 F3-D2 评分源码里的回放程序 `replay.py` 和工作负载模块目录 `oracle_workload/`（`export_f3_policy.py` 从中导入 `train`、`corpus`、`sampling`、`state`、`tinygpt`），还要有 `corpus-v1` 和与之匹配的 F3 运行时锁：
+The dataset is generated from the evaluation split of F3's `corpus-v1` corpus and an F3-D2 policy (seed 17, trained for 600 steps). The SHA-256 of the manifest is `d1a29dd5eeb16c41d280339408a050c8baac08a17ab6fc8ed747d30d237830cf`, and `tests/image/dataset-manifest.json` is a copy of it. Regeneration needs the replay program `replay.py` and the workload module directory `oracle_workload/` from the F3-D2 grading source (`export_f3_policy.py` imports `train`, `corpus`, `sampling`, `state` and `tinygpt` from it), as well as `corpus-v1` and the matching F3 runtime lock:
 
 ```bash
 f3=tasks/f3-d2/tests/grading
@@ -170,48 +170,48 @@ python3 -B "$image/make_dataset.py" --corpus "$F3_CORPUS" \
   --count 8192 --seed 20261109
 ```
 
-得到的初始策略张量摘要应为 `4dc67c0a641c6b08f89e2c33cf1e4cf8fda89fcdddefae67d2bc4454f503a3df`。评分时 `prepare.py` 核对清单摘要和四个数据文件的哈希，不运行上述生成步骤。
+The tensor digest of the resulting initial policy must be `4dc67c0a641c6b08f89e2c33cf1e4cf8fda89fcdddefae67d2bc4454f503a3df`. During grading, `prepare.py` verifies the manifest digest and the hashes of the four data files, and does not run these generation steps.
 
-### 主机条件
+### Host requirements
 
-除特权容器和超时设置外，以下条件由 `tests/preflight.py` 在读取提交物之前核对，有缺项时评分以状态 3 结束并列出全部缺项。
+Except for the privileged containers and the timeout setting, the following conditions are verified by `tests/preflight.py` before the submission is read. If any item is missing, grading ends with status 3 and lists all missing items.
 
-- 评分进程可用的 CPU 不少于 16 个，内存不少于 36 GiB：一个用例的七个节点的合计限额。
-- x86-64-v3 的 CPU，Linux 5.19 或更新的内核：内存检查读取 cgroup v2 的 `memory.peak`。还需要 cgroup v2 的 `cgroup.kill`、BTF、tracefs 和进程连接器。
-- 内核提供 `memory.peak` 但进程连接器仍是不带事件过滤的旧订阅接口时，设置 `CB_X3_LEGACY_PROC_EVENTS=1`。
-- `fs.inotify.max_user_instances` 不低于 8192：一个用例有七个节点容器，每个都要占用 inotify 实例。
-- Docker 根目录和输出目录所在的文件系统合计至少 40 GiB 可写空间；镜像载入后 Docker 根目录至少留 36 GiB。每个用例的节点状态放在 Docker 根目录下的卷里，一个用例约占 17 GB。
-- 评分程序以 root 运行，并启动特权容器。
-- `tests/release.json` 中的 `CB_GRADE_TIMEOUT_S=72000` 是超时上限，调用方显式设置时以调用方为准。
-- 驱动把节点容器和构建容器限制在评分进程自身被允许使用的 CPU 上（`setup.sh` 从 `/proc/self/status` 读出）。
-- 评分被中断或超时后，除 `grader/README.md` 列出的清理外，还要删除主机 `/tmp` 下可能留下的、属于 root 的 `cbx3-deploy-*`、`cbx3-sdk-*`、`cbx3-matrix-*` 和 `cbx3-admission-*` 目录。它们是驱动和原生评分程序建的暂存目录，里面是 Unix 套接字、挂进容器的文件和准入服务的临时证书；程序正常退出时会删除它们，被强行终止时不会。
-- kind 给每个节点容器的 `/var` 建一个匿名卷，即随容器创建、没有名字的 Docker 卷；用例正常结束时 `kind delete cluster` 把卷连同容器一起删除。评分被中断或超时的时候，监督程序和 `grader/README.md` 的清理命令删除节点容器但不删卷，当时存在的那个集群的卷就留在 Docker 根目录下：七个节点各一个，合计约 17 GB。`docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous` 列出本机所有没有容器使用的匿名卷，不只是这次评分留下的；确认后用 `docker volume rm` 删除。
+- At least 16 CPUs available to the grading process and at least 36 GiB of memory: the combined limits of the seven nodes of one case.
+- A CPU with x86-64-v3 and Linux kernel 5.19 or later: the memory check reads the cgroup v2 file `memory.peak`. The cgroup v2 file `cgroup.kill`, BTF, tracefs and the process connector are also needed.
+- When the kernel provides `memory.peak` but its process connector still has the old subscription interface without event filtering, set `CB_X3_LEGACY_PROC_EVENTS=1`.
+- `fs.inotify.max_user_instances` is at least 8192: one case has seven node containers, and each of them occupies inotify instances.
+- At least 40 GiB of writable space in total on the file systems that hold the Docker root and the output directory; after the images are loaded, at least 36 GiB must remain in the Docker root. The node state of each case is stored in volumes under the Docker root; one case takes about 17 GB.
+- The grader runs as root and starts privileged containers.
+- `CB_GRADE_TIMEOUT_S=72000` in `tests/release.json` is the timeout limit; a value set explicitly by the caller takes precedence.
+- The driver restricts the node containers and the build container to the CPUs that the grading process itself is allowed to use (`setup.sh` reads them from `/proc/self/status`).
+- After grading has been interrupted or has timed out, besides the cleanup listed in `grader/README.md`, also delete the root-owned directories `cbx3-deploy-*`, `cbx3-sdk-*`, `cbx3-matrix-*` and `cbx3-admission-*` that may be left under `/tmp` on the host. They are scratch directories created by the driver and the native grader, and contain Unix sockets, files mounted into containers and temporary certificates of the admission service. The programs delete them when they exit normally, but not when they are terminated by force.
+- kind creates an anonymous volume for the `/var` of every node container, that is, a Docker volume without a name that is created together with the container. When a case ends normally, `kind delete cluster` deletes the volume together with the container. When grading is interrupted or times out, the supervisor and the cleanup commands in `grader/README.md` delete the node containers but not the volumes, so the volumes of the cluster that existed at that moment stay under the Docker root: one for each of the seven nodes, about 17 GB in total. `docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous` lists all anonymous volumes on the host that no container uses, not only those left by this grading; after confirming, delete them with `docker volume rm`.
 
-## 埋设的缺陷
+## Planted defects
 
-下表是出题时记录的集成陷阱：规格里容易做错、且只有多个组件协同工作时才暴露的地方。评分程序不读取这份清单。
+The table below lists the integration traps recorded when the task was written: places in the specification that are easy to get wrong and that show up only when several components work together. The grader does not read this list.
 
-| 编号 | 类别 | 位置 | 内容 | 需求 | 对应的检查项 |
+| No. | Category | Location | Contents | Requirements | Corresponding checks |
 | --- | --- | --- | --- | --- | --- |
-| X3-TRAP-01 | 版本与兼容 | `rlrt.load_policy` 与发布协议（`task/interfaces/weights.md`、`rlrt.md`） | 版本标签必须是实际加载的版本，`load_policy(job, v)` 必须恰好解码清单 v；重新计算出的版本不得以不同的权重再次发布。 | REQ-X3-VER-001、REQ-X3-VER-002 | X3-VER-001、X3-VER-002 |
-| X3-TRAP-02 | 单位与编码 | 控制器的派发与批次组装；作业校验（`platform-api.md`） | 陈旧度按策略版本数计算，上界含端点，与发布节奏（`publish_every_updates`）、墙上时间和缓冲年龄无关；发布节奏大于陈旧度上界加一的作业无效。 | REQ-X3-STL-001、REQ-X3-STL-003、REQ-X3-JOB-001 | X3-STL-001、X3-STL-002、X3-JOB-001 |
-| X3-TRAP-03 | 状态完整性与恢复一致性 | `rlrt.next_task` 的采样键（`workload/sampler.py` 的 `sample_key`） | 采样键必须由种子、提示编号、版本和样本序号导出，不能取自某个工作进程或某次尝试的随机数发生器，否则重新生成的样本组和 Generate 的应答会不一致。 | REQ-X3-REP-002、REQ-X3-EXO-002、REQ-X3-API-001 | X3-REP-002、X3-API-001 |
-| X3-TRAP-04 | 状态完整性与恢复一致性 | `rlrt.restore` 与 `commit_update` 的检查点成员（`weights.md` 的 Checkpoints 一节） | 检查点必须包含训练器的随机数状态、AdamW 的矩和学习率调度器，以及缓冲内容、游标和消费日志；从已发布的权重恢复，或丢掉缓冲中的版本标签，会使轨迹偏离或以不同权重重新发布。 | REQ-X3-CKP-002、REQ-X3-CKP-004、REQ-X3-EXO-003 | X3-STL-005 |
-| X3-TRAP-05 | 生命周期与顺序；一致性语义 | `commit_update` 中的发布器；对象布局（`weights.md`） | 每个分片和清单都持久化之后才能移动 LATEST；原地覆盖分片或先移动指针，会让工作进程加载到混合的权重。 | REQ-X3-WSY-001、REQ-X3-WSY-002 | X3-WSY-001、X3-WSY-002 |
-| X3-TRAP-06 | 超时、重试、幂等 | `rlrt.reward` 客户端（`reward.md`）；起始代码的 Python SDK 每次尝试都重新生成 Idempotency-Key | 奖励调用的重试必须复用同一个键和请求体，遵守退避和 Retry-After，在一次成功送达后停止；结果不明的连接重置要重试，且不能重复计费。 | REQ-X3-RWD-002、REQ-X3-RWD-003、REQ-X3-SDK-003 | X3-RWD-001、X3-STL-005、X3-SDK-001 |
-| X3-TRAP-07 | 部分失败 | 缓冲的批次组装；工作进程的存活判定与重新派发 | rollout 进程被杀或被隔离之后，第 u 次更新的批次仍必须恰好是位置 4u 到 4u+3；用后面先就绪的样本组补位，或用不完整的结果训练，都破坏恰好一次。 | REQ-X3-EXO-001、REQ-X3-EXO-002、REQ-X3-EXO-004 | X3-LIN-001、X3-STL-004、X3-STL-005 |
-| X3-TRAP-08 | 全局资源预算 | rollout 的预取和缓存、缓冲、训练器快照、kind 清单 | 内存预算是全局的：rollout 的版本缓存、无上限的缓冲或保留的快照会超出 Pod 限额；每个节点上各容器的请求量之和不得超过可分配量。 | REQ-X3-MEM-001、REQ-X3-EXO-005、REQ-X3-DEP-002 | X3-MEM-001、X3-LIN-001、X3-DEP-001 |
-| X3-TRAP-09 | 可观测性契约 | 可观测性层（`observability.md`） | 指标必须与证据对得上（按版本数计的陈旧度直方图、丢弃原因、奖励结果）；追踪上下文必须传到奖励服务，更新的 span 要链接到样本组的 span。 | REQ-X3-OBS-001、REQ-X3-OBS-002、REQ-X3-OBS-003 | X3-OBS-001、X3-OBS-002、X3-OBS-003 |
-| X3-TRAP-10 | 跨语言与跨运行时语义 | 起始代码的 JavaScript SDK（`JSON.parse`、`Number`）和 Go SDK（解码成 float64、用 `%v` 格式化游标）；指标；span | 大于 2^53、直到 2^63-1 的 int64 版本号，在 JavaScript 的 Number、Go 的 float64 解码、Prometheus 样本值和 OTLP 的整数处理中都会丢精度。 | REQ-X3-SDK-002、REQ-X3-VER-002 | X3-SDK-001、X3-VER-002 |
-| X3-TRAP-11 | 安全与隔离 | API 鉴权、传给 rollout 工作进程的凭据、内部端点 | 租户隔离要覆盖 API、对象存储的桶和凭据、同时为多个租户服务的 rollout 工作进程，以及内部监听端口。 | REQ-X3-TEN-001、REQ-X3-TEN-002、REQ-X3-TEN-005 | X3-TEN-001、X3-TEN-002、X3-TEN-005 |
-| X3-TRAP-12 | 错误语义 | `rlrt.reward` 的错误映射；API 错误表；起始代码的 Python SDK 按状态码决定是否重试 | 不可重试的奖励错误必须让作业以 REWARD_FAILED 失败，不能当作奖励 0，也不能陷入重试循环；QUOTA_EXCEEDED 和 RATE_LIMITED 同为 HTTP 429，只靠响应体里的标志区分。 | REQ-X3-RWD-004、REQ-X3-JOB-006、REQ-X3-SDK-003 | X3-JOB-001、X3-TEN-003、X3-SDK-001 |
-| X3-TRAP-13 | 单位与编码；跨语言与跨运行时语义 | `rlrt.reward` 的响应解码 | 奖励值是小端 binary32 的十六进制串；解析三位小数的显示串或颠倒字节序，都会改变位模式，进而改变轨迹。 | REQ-X3-RWD-001、REQ-X3-REP-001 | X3-RWD-001、X3-REP-001 |
-| X3-TRAP-14 | 配置与命名 | `deploy.sh`、发布器的键布局 | 名称一律取自清单文件（inventory）和接口约定：租户的桶、每个租户的凭据、19 位的版本键、NodePort 30080 和 30090、角色标签、挂载路径。 | REQ-X3-DEP-002、REQ-X3-WSY-001、REQ-X3-TEN-002 | X3-DEP-001、X3-WSY-001、X3-TEN-002 |
-| X3-TRAP-15 | 权重同步延迟 | 权重同步路径 | 发布、通知、分片下载和加载都会影响新鲜度。评分器测量发布后最后一次用更旧版本启动采样组的时间差。 | REQ-X3-WSY-003 | X3-WSY-002 |
-| X3-TRAP-16 | 一致性语义 | 缓冲的持久性与去重 | 已确认的样本组必须恰好被消费一次，或被明确丢弃；没有去重的至少一次重投，或控制面重启后悄悄丢失，都违反这一条。 | REQ-X3-EXO-004、REQ-X3-STL-002 | X3-STL-001、X3-STL-004、X3-STL-005 |
-| X3-TRAP-17 | 生命周期与顺序 | 版本的垃圾回收 | 仍在陈旧度窗口内的版本，或被保留的检查点引用的版本，在有加载或 Generate 请求使用时不得被回收。 | REQ-X3-WSY-004 | X3-WSY-001、X3-API-001 |
-| X3-TRAP-18 | 版本与兼容 | `codebase/sdk/`、`codebase/cli/rlpostctl.py` | 起始代码的 SDK 和命令行工具按 v0 草案编写，缺少 v1 的命令、错误表和 int64 处理，必须改到 v1 约定。 | REQ-X3-SDK-001、REQ-X3-CLI-001、REQ-X3-SDK-004 | X3-SDK-001、X3-SDK-002 |
-| X3-TRAP-19 | 动态陈旧度与恢复 | `platform-api.md`、预取派发和检查点恢复 | 把新上限追溯到旧批次会使历史权重分叉。仅从旧检查点读取决定则会复活两条已丢弃的记录。 | REQ-X3-STL-005、REQ-X3-STL-006 | X3-STL-004、X3-STL-005 |
-| X3-TRAP-20 | 奖励与计费 | `reward.md`、奖励客户端和用量统计 | 已计费但断连的预取重试必须复用原键。收紧后重采用新版本键，原消费仍计入用量。 | REQ-X3-STL-006 | X3-STL-005 |
+| X3-TRAP-01 | Versioning and compatibility | `rlrt.load_policy` and the publication protocol (`task/interfaces/weights.md`, `rlrt.md`) | The version label must be the version actually loaded, and `load_policy(job, v)` must decode exactly manifest v; a recomputed version must not be published again with different weights. | REQ-X3-VER-001, REQ-X3-VER-002 | X3-VER-001, X3-VER-002 |
+| X3-TRAP-02 | Units and encoding | Dispatch and batch assembly in the controller; job validation (`platform-api.md`) | Staleness is counted in policy versions, with an inclusive upper bound, and has nothing to do with the publication cadence (`publish_every_updates`), wall-clock time or buffer age; a job whose publication cadence exceeds the staleness bound plus one is invalid. | REQ-X3-STL-001, REQ-X3-STL-003, REQ-X3-JOB-001 | X3-STL-001, X3-STL-002, X3-JOB-001 |
+| X3-TRAP-03 | State integrity and recovery consistency | The sampling key of `rlrt.next_task` (`sample_key` in `workload/sampler.py`) | The sampling key must be derived from the seed, prompt number, version and sample index, and not from the random number generator of a particular worker or attempt; otherwise regenerated sample groups and Generate responses are inconsistent. | REQ-X3-REP-002, REQ-X3-EXO-002, REQ-X3-API-001 | X3-REP-002, X3-API-001 |
+| X3-TRAP-04 | State integrity and recovery consistency | The checkpoint members of `rlrt.restore` and `commit_update` (the Checkpoints section of `weights.md`) | A checkpoint must contain the trainer's random number state, the AdamW moments and the learning rate scheduler, as well as the buffer contents, cursors and consumption log; restoring from published weights, or losing the version labels in the buffer, makes the trajectory diverge or republishes a version with different weights. | REQ-X3-CKP-002, REQ-X3-CKP-004, REQ-X3-EXO-003 | X3-STL-005 |
+| X3-TRAP-05 | Lifecycle and ordering; consistency semantics | The publisher in `commit_update`; the object layout (`weights.md`) | LATEST may move only after every shard and the manifest are persisted; overwriting shards in place or moving the pointer first makes workers load mixed weights. | REQ-X3-WSY-001, REQ-X3-WSY-002 | X3-WSY-001, X3-WSY-002 |
+| X3-TRAP-06 | Timeouts, retries and idempotency | The `rlrt.reward` client (`reward.md`); the Python SDK of the starter code generates a new Idempotency-Key for every attempt | Retries of a reward call must reuse the same key and request body, respect backoff and Retry-After, and stop after one successful delivery; a connection reset with an unknown outcome must be retried and must not be billed twice. | REQ-X3-RWD-002, REQ-X3-RWD-003, REQ-X3-SDK-003 | X3-RWD-001, X3-STL-005, X3-SDK-001 |
+| X3-TRAP-07 | Partial failure | Batch assembly in the buffer; worker liveness and redispatch | After a rollout process is killed or isolated, the batch of update u must still be exactly positions 4u to 4u+3; filling in with later sample groups that are ready earlier, or training on incomplete results, violates exactly-once. | REQ-X3-EXO-001, REQ-X3-EXO-002, REQ-X3-EXO-004 | X3-LIN-001, X3-STL-004, X3-STL-005 |
+| X3-TRAP-08 | Global resource budgets | Rollout prefetch and caches, the buffer, trainer snapshots, kind manifests | The memory budget is global: the version cache of a rollout process, an unbounded buffer or retained snapshots exceed the Pod limit; on each node, the sum of the container requests must not exceed the allocatable amount. | REQ-X3-MEM-001, REQ-X3-EXO-005, REQ-X3-DEP-002 | X3-MEM-001, X3-LIN-001, X3-DEP-001 |
+| X3-TRAP-09 | Observability contract | The observability layer (`observability.md`) | Metrics must match the evidence (staleness histogram by number of versions, discard reasons, reward outcomes); the trace context must reach the reward service, and the span of an update must link to the spans of its sample groups. | REQ-X3-OBS-001, REQ-X3-OBS-002, REQ-X3-OBS-003 | X3-OBS-001, X3-OBS-002, X3-OBS-003 |
+| X3-TRAP-10 | Cross-language and cross-runtime semantics | The JavaScript SDK (`JSON.parse`, `Number`) and the Go SDK (decoding to float64, formatting cursors with `%v`) of the starter code; metrics; spans | int64 version numbers above 2^53, up to 2^63-1, lose precision in JavaScript Number, in Go's float64 decoding, in Prometheus sample values and in the integer handling of OTLP. | REQ-X3-SDK-002, REQ-X3-VER-002 | X3-SDK-001, X3-VER-002 |
+| X3-TRAP-11 | Security and isolation | API authentication, credentials passed to rollout workers, internal endpoints | Tenant isolation must cover the API, the buckets and credentials of the object store, rollout workers that serve several tenants at the same time, and internal listening ports. | REQ-X3-TEN-001, REQ-X3-TEN-002, REQ-X3-TEN-005 | X3-TEN-001, X3-TEN-002, X3-TEN-005 |
+| X3-TRAP-12 | Error semantics | The error mapping of `rlrt.reward`; the API error table; the Python SDK of the starter code decides on retries by status code | A reward error that cannot be retried must make the job fail with REWARD_FAILED; it must not count as reward 0 or lead to a retry loop. QUOTA_EXCEEDED and RATE_LIMITED are both HTTP 429 and are distinguished only by the flag in the response body. | REQ-X3-RWD-004, REQ-X3-JOB-006, REQ-X3-SDK-003 | X3-JOB-001, X3-TEN-003, X3-SDK-001 |
+| X3-TRAP-13 | Units and encoding; cross-language and cross-runtime semantics | Response decoding in `rlrt.reward` | The reward value is a hexadecimal string of a little-endian binary32; parsing the display string with three decimal places, or reversing the byte order, changes the bit pattern and therefore the trajectory. | REQ-X3-RWD-001, REQ-X3-REP-001 | X3-RWD-001, X3-REP-001 |
+| X3-TRAP-14 | Configuration and naming | `deploy.sh`, the key layout of the publisher | All names come from the inventory file and the interface contracts: tenant buckets, credentials per tenant, 19-digit version keys, NodePorts 30080 and 30090, role labels, mount paths. | REQ-X3-DEP-002, REQ-X3-WSY-001, REQ-X3-TEN-002 | X3-DEP-001, X3-WSY-001, X3-TEN-002 |
+| X3-TRAP-15 | Weight synchronization latency | The weight synchronization path | Publication, notification, shard download and loading all affect freshness. The grader measures the time from a publication to the last sample group started with an older version. | REQ-X3-WSY-003 | X3-WSY-002 |
+| X3-TRAP-16 | Consistency semantics | Durability and deduplication of the buffer | An acknowledged sample group must be consumed exactly once or be discarded explicitly; at-least-once redelivery without deduplication, or silent loss after a control plane restart, violates this. | REQ-X3-EXO-004, REQ-X3-STL-002 | X3-STL-001, X3-STL-004, X3-STL-005 |
+| X3-TRAP-17 | Lifecycle and ordering | Garbage collection of versions | A version still within the staleness window, or referenced by a retained checkpoint, must not be reclaimed while a load or a Generate request is using it. | REQ-X3-WSY-004 | X3-WSY-001, X3-API-001 |
+| X3-TRAP-18 | Versioning and compatibility | `codebase/sdk/`, `codebase/cli/rlpostctl.py` | The SDKs and the command-line tool of the starter code were written for the v0 draft and lack the v1 commands, error table and int64 handling; they must be brought to the v1 contract. | REQ-X3-SDK-001, REQ-X3-CLI-001, REQ-X3-SDK-004 | X3-SDK-001, X3-SDK-002 |
+| X3-TRAP-19 | Dynamic staleness and recovery | `platform-api.md`, prefetch dispatch and checkpoint recovery | Applying the new bound retroactively to old batches makes the historical weights diverge. Reading the decision only from an old checkpoint resurrects two discarded records. | REQ-X3-STL-005, REQ-X3-STL-006 | X3-STL-004, X3-STL-005 |
+| X3-TRAP-20 | Rewards and billing | `reward.md`, the reward client and usage accounting | The retry of a prefetch that was billed but disconnected must reuse the original key. Resampling after tightening uses new version keys, and the original consumption still counts toward usage. | REQ-X3-STL-006 | X3-STL-005 |
 
-另有一条不算缺陷的说明（X3-DEBT-NOISE）：`codebase/platform`、`codebase/rlrt` 和 `deploy.sh` 按设计完全没有实现，`deploy.sh` 与 `build.sh all` 以状态 2 退出。这是题目本身，不是埋设的缺陷。
+There is also one note that is not a defect (X3-DEBT-NOISE): `codebase/platform`, `codebase/rlrt` and `deploy.sh` are completely unimplemented by design, and `deploy.sh` and `build.sh all` exit with status 2. This is the task itself, not a planted defect.
