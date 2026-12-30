@@ -146,7 +146,7 @@ class Context:
                 samples = 32 * len(request["schedule"]) + 8 * len(request["extra_groups"]) + len(request["probes"])
                 # The launcher mounts only this job's directory writable. Never
                 # derive a path from a participant's job identifier.
-                directory = self.out / "replay" / "%s-%d-%d" % (item["family"], item["seed"], index)
+                directory = self.out / "replay" / f"{item['family']}-{item['seed']}-{index}"
                 tasks[key] = samples, request, directory
 
         # Each worker runs a separate frozen single-CPU container. Start the

@@ -167,7 +167,7 @@ class PhaseTests(unittest.TestCase):
 class FinishTests(unittest.TestCase):
     """The observers are stand-ins; what counts is which fields a failed one takes with it."""
 
-    def finish(self, **changes):
+    def finish(self, *, trace_launches=False, **changes):
         root = Path("/capture")
         live = object.__new__(training.LiveTraining)
         source = Mock(iterdir=lambda: [Path("9"), Path("final.safetensors")])
@@ -176,7 +176,8 @@ class FinishTests(unittest.TestCase):
             audit=SimpleNamespace(lock=threading.Lock(), attempts={(1, 2): rank}, rows=[], out=root / "audit"),
             checkpoints=Mock(source=source, out=root / "survey"), capture_dir=root, controller=None, origin="http://c",
             job="j", kind="single", world=2, measure_gradients=True, nodes={}, network=Mock(), clean=None,
-            audit_timing=Mock(output=root / "send", tasks=[]), traffic=Mock(anchors=[]), sockets=None, gloo=None,
+            trace_launches=trace_launches, audit_timing=Mock(output=root / "send", tasks=[]),
+            traffic=Mock(anchors=[]), sockets=None, gloo=None,
             output=Mock(directory=root / "pipes", interruptions=[], untraced=[]), parser=Mock(output=root / "parser"),
             collectives=Mock(output=root / "collectives"), _file_events=lambda: [], _groups=lambda attempts: ["group"],
             _copy_final=lambda fs, faults: {"snapshot": "final"})
@@ -201,6 +202,13 @@ class FinishTests(unittest.TestCase):
         self.assertEqual((data.unobserved, data.violations), ({}, {}))
         self.assertEqual(data["retention"]["entries"], ["9", "final.safetensors"])
         self.assertEqual((data["known_job_states"], data["groups"]), (["SUCCEEDED"], ["group"]))
+        self.assertNotIn("launch_execs", data)
+
+    def test_relaunch_collects_launch_events(self):
+        launches = Mock(return_value=[{"pid": 1}])
+        data = self.finish(trace_launches=True, launch_execs=launches)
+        launches.assert_called_once()
+        self.assertEqual(data["launch_execs"], launches.return_value)
 
     def test_failed_observers_take_only_their_dependents(self):
         data = self.finish(worker_intervals=Mock(side_effect=OSError("x")), tcp_packets=Mock(side_effect=OSError("x")))

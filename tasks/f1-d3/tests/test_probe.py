@@ -1,10 +1,13 @@
 """Offline tests of the latency probe: what counts as a slow second, and what it measures at a server that pauses."""
+from contextlib import ExitStack
 from pathlib import Path
+import select
 import socket
 from tempfile import TemporaryDirectory
-import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from kv_stub import SCHEMA, Context
 import _probe
@@ -49,20 +52,31 @@ class MeasureTest(unittest.TestCase):
     def test_a_pause_of_the_server(self):
         host, port = self.ctx.addr("kv").split(":")
         hello = SCHEMA.request("HELLO", 1, {"MinVersion": 1, "MaxVersion": 1, "Capabilities": 0, "ClientName": b""})
+        # Only the probe's clock advances during the pause. A descheduled test runner
+        # must not turn a 300 ms pause into a burst that fills every in-flight slot.
+        now = 0.0
         ours, stop = socket.socketpair()
-        started, reports = threading.Event(), []
-        thread = threading.Thread(target=lambda: reports.append(_probe.measure(
-            (host, int(port)), hello, self.requests, stop, lambda at: started.set())))
-        thread.start()
-        self.assertTrue(started.wait(10))
-        with self.ctx.stub.lock:
-            time.sleep(0.3)
-        time.sleep(0.2)
-        ours.close()
-        thread.join(10)
-        stop.close()
+
+        def poll(read, write, errors, timeout):
+            nonlocal now
+            if stop in read:
+                now += timeout
+                if now < 0.300:
+                    return [], [], []
+                ours.close()
+                paused.close()
+            ready = select.select(read, write, errors, timeout)
+            if not ready[0]:
+                now += timeout
+            return ready
+
+        with ours, stop, ExitStack() as paused, \
+                patch.object(_probe, "time", SimpleNamespace(monotonic=lambda: now)), \
+                patch.object(_probe, "select", SimpleNamespace(select=poll)):
+            report = _probe.measure((host, int(port)), hello, self.requests, stop,
+                                    lambda at: paused.enter_context(self.ctx.stub.lock))
         for name in ("GET", "PUT"):
-            waited = reports[0]["waited"][name]
+            waited = report["waited"][name]
             self.assertGreater(len(waited), 100)
             self.assertNotIn(None, waited)
             self.assertGreater(max(waited), 0.1)

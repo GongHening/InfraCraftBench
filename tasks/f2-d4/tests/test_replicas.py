@@ -64,7 +64,7 @@ class ContinuityTests(unittest.TestCase):
         ctx, pool = fixture(), Mock()
         nodes = {f"n{i}": SimpleNamespace(name=f"n{i}", address=f"10.0.0.{i}") for i in (1, 2, 3)}
         ctx.cluster.node = nodes.get
-        ctx.devices = list(nodes.values())
+        ctx.devices = [SimpleNamespace(node=name) for name in nodes]
         ctx.rng.shuffle = lambda values: None
 
         def submit(chat, body, *, address, on_event, verify):

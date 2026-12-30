@@ -325,7 +325,7 @@ class ResultTests(unittest.TestCase):
         return done(b"")
 
     def test_the_last_step_of_the_adapter_agrees_with_its_exit_status(self):
-        program = (HERE / "run").read_text().rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n")[0]
+        program = (HERE / "test.sh").read_text().rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n")[0]
         def finish(clean):
             code = subprocess.run([sys.executable, "-B", "-", HERE / "profile.json", self.root / "result.json", clean],
                                   input=program, text=True).returncode

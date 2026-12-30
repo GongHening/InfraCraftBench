@@ -55,6 +55,24 @@ class Clock:
         time.sleep(seconds / self.speed)
 
 
+class ExpiryClock:
+    """Advance on client sleeps so real file I/O cannot consume a simulated lease."""
+    speed = 1
+
+    def __init__(self):
+        self.now = 0.0
+        self.lock = threading.Lock()
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        wake = self.now + seconds
+        time.sleep(0)  # let concurrent clients schedule overlapping sleeps
+        with self.lock:
+            self.now = max(self.now, wake)
+
+
 class File:
     def __init__(self, size=0, layout=()):
         self.size, self.layout, self.writer = size, dict(layout), None
@@ -78,7 +96,7 @@ class Lattice:
         self.tree = nsmodel.State({(): ("d", 1), (".lattice",): ("d", 2), (".lattice", "stage"): ("d", 3)})
         self.files, self.stages, self.published = {}, {}, set()
         self.data, self.creator = {}, {}
-        self.clients, self.jobs = [], []
+        self.clients = []
         self.over = False
         self.volumes = {f"chunk-{k}": root / f"chunk-{k}" for k in range(1, 5)}
         for path in self.volumes.values():
@@ -110,15 +128,11 @@ class Lattice:
     # ---- sessions and stages ----
 
     def advance(self):
-        """End the sessions whose time has come and do what a defect has put off."""
+        """End the sessions whose time has come."""
         now = self.clock.monotonic()
         for client in list(self.clients):
             if client.expires <= now:
                 self.end(client)
-        due = [job for at, job in self.jobs if at <= now]
-        self.jobs = [(at, job) for at, job in self.jobs if at > now]
-        for job in due:
-            job()
 
     def end(self, client):
         """End a session. Its handles, leases and stages go in one step."""
@@ -128,13 +142,14 @@ class Lattice:
         for fd in list(client.handles):
             self.release(client, fd)
         self.clients.remove(client)
-        now = self.clock.monotonic()
-        for k, path in enumerate([path for path, stage in self.stages.items() if stage.owner is client]):
-            if self.defect == "piecewise":
+        paths = [path for path, stage in self.stages.items() if stage.owner is client]
+        for path in paths:
+            if self.defect == "piecewise" and path == paths[-1]:
+                # Pause after erasing the last stage's chunks but before unlinking it.
+                # A publisher can claim this stage even if its thread runs late.
                 chunks = [chunk for kind, ino in self.below(path).values() if kind == "f"
                           for chunk in self.files[ino].layout.values()]
-                self.jobs += [(now + 0.05 * k, lambda chunks=chunks: self.erase(chunks)),
-                              (now + 0.05 * k + 0.2, lambda path=path: self.remove(path))]
+                self.erase(chunks)
             else:
                 self.remove(path)
 
@@ -552,10 +567,10 @@ class ClusterCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def cluster(self, defect=None, speed=20, latency=0.002):
+    def cluster(self, defect=None, speed=20, latency=0.002, clock=None):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        cluster = Cluster(Path(directory.name), Clock(speed), latency, defect)
+        cluster = Cluster(Path(directory.name), clock or Clock(speed), latency, defect)
         self.addCleanup(cluster.shut)
         for module in (nschecks, datachecks, clonechecks, helpers, workload):
             self.patch(mock.patch.object(module, "time", cluster.clock))
@@ -587,9 +602,11 @@ class WholeChecks(ClusterCase):
         self.rejects(nschecks.stalled_server, "duplicate", "impatient", latency=0.1)
 
     def test_expiry_race(self):
-        result = self.run_check(datachecks.expiry_race)
+        result = self.run_check(datachecks.expiry_race, clock=ExpiryClock())
         self.assertEqual(result["published"] + result["refused"], 120)
-        self.rejects(datachecks.expiry_race, "hasty", "piecewise")
+        self.rejects(datachecks.expiry_race, "hasty", clock=ExpiryClock())
+        with self.subTest(defect="piecewise"), self.assertRaisesRegex(Violation, "pread .*EIO"):
+            self.run_check(datachecks.expiry_race, "piecewise", clock=ExpiryClock())
 
     def test_damaged_replicas(self):
         self.assertEqual(self.run_check(datachecks.damaged_replicas)["damaged_chunks"], 12)
@@ -599,10 +616,13 @@ class WholeChecks(ClusterCase):
         def fsck(ctx, label):
             return ctx.cluster.fs.fsck()
 
+        # Real replica writes and reads must fit in the 16 simulated seconds, even
+        # on a busy host. Give both clusters eight wall-clock seconds for the race.
         with mock.patch.object(clonechecks, "run_fsck", fsck):
-            result = self.run_check(clonechecks.clone_races, speed=10, latency=0.01)
+            result = self.run_check(clonechecks.clone_races, speed=2, latency=0.01)
             self.assertGreaterEqual(result["clones"]["ok"], 50)
-            self.rejects(clonechecks.clone_races, "unshared", speed=10, latency=0.01)
+            self.assertGreaterEqual(result["overlapping"], 10)
+            self.rejects(clonechecks.clone_races, "unshared", speed=2, latency=0.01)
 
     def test_publication_across_kills(self):
         result = self.run_check(datachecks.publish_exactly_once, speed=100)

@@ -172,7 +172,7 @@ class IndependentFailureTests(unittest.TestCase):
         for pair, reason in (({}, "is missing"), ({"ICB_PAIR_SEED": "a" * 64, "ICB_PAIR_SIDE": "reference"}, "is missing"),
                              ({"ICB_PAIR_SIDE": "submission"}, "ICB_PAIR_SEED"), ({"ICB_PAIR_SEED": "A" * 64}, "ICB_PAIR_SEED")):
             with tempfile.TemporaryDirectory() as work:
-                done = subprocess.run(["bash", str(TESTS / "run"), "--repo", work, "--out", work], env=dict(env, **pair),
+                done = subprocess.run(["bash", str(TESTS / "test.sh"), "--repo", work, "--out", work], env=dict(env, **pair),
                                       capture_output=True, text=True)
             self.assertEqual(done.returncode, 3)
             self.assertIn(reason, done.stderr)

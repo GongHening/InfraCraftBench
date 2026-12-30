@@ -1,10 +1,12 @@
 """Offline tests of the checks that let many clients write and read the same keys or compete for the same space: a
 correct server passes, whatever freedom it uses, and every mistake is found."""
+import time
 import unittest
 from unittest.mock import patch
 
 from native_grader.context import Inconclusive, TestFailure
 
+import kv_stub
 from kv_stub import SCHEMA, Context, Stub
 import _bulk
 import d2_capacity
@@ -55,6 +57,32 @@ class ChannelTest(unittest.TestCase):
             self.channel.write(requests[:1])
 
 
+class RaceClock:
+    """Replay the scheduled batches on their own connections, without host scheduling jitter."""
+    sleep = staticmethod(time.sleep)
+    time = staticmethod(time.time)
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def wait_to(self, deadline):
+        # Distinguish consecutive batches sent immediately, including the final GETs.
+        self.now = max(deadline, self.now + 1e-6)
+
+    def run_all(self, jobs):
+        order = []
+        for lane, job in enumerate(jobs):
+            _, steps, _, start = job.args
+            order.extend((start + step.at, lane, i) for i, step in enumerate(steps))
+        logs = [[] for _ in jobs]
+        for _, lane, i in sorted(order):
+            job = jobs[lane]
+            channel, steps, frames, start = job.args
+            logs[lane].extend(job.func(channel, [steps[i]], [frames[i]], start))
+        return logs
+
+
 class ExpiryRacesTest(unittest.TestCase):
     def check(self, *mistakes, **options):
         with Stub(*mistakes, **options) as stub, \
@@ -63,22 +91,39 @@ class ExpiryRacesTest(unittest.TestCase):
             d2_races.expiry_races(ctx)
         return ctx.notes
 
+    def on_schedule(self, *mistakes, **options):
+        # The stub and both ends of each measured interval must use the same clock.
+        clock = RaceClock()
+        with patch.multiple(d2_races, time=clock, wait_to=clock.wait_to, run_all=clock.run_all), \
+                patch.object(_bulk, "time", clock), patch.object(kv_stub, "time", clock):
+            return self.check(*mistakes, **options)
+
+    def concurrent(self, *mistakes):
+        # Keep the real eight-way race and background sweeper. Complete all five groups'
+        # initial reads before the first race can delay a later group's requests.
+        with patch.multiple(d2_races, FIRST_S=1.8, ARMED_S=(-1.8, -1.7), BEFORE_S=(-0.95, -0.85)):
+            return self.check(*mistakes)
+
     def test_a_correct_server(self):
-        self.assertGreater(self.check()["operations"], 5 * 48 * 10)
+        self.assertGreater(self.concurrent()["operations"], 5 * 48 * 10)
 
     def test_the_freedom_of_a_correct_server(self):
-        self.check(shift_s=-0.040)
-        self.check(shift_s=0.080, overload=10)
+        self.on_schedule(shift_s=-0.040)
+        self.on_schedule(shift_s=0.080, overload=10)
+
+    def test_a_blind_sweeper(self):
+        with self.assertRaisesRegex(TestFailure, "no order of the operations"):
+            self.concurrent("blind sweeper")
 
     def test_operations_that_do_not_agree(self):
-        for mistake in ("lagging clocks", "scan of expired keys", "blind sweeper", "forgotten versions"):
+        for mistake in ("lagging clocks", "scan of expired keys", "forgotten versions"):
             with self.subTest(mistake), self.assertRaisesRegex(TestFailure, "no order of the operations"):
-                self.check(mistake)
+                self.on_schedule(mistake)
 
     def test_an_expiry_outside_the_bounds(self):
         for shift_s in (-0.150, 0.200):
             with self.subTest(shift_s=shift_s), self.assertRaisesRegex(TestFailure, "no order of the operations"):
-                self.check(shift_s=shift_s)
+                self.on_schedule(shift_s=shift_s)
 
 
 class CapacityRacesTest(unittest.TestCase):

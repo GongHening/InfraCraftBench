@@ -563,17 +563,22 @@ class ReshardTest(unittest.TestCase):
                 patch.object(probe, "conn", return_value=conn), patch("probes.http", return_value=(stale, {})):
             if not check_state:
                 return probe.reshard(check_state=False)
-            with patch("probes.Transition") as transition, patch("probes.transfer_leader") as transfer:
-                transition.return_value.race.side_effect = lambda path, body: (mutate(path, body), {})
-                transition.return_value.verify.return_value = {"histories": {}}
+            with patch.object(probes.Transition, "race", autospec=True) as race, \
+                    patch.object(probes.Transition, "verify", autospec=True) as verify, \
+                    patch.object(probes.Transition, "before_transfer", autospec=True) as before, \
+                    patch("probes.transfer_leader") as transfer:
+                race.side_effect = lambda change, path, body: (mutate(path, body), {})
+                verify.return_value = {"histories": {}}
                 result = probe.reshard()
-                self.assertEqual([c.args[1] for c in transition.call_args_list], ["split", "move"])
-                split, move = [c.args[2] for c in transition.call_args_list]
-                self.assertEqual([a.removesuffix(b"split") for a in split], [a.removesuffix(b"move") for a in move])
-                self.assertTrue(set(move).isdisjoint(split))
-                self.assertEqual(transition.return_value.verify.call_count, 2)
+                split, move = [c.args[0] for c in race.call_args_list]
+                self.assertEqual((split.action, move.action), ("split", "move"))
+                self.assertEqual([a.removesuffix(b"split") for a in split.anchors],
+                                 [a.removesuffix(b"move") for a in move.anchors])
+                self.assertTrue(set(move.anchors).isdisjoint(split.anchors))
+                self.assertEqual([c.args[0] for c in verify.call_args_list], [split, move])
+                before.assert_called_once_with(move, {})
                 self.assertEqual(transfer.call_args.kwargs["target"], "n4")
-                self.assertEqual(transition.return_value.verify.call_args.kwargs["target"], "h4:7001")
+                self.assertEqual(verify.call_args.kwargs["target"], "h4:7001")
                 self.assertEqual(set(result["changes"]), {"split", "move"})
                 return result
 
