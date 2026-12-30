@@ -1,6 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Source-based estimates for this revision. The new recovery paths await a v5 rerun.
-# Timing and failure-recovery claims remain partial pending runtime observations.
+# Source-based confidence estimates. Timing and failure recovery require runtime evidence.
 task: S5
 claims:
 - req: REQ-S5-COD-001

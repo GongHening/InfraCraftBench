@@ -1,7 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 /* simaccel_core.h - SimAccel device core library, C API.
  *
- * STATUS: FROZEN (API and semantics), together with SimAccel interface 0.3, on 2026-10-22.
+ * API and semantics for SimAccel interface 0.3.
  *
  * The device core is the one implementation of what a SimAccel device *is*: its block pool, the
  * per-sequence KV hash chain, the next-token function, the T_step hook, and the accounting. The
@@ -10,26 +10,16 @@
  * reads a clock, never sleeps, never does I/O and is deterministic: the same salt, vocabulary and
  * call sequence give the same results on every machine.
  *
- * API 0.2 (SimAccel interface 0.2) adds adapters (LoRA): a table of adapter slots, a two-phase load, the unload,
- * the lora handle of a sequence, the lora_count of a Step, the reasons NO_FREE_SLOT, LORA_IN_USE, UNKNOWN_LORA, BAD_LORA
- * and BAD_WEIGHTS, and the accessor of the entries of the Step in flight. A device without adapter slots
- * (max_loras 0) behaves exactly as in API 0.1; no definition of section 3 and no vector of API 0.1 changes.
+ * LoRA support includes adapter slots, two-phase loading, unloading, per-sequence handles,
+ * Step adapter counts and in-flight entries. Devices with max_loras = 0 support the base API.
+ * KV transfer includes open exports, two-phase import, a committed view of exported blocks,
+ * transfer limits and accounting. Setting max_exports to zero disables exports.
+ * Neither optional feature changes the core fingerprint or the numeric test vectors.
  *
- * API 0.3 (SimAccel interface 0.3) adds the export and import of KV (section 7.1): a table of open exports, the
- * two-phase import into blocks of the device, the committed view of the blocks of an export, limits on their number and on
- * their blocks, gauges and per-tag counters, the code LINK_ERROR and the reasons UNKNOWN_EXPORT, BAD_EXPORT, KV_MISMATCH,
- * EXPORT_LIMIT, LINK_DOWN, DUPLICATE_BLOCK and SAME_DEVICE.
- * A device without exports (max_exports 0) behaves exactly as in API 0.2; no definition of section 3, no self-test and no
- * vector of API 0.1 or 0.2 changes (sac_core_fingerprint() is the same).
+ * Compatibility guarantees
  *
- * ---------------------------------------------------------------------------------------------
- * Status and freeze
- *
- *   This header was frozen on 2026-10-22, together with SimAccel interface 0.3. From then on
- *   every change follows the change policy below. The implementation reproduces the committed
- *   test vectors bit for bit, including sac_pow_grid_hash() and sac_core_fingerprint().
- *
- * What the freeze covers
+ *   Implementations must reproduce the committed test vectors bit for bit, including
+ *   sac_pow_grid_hash() and sac_core_fingerprint(). The following are stable across patches.
  *
  *   * Every declaration in this header: names, signatures, struct layouts, enum numbers.
  *   * The meaning of every function as written here, including the normative definitions of
@@ -39,10 +29,10 @@
  *   * The numbers of SAC_* status codes and reasons: they are the numbers of simaccel.v0.Code and
  *     simaccel.v0.Reason in simaccel.proto and of SA_* in simaccel.h.
  *
- * What it does not cover: the constants of the builtin model table (device parameters, tuned per
+ * Excluded from these guarantees are the constants of the builtin model table (device parameters, tuned per
  * variant), the internal data structures, the digest counters of sac_step_out (3.3), performance.
  *
- * Change policy (from the freeze on)
+ * Versioning policy
  *
  *   PATCH  No change to this header. Bug fixes, speedups and memory fixes that change no result of
  *          any function for any valid input.
@@ -146,7 +136,7 @@ SAC_API double sac_pow_neg(uint32_t x, double s);
 
 /* Test vector of the numeric kernel: the hash over the whole grid k = 1 .. 200, x = 1 .. 65536 of
  * the bits of sac_pow_neg(x, 120.0 / k), defined in sac_pow.c. Takes about one second.
- * The value of the release candidate is dd3c5903f6de556c. */
+ * Expected grid hash: dd3c5903f6de556c. */
 SAC_API uint64_t sac_pow_grid_hash(void);
 
 /* Version id of a model or LoRA release, as used in the hash chain: SipHash-1-3 (64-bit output)

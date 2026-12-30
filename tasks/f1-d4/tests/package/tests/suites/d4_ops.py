@@ -4,7 +4,7 @@
 import random
 import time
 
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 from _d4_helpers import (Client, Ledger, admin_change, availability, finish_history, hold_until,
                       history_process, initial, poll, remove_member, response_ok, seconds,
                       views, wait_catchup, write_json)
@@ -38,9 +38,8 @@ def _member_workload(ctx, replace=False):
             # leader (until their election timeout) and would redirect the
             # request to it, where it would wait out its whole budget.
             via = ctx.leader(timeout=30, among=[n for n in members if n != target])
-            # Merge edit 2026-10-20 (Q17 rule on preconditions): with a majority running and
-            # connected, REQ-F1-REP-005 gives a new leader within elect_ms; none after 30 s is a
-            # contract failure, not scaffolding.
+            # With a connected majority, REQ-F1-REP-005 requires a leader within elect_ms. Absence
+            # after 30 s fails the check.
             ctx.check(via is not None, "REQ-F1-REP-005: no leader among the remaining members 30 s after "
                                        "one member was powered off")
             remaining, removed_at = remove_member(ctx, target, members, node=via)
@@ -52,8 +51,8 @@ def _member_workload(ctx, replace=False):
                 # remaining members once a removal is answered.
                 hold_until(removed_at + 5)
             request_at = time.monotonic()
-            # Merge edit 2026-10-20 (E7 / ruling D4-8): the add is answered within 10000 ms
-            # (REQ-F1-MEM-004); the catch-up of MEM-001 (catchup_ms) is waited for separately below.
+            # REQ-F1-MEM-004 gives the add request 10000 ms. The separate MEM-001 catch-up
+            # deadline is catchup_ms.
             code, body, _ = admin_change(ctx, "POST", "/members", {"node": spare},
                                        node=remaining[0], timeout=10)
             ctx.check(code == 200 and spare in body["members"],
@@ -192,10 +191,8 @@ def snapshot_catchup_and_space(ctx):
                 code, b, _ = ctx.admin("GET", "/stats", node=node)
                 ctx.check(code == 200, "running member stats unavailable")
                 # Do not add dirty_bytes: overwrites would be counted twice.
-                # Merge edit 2026-10-20 (rulings D3-19/D4-20): the occupied space is the allocated
-                # blocks (st_blocks*512, hard links once), which the fault volume reports as
-                # `allocated_bytes` in GET /stats; no min() with the logical length.  A fault volume
-                # that does not report the field cannot decide this check.
+                # GET /stats must supply allocated_bytes (st_blocks × 512, counting hard links
+                # once). Logical size cannot establish allocated space.
                 if not isinstance(fs, dict) or "allocated_bytes" not in fs:
                     raise Inconclusive("the fault volume's /stats has no allocated_bytes field; "
                                        "the occupied-space check cannot be made")
@@ -231,10 +228,8 @@ def snapshot_catchup_and_space(ctx):
         recovered = ctx.wait_until(caught_in_time, timeout=max(0, catchup_deadline - time.monotonic()))
         ctx.note("restart_catchup", {"observed": recovered, "elapsed_s": time.monotonic() - restarted_at,
                                      "missing_log_precondition": "not externally observable"})
-        # Merge edit 2026-10-20 (ruling D4-10, option 1): REQ-F1-SNP-005 is now stated as an
-        # observable condition (applied index within catchup_gap of the leader's within catchup_ms of
-        # the restart), so missing it is a FAIL.  Whether the snapshot path was used stays unobservable
-        # and is not asserted.
+        # REQ-F1-SNP-005 requires the applied index to come within catchup_gap of the leader
+        # within catchup_ms of restart. The internal snapshot path is unobservable.
         ctx.check(recovered, "REQ-F1-SNP-005: the restarted member's applied index did not come within "
                              f"{ctx.cal.get('catchup_gap', 1000)} of the leader's within "
                              f"{ctx.cal.get('catchup_ms', 300000)} ms of the restart")

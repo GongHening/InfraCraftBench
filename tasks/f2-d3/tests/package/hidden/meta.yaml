@@ -1,4 +1,4 @@
-$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae. Generated; edit D3/meta.yaml and hidden/rdt.yaml.
+$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae.
 task: F2-D3
 variant: p000
 environment: formal (spec §16-19)
@@ -434,100 +434,8 @@ deliberate_blanks:
   should_clauses:
   - REQ-F2-SEM-005
 calibration:
-  status: provisional-design-estimate
-  date: '2026-10-20'
-  thresholds:
-    warmup_s: 0
-    slo_decision:
-    - min_requests: 459
-      max_misses: 0
-    - min_requests: 662
-      max_misses: 1
-    - min_requests: 838
-      max_misses: 2
-    - min_requests: 1001
-      max_misses: 3
-    - min_requests: 1157
-      max_misses: 4
-    - min_requests: 1307
-      max_misses: 5
-    - min_requests: 2010
-      max_misses: 10
-    - min_requests: 3304
-      max_misses: 20
-    - min_requests: 4533
-      max_misses: 30
-    - min_requests: 5727
-      max_misses: 40
-    - min_requests: 6898
-      max_misses: 50
-    - min_requests: 8053
-      max_misses: 60
-    - min_requests: 10328
-      max_misses: 80
-    ttft_mult: 6
-    tpot_mult: 5
-    tpot_add_ms: 5
-    tpot_min_tokens: 16
-    rate_conv: 0.25
-    ttft_add_ms: 8000
-    conv_max_tokens: 1024
-    event_lag_ms: 250
-    event_lag_pct: 99
-    rate_bat: 0.5
-    bat_ttft_add_ms: 1500
-    bat_negative_control:
-      engine: D2 static-batching reference on the D3 topology
-      must_fail: true
-      simulated_pass_2of3: 0.0
-      simulated_bad_pct: 1.48
-    rate_code: 0.3
-    code_ttft_add_ms: 20000
-    earlystop_clients: 16
-    earlystop_warmup_s: 0
-    earlystop_ttft_ms: 1000
-    c_ref_code: 4.0
-    over_high_rate: 5.2
-    over_high_s: 8
-    over_low_rate: 2.0
-    over_low_s: 5
-    over_complete_ms: 600000
-    over_goodput: 2.0
-    soak_s: 3600
-    soak_interval_s: 600
-    soak_min_pct: 80
-    slo_requests: 459
-    slo_max_tokens: 32
-    slo_time_scale: 0.05
-    earlystop_requests: 464
-  rule: spec Section 11.3 step 8; slowest reference binds; per requirement a (rate, TTFT allowance) pair is chosen
-    jointly, loosest value frozen
-  basis: 'discrete-event simulation of the SimAccel latency model (sim-7b, A100 constants, 16 GiB = 320 blocks of
-    16 tokens = 5120 tokens of KV), re-run on 2026-10-20 with the real Azure 2023 traces, count-based trace scaling
-    and recompute-only preemption (rulings R1, R2; calibration.yaml header): the 5120-token KV makes waits for memory
-    dominate TTFT, so the family rule of 6 x base + 50 ms is unreachable at any useful rate and each latency requirement
-    gets its own TTFT allowance (SLO-001 0.25 req/s +8000 ms, BAT-001 0.5 req/s +1500 ms, SLO-002 0.3 req/s +20000
-    ms); BAT-001''s negative control (static batching) fails in every simulated run at that point, but only in about
-    84% of 3-run tests at rho0 = 0.3 (TF-D3-09)'
-  references:
-    go:
-      status: not built
-    cpython:
-      status: not built
-  to_do:
-  - 'build the D3 references (Go and CPython: iteration-level scheduling, paged KV on demand, preemption by recomputation,
-    bounded preemption for admission) and run the D2 static-batching reference on the D3 topology as the negative
-    control of BAT-001 (ruling R2); the control''s margin is recorded in calibration.yaml'
-  - calibrate every latency requirement on 10 fresh deployments of the slowest reference with the A/A, 0.8 a* (must
-    pass), 1.25 a* (must fail) and second-implementation checks (MUT-F2-D3-L2-T12-01, -04, -05, -06); BAT-001 by
-    the standard rule rho0 = 0.3 of C_ref plus the static-batching negative control (ruling R2)
-  - 'choose the hidden start entries of the Azure code trace (retrieved 2026-10-20: arrival CV 13.15, as the spec
-    says) and confirm SLO-002 at 0.3 req/s +20000 ms on the references'
-  - calibrate event_lag_ms, soak_min_pct and over_goodput on the references; check earlystop_ttft_ms against the
-    CPython reference
-  - SimAccel 0.1 suffices (ruling R1); wait for the per-entry step records (TF-D3-02)
-  - grading time about 10 VM-hours, four grading VMs in parallel for the 3-hour limit (ruled; work item)
-  host: not measured (grading VM pool)
+  parameters: ../tests/params.json
+  scope: "The native parameters are design values without independent host calibration. See environment/task/spec.md Section 7 for the single-host comparison."
   n_seed:
     F2-D3-LEAF-001: 1
     F2-D3-LEAF-002: 1
@@ -584,22 +492,3 @@ forbidden:
 - inference gateways and OpenAI-compatible proxies (LiteLLM proxy, KServe, Envoy AI Gateway, llm-d and similar)
 - schedulers, KV-cache managers and paged block managers taken from inference engines or KV-cache libraries (vLLM,
   SGLang, TGI, TensorRT-LLM, LMCache, Mooncake and similar)
-certification:
-  hard_task: not-certified
-  qa: none yet
-changelog:
-- date: '2026-10-20'
-  change: first authoring draft of the F2-D3 hidden design (RDT with 2 level-2 nodes and 7 leaves, 28 coupling edges,
-    90-sentence verification plan, 51 planned tests, inheritance plan, 22 constraint mutants plus 4 calibration
-    mutants, blanks B18-B25); not graded or validated
-  reason: owner request to start the F2-D2 task pack early, authoring only; D3 authored in the same session (the
-    D3 text depends on SimAccel 0.2 host swap, which is not merged)
-  version: 1.0.0-dev
-- date: '2026-10-20'
-  change: 'rulings of 2026-10-20 applied: host swap removed (R1; KV-003#s3 deleted, CAN-002, RES-001 and OBS-004
-    renumbered, traps T14a, T4, T9, T14c re-cut, mutants T14-01..03, T14-05, T14-06, T3-02, T4-01, T1-02, T9-01,
-    T9-02 redefined, blanks B23/B24 retired); BAT-001 by standard calibration plus a static-batching negative control
-    (R2: 0.5 req/s, +1500 ms, 1700 s); SLO-002 +20000 ms for the real code trace (arrival CV 13.15); count-based
-    trace scaling in WL-F2-CODE, WL-F2-OVER and WL-F2-CONV'
-  reason: owner's delegation of 2026-10-20 10:45 UTC; trace statistics of 2026-10-20
-  version: 1.0.0-dev

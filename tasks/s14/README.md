@@ -1,8 +1,9 @@
 # S14: Lanternfish, cross-tenant isolation of the prefix cache
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S14` to build the local image `infracraftbench-grader:s14`, then run `tasks/s14/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S14 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -15,14 +16,13 @@ The grading profile of this task is `single-host-v1.3`.
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The relative paths in it start from `/app`. |
-| `task.toml` | Metadata: grading profile name, host requirements. |
+| `task.toml` | Grading profile, host requirements, `s14-runtime` image and `toolchain` binding. |
 | `environment/Dockerfile` | The image recipe of the working environment. It is based on the toolchain image, copies the two client libraries and the vocabulary of the runtime, and places the starter code in `/app`. |
 | `environment/app/` | The starter code. `lanternfish/` holds the components and the deployment scripts, `tests/` the bundled tests, and `task/` the change request, requirement list, topology, fault plans, workload generator and interface descriptions. The top level also has `build.sh`, `deploy.sh`, `selftest.sh`, `README.md`, `SCORING.md`, and the `STATUS.yaml` (with `not_done` for every requirement) mentioned in the task statement. The source paths recorded in `task/interfaces/upstream.json` do not exist in the repository. |
 | `solution/solve.sh` | Places the reference solution on the starter code. |
 | `solution/app/` | The 25 files of the reference solution relative to the starter code; 23 of them replace original files and 2 are new. |
 | `solution/deleted.txt` | The reference solution removes `STATUS.yaml` from the starter code. |
-| `tests/test.sh` | The grading entry point. It grades the submission given with `--submission`, or the reference solution when that is omitted. |
-| `tests/run`, `tests/driver.py` | The grading entry point and the program on the host side: assembles the reference solution, builds, starts the containers, performs the fault operations and aggregates the results. |
+| `tests/test.sh`, `tests/driver.py` | The grading entry point and the program on the host side: assembles the reference solution, builds, starts the containers, performs the fault operations and aggregates the results. |
 | `tests/evaluator.py` | The program that runs in the evaluator container: sends all requests, reads the device records and gives the verdict of each check. |
 | `tests/relay.py` | Three forwarding programs: from the gateways to the engines, from c3 to the control service, and for the standard input and output of the SDK programs under test. |
 | `tests/grading/` | `promtext.py` parses the Prometheus text format and checks the label contract; of `provenance.py` the evaluator uses only the interval merging function; `sdk_matrix.py` is the SDK protocol matrix; `snapshot.py` orchestrates the tenant configuration changes and verifies admission, cache, ledger and audit; `deployment.py` simulates the node agents and verifies the behavior of `deploy.sh` and the configuration it sends out. |
@@ -31,14 +31,13 @@ The grading profile of this task is `single-host-v1.3`.
 | `tests/test_deployment.py` | Needs no containers; verifies that the start commands, environment variables and configuration fields written in `deploy.md` §8 match `launch` in `driver.py`. |
 | `tests/performance.json` | 11 performance metrics with their required checks and directions of comparison. |
 | `tests/profile.json` | The grading profile: seeds, roles, checks, coverage rules, and the paths outside this directory that grading reads. |
-| `tests/release.json` | The digests of the published runtime images. |
-| `tests/image/` | The build recipe of the runtime image; see the "Runtime images" section. |
+| `tests/runtime/` | The build recipe of the runtime image; see the "Runtime images" section. |
 
 ## Grading
 
 ### Procedure
 
-`tests/test.sh --out DIR [--submission DIR]` calls the supervisor through the shared grading entry point. The adapter of this task is `tests/run --repo <checkout> --out <new-dir> [--submission <dir>]`.
+`./icb grade --task S14 --out NEW_DIR` starts the shared grader. The supervisor invokes `tests/test.sh --repo <checkout> --out <new-dir> [--submission <dir>]`, which runs `tests/driver.py`.
 
 Without `--submission`, `driver.py` assembles the reference solution under the output directory: it copies `environment/app` and then runs `solution/solve.sh` on the copy. With `--submission`, it copies the submission directory as is. If the directory contains a symbolic link that points outside the directory, a dangling link, a socket or a device file, the whole submission scores 0.
 
@@ -143,11 +142,11 @@ The reference solution reads one and the same tenant configuration under the con
 
 ### Runtime images
 
-The file export, device and grading containers use the local tag `infracraftbench-s14-runtime:single-host-v1-native`, which corresponds to the published `s14-runtime-78f13b6f` in `tests/release.json`. On top of the project's toolchain image, it adds the SimAccel client library, the tokenizer library and vocabulary, and the simulator daemon with its control tool under `/opt/infracraftbench`, and the oracle used by the evaluator under `/opt/s14-oracle`.
+`task.toml` selects `s14-runtime` for the file export, device and grading containers. [images/catalog.toml](../../images/catalog.toml) maps `s14-runtime-78f13b6f` to `infracraftbench-s14-runtime:single-host-v1-native`. On top of the project's toolchain image, it adds the SimAccel client library, the tokenizer library and vocabulary, and the simulator daemon with its control tool under `/opt/infracraftbench`, and the oracle used by the evaluator under `/opt/s14-oracle`.
 
-The submission's roles use `toolchain-abd627d7` from `tests/release.json`. The build, the self-test, the services, the SDKs, the ledger export and the forwarding programs mount the three public files read-only. The evaluator records the image ID of each role in `operations.json`.
+The submission’s roles use `CB_S14_TOOLCHAIN`, which defaults to the `toolchain` catalog entry (`toolchain-abd627d7`). The build, the self-test, the services, the SDKs, the ledger export and the forwarding programs mount the three public files read-only. The host driver (`tests/driver.py`) records each container’s role and image ID in `operations.json` and writes fault operations to `fault-operations.json`.
 
-The recipe of the trusted runtime image is in `tests/image/`: the `Dockerfile`, and this task's three changes to the simulator under `simaccel/`. The rest of the simulator's sources come from `shared/simaccel`.
+The recipe of the trusted runtime image is in `tests/runtime/`: the `Dockerfile`, and this task's three changes to the simulator under `simaccel/`. The rest of the simulator's sources come from `infrastructure/simaccel`.
 
 - `client/Makefile`: reads `LICENSE` from the top level of the simulator's source tree during installation.
 - `daemon/internal/dev/load.go`: when weights are loaded from the data directory, the total number of bytes in the manifest must equal the number of requested weight bytes divided by 8 and rounded up, and the base model of an adapter must match as well; otherwise the load is refused.
@@ -155,7 +154,7 @@ The recipe of the trusted runtime image is in `tests/image/`: the `Dockerfile`, 
 
 Judging from the code, the last two changes do not alter the behavior of the simulator in this task's deployment. The grader starts the daemon with `--strict-manifests=true`, and the daemon exits at startup when the total number of bytes in the manifest does not match the device's model table, so the additional condition for models in `load.go` never applies. The grader provides only the manifest of the model and no adapter manifest, so adapters cannot be loaded in either version. The switch in `catalog.go` is not turned on.
 
-When the tag does not exist, `prepare_runtime` in `driver.py` builds the image from this recipe. The build directory consists of `shared/simaccel` (without the `build/` and `daemon/bin` left there by builds), these three files laid over it, and `LICENSE` from the repository root.
+When the tag does not exist, `prepare_runtime` in `driver.py` builds the image from this recipe. The build directory consists of `infrastructure/simaccel` (without the `build/` and `daemon/bin` left there by builds), these three files laid over it, and `LICENSE` from the repository root.
 
 ### Host requirements
 
@@ -201,7 +200,7 @@ The "Requirements" column omits the prefix `REQ-S14-`, and the "Checks" column o
 On a grading host with Docker, you can build the image of the working environment from the repository root and check the environment it starts with. Only `environment/` is used as the build context. Provide `instruction.md` to the agent separately, and do not mount a source checkout or the Docker socket for it.
 
 ```bash
-docker build -t infracraftbench-agent:s14 tasks/s14/environment
+./icb build environment S14
 docker run --rm --network none infracraftbench-agent:s14 bash -ec '
     test "$PWD" = /app
     test ! -e /opt/s14-oracle

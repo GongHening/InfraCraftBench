@@ -1,37 +1,37 @@
 # Harness reference
 
 This page describes how a grading run works and which parts of it can be trusted. For options, environment variables and result
-fields, see the [grader command line](../grader/README.md).
+fields, see the [grader command line](grading.md).
 
 ## Architecture
 
 ```text
- host                         grader container (one per run, privileged)        task containers
-┌──────────────┐             ┌──────────────────────────────────────┐          ┌──────────────────────┐
-│ test.sh      │             │ launcher    images and assets        │          │ build                │
-│   └─ grade   │── starts ──▶│   └─ supervisor   verdict, receipt   │          │ system under test    │
-│              │             │        └─ adapter  build, load,      │─ starts ▶│ load generators      │
-│ summarize    │◀─ results ──│                    faults, checks    │          │ simulated devices    │
-└──────────────┘             └──────────────────────────────────────┘          └──────────────────────┘
+Host                         Privileged grader                  Task containers
+./icb grade  ────────────▶   launch.py
+                                └─ single_host.py
+                                   └─ tests/test.sh  ────────▶  build, services, load, devices
+./icb summarize  ◀────────   result.json and .bench/receipt.json
 ```
 
-| Part | Location | Role |
+| Component | Implementation | Responsibility |
 | --- | --- | --- |
-| `grade` | [`grader/grade`](../grader/grade) | Checks the grader image, starts it with the required mounts, and maps the outcome to exit code 0, 1 or 2 |
-| Launcher | [`shared/grader/launch`](../tools/inputs/shared/grader/launch) | Pulls the images in `release.json`, verifies their IDs and unpacks assets |
-| Supervisor | [`shared/grader/supervisor/`](../tools/inputs/shared/grader/supervisor/) | Runs the adapter, watches Docker events, runs the paired reference, and writes `result.json` and the receipt |
-| Adapter | `tasks/<task>/tests/run` | Builds the submission, starts the system, applies load and faults, and records observations |
-| Scoring rules | [`grader/scoring/`](../grader/scoring/) | Shared by the supervisor and `summarize` |
-| `summarize` | [`grader/summarize`](../grader/summarize) | Verifies complete output directories and computes suite scores |
+| Host CLI | [cli.py](../src/infracraftbench/cli.py), [grade.sh](../src/infracraftbench/runner/grade.sh) | Select a task and bind current sources read-only |
+| Grader environment | [Dockerfile](../images/grader/Dockerfile) | Supply the tools needed by all 25 tasks |
+| Launcher | [launch.py](../src/infracraftbench/runner/launch.py), [resources.py](../src/infracraftbench/runner/resources.py) | Reuse local images, pull missing dependencies and unpack assets |
+| Supervisor | [single_host.py](../src/infracraftbench/runner/single_host.py) | Run adapters, observe Docker events and handle reference comparisons |
+| Task adapter | `tasks/<id>/tests/test.sh` | Build the submission, exercise the system and record observations |
+| Scoring | [scoring/](../src/infracraftbench/scoring/) | Apply the same rules to live results and retained evidence |
+| Reporting | [summary.py](../src/infracraftbench/reporting/summary.py) | Aggregate verified results and compute suite scores |
 
-All containers are started by the host's Docker engine, so task containers are siblings of the grader container.
+The host Docker engine starts the grader and the task containers as siblings.
 
 ## What happens in a run
 
-1. **Check the image.** `grade` compares the labels of the grader image with the task, the rubric version and the profile in
-   `task.toml`, then starts the image by its ID.
-2. **Prepare.** The launcher pulls the pinned runtime images. The adapter checks the host. If something is missing, the run ends
-   here without a score.
+1. **Choose the environment.** `--image` takes precedence over `CB_GRADER_IMAGE`. The default is
+   `infracraftbench-grader:local`, built on first use.
+2. **Prepare.** The [source selector](../src/infracraftbench/runner/sources.py) lists the task, runner package,
+   catalogs, license and declared infrastructure. The [staging script](../src/infracraftbench/runner/stage.sh)
+   copies those inputs to a private directory. The launcher resolves runtime dependencies there.
 3. **Build.** The submission is copied and built from scratch without network access.
 4. **Exercise.** The adapter deploys the system, sends requests, injects faults and records what happens, for each seed and case
    of the profile.
@@ -42,7 +42,7 @@ All containers are started by the host's Docker engine, so task containers are s
 
 ## Reproducibility
 
-- **Images.** Agent images, grader images and runtime images are referenced by SHA-256 digest.
+- **Images.** Local aliases and registry tags can change. Keep the image IDs from each run when comparing experiments.
 - **Profiles.** `profile.json` fixes checks, seeds and coverage. Its digest is part of every result.
 - **Private conditions.** Some tasks add random conditions drawn for each pair. Submission and reference see the same ones, and
   the receipt records only their digest.
@@ -60,15 +60,15 @@ Three environments matter, and they need different protection.
 | --- | --- | --- |
 | Agent run | You | Graders, reference solutions, planted-defect notes, Docker access, credentials |
 | System under test | The adapter | Management interfaces, private seeds, evidence that the submission could rewrite |
-| Grader | The grader image | Untrusted code running with the grader's privileges |
+| Grader | Trusted checkout and grader image | Untrusted code running with the grader's privileges |
 
 **Agent run.** The build contexts in `environment/` contain only public material, and the
-[offline checks](../tools/tests/test_isolation.py) verify this for every task. The repository cannot enforce network, mount and
+[offline checks](../tests/test_isolation.py) verify this for every task. The repository cannot enforce network, mount and
 credential rules on your platform. See [Run the agent](evaluation.md#run-the-agent).
 
 **System under test.** Everything the submission provides counts as untrusted, including its build scripts, self-tests, SDKs and
 operator tools. Adapters run these programs in containers of their own. Six tasks (S5, S8, S9, S13, X2, X5) use the shared
-[sandbox launcher](../tools/inputs/shared/grader/cb_sandbox.py), which starts programs as an unprivileged user in separate mount and
+[sandbox launcher](../src/infracraftbench/runner/cb_sandbox.py), which starts programs as an unprivileged user in separate mount and
 PID namespaces and does not give them Docker access. Where trusted and submitted code have to share a process, as in several
 training tasks, the verdict relies on external records or an independent replay and not on what the process says about itself.
 

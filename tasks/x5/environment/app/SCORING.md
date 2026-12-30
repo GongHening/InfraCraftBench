@@ -5,7 +5,7 @@ A submission passes only if it passes all functional gates and the same-machine 
 There are 68 requirements (64 MUST, 4 SHOULD). Every MUST is covered by a gate. SHOULD requirements are
 diagnostic only.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups allocate 80 points to
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups allocate 80 points to
 functional checks, split equally within each group. Checks with performance measurements share the remaining 20 points
 equally, with one performance item per check. Performance points require all functional checks to pass. Each
 performance item passes when all applicable measurements meet its threshold.

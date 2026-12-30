@@ -9,14 +9,7 @@ depth = 4
 
 [verifier]
 profile = "single-host-v1.2-paired"
-reference_run = "single-host-f2-d4-4bc2d0b813a44d8c92564f50ffc28726"
-reference_duration_sec = 4742
-reference_inputs_sha256 = "11ba40880df672756be286196b3b0237cca5c731218160b9b130d6a6fd89129f"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:81b28d5d5c009b2268da352bf557375e8809b7995e3e4defb5ab512e172d6726"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "inline"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -27,5 +20,16 @@ memory = "58G"            # instruction.md: 58 GiB
 cpus = 14                 # eight for the nodes n1 to n4, three for the simulated devices, three for the load generators and the checkers (tests/evaluate.py)
 memory = "16G"            # README.md, host conditions
 disk = "5G"               # README.md, host conditions
-# The device core of the simulator is compiled for the x86-64-v3 instruction set (shared/simaccel/daemon/Makefile).
+# The device core of the simulator is compiled for the x86-64-v3 instruction set (infrastructure/simaccel/daemon/Makefile).
 requires = ["x86-64-v3 CPUs"]
+
+[runtime]
+images = ["build", "native-node"]
+assets = ["f2-d4-kit", "f2-vendor"]
+
+[runtime.env]
+CB_F2_SCRATCH_ROOT = "/var/tmp"
+
+# Some copies of this kit omit the venv interpreter symlink.
+[runtime.missing_links]
+CB_F2_PYTHON = "/usr/bin/python3.10"

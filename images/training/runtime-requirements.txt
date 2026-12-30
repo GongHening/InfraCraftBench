@@ -1,0 +1,18 @@
+# Packages of the frozen F3 interpreter besides the three locked wheels (torch, numpy, safetensors are
+# installed from the files pinned in images/training/pins.env). Versions are those of the interpreter the
+# F3-D2 closed loop ran on: torch's own dependencies, and PyYAML/jsonschema the grader imports.
+attrs==26.1.0
+filelock==4.2.4
+fsspec==2026.9.0
+jinja2==3.1.6
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+markupsafe==3.0.3
+mpmath==1.3.0
+networkx==3.7
+pyyaml==6.0.4
+referencing==0.37.0
+rpds-py==2026.9.1
+setuptools==78.1.0
+sympy==1.14.0
+typing-extensions==4.16.0

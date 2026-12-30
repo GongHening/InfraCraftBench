@@ -25,11 +25,11 @@ class RunTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.tests, self.out = self.root / "task/tests", self.root / "out"
-        for name in ("grading", "locks", "sharedproxy", "python/multinode"):
+        for name in ("grading", "sharedproxy", "python/multinode"):
             (self.tests / name).mkdir(parents=True)
         for name in ("scratch", "corpus", "submission"):
             (self.root / name).mkdir()
-        for name in ("run", "result.py", "profile.json"):
+        for name in ("test.sh", "result.py", "profile.json"):
             shutil.copy(HERE / name, self.tests / name)
         for name, body in STUBS.items():
             path = self.root / name
@@ -39,7 +39,6 @@ class RunTests(unittest.TestCase):
         (self.tests / "python/multinode/multinode_preflight.py").write_text(
             "import os, sys\nprint('RuntimeError: no tracefs')\nsys.exit(int(os.environ['PREFLIGHT']))\n")
         (self.root / "runtime/runtime-lock.json").write_text("{}")
-        (self.tests / "locks/runtime-lock.json").write_text("{}")
         cpu = str(min(os.sched_getaffinity(0)))
         self.environment = {
             "PATH": f"{self.root}/bin:/usr/bin:/bin", "CB_DOCKER": "docker", "CB_F3_D3_IMAGE": "image",
@@ -48,7 +47,7 @@ class RunTests(unittest.TestCase):
             "CB_F3_D3_EVALUATOR_CPUSET": cpu, "PREFLIGHT": "0", "NATIVE": ""}
 
     def grade(self, **changes):
-        done = subprocess.run([str(self.tests / "run"), "--repo", str(self.root), "--out", str(self.out),
+        done = subprocess.run([str(self.tests / "test.sh"), "--repo", str(self.root), "--out", str(self.out),
                                "--submission", str(self.root / "submission")], text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, env={**self.environment, **changes}, timeout=60)
         return done.returncode, done.stdout.strip().splitlines()[-1]
@@ -76,7 +75,7 @@ class RunTests(unittest.TestCase):
             'case "$*" in *--throughput-trial) ;; *) exit 9 ;; esac\n'
             'while [ "$1" != --out ]; do shift; done\n'
             'mkdir "$2"; echo true > "$2/throughput.json"\n')
-        cmd = [self.tests / "run", "--repo", self.root, "--out", self.out,
+        cmd = [self.tests / "test.sh", "--repo", self.root, "--out", self.out,
                "--submission", self.root / "submission", "--throughput-trial", "0,1,2,3,4,5"]
         done = subprocess.run(cmd, text=True, capture_output=True, env=self.environment, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

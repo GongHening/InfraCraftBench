@@ -8,14 +8,7 @@ kind = "composite"
 
 [verifier]
 profile = "single-host-v7"
-reference_run = "single-host-x3-390a3446e9e1448aa594b2968d98e435"
-reference_duration_sec = 2291
-reference_inputs_sha256 = "41358c0c531ac0612784ead1b099b36353e128c0f975432f04a1f088eb8ccde8"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:967ff298555e2ecfdda2de50c9f3347a869e01e7c01cdcccb267bea4801b25f4"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -32,3 +25,10 @@ requires = [
     "fs.inotify.max_user_instances of at least 8192",
     "36G of the disk free under the Docker root after the images are loaded",
 ]
+
+[runtime]
+images = ["x3-runtime", "x3-builder", "x3-kind-node", "x3-observer"]
+assets = ["x3-assets"]
+
+[runtime.env]
+CB_GRADE_TIMEOUT_S = "72000"

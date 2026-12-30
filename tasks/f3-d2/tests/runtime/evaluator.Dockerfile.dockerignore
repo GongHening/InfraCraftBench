@@ -1,0 +1,4 @@
+*
+!infrastructure/go.mod
+!infrastructure/go.sum
+!infrastructure/fault-injection/idfs/**

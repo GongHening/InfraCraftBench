@@ -2,7 +2,7 @@
 """X5 evaluator helper: expected SimAccel outputs for a batch of requests under the run's private salt.
 
 Imports the evaluator-provisioned SimAccel oracle package from --simaccel-tree (the frozen
-shared/simaccel tree, verified against the runtime lock by grader.py) and runs it in this separate
+infrastructure/simaccel tree, verified against the runtime lock by grader.py) and runs it in this separate
 process. Input: JSON list of {"release","adapter","body"}. Output: JSON list of
 {"prompt_tokens","tokens","text","completion_tokens","finish_reason"} in the same order.
 """

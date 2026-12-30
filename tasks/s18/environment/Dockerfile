@@ -1,7 +1,10 @@
 # Use the runtime's exact toolchain base. Copy its frozen Python environment,
 # public corpus and lock without inheriting the disk observer's image layers.
-FROM docker.io/congraaa/infracraftbench@sha256:cea5e1acef44d44561859b1e773fa78f71005d97e75aaf5c6f1b08bf97319a18 AS runtime
-FROM docker.io/congraaa/infracraftbench@sha256:1f02c23605d9636a81661571da7f7ad67d6149448b27955a1d16f953cfd7c20b
+ARG ICB_S18_RUNTIME=docker.io/congraaa/infracraftbench:s18-v1-runtime-cea5e1ac
+ARG ICB_BUILD=docker.io/congraaa/infracraftbench:toolchain-1f02c236
+
+FROM ${ICB_S18_RUNTIME} AS runtime
+FROM ${ICB_BUILD}
 COPY --from=runtime /opt/infracraftbench/torch-venv/ /opt/infracraftbench/torch-venv/
 COPY --from=runtime /datasets/corpus-v1/ /datasets/corpus-v1/
 COPY --from=runtime /opt/osprey/runtime-lock.json /opt/osprey/runtime-lock.json

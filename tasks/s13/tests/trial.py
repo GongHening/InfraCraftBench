@@ -25,7 +25,7 @@ import simtok_ref
 
 sys.path.insert(0, "/opt/cb-runner")
 from cb_sandbox import Processes
-from cbtools.grader.context import InfraError
+from cbtools.runtime import InfraError
 
 PRIVATE = Path("/private")
 OUT = Path("/capture")

@@ -299,10 +299,13 @@
     }
   ],
   "inputs": [
-    "shared/Makefile",
-    "shared/cbtools",
-    "shared/f1-tools",
-    "shared/simaccel"
+    "infrastructure/cbtools",
+    "infrastructure/simaccel",
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/internal/clockskew",
+    "infrastructure/fault-injection/idnode",
+    "infrastructure/Makefile"
   ],
   "coverage": {
     "case_ids": [

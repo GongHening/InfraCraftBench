@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Scoring contract
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result.
+The `binary-v3` rubric gives every scored item a PASS or FAIL result.
 The capability groups allocate 80 points to functional checks, split equally
 within each group. Checks with performance measurements share the remaining 20
 points equally, with one performance item per check. Performance points require
@@ -59,6 +59,8 @@ See `task/spec.md` for the paired recovery search. When recovery is unobserved,
 the duration is censored at the end of the measured search and the raw record
 explicitly reports that outcome. Take the worst observed value across applicable probes.
 Rejection p99 is defined only for trials with burst rejections. Compare it
-over those trials and skip it only if neither side has observations. Missing
+over those trials. Skip it only if the evidence shows that every measured
+reference burst admitted all 4,320 requests without rejection. If the
+reference has a measurement, the submission must have one too. Missing
 measurements cannot establish a performance pass. The native verdict covers
 correctness. The supervisor performs the same-machine comparison.

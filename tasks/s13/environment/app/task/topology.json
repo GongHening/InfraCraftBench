@@ -24,5 +24,5 @@
     {"id": "globex", "sdk": "typescript", "cache_group": "globex"},
     {"id": "hooli", "sdk": "python", "cache_group": "hooli"}
   ],
-  "status": "development topology; resource limits are authoring values, not calibrated measurements"
+  "status": "synthetic topology with uncalibrated resource limits"
 }

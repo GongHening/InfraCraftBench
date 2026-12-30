@@ -24,10 +24,10 @@
     "task/interfaces/pipeline.md": "d4b8ed519de04d2aeedfb210c1cfec5b452cc269e38f5b93c794ac14cdad2aaa",
     "task/interfaces/recovery.md": "219cb9a57bfc0f5c8927c3ae437b3ae5fec3a088ce8ab3a4f3e86e9949699a19",
     "task/interfaces/runtime-lock.schema.json": "b8a872e4e43802ff2f280e4900efe420c12fdca2ed5da903862e6b33c6e48cc4",
-    "task/requirements.json": "b4529ff6b1bc200723f020ccd1532705795f0bba84a0846be3d0def4a14a7968",
-    "task/spec.md": "08982888349b09e1257356219661f5567682b7ab8273b1c56e55e3754575257e",
+    "task/requirements.json": "e40a1eb1d3a78634391d4a121939d7c7be6d39a32b884d1276c862dd294fff32",
+    "task/spec.md": "34e3ad079348463a9ec28ee6d1148644f77d27bfb6480c8a76d59caf8f42ada8",
     "task/topology.json": "9292385dbe01360c5089bbe11d0117a8412536cf5880913bc51779e5079f4445",
-    "task/workload/README.md": "61b58a4e23d81f0adc9595ad6ac26f8a05f39cf51885e2599fab82ea2b9f9df5",
+    "task/workload/README.md": "cf91a0c321f8eef8d31dc9780220618e8fa063f4bf5e1ececb795b91378f0c11",
     "task/workload/generate_jobs.py": "348b493e5529cf0abdff791e1df8d9217445dd8cf53019197f186c52dbaab0ff"
   }
 }

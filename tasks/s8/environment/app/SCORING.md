@@ -16,7 +16,7 @@ A submission tree must not contain symbolic links that leave it, dangling links,
 
 A test that does not pass earns nothing, whatever the reason: a wrong result, a failed build, a timeout, or behavior that was not observed. The other tests keep their points.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result.
+The `binary-v3` rubric gives every scored item a PASS or FAIL result.
 The capability groups allocate 80 points to functional checks, split equally
 within each group. Checks with performance measurements share the remaining 20
 points equally, with one performance item per check. Performance points require

@@ -1,7 +1,7 @@
 {
   "schema": "infracraftbench-toolchains-v1",
   "status": "declared-unpinned",
-  "status_note": "declared for authoring; versions not validated by a build during authoring",
+  "status_note": "These declarations do not certify a specific build or its toolchain versions.",
   "frozen_image": null,
   "languages": [
     "Rust",

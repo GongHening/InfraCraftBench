@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-DRIVER = runpy.run_path(str(Path(__file__).with_name("run")))
+DRIVER = runpy.run_path(str(Path(__file__).with_name("driver.py")))
 PROFILE = DRIVER["PROFILE"]
 score = DRIVER["score"]
 relay = DRIVER["relay"]

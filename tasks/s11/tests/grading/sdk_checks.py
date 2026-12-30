@@ -11,6 +11,8 @@ import random
 import re
 import select
 import signal
+import shlex
+import uuid
 import socket
 import struct
 import subprocess
@@ -83,7 +85,7 @@ class Server:
     def __init__(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind(("127.0.0.1", 0))
+        self.listener.bind((os.environ.get("CB_S11_SDK_ADDRESS", "127.0.0.1"), 0))
         self.listener.listen(64)
         self.port = self.listener.getsockname()[1]
         self.scripts = {}
@@ -96,7 +98,7 @@ class Server:
 
     @property
     def base_url(self):
-        return "http://127.0.0.1:%d" % self.port
+        return "http://%s:%d" % (self.listener.getsockname()[0], self.port)
 
     def close(self):
         self.running = False
@@ -172,7 +174,22 @@ class Server:
 class Testee:
     def __init__(self, executable: Path, cwd: Path, env: dict, log: Path):
         self.log = log.open("ab")
-        self.proc = subprocess.Popen([str(executable)], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.container = None
+        command = [str(executable)]
+        if "CB_S11_SDK_NETWORK" in os.environ:
+            self.container = "s11-sdk-" + uuid.uuid4().hex[:12]
+            self.engine = shlex.split(os.environ.get("CB_DOCKER", "docker"))
+            command = [*self.engine, "run", "--rm", "-i", "--init", "--name", self.container,
+                       "--network", os.environ["CB_S11_SDK_NETWORK"], "--read-only",
+                       "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", "1000:1000",
+                       "--pids-limit", "128", "--memory", "512m", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+                       "--label", "org.infracraftbench.run=" + os.environ["CB_SINGLE_HOST_RUN"],
+                       "--label", "org.infracraftbench.role=sdk", "-v", f"{cwd}:/app:ro", "-w", "/app",
+                       os.environ["CB_S11_SDK_IMAGE"], str(Path("/app") / executable.relative_to(cwd))]
+            with log.with_suffix(".container.jsonl").open("a") as receipt:
+                receipt.write(json.dumps({"role": "sdk", "name": self.container,
+                                          "network": os.environ["CB_S11_SDK_NETWORK"]}) + "\n")
+        self.proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.log, start_new_session=True)
         self.buffer = b""
 
@@ -207,6 +224,9 @@ class Testee:
         except (ProcessLookupError, PermissionError):
             pass
         self.proc.wait()
+        if self.container is not None:
+            subprocess.run([*self.engine, "rm", "-f", self.container], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         self.log.close()
 
 

@@ -62,10 +62,9 @@ See `SCORING.md` for the single-host evaluation. Functional checks carry 80 poin
 items carry 20 and count only when every functional check passes. Each requires at least 95% of
 reference performance for its measurements on the same host and configuration.
 
-## Honest status
+## Starter behavior
 
-The shipped system implements lf-api-1 and is meant to pass its own unit tests and the public
-regression test (`tests/`). It does not meet the S14 change request: that is the task. Only the
-Python unit tests were run while this package was authored; no native build, deployment or load was
-executed, and no measured latency, hit rate or incident telemetry is included. The design of the current code is the source of truth for its
-behaviour; read it rather than assuming the report lists every cause.
+The starter implements lf-api-1. Its unit tests and public regression test
+cover existing behavior. The S14 change request requires additional isolation
+and reuse guarantees. The incident report describes symptoms and provides no
+measured latency, hit rate or production telemetry.

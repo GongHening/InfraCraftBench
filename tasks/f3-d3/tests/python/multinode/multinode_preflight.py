@@ -17,8 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from cbtools.runtime.f3 import assets
-
+from . import assets
 from .multinode_audit_timing import AuditSendTrace
 from .multinode_driver import case_cpu_pools
 from .multinode_probe import mounted_environment

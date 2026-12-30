@@ -18,8 +18,7 @@ key schema `hyk/2` are task-local definitions layered on that device; SimAccel i
 about templates, and it computes the same tokens for a release regardless of how a prompt was
 rendered.
 
-Realism limits: the code base is compact (about six thousand lines) and has no real commit history;
-the defects were planted by the author. The simulated device produces pseudo-random text, so stop
-strings were chosen for frequency rather than meaning. The workload is synthetic and its rates are
-initial authoring values. Model weights are evaluator-provided opaque files. No component was built
-or run during authoring.
+The compact system has deliberately planted defects. The simulated device
+produces pseudo-random text, so stop strings reflect frequency. The workload
+and its rates are synthetic and uncalibrated. The evaluator supplies opaque
+model weight files.

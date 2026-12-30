@@ -1,5 +1,9 @@
 # Trusted multi-node driver contract: s19-driver-v1
 
+This contract applies to the external multi-node driver used by `grader.py`.
+Single-host grading runs `tests/single_host.py` through `tests/test.sh` and
+does not invoke this driver.
+
 The driver is an evaluator-owned executable outside the submission. It provisions
 isolated topologies, builds and deploys the submission, drives jobs through the
 public API, injects faults and records raw observations. It computes no verdict
@@ -198,4 +202,3 @@ Case timeout is the request's `timeout_seconds` (600 s + 30 s per step + 120 s p
 fault) plus quiescence. The suite limit is `suite_timeout_seconds`. Same-process
 audit forgery by a participant remains a residual risk: link payloads, files,
 memory, exec traces and the evaluator replay are the independent corroboration.
-This contract has not been implemented or exercised in this authoring package.

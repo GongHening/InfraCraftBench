@@ -20,7 +20,7 @@ from cluster import Cluster, http, install_shutdown_handlers
 from devices import collect, elapsed, stats
 from faults import Faults
 import evidence
-from cbtools.grader.context import InfraError
+from cbtools.runtime import InfraError
 
 
 SERVING = "/admin/v1/serving-config"

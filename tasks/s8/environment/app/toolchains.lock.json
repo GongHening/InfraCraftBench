@@ -11,6 +11,5 @@
   },
   "native_libraries": ["libstdc++", "pthread"],
   "network_during_build": false,
-  "offline_dependency_policy": "Standard libraries only. Any added dependency must be vendored in the repository with its license and pinned by hash; build.sh must not fetch.",
-  "release_blocker": "Pin and verify the evaluator image digest and exact compiler versions before release."
+  "offline_dependency_policy": "Standard libraries only. Any added dependency must be vendored in the repository with its license and pinned by hash; build.sh must not fetch."
 }

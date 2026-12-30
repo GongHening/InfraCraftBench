@@ -372,8 +372,15 @@
     }
   ],
   "inputs": [
-    "shared/cbtools",
-    "shared/f1-suites"
+    "infrastructure/cbtools",
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/internal/kvp",
+    "infrastructure/internal/workload",
+    "infrastructure/loadgen/idload",
+    "infrastructure/loadgen/Dockerfile",
+    "infrastructure/loadgen/Dockerfile.dockerignore",
+    "infrastructure/loadgen/install-paired-idload"
   ],
   "coverage": {
     "seeds": [

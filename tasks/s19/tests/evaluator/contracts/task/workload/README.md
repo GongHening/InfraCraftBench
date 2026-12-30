@@ -26,13 +26,13 @@ training seed and the job names, never the shapes below.
 | WL-S19-LOCAL | rollback of a partial optimizer update | 128 | 6 | 42 | 16, 3 | local_stage, 1f1b |
 | WL-S19-FT | faults and recovery | 128 | 6 | 12 | 2, 3 (crash loop: 8, 3) | one fault plan per run |
 
-Analytic sizing used to set the provisional memory budget (not a measurement):
+The memory budget uses the following analytical estimate.
 one micro-batch of 4 samples at L = 1024 keeps roughly 200-300 MiB of autograd
 state per transformer block, dominated by the 4 x 4 x 1024 x 1024 float32
 attention tensors (64 MiB each). Keeping all eight micro-batches alive (GPipe)
 therefore needs well over the 2 GiB node limit on the busiest stages, while
 recomputation keeps only the 4 MiB stage inputs plus one micro-batch's
-working set. The provisional 1.5 GiB budget is uncalibrated.
+working set. The 1.5 GiB limit applies during grading. The estimate lacks independent calibration.
 
 ## Illustrative operator notes
 

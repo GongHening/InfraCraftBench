@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Grade a submission or the bundled reference with the pinned image by default.
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../../../grader/grade" --task X2 "$@"
+set -euo pipefail
+exec python3 -B "$(dirname -- "$0")/driver.py" "$@"

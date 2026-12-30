@@ -118,7 +118,7 @@
     ]
   },
   "inputs": [
-    "shared/simaccel/interfaces/simaccel_admin.proto"
+    "infrastructure/simaccel/interfaces/simaccel_admin.proto"
   ],
   "verified_failure_roles": {
     "S2-RES-001": [

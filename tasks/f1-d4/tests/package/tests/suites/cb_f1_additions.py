@@ -5,7 +5,7 @@ suite's helpers provide wire handling; deadlines are measured by this verifier.
 """
 import time
 
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 
 
 def initial_convergence(ctx):

@@ -9,14 +9,7 @@ depth = 5
 
 [verifier]
 profile = "single-host-v1.3"
-reference_run = "single-host-s14-e7211fef53a848879cba13a606039492"
-reference_duration_sec = 702
-reference_inputs_sha256 = "7e9b75892551a295b054a233f16b9be8b3f103ad0dc0827c2290958c696d17a2"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:7a28483006b2b272b5653ce816a7ce33ae54584ed9063e037051d193e502891f"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -26,3 +19,9 @@ cpus = 12
 memory = "12G"
 disk = "5G"
 requires = ["x86-64-v3 CPU"]
+
+[runtime]
+images = ["s14-runtime"]
+
+[runtime.bindings]
+CB_S14_TOOLCHAIN = "toolchain"

@@ -40,8 +40,8 @@ the context against the configuration. Do not add arguments or environment knobs
 that bypass workload/audit checks. Only the paths in the environment card are writable.
 
 Your `selftest.sh` must exit nonzero on failure and must not print a passing
-behavioral result based solely on static checks. Public source checks are only
-authoring aids; implement your own behavioral checks as part of your solution.
+behavioral result based solely on static checks. Public source checks cover static
+properties only. Implement behavioral checks as part of your solution.
 The evaluator runs `/opt/app/selftest.sh` once in a deployed container after
 `deploy.sh stop`: the platform is not running, `/data` keeps its state, `/opt/app` is
 read-only, there is no network but loopback, and the limit is 300 s. It must exit 0

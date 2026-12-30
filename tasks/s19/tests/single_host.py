@@ -200,7 +200,8 @@ def preflight(raw, profile):
     if tuple(int(part) for part in os.uname().release.split("-")[0].split(".")[:2]) < (5, 19):
         raise Unfit("Linux 5.19 or newer is required for memory.peak")
     docker = Docker()
-    if docker("image", "inspect", "--format", "{{.Id}}", IMAGE, check=False).stdout.strip() != IMAGE:
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE, check=False).stdout.strip()
+    if not image_id:
         raise Unfit("Docker does not answer or does not have the runtime image " + IMAGE)
     probe = subprocess.run(privileged("nsenter", "--net=/proc/self/ns/net", "nft", "list", "tables"), text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
@@ -216,10 +217,10 @@ def preflight(raw, profile):
     declarations = json.loads((HERE / "evaluator" / "checks.json").read_text())
     if request["seeds"] != profile["seeds"] or [{k: row[k] for k in ("id", "gate")} for row in declarations] != profile["checks"]:
         raise Unfit("profile and evaluator check declarations differ")
-    dump(raw / "runtime.json", {"image": IMAGE, "runtime_lock_sha256": digest(runtime.lock),
+    dump(raw / "runtime.json", {"image": IMAGE, "image_id": image_id, "runtime_lock_sha256": digest(runtime.lock),
                                "dataset_manifest_sha256": digest(runtime.dataset / "manifest.json"),
                                "cpus": cpus, "cpu_features": sorted(features)})
-    return {"runtime": runtime, "docker": docker, "reference": reference, "request": request,
+    return {"runtime": runtime, "image_id": image_id, "docker": docker, "reference": reference, "request": request,
             "declarations": declarations, "cpus": cpus}
 
 
@@ -372,7 +373,7 @@ def execute(source, raw, host, performance_metrics, performance_metadata):
     capture = {**collection.snapshot(), "protocol": "s19-evidence-v1", "build": receipt,
                **{k: request[k] for k in ("nonce", "submission_sha256", "reference_platform_sha256")},
                "environment": {"lock": lock, "workload_readonly": True, "dataset_readonly": True,
-                               "nodes": {role: {**versions, "image_digest": IMAGE} for role in ROLES},
+                               "nodes": {role: {**versions, "image_digest": host["image_id"]} for role in ROLES},
                                "observers": [{"name": p.name, "version": host["profile"], "sha256": digest(p)}
                                              for p in (HERE / "observe.py", HERE / "partition.py",
                                                        HERE / "instrumentation/sitecustomize.py")]}}

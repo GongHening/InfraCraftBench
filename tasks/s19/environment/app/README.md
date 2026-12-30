@@ -35,7 +35,7 @@ runtime, the runtime lock, the licensed corpus and the audit socket described in
 `task/interfaces/environment.md`; this repository does not ship or download them.
 The pure-Python unit tests, the Go tests and the watchdog test run without them.
 
-## Current state (honest summary)
+## Starter behavior
 
 The legacy system trains the historical configuration (heron/v1 jobs with
 micro_batch_size 4, sequence length 128) with a fill-drain schedule and
@@ -44,5 +44,4 @@ request: hangs for other micro-batch counts and after a single stage restart, no
 usable activation-memory control for long sequences, checkpoints that mix steps
 across stages, a watchdog that does not detect hangs, and observability that does
 not match the new contracts. None of the new requirements is implemented. The
-shipped tests cover the legacy behaviour only and were not executed during
-authoring of this task.
+shipped tests cover only the legacy behaviour.

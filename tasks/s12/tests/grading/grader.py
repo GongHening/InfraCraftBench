@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S12 development evaluator (Juniper adapter hot-loading).
+"""S12 standalone evaluator (Juniper adapter hot-loading).
 
     python3 grader.py --submission DIR --out DIR [--topology-evidence FILE --evidence-key-file FILE]
 
@@ -311,8 +311,8 @@ def main():
         "checks": [results.rows[c["id"]] for c in checks], "requirements": requirement_rows,
         "performance_metrics": measurements(results.by_check, results.definitions["S12-REG-001"]["seeds"]),
         "infrastructure": infrastructure,
-        "release_blockers": ["runtime validation of the driver and evidence", "matched reference measurements",
-                             "positive/negative/mutant controls", "frozen runtime image", "realism review"],
+        "release_blockers": ["Standalone results do not certify the driver, evidence or runtime image.",
+                             "The report does not establish matched reference performance, control coverage or workload realism."],
     }
     (out / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False, default=str) + "\n")
     print(json.dumps({"task": TASK, "status": status, "success": status == "PASS", "result": str(out / "result.json"),

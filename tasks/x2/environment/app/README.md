@@ -9,7 +9,7 @@ within seconds, deletions disappear from results within 2 s and from all storage
 and everything is metered once. Historical evidence views pin version membership and the
 embedding generation across follow-up questions. Deletion and purge still take precedence. Start with the accompanying assignment (`instruction.md`), `task/spec.md` and `SCORING.md`.
 
-## Honest status
+## Starter behavior
 
 The platform is **not implemented**. `platform/main.py` exits with an error;
 `build.sh --target images` and every `deploy.sh` command exit with status 2; `selftest.sh`

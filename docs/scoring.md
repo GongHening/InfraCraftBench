@@ -64,7 +64,7 @@ first token with time per output token. Each task's `README.md` has the details.
 
 ## Ranking score
 
-`grader/summarize --ranking weighted-v2` rewards finished capabilities more than scattered checks. Each task is worth 100 points:
+`./icb summarize --ranking weighted-v2` rewards finished capabilities more than scattered checks. Each task is worth 100 points:
 
 | Tasks | Individual checks | Complete groups | Performance | Strict pass |
 | --- | ---: | ---: | ---: | ---: |
@@ -144,6 +144,6 @@ In total there are 1,012 required and 51 diagnostic checks.
 ## Versions
 
 A result names its rules: `rubric_version` (`binary-v3`), `rubric_sha256`, `performance_policy_sha256` and the grading `profile`.
-`summarize` accepts a result only if its rubric digest equals that of the task's `tests/rubric.json` in your checkout. It also accepts
-the digest of the combined table in the [registered images](rubric.md), which awards the same points.
-Scores from different versions cannot be converted. Grade the original submission again instead.
+`icb summarize` checks that the result and receipt agree and verifies the retained evidence. It recomputes the
+score using the current task rubric. For reproducibility, keep the checkout, submission, receipt and evidence together.
+Use the same profile and rules for all submissions you compare.

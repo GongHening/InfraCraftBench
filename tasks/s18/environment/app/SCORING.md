@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Public evaluation contract
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The
 capability groups allocate 80 points to functional checks, split equally within
 each group. Checks with performance measurements share the remaining 20 points
 equally, with one performance item per check. Performance points require all
@@ -38,7 +38,10 @@ the contract. SHOULD requirements are reported as diagnostics and earn no points
   correct reference run on the same machine and configuration. Submissions
   must reach at least 95% of reference performance. For rates this requires
   `candidate >= reference * 0.95` and for durations `candidate * 0.95 <= reference`.
-  The reference is evaluated for correctness only. See `task/interfaces/measurements.md`
+  The reference is evaluated for correctness only. Skip separate writer
+  recovery time only if the evaluator verifies that the reference used
+  no separate writer process on any seed. A measured reference time
+  requires a submission measurement. See `task/interfaces/measurements.md`
   for the definitions and diagnostic measurements.
 * **No credit** for: a faster or leaner platform that diverges from the
   canonical trajectory; checkpoints that are not durable before they are listed;

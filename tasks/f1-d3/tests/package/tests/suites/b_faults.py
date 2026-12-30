@@ -6,7 +6,7 @@ import random
 import time
 from pathlib import Path
 
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 
 from _b_helpers import (Job, Ledger, assert_read, blob, crash, evidence, ok, recover,
                       save, seeded_ledger, server_kw, service_key, sigterm_stop, snapshot, until)
@@ -285,9 +285,7 @@ def _corruption(ctx, with_snapshot):
                 ledger.put(c, ledger.key(i), blob(ctx.seed, f"corruption-tail-{i}", 4096))
     ledger.verify(scan=True, whole=True)
     ledger.dump()
-    # Merge edit 2026-11-03 (ruling D3-22; deploy.md Section 8): the processes are
-    # stopped with SIGTERM and have exited before any byte changes; before, they were
-    # killed with SIGKILL, which a restart policy of on-failure restarts after 1000 ms.
+    # Wait for SIGTERM shutdown before changing any file (deploy.md Section 8).
     sigterm_stop(ctx)
     # The single changed bit is an independent, subsequent fault while stopped.
     services = [v for _, v in ctx.services()]
@@ -306,7 +304,7 @@ def _corruption(ctx, with_snapshot):
     evidence(ctx, "flip", result=flipped)
     if not flipped.get("flipped"):
         raise Inconclusive("fault volume could not select a persisted byte to flip")
-    # Keyed by node and name (merge edit, ladder inheritance: every node runs a service of that name).
+    # Every replica uses the same service name. Include the node in the key.
     before_start = {service_key(n, v): (v["pid"], v["started_at_ms"], v["restarts"]) for n, v in after_pairs}
     ctx.restart(wait_ready=False)
     observed = {}
@@ -329,9 +327,8 @@ def _corruption(ctx, with_snapshot):
         started = all(k in before_start and
                       (v["pid"], v["started_at_ms"], v["restarts"]) != before_start[k]
                       for k, v in current["pairs"])
-        # Merge edit 2026-11-03 (ruling Q17 D3 Q7, premises): a server that was started
-        # again and did neither within the budget fails; only a harness that never
-        # observably started it stays Inconclusive.
+        # An observed restart must reach one of the required outcomes within budget. An unobserved
+        # start leaves this probe inconclusive.
         if not started or not observed["services"]:
             raise Inconclusive("neither readiness nor corruption refusal within observation budget, and the "
                                "harness did not observably start every service again")
@@ -341,7 +338,7 @@ def _corruption(ctx, with_snapshot):
                  "within 120 s of the restart")
     matched = False
     for node, name in observed["code3_at"]:
-        # Merge edit 2026-11-03 (ladder inheritance): the log of the node whose process exited with code 3.
+        # Read the log of the node whose process exited with code 3.
         logs = ctx.logs(name, tail=10000, node=node)
         log_name = f"corruption-{node}-{name}.log" if getattr(ctx, "rebind", None) else f"corruption-{name}.log"
         (Path(ctx.out) / log_name).write_text(logs)
@@ -355,8 +352,7 @@ def _corruption(ctx, with_snapshot):
     ctx.check(matched, "REQ-F1-REC-004: exit 3 lacked a JSON corruption_detected event with file and offset")
     # If a multi-process deployment still serves data after one process refuses,
     # it is not allowed to expose damaged state behind a non-ready health flag.
-    # Merge edit 2026-11-03 (ladder inheritance): on a replicated service NOT_LEADER and
-    # TIMEOUT also carry no data (kvp.md 1.10).
+    # NOT_LEADER and TIMEOUT carry no data on replicated services (kvp.md 1.10).
     no_data = ("UNAVAILABLE", "NOT_LEADER", "TIMEOUT") if getattr(ctx, "rebind", None) else ("UNAVAILABLE",)
     try:
         c = ctx.connect(timeout=0.25)
@@ -408,8 +404,7 @@ def _cut_snapshot(ctx, ledger, op, when, acknowledged):
     try:
         ctx.fs("POST", "/arm", {"op": op, "nth": 1, "when": when})
         armed = True
-        # Merge edit 2026-11-03 (ladder inheritance): the snapshot is requested from the member
-        # whose volume is armed (server_kw; on one node the default, as before).
+        # Request the snapshot from the member whose volume is armed.
         job = Job(ctx.admin, "POST", "/snapshot", timeout=10, **server_kw(ctx))
         writers = [Job(_attempt, c, "PUT", key, value)
                    for c, (key, value) in zip(connections, targets)]

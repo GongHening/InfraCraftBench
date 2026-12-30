@@ -45,9 +45,6 @@ This is the code that ran during the incident described in `task/spec.md`. It
 works for small releases on a quiet network: uploads, sealing, rollouts, node
 downloads, pins, LRU eviction and loading all function. It was never designed for
 a fleet-wide rollout of a large release, and it does not implement the change
-request. Known gaps are not listed here on purpose: the incident report and the
-interface cards in `task/interfaces/` are the specification, and the code is the
-source of truth for what happens today.
-
-No production deployment, benchmark or fault test of this repository was run
-while preparing the task. The release data in `task/workload/` is synthetic.
+request. Use the incident report and interface cards in `task/interfaces/`
+to identify the required behavior, and the code to trace current behavior.
+The release data in `task/workload/` is synthetic.

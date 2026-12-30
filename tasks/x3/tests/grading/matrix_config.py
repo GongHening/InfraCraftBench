@@ -1,4 +1,4 @@
-"""Canonical coverage for the two X3 grader images. Neither mode samples at run time."""
+"""Canonical coverage for the default and full X3 evaluation matrices. Neither mode samples at run time."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -61,12 +61,12 @@ def check_rows(profile, plan, rows):
     return result
 
 
-def full_config(raw, checks, release):
+def full_config(raw, checks):
     """Make the full matrix from a validated default, without changing a single predicate."""
     profile = json.loads(raw)
     validate(profile, checks)
     if profile["profile"] != DEFAULT:
-        raise ValueError("expected the default X3 v7 image")
+        raise ValueError("expected the default X3 profile")
     checks = deepcopy(checks)
     profile.update(profile=FULL, seeds=list(ALL_SEEDS))
     profile["coverage"]["case_ids"] = case_ids(ALL_SEEDS)
@@ -75,29 +75,35 @@ def full_config(raw, checks, release):
             check["seeds"] = list(ALL_SEEDS)
     validate(profile, checks)
     blob = (json.dumps(profile, indent=2) + "\n").encode()
-    return blob, checks, release
+    return blob, checks
+
+
+def profile_for_replay(raw, requested):
+    """Recreate the selected matrix from the checkout for offline scoring."""
+    mode = "standard"
+    if requested == FULL:
+        mode = "full"
+        raw, _ = full_config(raw, json.loads(Path(__file__).with_name("checks.json").read_bytes()))
+    profile = json.loads(raw)
+    seeds_for(profile)
+    return profile, mode
 
 
 def install_full(tests):
-    # Build step in a private Docker layer, never invoked inside the scoring process.
+    # Expand only the private copy for this run.
     profile_file = tests / "profile.json"
     checks_file = tests / "grading/checks.json"
-    release_file = tests / "release.json"
-    metadata = tests.parent / "task.toml"
-    blob, checks, release = full_config(profile_file.read_bytes(), json.loads(checks_file.read_bytes()),
-                                       json.loads(release_file.read_bytes()))
-    text = metadata.read_text()
-    old = f'profile = "{DEFAULT}"'
-    if text.count(old) != 1:
-        raise ValueError("default X3 metadata is inconsistent")
+    blob, checks = full_config(profile_file.read_bytes(), json.loads(checks_file.read_bytes()))
     profile_file.write_bytes(blob)
     checks_file.write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n")
-    metadata.write_text(text.replace(old, f'profile = "{FULL}"'))
+    metadata = tests.parent / "task.toml"
+    if metadata.is_file():
+        metadata.write_text(metadata.read_text().replace(f'profile = "{DEFAULT}"', f'profile = "{FULL}"'))
 
 
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] != ["--install-full"]:
-        raise SystemExit("build-time use only: --install-full")
+        raise SystemExit("expected --install-full")
     install_full(Path(__file__).resolve().parents[1])

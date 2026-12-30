@@ -8,14 +8,7 @@ kind = "composite"
 
 [verifier]
 profile = "single-host-v1.8"
-reference_run = "single-host-x5-a92ca25daec44a638a65a6ba4ab8d07d"
-reference_duration_sec = 1174
-reference_inputs_sha256 = "d792a9c5178a31c1973d9e7837052a68cea7cfb09a65b0c221d8bc7d7f8a2cb7"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:01a438d909d267c01807f412a31aa6628a3fa96d4cfe58362e889ba51b35a1f9"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [verifier.host]
 # The adapter runs one draw at a time for every 12 logical CPUs it may use, at most three (tests/regional.py).
@@ -32,3 +25,7 @@ requires = [
 
 [environment]
 dockerfile = "environment/Dockerfile"
+
+[runtime]
+images = ["toolchain"]
+assets = ["x5-assets"]

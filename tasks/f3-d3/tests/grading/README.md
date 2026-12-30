@@ -63,13 +63,13 @@ other, and a resume after every committed checkpoint was damaged.
 External dependencies: verified x86-64-v3 Linux CPU image and exact Python,
 torch+Gloo, numpy and safetensors wheels; PyYAML/jsonschema; reviewed licensed BPE
 corpus and tokenizer; privileged node/shared-volume fault driver with immutable
-raw evidence, clock and import/process tracing. The published image and asset
-digests are in `tests/release.json`, the wheel and corpus-manifest digests in
-`tests/locks/runtime-lock.json`. `tests/driver` and `tests/python/multinode/` are the
+raw evidence, clock and import/process tracing. The default tags are in `task.toml`.
+The runtime assets include the wheel and corpus manifest digests.
+`tests/driver` and `tests/python/multinode/` are the
 driver; `tasks/f3-d3/README.md` describes how it collects each observation.
 Same-process audit interference is a documented residual risk, not a claimed
 security certification.
 
 The `--python` launcher is made absolute without resolving its executable symlink. It
-must belong to the interpreter environment that runs grader.py. `tests/run` starts both
+must belong to the interpreter environment that runs grader.py. `tests/test.sh` starts both
 from the runtime whose versions the preflight compared with the lock.

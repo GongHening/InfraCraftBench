@@ -24,6 +24,7 @@ def setup(root):
             directory = store / key
             directory.mkdir(parents=True)
             # Preserve the byte stream used by the original single-host-v1 fixtures.
+            # The seed prefix fixes the generated release bytes.
             data = hashlib.shake_256(f"ConwayBench S13 single-host-v1 {release}".encode()).digest(size)
             name = "weights-0000.bin" if kind == "model" else "adapter-0000.bin"
             file = dict(name=name, bytes=size, sha256=hashlib.sha256(data).hexdigest())

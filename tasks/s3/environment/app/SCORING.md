@@ -4,7 +4,7 @@
 Success requires every MUST gate, the preserved API/training regressions and
 every performance item.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The
 capability groups allocate 80 points to functional checks, split equally within
 each group. Checks with performance measurements share the remaining 20 points
 equally, with one performance item per check. Performance points require all

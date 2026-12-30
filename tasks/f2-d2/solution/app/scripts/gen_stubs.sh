@@ -9,7 +9,7 @@
 #                                   paths GOMOD/pb and GOMOD/pb/admin, e.g.  gen_stubs.sh build/s3/stubs f2ref
 #
 # The reference keeps the two generated files of the public proto in internal/pb, copied unchanged from
-# shared/simaccel/daemon/internal/pb/v0
+# infrastructure/simaccel/daemon/internal/pb/v0
 # (the package name is simaccelv0 and no module path is embedded in them, so the copy needs no change). The build environment of the task has
 # only protoc 3.12 and no Go plugins, so these files are COMMITTED and never generated during `deploy.sh build`. --check proves that they are
 # still what the current simaccel.proto generates. The reference must NOT import the admin stubs (the admin socket is never mounted into a
@@ -41,9 +41,9 @@ cd "$here"
 repo="${CB_REPO:-${REPO:-}}"
 if [ -z "$repo" ]; then             # find the shared protocol definitions above solution/
     repo="$here"
-    while [ "$repo" != "/" ] && [ ! -d "$repo/shared/simaccel/interfaces" ]; do repo="$(dirname "$repo")"; done
+    while [ "$repo" != "/" ] && [ ! -d "$repo/infrastructure/simaccel/interfaces" ]; do repo="$(dirname "$repo")"; done
     if [ "$repo" = "/" ]; then
-        echo "gen_stubs.sh: no shared/simaccel/interfaces above $here; set CB_REPO" >&2
+        echo "gen_stubs.sh: no infrastructure/simaccel/interfaces above $here; set CB_REPO" >&2
         exit 2
     fi
 fi
@@ -57,7 +57,7 @@ if [ -z "${PLUGIN_BIN:-}" ]; then
 fi
 py="$PROTOC_PYTHON"
 bin="$PLUGIN_BIN"
-ifdir="$repo/shared/simaccel/interfaces"
+ifdir="$repo/infrastructure/simaccel/interfaces"
 for f in "$py" "$bin/protoc-gen-go" "$bin/protoc-gen-go-grpc" "$ifdir/simaccel.proto" "$ifdir/simtok.h"; do
     [ -e "$f" ] || { echo "gen_stubs.sh: $f is missing" >&2; exit 1; }
 done

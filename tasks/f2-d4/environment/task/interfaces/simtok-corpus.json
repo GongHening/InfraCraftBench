@@ -50,13 +50,12 @@
  "strip": {
   "function": "fetch_data.py strip_pg",
   "rule": "UTF-8 (strict), line ends to LF, keep the text between the first '*** START OF THE/THIS PROJECT GUTENBERG EBOOK ... ***' line and the last '*** END OF THE/THIS PROJECT GUTENBERG EBOOK ... ***' line, drop leading and trailing blank lines, end with one LF",
-  "known_residue": "Two older files, pg18005 and pg24042, end with the line \"End of Project Gutenberg's <title>, by <author>\" before the END marker line; strip_pg keeps it, so it is part of the pinned stripped text of those two (the only other mentions of the site's name in the stripped texts are credits in the body). No token of the vocabulary contains it. Removing it would change two stripped hashes and so the corpus: it is for a v2 of the corpus."
+  "known_residue": "Two files, pg18005 and pg24042, end with the line \"End of Project Gutenberg's <title>, by <author>\" before the END marker line; strip_pg keeps it, so it is part of the pinned stripped text of those two (the only other mentions of the site's name in the stripped texts are credits in the body). No token of the vocabulary contains it."
  },
  "build": {
   "date": "2026-10-16",
   "requests_to_gutenberg_hosts": 55,
-  "note": "English (31.3 of 42 MB) and Japanese (1.3 of 2 MB) were stopped short of their targets: the download was stopped when the free disk space of the build machine fell below the operator's limit (not because of this data, which is under 200 MB). French, German, Spanish, Italian and Chinese had reached their targets.",
-  "request_log": "corpus/_meta/gutenberg-requests.jsonl in the data directory has every request to a Project Gutenberg host (104 in all up to the revision of 2026-10-16). Its first 104 lines carry the start time to the second (t_utc) but no end time, so the gap between a request's end and the next start cannot be audited from them; start-to-start intervals can. Lines written by revision 2 of fetch_data.py have t_start_utc and t_end_utc to the millisecond, the duration ms and the user_agent, the tool reads the last line to wait out the gap across runs, and a lock file serialises processes. The robots.txt of the mirror host (gutenberg.pglaf.org) has not been read; that of www.gutenberg.org was (4 requests to that host in all)."
+  "request_log": "corpus/_meta/gutenberg-requests.jsonl in the data directory has every request to a Project Gutenberg host (104 as of 2026-10-16). These entries carry the start time to the second (t_utc) but no end time, so the gap between a request's end and the next start cannot be audited from them; start-to-start intervals can. The robots.txt of the mirror host (gutenberg.pglaf.org) has not been read; that of www.gutenberg.org was (4 requests to that host in all)."
  },
  "rights_statements": {
   "R1": {
@@ -2204,7 +2203,7 @@
    "raw_sha256": "ca10fea32f83c95f60165df1e1d108fc2118e66ac5a05d2ad24a1bc4f71f3d65",
    "stripped_sha256": "6633efc8c95691ab6c80a269f88cfff32e2dfea41a50eaa92a5b069b188c9ad1",
    "stripped_bytes": 543630,
-   "reason": "decision Q21 (2026-10-16): the author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
+   "reason": "The author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
   },
   {
    "id": 36459,
@@ -2215,7 +2214,7 @@
    "raw_sha256": "339554ae9e8531c82a9aa87e517c1b1151c75e05e0628cfbc9114a60376ce166",
    "stripped_sha256": "f0b448e62d637617a52946d2ff856e53e9b1ab0e3fe67573744e4e7b69275347",
    "stripped_bytes": 346566,
-   "reason": "decision Q21 (2026-10-16): the author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
+   "reason": "The author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
   },
   {
    "id": 37605,
@@ -2226,31 +2225,7 @@
    "raw_sha256": "93be810c2ea4e776349108eb058ef15dd1ca0b370c0525d8ef1aa53cf11b6f93",
    "stripped_sha256": "c440386bf97ac5b384578aaeb6624e2b79d81a7f4b1bdb18217fc3b98959138e",
    "stripped_bytes": 52520,
-   "reason": "decision Q21 (2026-10-16): the author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
-  }
- ],
- "history": [
-  {
-   "date": "2026-10-16",
-   "event": "built",
-   "texts": 50,
-   "note": "first set: 50 texts, 5 of them Japanese (3 by an author who died in 1965, marked pd_basis B)"
-  },
-  {
-   "date": "2026-10-16",
-   "event": "Q21",
-   "removed": [
-    31617,
-    36459,
-    37605
-   ],
-   "texts": 47,
-   "note": "the three works by the author who died in 1965 were removed, so that the age rule has no exception; the catalogue record of every remaining text was read (rights_check). No vocabulary had been trained or published before this revision, so the id stays simtok-corpus-v1."
-  },
-  {
-   "date": "2026-10-16",
-   "event": "review",
-   "note": "Metadata only; the pinned texts did not change, so the id stays simtok-corpus-v1 and the vocabulary is unaffected. The per-text copies of the rights sentences were removed (rights_statements.R1 holds them once), the age rule for contributors without dates and the check of the header's translator were made strict in the tool, notes on the strip residue and on the request log were added, and summary.training_input_sha256 was added."
+   "reason": "The author died in 1965; the work is public domain in the USA and in Japan but not under a life+70 rule. Removed from the training set; the local files were moved to excluded/."
   }
  ],
  "rights_check": {

@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from cbtools.grader.f2 import wire
-from native import operations
+from native_grader.f2 import wire
+from native_grader.f2 import operations
 
 
 class StagedDisconnectTests(unittest.TestCase):

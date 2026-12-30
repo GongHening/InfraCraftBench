@@ -21,7 +21,7 @@ import urllib.request
 
 from cbtools import kvp
 # Raising Inconclusive is the permitted exception for undecidable tests.
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 
 
 def seconds(ctx, key, default_ms):
@@ -102,10 +102,8 @@ def initial(ctx, expected_members=None):
     """Initial discovery under REQ-F1-REP-004 (second sentence): within 10000 ms after the readiness
     gate the running members report one and the same leader.
 
-    Merge edit 2026-10-20 (ruling D4-1, option 1): the 10 s budget is the REQ's own and no longer a
-    discovery budget; the test starts after the readiness gate, so measuring from here is the same or
-    more lenient than the REQ.  No single leader by then is a FAIL, not Inconclusive.  The explicit
-    availability sample stays as a diagnostic: it names whether the data plane answered at all.
+    After readiness, the service has 10 s to establish one leader. Failure to do so fails the
+    check. The availability sample independently records whether the data plane responded.
     """
     evidence(ctx)
     start = time.monotonic()
@@ -471,11 +469,9 @@ def admin_change(ctx, method, path, body=None, node=None, timeout=10):
 def remove_member(ctx, target, members, node=None, under_faults=False):
     """Remove a member and wait for the others to stop listing it.
 
-    Merge edit 2026-10-20 (E7 / ruling D4-8): with a majority connected and no other change in progress
-    the request must be answered 200 within 10000 ms (REQ-F1-MEM-004, second sentence), so on a healthy
-    cluster any other answer, 504 and 503 included, is a FAIL.  Under faults (under_faults=True, the
-    FLT-026 membership partition) 0, 503 and 504 are Inconclusive: the 504 is a defined answer for a
-    change that did not commit in time, and the 30 s observation budget there is the verifier's own.
+    With a connected majority and no concurrent change, REQ-F1-MEM-004 requires 200 within 10000
+    ms. Under the FLT-026 partition, no answer, 503 and 504 are inconclusive. The 30 s observation
+    budget belongs to the verifier.
     """
     status, body, ack = admin_change(ctx, "DELETE", "/members/" + target, node=node,
                                      timeout=30 if under_faults else 10)
@@ -596,9 +592,8 @@ def metrics_d4(ctx, leader, members):
             ctx.fail("malformed D4 metric exposition: " + str(error))
         for name, typ in ((change, "counter"), (is_leader, "gauge"), (lag, "gauge")):
             if name == lag and node != leader and name not in types:
-                # Merge edit 2026-10-20 (ruling D4-12, permissive): on a non-leader the peer family
-                # may be absent altogether or be a TYPE line without samples; a TYPE line, if present,
-                # must still say gauge, and no sample may appear (checked below).
+                # On a non-leader, the peer family may be absent or have a gauge TYPE line without
+                # samples.
                 continue
             ctx.check(types.get(name) == typ, f"missing/wrong D4 metric type: {name}")
         for name in (change, is_leader):

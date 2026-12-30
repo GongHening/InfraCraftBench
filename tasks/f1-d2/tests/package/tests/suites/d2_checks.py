@@ -1,5 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Checks that add assertions of this task to an entry of the shared suites."""
+"""Checks that add assertions of this task to a local suite entry."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import threading
 import time
 
 from cbtools import kvp
-from cbtools.grader import results
+from native_grader import results
 from cbtools.runtime import containers
 
 import flt

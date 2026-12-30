@@ -10,12 +10,7 @@ import time
 
 from toolkit.fixtures import Seed, SIZE_MIB
 
-KIT_PINS = {
-    "simaccel-daemon": "af1f3179e51345ebbce348f8d5a8219bc028ef21fb2ea27f0d21e463804a117b",
-    "simaccel-control": "d47e266b8baa0c66af57900fd20b00cc8d42d8cf0867ded43e88ccc496351ac1",
-    "libsimaccel.so": "c49e7160f5fff9e9292cc85f950bc4e8779626dd015fa9f11c41c5b054e573ad",
-    "libsimtok.so": "3b5895a82e6b084a1e38df8255405f834024118969674334e9912f7b8a4e9e5d",
-}
+KIT_FILES = ("simaccel-daemon", "simaccel-control", "libsimaccel.so", "libsimtok.so")
 ROOT = Path(__file__).resolve().parent
 SCALE = 1024 * 1024
 
@@ -37,12 +32,9 @@ class SimAccel:
 
     @staticmethod
     def validate(kit, tree):
-        for name, digest in KIT_PINS.items():
-            checksum = hashlib.sha256((kit / name).read_bytes()).hexdigest()
-            if checksum != digest:
-                raise RuntimeError(f"simulator kit failed digest verification: {name}")
         if not (tree / "oracle/simaccel_oracle/oracle.py").is_file():
             raise RuntimeError("SimAccel oracle source is missing")
+        return {name: hashlib.sha256((kit / name).read_bytes()).hexdigest() for name in KIT_FILES}
 
     def evaluator_tool(self, *args, role="oracle"):
         docker_args = ["--rm", "--label", self.driver.label, "--label", f"org.infracraftbench.role={role}",

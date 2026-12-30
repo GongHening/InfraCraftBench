@@ -2,30 +2,24 @@
 # Run from a checkout. Keep each adapter's imports and module names isolated.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Exercise the current working tree with the same inputs as an image build.
+# Keep adapter-generated files out of the checkout.
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-cp -a grader tools tasks docs README.md LICENSE "$stage/"
-tools/image/stage-inputs "$stage"
+cp -a icb pyproject.toml src tests tools tasks infrastructure datasets images assets docs README.md LICENSE "$stage/"
 cd "$stage"
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="$PWD/shared:$PWD/shared/grader:$PWD/shared/simaccel/oracle"
-python3 -m unittest discover -s tools/tests
-# The F2 adapters overlay separate patches on the staged library. An update
-# to shared/cbtools must still work with each patch in isolation.
-for overlay in f2-d2/tests/verifier-rules.patch f2-d3/tests/native.patch; do
-    work="$stage/${overlay%%/*}"
-    mkdir -p "$work/shared"
-    cp -a shared/{cbtools,simaccel} "$work/shared/"
-    patch --batch --forward --fuzz=0 --silent -d "$work" -p1 < "tasks/$overlay"
-    python3 -m compileall -q "$work/shared/cbtools"
+export PYTHONPATH="$PWD/src:$PWD/infrastructure:$PWD/infrastructure/simaccel/oracle"
+python3 -m unittest discover -s tests
+for tests in tasks/*/tests; do
+    if [[ -d $tests/native_grader ]]; then
+        python3 -m compileall -q "$tests/native_grader"
+    fi
+    if [[ -x $tests/check-offline ]]; then
+        "$tests/check-offline"
+    fi
 done
-# Exercise the S11 collector overlay with the same schedule and pacing as tests/run.
-mkdir "$stage/s11-evaluator"
-tasks/s11/tests/prepare-evaluator "$stage/s11-evaluator" --paced
-python3 -m compileall -q "$stage/s11-evaluator"
 while IFS= read -r directory; do
     task_root="${directory%%/tests*}/tests"
     echo "Testing $directory"
-    PYTHONPATH="$PYTHONPATH:$PWD/$task_root:$PWD/$directory" python3 -m unittest discover -s "$directory"
+    PYTHONPATH="$PYTHONPATH:$PWD/$task_root:$PWD/$task_root/python:$PWD/$directory" python3 -m unittest discover -s "$directory"
 done < <(find tasks/*/tests -name 'test_*.py' -printf '%h\n' | sort -u)

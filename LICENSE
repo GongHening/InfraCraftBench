@@ -16,11 +16,11 @@ CC-BY-4.0 (Part C):
   tasks/*/environment/task/models.yaml
   tasks/*/environment/task/tenants.yaml
   tasks/*/tests/package/hidden/reqs.sentences.yaml
-  shared/simaccel/data/model-constants.yaml
+  infrastructure/simaccel/data/model-constants.yaml
 
 RFC 7541 tables (IETF Trust copyright notice in Part D, section 5):
-  shared/simaccel/client/tools/rfc7541_tables.json: BSD-2-Clause
-  shared/simaccel/client/src/sa_hpack_tables.c: Apache-2.0 AND BSD-2-Clause
+  infrastructure/simaccel/client/tools/rfc7541_tables.json: BSD-2-Clause
+  infrastructure/simaccel/client/src/sa_hpack_tables.c: Apache-2.0 AND BSD-2-Clause
 
 Third-party material retains its terms and attribution notices in Part D.
 Source versions, hashes and dataset records are in PROVENANCE.yaml.
@@ -423,14 +423,14 @@ InfraCraftBench is independent of Microsoft; the names identify the source only.
 
 The frozen simtok vocabulary was trained on 47 Project Gutenberg texts; the raw
 texts are not distributed. Book credits, hashes and selection records are in
-PROVENANCE.yaml (simtok-corpus-v1) and shared/simaccel/data/manifest/simtok-corpus.json.
+PROVENANCE.yaml (simtok-corpus-v1) and infrastructure/simaccel/data/manifest/simtok-corpus.json.
 Source: https://gutenberg.pglaf.org/
 Project Gutenberg is a registered trademark of the Project Gutenberg Literary
 Archive Foundation. InfraCraftBench is not affiliated with it.
 
 3. Go libraries linked into the SimAccel daemon
 
-Versions and hashes: shared/simaccel/daemon/go.mod, go.sum and PROVENANCE.yaml.
+Versions and hashes: infrastructure/simaccel/daemon/go.mod, go.sum and PROVENANCE.yaml.
 
 (a) gRPC-Go and google.golang.org/genproto/googleapis/rpc — Apache-2.0 (Part B).
     gRPC-Go NOTICE:

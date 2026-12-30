@@ -399,7 +399,7 @@ class Isolation(unittest.TestCase):
         self.out = self.root / "out"
         self.out.mkdir()
         (self.root/"submission").mkdir()
-        self.run = runpy.run_path(str(HERE/"run"))["main"].__globals__
+        self.run = runpy.run_path(str(HERE/"driver.py"))["main"].__globals__
 
     def main(self, **replaced):
         """Run the whole program with its container stages replaced."""
@@ -508,7 +508,7 @@ class DeletionProof(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name).resolve()
-        self.run = runpy.run_path(str(HERE/"run"))
+        self.run = runpy.run_path(str(HERE/"driver.py"))
         seed, = self.run["PROFILE"]["seeds"]
         self.seed = self.out / f"seed-{seed}"
         self.seed.mkdir()

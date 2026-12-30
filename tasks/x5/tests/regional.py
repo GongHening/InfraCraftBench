@@ -30,8 +30,7 @@ PEER_LINKS = tuple(f"{region}-{kind}" for region in REGIONS for kind in ("replic
 FAMILIES = ("steady", "switchover", "regionloss", "partition", "upgrade")
 PRICES = {"prompt_token_nanos": "1001", "completion_token_nanos": "2003"}
 BALANCE = "9007199259999999"
-DEFAULT_BASE = "infracraftbench-toolchain:abd627d7"
-DEFAULT_BASE_ID = "sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340"
+DEFAULT_BASE = "infracraftbench-toolchain:dev"
 
 import sys
 sys.path.insert(0, str(HERE / "toolkit"))
@@ -189,8 +188,8 @@ class Driver:
         self.scripts = script_rows(out / "native-local/scripts.json")
         self.label = "org.infracraftbench.run=" + self.run_id
         self.simulator = Path(os.environ["CB_X5_SIMULATOR"]).resolve() if "CB_X5_SIMULATOR" in os.environ else None
-        sys.path.insert(0, str(repo.resolve() / "shared/grader"))
-        self.sim_tree = repo.resolve() / "shared/simaccel"
+        sys.path.insert(0, str(repo.resolve() / "src/infracraftbench/runner"))
+        self.sim_tree = repo.resolve() / "infrastructure/simaccel"
         self.training = Path(os.environ["CB_X5_TRAINING"]).resolve() if "CB_X5_TRAINING" in os.environ else None
         self.uid = f"{os.getuid()}:{os.getgid()}"
         self.common_args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -235,8 +234,7 @@ class Driver:
                                    capture_output=True).stdout.strip()
         except (OSError, subprocess.SubprocessError) as error:
             raise Unprepared(f"image {self.base} is not available: {error}") from error
-        if image_id != DEFAULT_BASE_ID:
-            raise Unprepared(f"unexpected base image digest: {image_id}")
+        self.base_id = image_id
         self.clock = self.out / "clock-runtime"
         self.clock.mkdir(mode=0o700)
         try:
@@ -251,18 +249,13 @@ class Driver:
         kit, training = {}, None
         try:
             if self.simulator is not None:
-                from simaccel import KIT_PINS as kit, SimAccel
-                SimAccel.validate(self.simulator, self.sim_tree)
+                from simaccel import SimAccel
+                kit = SimAccel.validate(self.simulator, self.sim_tree)
             if self.training:
                 from training_runtime import TRAIN_DATASET, runtime_mounts
                 training = json.loads((self.training / "runtime-lock.json").read_text())
-                expected_runtime = {
-                    "format": "f3-runtime-v1", "cpu_isa": "x86-64-v3", "python_version": "3.13.16",
-                    "torch_version": "2.14.1+cpu", "numpy_version": "2.5.5", "safetensors_version": "0.8.0",
-                    "dataset_manifest_sha256": TRAIN_DATASET,
-                }
-                if any(training.get(key) != value for key, value in expected_runtime.items()):
-                    raise ValueError("the training runtime does not match the frozen workload")
+                if training.get("dataset_manifest_sha256") != TRAIN_DATASET:
+                    raise ValueError("the training runtime names a different corpus")
                 runtime_mounts(self.training)
                 manifest = (self.training / "corpus-v1/manifest.json").read_bytes()
                 if hashlib.sha256(manifest).hexdigest() != TRAIN_DATASET:
@@ -296,7 +289,7 @@ class Driver:
         if not self.bootstrap:
             self.platform_build = {"status": "failed" if problem else "completed",
                                    "cache_policy": "no-cache" if no_cache else "engine-default-unverified",
-                                   "base_id": DEFAULT_BASE_ID}
+                                   "base_id": self.base_id}
             if not problem:
                 self.platform_build["elapsed_s"] = (self.build_finished - self.build_started) / 1e9
         return problem

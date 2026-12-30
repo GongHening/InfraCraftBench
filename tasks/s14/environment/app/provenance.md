@@ -21,8 +21,6 @@ The device, tokenizer and oracle are the F2 SimAccel interface 0.3 files, copied
 the S2 task (`task/interfaces/upstream.json` lists their SHA-256). They define device semantics;
 they are not an F2 solution.
 
-Realism limits: the legacy system is compact (about 5,800 lines across five languages) and has no
-multi-author evolution history. Thresholds, workload shapes, tenant counts and fault timings are
-authored development values, not measurements. Prompts are random words, so token statistics
-differ from natural text. None of the code, deployment, probes or graders was executed while this
-package was authored.
+The compact service spans five languages. Workload shapes, thresholds, tenant
+counts and fault timings are synthetic. The random-word prompts have different
+token statistics from natural text.

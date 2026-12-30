@@ -1,7 +1,7 @@
 {
   "schema": "s12-fault-plans-v1",
   "plan": "juniper-v2",
-  "status": "authored development plan; thresholds provisional",
+  "status": "synthetic fault plan with uncalibrated workload parameters",
   "faults": [
     {
       "id": "f-slow",

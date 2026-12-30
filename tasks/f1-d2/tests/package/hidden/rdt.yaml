@@ -1,10 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Reference decomposition tree of F1-D2 (spec §4, "D 2" row), its contracts and coupling edges.
-# Not part of the participant package; the oracle ablations O1/O2 hand out derived views of it.
-# - Test-to-node links live in tests.yaml (`rdt_node`); hidden/trace.csv joins them with REQs and traps.
-# - Coupling edges are cross-branch constraints (intent §4.1); every trap instance is one edge
-#   (intent §4.6). `client` and `environment` stand for the parties outside the tree: KVP clients,
-#   and the node agent plus deployer of interfaces/deploy.md.
+# Reference decomposition tree and coupling constraints for F1-D2. KVP clients and the deployer
+# interact with the in-memory service through its public interfaces. The client and environment
+# roles are external to the tree. See trace.csv for the mapping from requirements and checks to
+# nodes and traps.
 task: F1-D2
 nodes:
   - id: root

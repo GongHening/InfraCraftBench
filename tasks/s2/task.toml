@@ -9,14 +9,8 @@ depth = 6
 
 [verifier]
 profile = "single-host-v5"
-reference_run = "single-host-s2-4d3396781bdc49bea48872eaae605d30"
-reference_duration_sec = 2000
-reference_inputs_sha256 = "43a9f62901e33c887d18642a9b2957c92bc9b8d6cc5ef068217e720be0f7c63a"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:d95bb3004f0015bc0c54a0d07a28b228a352ff1eb5d930b802112dbee25ee8ed"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
+positive_metrics = ["baseline_rps", "interactive_rps", "batch_rps"]
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -24,7 +18,7 @@ dockerfile = "environment/Dockerfile"
 [verifier.host]
 cpus = 40                 # 20 physical cores; only the last three need two hardware threads
 memory = "150G"
-# What tests/execute demands free for the output directory when it checks. Graded through tests/test.sh,
+# What tests/execute demands free for the output directory when it checks. Graded through icb grade,
 # the unpacked asset image and the copy of the checkout already lie next to the output directory by then:
 # a host needs their sizes on top of this value.
 disk = "30G"
@@ -35,3 +29,7 @@ requires = [
     "root for the grading program (a privileged grader container): it enters the network namespaces of the task's containers and sets iptables rules there",
     "28 GB free in the scratch directory, /dev/shm unless CB_S2_SCRATCH names another one",
 ]
+
+[runtime]
+images = ["toolchain", "s2-node", "s2-sdk"]
+assets = ["s2-assets"]

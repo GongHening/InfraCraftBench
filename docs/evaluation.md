@@ -16,7 +16,7 @@ Keep the halves on separate machines if you can. The grading host holds the refe
 
 ## Run the agent
 
-Build the agent image from `tasks/<task>/environment/` alone, and pass `tasks/<task>/instruction.md` as the prompt. Relative
+Build the agent image with `./icb build environment ID` from `tasks/<task>/environment/` alone, and pass `tasks/<task>/instruction.md` as the prompt. Relative
 paths in the instruction start at the image's working directory:
 
 | Tasks | Working directory | Initial content |
@@ -49,8 +49,7 @@ documents name the files it must contain, usually `deploy.sh`, `selftest.sh`, `S
 ## Grade a submission
 
 ```bash
-image=$(awk -F'"' '/^image[[:space:]]*=/ {print $2; exit}' tasks/s14/task.toml)
-tasks/s14/tests/test.sh --image "$image" --submission /srv/cb-inputs/my-s14 --out /var/tmp/cb/results/s14
+./icb grade --task S14 --submission /srv/cb-inputs/my-s14 --out /var/tmp/cb/results/s14
 ```
 
 - Run one grading at a time and keep the host otherwise idle. Timings are compared, and leftovers of another run confuse the
@@ -70,8 +69,7 @@ Give every task its own output directory below one parent:
 ```bash
 for dir in /srv/cb-inputs/run-1/*/; do
     task=$(basename "$dir")                       # s14, f1-d2, ...
-    image=$(awk -F'"' '/^image[[:space:]]*=/ {print $2; exit}' "tasks/$task/task.toml")
-    "tasks/$task/tests/test.sh" --image "$image" --submission "$dir" --out "/var/tmp/cb/run-1/$task"
+    ./icb grade --task "$task" --submission "$dir" --out "/var/tmp/cb/run-1/$task"
     echo "$task exit $?"
 done
 ```
@@ -103,13 +101,13 @@ The most useful fields of `result.json`:
 | `performance` | The same-host comparison, metric by metric |
 | `errors`, `warnings` | Problems that invalidated checks, and irregularities that did not |
 
-The [grader reference](../grader/README.md) documents all fields. Keep the complete directory, including the hidden `.bench/`:
+The [grader reference](grading.md) documents all fields. Keep the complete directory, including the hidden `.bench/`:
 `summarize` verifies the evidence in it.
 
 ### Summarize
 
 ```bash
-grader/summarize --ranking weighted-v2 /var/tmp/cb/run-1/*
+./icb summarize --ranking weighted-v2 /var/tmp/cb/run-1/*
 ```
 
 Pass exactly one submission result per task, and no reference runs. The report contains:
@@ -134,14 +132,14 @@ is low is not a rerun: report it as another trial.
 
 `grade` removes its containers, networks and temporary directories when it ends. To stop a run, send SIGTERM to `grade` and give
 it a few minutes. After a crash or a forced kill, follow the
-[manual cleanup steps](../grader/README.md#interrupting-a-grading-run).
+[manual cleanup steps](grading.md#interrupting-a-grading-run).
 
 ## Report your results
 
 InfraCraftBench has no hosted leaderboard. To make a result comparable and reproducible, publish:
 
 - the agent and its version, the model, and the reasoning or sampling settings
-- the commit of this repository and the grader image digests
+- the commit of this repository and the common grader image ID and the task container image IDs
 - `ranking_score`, `mean_partial_score` and `strict_pass_rate`, with the number of valid tasks and the X3 mode
 - how many trials you ran per task, and how you chose the reported one
 - the network access the agent had

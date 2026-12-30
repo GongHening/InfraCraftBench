@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import random
 
-from cbtools.grader.context import Inconclusive
-# early_stopping_pass is the grader rule (cbtools.grader.stats) that the A suite already uses through
+from native_grader.context import Inconclusive
+# early_stopping_pass is the grader rule (native_grader.stats) that the A suite already uses through
 # its own _common module; suites may import only from the suite directory.
 from _b2_load import exact_bound
 from _common import early_stopping_pass

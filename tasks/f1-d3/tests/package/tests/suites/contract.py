@@ -19,8 +19,8 @@ import flt
 import ops
 from _b2_load import judge_load, run_args, tool_result
 from cbtools import kvp
-from cbtools.grader.context import TestFailure
-from cbtools.grader.results import load_status
+from native_grader.context import TestFailure
+from native_grader.results import load_status
 from cbtools.runtime import containers
 
 # Forbidden components as the dependency manifests of a submission name them (spec Section 11). Modules that

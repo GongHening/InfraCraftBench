@@ -159,16 +159,11 @@ REQ-F1-ROB-002:
 REQ-F1-ROB-003:
   level: MUST
   sentences:
-    s1: While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99
-      latency of GET and of PUT under workload WL-F1-A at 4000 operations per second, measured client-side
-      by the grader from the scheduled send time over a 30 s window after warm-up, MUST be at most 50
-      ms, with no error responses.
+    s1: "While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 4000 operations per second, measured client-side by the grader from the scheduled send time over a 30 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses."
 REQ-F1-SLO-001:
   level: MUST
   sentences:
-    s1: Under workload WL-F1-A at 4000 operations per second, the p99 latency of GET and, separately,
-      of PUT, measured client-side by the grader from the scheduled send time over a 30 s window after
-      warm-up, MUST be at most 25 ms.
+    s1: "Under workload WL-F1-A at 4000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 30 s window after warm-up, MUST meet the paired speed rule of Section 7."
     s2: During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 REQ-F1-SLO-002:
   level: SHOULD
@@ -288,10 +283,7 @@ REQ-F1-SNP-001:
 REQ-F1-SNP-002:
   level: MUST
   sentences:
-    s1: While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 4000 operations
-      per second, measured client-side by the grader, MUST be at most 75 ms. For this requirement the
-      grader requests a snapshot through the admin API every 5000 ms over the whole 45 s measurement window
-      (each request is sent 5000 ms after the previous one was answered), and the whole window is judged.
+    s1: "While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 4000 operations per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole 45 s measurement window (each request is sent 5000 ms after the previous one was answered), and the whole window is judged."
 REQ-F1-SNP-003:
   level: MUST
   sentences:
@@ -317,9 +309,7 @@ REQ-F1-DEP-002:
 REQ-F1-SLO-003:
   level: MUST
   sentences:
-    s1: Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the PUT throughput
-      over a 30 s window after warm-up MUST be at least 4000 operations per second and the p99 latency
-      of PUT in the same window MUST be at most 250 ms.
+    s1: "Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the successful PUT throughput and the p99 latency of PUT over a 30 s window after warm-up MUST both meet the paired speed rule of Section 7 in the same window."
 REQ-F1-REP-001:
   level: MUST
   sentences:
@@ -444,7 +434,4 @@ REQ-F1-OBS-004:
 REQ-F1-SLO-004:
   level: MUST
   sentences:
-    s1: With three members, under workload WL-F1-B at 4000 operations per second sent to the leader, the
-      p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled
-      send time over a 30 s window after warm-up, MUST be at most 15 ms, with no status other than OK
-      and NOT_FOUND.
+    s1: "With three members, under workload WL-F1-B at 4000 operations per second sent to the leader, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 30 s window after warm-up, MUST meet the paired speed rule of Section 7, with no status other than OK and NOT_FOUND."

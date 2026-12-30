@@ -165,8 +165,10 @@
     "local-participant"
   ],
   "inputs": [
-    "shared/f1-tools",
-    "shared/grader/cb_sandbox.py"
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/fault-injection/idfs",
+    "src/infracraftbench/runner/cb_sandbox.py"
   ],
   "coverage": {
     "seeds": [

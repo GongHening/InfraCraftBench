@@ -1,6 +1,6 @@
 {
   "schema": "s11-fault-plans-v1",
-  "status": "binary-v2 single-host evaluation schedule",
+  "status": "single-host evaluation schedule",
   "seeds": "one fixed evaluation seed from evidence.SEEDS",
   "fault_windows_ms": {
     "LINK_DOWN": "[start, end + 10000]",

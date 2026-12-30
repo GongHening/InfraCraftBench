@@ -1,7 +1,8 @@
 # Trusted raw evidence v1
 
-This is an input contract for an external **maintainer** collection driver.
-No such driver is claimed to be supplied by this task. The normative envelope is
+This contract covers an external multi-host collection driver. The single-host
+entry point uses its own collectors and [workload windows](../../environment/app/SCORING.md).
+The normative envelope for external collections is
 `evidence-v1.schema.json`; field constraints and predicates below and in
 `evidence.py` complete the contract. Missing/unsupported observations produce
 INCONCLUSIVE. A measured contradiction produces FAIL. Never put pass booleans,
@@ -220,8 +221,8 @@ expected an absent key; prefilled non-TTL SLO GETs expect OK.
 `performance`: calibration={rate_ops_s,p99_ms,references:[{runtime,
 source_digest,environment_digest,raw_repeats:[raw measurements...]}]}; >=2
 independent references including CPython and >=10 repeats each. This is
-provenance/coverage validation, not a full release-calibration approval workflow.
-Independent A/A/negative-control review remains outside this authoring package.
+validation of provenance and coverage. Independent A/A and negative-control
+review is outside the scope of the verifier.
 
 For A/B/E/W/A5/idle/snapshot: load_runs:[{start_ns,end_ns,warmup_ns,mode,
 connections,seed,key_count,preload_complete,scheduled_count,load_ops:[...]}].
@@ -237,6 +238,6 @@ snapshot_calls:[{start_ns,end_ns}] with each new call5000ms after previous answe
 the entire measured window counts. disk_bound instead disk_samples every5s
 through600s; allocated bytes use st_blocks*512 with hardlinks deduplicated.
 
-The development constants have not been calibrated. No fabricated measurements
-are shipped. Missing calibration/observers means INCONCLUSIVE. The driver must
+The multi-host constants lack measured calibration. Missing calibration or
+observers means INCONCLUSIVE. The driver must
 check its own clock/load/CPU saturation before interpreting latency failures.

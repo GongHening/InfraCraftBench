@@ -1,10 +1,10 @@
 # INF-1: an internal OpenAI-compatible inference endpoint for one model on one accelerator          <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 
-Task F2-D2 · variant p000 · spec version 1.0.0-dev
+Task F2-D2 · variant p000
 
-**Grading revision · binary-v3 / paired-v2.** For TTFT and TPOT,
-the paired speed rule in Section 7 supersedes the absolute performance targets in
-`task/reqs.yaml`. The original time budgets still normalize latency by request length.
+**Grading · binary-v3 / paired-v2.** For TTFT and TPOT,
+use the same-host comparison in Section 7. The per-request time budgets
+normalize latency by request length.
 The workloads, response deadlines and 250 ms device-to-client pacing rule remain mandatory.
 
 ## 1. Background
@@ -12,7 +12,7 @@ The workloads, response deadlines and 250 ms device-to-client pacing rule remain
 Internal teams call hosted LLM APIs from scripts, evaluation pipelines and developer tools. To
 keep data in-house and costs predictable, the platform team is bringing up its own inference
 endpoint on the company's accelerators. Clients already speak the OpenAI Chat Completions API, so
-the endpoint implements an OpenAI-compatible subset, streaming included. This first release
+the endpoint implements an OpenAI-compatible subset, streaming included. INF-1
 serves one model, `sim-7b-v1`, on one accelerator.
 
 The accelerators in this environment are simulated (SimAccel, `interfaces/simaccel.md`): they
@@ -22,10 +22,9 @@ sequence. A golden model, the oracle, computes the exact expected output of any 
 platform team diffs its endpoint against it token by token, as inference engineers check a new
 engine against a reference implementation.
 
-Its first users are batch-style tools that stream long answers and care about sustained
-throughput and a steady token pace more than about the first token; interactive
-time-to-first-token targets come with the next release. Usage numbers from this endpoint will
-feed internal chargeback, so they must be exact.
+Batch tools stream long answers and prioritize sustained throughput and a steady token pace.
+Section 7 defines the joint latency comparison. Usage numbers feed internal chargeback,
+so they must be exact.
 
 ## 2. Goals and non-goals
 
@@ -62,7 +61,7 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   through the node agent, and any process that such a process starts. "The device" is the SimAccel
   device of the node (Section 5).
 - Every requirement has an ID (`REQ-…`). Report on each ID in `task/reqs.yaml` in your `STATUS.yaml`
-  (Section 10). Use this revision of the specification for the performance objectives.
+  (Section 10). See Section 7 for the performance objectives.
 - A chat completion response has to complete within 120000 ms and any other response within 5000 ms,
   unless a requirement or an interface card states another bound; a response that comes later counts
   as a failure.
@@ -253,7 +252,7 @@ with a complete reference run (R) on the same host. The pair uses matching arriv
 inputs, sampling conditions and expected output lengths. First verify the required work,
 response contents, device origin, deadlines and applicable pacing rules. For every
 speed statistic below, `95 × C ≤ 100 × R` MUST hold for the check to earn its points.
-The original absolute targets and the fraction of “good” requests are diagnostic.
+Absolute budgets and the fraction of “good” requests are diagnostic.
 
 For request *i* of an SLO run, with *m_i* its prompt_tokens and *n_i* the oracle's completion_tokens:
 
@@ -301,8 +300,7 @@ the measurement window. The run passes if both of these conditions hold.
    that request, or the TTFT ratio alone for shorter outputs. With n requests in the
    measurement window, take K from the table below. Compare the (K+1)th largest
    request ratio by the paired speed rule. This preserves one shared allowance for
-   both kinds of delay. The old absolute test counted a request as a miss (k) if
-   either ratio exceeded 1 and required k ≤ K.
+   both kinds of delay.
 
 A window with fewer than 459 scheduled requests is too small for a decision. The grader
 then repeats the measurement on a fresh deployment, at most twice; without a window of sufficient size
@@ -326,8 +324,8 @@ VM's CLOCK_MONOTONIC. It is judged twice. On streaming requests that are sent on
 request by request: of the n token events of a request, at least ⌈0.99 × n⌉ must have a lag of at most
 250 ms, so a request with fewer than 100 token events may have none above it. On the SLO run it is
 judged over all requests together: at least 99% of the token events of the whole run, warm-up included,
-must have a lag of at most 250 ms. A run that misses this bound fails. The lag is judged apart from
-the decision rule above: it does not enter k.
+must have a lag of at most 250 ms. A run that misses this bound fails. The grader checks lag independently
+of the joint latency statistic.
 
 **REQ-F2-SLO-001** (MUST, ubiquitous): Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic for requests scheduled in a 1200 s measurement window that starts after a 60 s warm-up MUST meet the paired speed rule in Section 7. Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement. At least 99% of the token events of such a run, and at least 99% of the token events of every streaming request that is the only chat completion request in flight, MUST arrive at the grader at most 250 ms after the device produced their token, measured as Section 7 of spec.md states.
 

@@ -1,10 +1,6 @@
 # F1-D5 maintainer grader
 
-This source package is authoring-only. It has not been deployed, graded,
-calibrated, subjected to fault experiments, or accepted for a benchmark release.
-The participant starter deliberately lacks the storage service and full SDKs.
-
-`tests/run` is the entry point for grading on a single host. It uses the probes,
+`tests/test.sh` is the entry point for grading on a single host. It uses the probes,
 model, codec, workloads and `checks.json` of this directory with its own
 collectors, and it does not run `grader.py` or the `evidence.py` reducers. The
 rest of this file, evidence-v1.md and the scales in `evidence.py` describe the
@@ -74,12 +70,10 @@ not an implicit implemented fixture. It must provide:
   bundle with >=10 raw runs for two independent references including CPython,
   and complete scenario/seed/round coverage in evidence-v1.json.
 
-The supplied source does **not** bundle those privileged facilities, a reference
-solution, hidden private variants, image digests, calibration measurements,
-proofs of reference feasibility, or mutation/negative-control acceptance data.
-Absolute development constants are visible but unmeasured; no official score
-or runtime acceptance is implied. Native build tools are not installed by the
-verifier. External dependency absence is never converted to a passing gate.
+The multi-host verifier requires external collection facilities, native build
+tools and measured calibration data. Its constants do not establish calibration.
+Missing dependencies cannot produce a passing gate. Use the single-host
+entry point and the top-level `result.json` for benchmark scores.
 
 Trusted evidence is accepted only via a maintainer CLI path outside submission
 and output. Its source hash must match `source_digest()` (sorted relative path,

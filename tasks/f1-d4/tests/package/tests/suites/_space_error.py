@@ -9,7 +9,7 @@ def switch(ctx, members, armed):
     nodes = {name: ctx.cluster.fs(ctx.cluster.node(name), "POST", "/space-error", setting)
              for name in members}
     if not nodes or any(value != setting for value in nodes.values()):
-        from cbtools.grader.context import InfraError
+        from native_grader.context import InfraError
 
         raise InfraError(f"virtual storage fault setting not confirmed for every member: {nodes}")
     ctx.note("virtual_space_error_arm" if armed else "virtual_space_error_clear", nodes)

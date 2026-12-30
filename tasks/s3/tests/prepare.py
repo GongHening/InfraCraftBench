@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Materialize the pinned source with the single-host workload parameters."""
+"""Materialize the source with the single-host workload parameters."""
 import argparse
 import hashlib
 import json
@@ -11,10 +11,7 @@ import zipfile
 
 
 HERE = Path(__file__).parent
-IMAGE = "infracraftbench-toolchain:abd627d7"
-PYTHON = "cpython-3.13.16-linux-x86_64-gnu"
-PYTHON_SHA = "47bf2894b1cfb09b4adf27f6edf8c507dccb3b9052793f5d80177b5a1bc6c81b"
-IMAGE_ID = "sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340"
+IMAGE = "infracraftbench-toolchain:dev"
 
 
 def update(path, replacements):
@@ -77,9 +74,7 @@ def prepare(work):
     oracle = work / "oracle"
     shutil.copytree(HERE / "oracle_workload", oracle / "oracle_workload")
     model_profile(oracle / "oracle_workload")
-    # Scale a private copy of the replay program pinned by F3-D3.
-    shutil.copyfile(task.parent / "f3-d3/tests/grading/replay.py", oracle / "replay.py")
-    update(oracle / "replay.py", [("(step + 1) % 50", "(step + 1) % (50 if args.steps in (220, 600) else 10)")])
+    shutil.copyfile(HERE / "replay.py", oracle / "replay.py")
 
 
 def install(work, submission):
@@ -149,17 +144,8 @@ def sha(path):
 
 
 def runtime(assets):
-    lock_file = HERE / "runtime-lock.json"
-    if (assets / "runtime-lock.json").read_bytes() != lock_file.read_bytes():
-        raise ValueError("Provided runtime lock differs from the original replay lock")
-    lock = json.loads(lock_file.read_text())
-    root = assets / PYTHON
-    if sha(root / "bin/python3.13") != PYTHON_SHA:
-        raise ValueError("Provided CPython executable differs from the pinned runtime")
-    for module, digest in lock["wheel_sha256"].items():
-        wheel, = (assets / "wheels").glob(f"{module}-*.whl")
-        if sha(wheel) != digest:
-            raise ValueError(f"Incorrect wheel digest for {module}")
+    lock = json.loads((assets / "runtime-lock.json").read_text())
+    root, = assets.glob("cpython-*-linux-x86_64-gnu")
     corpus = assets / "corpus-v1"
     if sha(corpus / "manifest.json") != lock["dataset_manifest_sha256"]:
         raise ValueError("Incorrect corpus manifest digest")

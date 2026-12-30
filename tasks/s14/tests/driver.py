@@ -18,10 +18,8 @@ PROFILE = json.loads((HERE / "profile.json").read_text())
 PERFORMANCE = json.loads((HERE / "performance.json").read_text())
 LABEL = "org.infracraftbench.run"
 IMAGE = "infracraftbench-s14-runtime:single-host-v1-native"
-RELEASE = json.loads((HERE / "release.json").read_text())
-TOOLCHAIN = RELEASE["images"][RELEASE["image_environment"]["CB_S14_TOOLCHAIN"]]["manifest"]
 PUBLIC_FILES = ("lib/libsimaccel.so", "lib/libsimtok.so", "share/simtok-v0.merges")
-SIMACCEL = Path("shared/simaccel")
+SIMACCEL = Path("infrastructure/simaccel")
 MODEL = "sim-7b-v1"
 QUOTA = 32
 TENANTS = (9007199254740992, 9007199254740993, 9223372036854775807)
@@ -204,12 +202,12 @@ class Docker:
 def prepare_runtime(docker, repo, work, out):
     if docker.call("image", "inspect", IMAGE, check=False).returncode == 0:
         return
-    # The build context is image/Dockerfile and the simulator sources as one tree: the shared simulator,
-    # the three files of image/simaccel that this task changes, and the repository's licence, which the
+    # The build context is runtime/Dockerfile and the simulator sources as one tree: the shared simulator,
+    # the three files of runtime/simaccel that this task changes, and the repository's licence, which the
     # client's install step reads from the top of that tree.
     context = work / "runtime"
     context.mkdir()
-    shutil.copyfile(HERE / "image" / "Dockerfile", context / "Dockerfile")
+    shutil.copyfile(HERE / "runtime" / "Dockerfile", context / "Dockerfile")
     shared = repo / SIMACCEL
 
     def build_output(directory, names):
@@ -222,7 +220,7 @@ def prepare_runtime(docker, repo, work, out):
         return ignored.intersection(names)
 
     shutil.copytree(shared, context / "simaccel", ignore=build_output)
-    shutil.copytree(HERE / "image" / "simaccel", context / "simaccel", dirs_exist_ok=True)
+    shutil.copytree(HERE / "runtime" / "simaccel", context / "simaccel", dirs_exist_ok=True)
     shutil.copyfile(repo / "LICENSE", context / "simaccel" / "LICENSE")
     docker.call("build", "--tag", IMAGE, str(context), log=out / "runtime-build.log", timeout=1200)
 
@@ -235,7 +233,14 @@ def preflight(docker, repo, work, out):
         raise RuntimeError(f"the CPU lacks x86-64-v3 features: {sorted(missing)}")
     prepare_runtime(docker, repo, work, out)
     docker.runtime_image = docker.call("image", "inspect", "--format", "{{.Id}}", IMAGE).stdout.strip()
-    base = os.environ.get("CB_S14_TOOLCHAIN", RELEASE["repository"] + "@" + TOOLCHAIN)
+    base = os.environ.get("CB_S14_TOOLCHAIN")
+    if not base:
+        sys.path.insert(0, str(repo / "src"))
+        try:
+            from infracraftbench.runner.resources import published_image
+            base = published_image(repo, "S14", "CB_S14_TOOLCHAIN")
+        finally:
+            sys.path.pop(0)
     docker.participant_image = docker.call("image", "inspect", "--format", "{{.Id}}", base).stdout.strip()
     if docker.participant_image == docker.runtime_image:
         raise RuntimeError("participant toolchain cannot be the trusted simulator image")
@@ -545,3 +550,7 @@ def main():
                                   performance_diagnostics=performance_diagnostics(results)))
     print(f"S14 {status}")
     return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}[status]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,97 @@
+# Docker-packaged data and tools, extracted under /infracraftbench-assets/.
+
+# Built locally on demand. This package is independent of the grader image.
+[assets.idload]
+tag = "idload"
+local_image = "infracraftbench-idload:local"
+context = "infrastructure"
+dockerfile = "loadgen/Dockerfile"
+[assets.idload.paths]
+CB_IDLOAD_DIR = "."
+
+[assets.f1-d4-tools]
+tag = "f1-d4-tools-v2-20261204-905a79e5"
+[assets.f1-d4-tools.paths]
+CB_F1_D4_TOOLS = "."
+
+[assets.f1-d5-tools]
+tag = "f1-d5-tools-v2-20261203-80e67ff2"
+[assets.f1-d5-tools.paths]
+CB_F1_D5_TOOLS = "."
+
+[assets.f1-kit]
+tag = "f1-kit-v1-20261203-ac2455c2"
+[assets.f1-kit.paths]
+CB_F1_KIT = "."
+
+[assets.f2-d2-kit]
+tag = "f2-d2-kit-v1-20261203-d9d28192"
+[assets.f2-d2-kit.paths]
+CB_F2_KIT = "."
+
+[assets.f2-d3-kit]
+tag = "f2-d3-kit-v1-20261203-015323da"
+[assets.f2-d3-kit.paths]
+CB_F2_KIT = "."
+
+[assets.f2-d4-kit]
+tag = "f2-d4-native-kit-v11-20261203-2a0dc554"
+[assets.f2-d4-kit.paths]
+CB_F2_PYTHON = "python/bin/python"
+CB_F2_NATIVE_CACHE = "f2d4.fd3iYP/source"
+
+[assets.f2-vendor]
+tag = "f2-vendor-30596c1c"
+[assets.f2-vendor.paths]
+CB_F2_VENDOR = "vendor"
+
+[assets.f3-corpus-v1]
+tag = "f3-corpus-v1-d63b07ca-6734fa63"
+[assets.f3-corpus-v1.paths]
+S19_RUNTIME_DIR = "."
+
+[assets.f3-d3-assets]
+tag = "f3-d3-assets-v3.1-20261203-c9c20a34"
+[assets.f3-d3-assets.paths]
+CB_F3_RUNTIME = "runtime"
+CB_F3_D3_CORPUS = "corpus-v1"
+CB_F3_D3_GO = "go/bin/go"
+GOMODCACHE = "gomodcache"
+
+[assets.s12-assets]
+tag = "s12-assets-v1-20261204-afac6c1d"
+[assets.s12-assets.paths]
+CB_S12_RUNTIME = "runtime"
+PYTHONPATH = "python"
+
+[assets.s2-assets]
+tag = "s2-assets-v1-20261204-655f641f"
+[assets.s2-assets.paths]
+CB_S2_ASSETS = "."
+
+[assets.s3-assets]
+tag = "s3-assets-v1-20261203-94320ef2"
+[assets.s3-assets.paths]
+CB_S3_ASSETS = "."
+
+[assets.x2-simulator-tools]
+tag = "x2-simulator-tools-cca1e47f-f304b88a"
+[assets.x2-simulator-tools.paths]
+CB_X2_SIM = "simaccel"
+CB_X2_TYPESCRIPT_TARBALL = "typescript-5.6.3.tgz"
+
+[assets.x3-assets]
+tag = "x3-assets-v2-20261204-df57d13e"
+[assets.x3-assets.paths]
+CB_X3_ASSETS = "."
+
+[assets.x5-assets]
+tag = "x5-assets-v1-20261204-dce929ba"
+[assets.x5-assets.paths]
+CB_X5_TRAINING = "."
+CB_X5_SIMULATOR = "kit"
+
+[archives.x2-debian]
+tag = "x2-debian-archive-ef56ae98-f116ec4d"
+image = "quarry-base/debian-runtime:frozen"
+file = "debian-runtime-input.tar"

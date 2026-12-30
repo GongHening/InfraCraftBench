@@ -8,17 +8,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import cbtools.grader.f2
-from cbtools.grader.context import InfraError, Inconclusive, TestFailure
+from native_grader.context import InfraError, Inconclusive, TestFailure
 
 HERE = Path(__file__).resolve().parent
-cbtools.grader.f2.__path__.insert(0, str(HERE / "native"))  # same overlays as tests/run
-from cbtools.grader.f2 import workloads
-from cbtools.runtime.inference import deployment_salt
-from cbtools.grader.f2.paired import workload_digest
+from native_grader.f2 import workloads
+from native_grader.cluster import deployment_salt
+from native_grader.f2.paired import workload_digest
 import corpus
 import evaluate
-from native import grade, inference, operations, wire
+from native_grader import grade
+from native_grader.f2 import inference, operations, wire
 
 CONFIG = json.loads((HERE / "package/tests/params.json").read_text())
 MS = 1_000_000

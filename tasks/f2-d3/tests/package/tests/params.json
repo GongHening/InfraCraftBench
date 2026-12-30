@@ -345,12 +345,6 @@
     "rate_bat": 0.5,
     "bat_ttft_add_ms": 1500,
     "bat_window_s": 1700,
-    "bat_negative_control": {
-      "engine": "D2 static-batching reference on the D3 topology",
-      "must_fail": true,
-      "simulated_pass_2of3": 0.0,
-      "simulated_bad_pct": 1.48
-    },
     "rate_code": 0.3,
     "code_ttft_add_ms": 20000,
     "code_window_s": 2800,

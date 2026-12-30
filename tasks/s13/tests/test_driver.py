@@ -21,7 +21,7 @@ import grader
 os.environ.setdefault("HALYARD_SIMTOK_MERGES", "unused")
 import score
 
-DRIVER = runpy.run_path(str(TESTS / "run"))
+DRIVER = runpy.run_path(str(TESTS / "driver.py"))
 SCOPE = DRIVER["main"].__globals__
 
 

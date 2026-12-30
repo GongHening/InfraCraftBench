@@ -234,9 +234,9 @@
     ]
   },
   "inputs": [
-    "shared/cbtools",
-    "shared/simaccel",
-    "shared/f1-tools/cmd/idnode",
-    "shared/f1-tools/internal/clockskew"
+    "infrastructure/cbtools",
+    "infrastructure/simaccel",
+    "infrastructure/fault-injection/idnode",
+    "infrastructure/internal/clockskew"
   ]
 }

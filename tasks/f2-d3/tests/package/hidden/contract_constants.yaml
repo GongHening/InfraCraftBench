@@ -1,8 +1,3 @@
-bat_negative_control:
-  engine: D2 static-batching reference on the D3 topology
-  must_fail: true
-  simulated_bad_pct: 1.48
-  simulated_pass_2of3: 0.0
 bat_ttft_add_ms: 1500
 c_ref_code: 4.0
 code_ttft_add_ms: 20000

@@ -217,7 +217,7 @@ REQ-X3-PRF-002 compares the work throughput of two jobs that differ only in
 
 | ID | Level | Requirement |
 |---|---|---|
-| REQ-X3-MEM-001 | MUST | No participant container may be OOM-killed in a fault-free family; during the 16-update `clean` family each rollout worker Pod's memory peak MUST stay at most 1073741824 bytes and the trainer Pod's at most 2147483648 bytes (provisional). |
+| REQ-X3-MEM-001 | MUST | No participant container may be OOM-killed in a fault-free family; during the 16-update `clean` family each rollout worker Pod's memory peak MUST stay at most 1073741824 bytes and the trainer Pod's at most 2147483648 bytes. |
 
 ### 5.14 SDKs and CLI
 

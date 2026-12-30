@@ -7,13 +7,13 @@ import json
 from pathlib import Path
 import sys
 
-from cbtools.grader.f2.paired import result_fields
+from native_grader.f2.paired import result_fields
 
 POLICY = json.loads(Path(__file__).with_name("performance.json").read_text())
 
 EVIDENCE = ("native/result.json", "native/tests.json", "native/grader.log", "native/build.log",
             "native-check-observations.jsonl", "containers.jsonl", "driver.log", "images.jsonl",
-            "cleanup.log", "kit.sha256")
+            "cleanup.log")
 # BLOCKED: the submission did not build or its tree breaks a rule, so the check could not run.
 VERDICTS = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "FAIL"}
 EXIT = {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}

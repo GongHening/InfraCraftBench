@@ -1,0 +1,4 @@
+# The adapter replaces @F1_D4_PRIVATE_MARKER@ in its working copy of each template.
+# The submission scanner rejects grading material before building or testing the submission.
+# The public checkout includes this contamination marker. Keep it out of agent environments.
+hidden: "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"

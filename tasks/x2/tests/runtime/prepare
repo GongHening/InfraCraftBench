@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the trusted device runtime independently of the participant image: the simulator from the
+# checkout's infrastructure/simaccel, and the TypeScript package. Usage: prepare CHECKOUT DEST
+set -euo pipefail
+repo=$(realpath "$1")
+dest=$(realpath -m "$2")
+cd "$repo"
+install -d "$dest"
+exec > >(tee "$dest/prepare.log") 2>&1
+test ! -e "$dest/simaccel"
+cp -a infrastructure/simaccel "$dest/simaccel"
+if [[ -n "${CB_X2_GO:-}" ]]; then
+    export PATH="$(dirname "$CB_X2_GO"):$PATH"
+fi
+export GOCACHE="$dest/go-cache" GOMODCACHE="$dest/go-mod" GOTOOLCHAIN=local
+make -C "$dest/simaccel/core" -j2
+make -C "$dest/simaccel/simtok"
+make -C "$dest/simaccel/daemon" -j2
+
+ts="$dest/typescript-5.6.3.tgz"
+if [[ -n "${CB_X2_TYPESCRIPT_TARBALL:-}" ]]; then
+    cp "$CB_X2_TYPESCRIPT_TARBALL" "$ts"
+else
+    curl -fsS --max-time 120 https://registry.npmjs.org/typescript/-/typescript-5.6.3.tgz -o "$ts"
+    echo "ef67f8d8ad895858024b7339d3e34bf112cae3c5db1f538c3079038b17ae30fa  $ts" | sha256sum --check
+fi

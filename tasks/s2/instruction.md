@@ -18,7 +18,6 @@ reference measured on the same machine with the same configuration.
 The evaluator skips rejection latency only when every measured reference burst
 admitted all 4,320 requests without rejection.
 When the reference reports a value, the submission must report one too.
-This rule supersedes the corresponding exception in `SCORING.md`.
 
 A second failure mode affects a long stream. The current engine can lose all
 network access while its accelerator, process and local clock remain live.

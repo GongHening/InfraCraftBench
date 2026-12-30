@@ -1,6 +1,6 @@
 {
   "schema": "s13-fault-plans-v1",
-  "status": "initial authoring values; uncalibrated",
+  "status": "synthetic parameters without independent calibration",
   "mandatory": [
     {
       "id": "canary-rollback",

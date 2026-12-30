@@ -171,7 +171,7 @@ minimum fault exposures. Extra crashes and gateway replacement occur only here.
   within 20% with independently observed transferred bytes.
 
 The machine-readable list is `requirements.json`; its check mapping is part of
-the authoring contract. These requirements add no prescribed internal architecture.
+the grading contract. These requirements add no prescribed internal architecture.
 
 ## Delivery and evaluation
 
@@ -187,5 +187,5 @@ submissions each performance metric must reach 95% of the same-host reference
 performance. Only functional checks grade the reference. Missing independent
 fault/topology evidence is not an exemption: the check does not pass. The grading
 package documents the raw evidence protocol. Neither submitted claims nor metrics
-alone establish success. This development package has no release calibration or
-claimed real-trace provenance; see `SCORING.md` for that limitation.
+alone establish success. The workload is synthetic and lacks independent calibration.
+See `../provenance.md` for its origin.

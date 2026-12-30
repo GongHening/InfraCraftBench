@@ -5,7 +5,7 @@ The task succeeds only if every gate check and every performance item passes. Th
 requirements (median retrieve latency, trace IDs in error bodies) are diagnostic. Graded checks
 sample the requirements; a requirement without a dedicated check is still part of the contract.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups
 allocate 80 points to functional checks, split equally within each group. Checks with performance
 measurements share the remaining 20 points equally, with one performance item per check.
 Performance points require all functional checks to pass. Each performance item passes when all

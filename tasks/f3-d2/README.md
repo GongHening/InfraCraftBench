@@ -1,8 +1,11 @@
 # F3-D2: a single-node training job runner
 
-This task uses [`binary-v3`](../../docs/scoring.md); the grading profile is in [task.toml](task.toml).
+[Task specification](environment/app/task/spec.md) · [Scoring](environment/app/SCORING.md)
 
-In the repository root, run `tools/image/build --worktree F3-D2` to build the local image `infracraftbench-grader:f3-d2`, then run `tasks/f3-d2/tests/test.sh --out NEW_DIR`.
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3`](../../docs/scoring.md)
+
+Run `./icb grade --task F3-D2 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -15,30 +18,29 @@ The task statement is `instruction.md`, and the full requirements are in `task/s
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. Relative links in it are relative to `/app`. |
-| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published F3 runtime image, with the starter code in `/app`. |
 | `environment/app/` | The starter code, 32 files: `codebase/` (stubs of the platform and `idtrain`, an HTTP client, and `workload/`, which must not be changed), `task/` (`spec.md`, 11 interface cards and schemas under `interfaces/`, `requirements.json`, `immutable.json`, `topology.json`, `public_tests/check_contract.py`), `README.md`, `SCORING.md`, `deploy.sh`, `selftest.sh`, and the `STATUS.yaml` mentioned in the task statement (every requirement is `not_done`). |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solution/app/` has 15 files: the 8 modules of `codebase/trainplat/`, `codebase/idtrain.py`, `codebase/trainctl`, `codebase/platform/main.py`, `deploy.sh`, `selftest.sh`, `PLAN.yaml` and `STATUS.yaml`. `solve.sh` overlays them on the starter code. |
-| `tests/test.sh` | Grades one submission under the [two-part scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
-| `tests/run` | The adapter's entry point: starts the evaluator container, prepares the submission or the reference solution, runs the native grader and the observer, and writes `result.json`. |
+| `tests/test.sh`, `tests/driver.py` | The shell entry point starts `driver.py`, which prepares the submission or reference, runs the evaluator and observer, and writes `result.json`. |
 | `tests/driver` | The driver program that the native grader calls. It only hands the request over to the observer outside the container and waits for the observer to finish. |
 | `tests/container_observer.py` | The observer: starts a platform container for each case, injects faults and collects raw observations. |
 | `tests/verify_runtime.py` | Verifies the runtime lock, the installed wheels and the corpus inside the evaluator container. |
-| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage rules) and the digests of the published images. |
+| `tests/profile.json` | The profile (seeds, roles, checks, coverage rules). |
 | `tests/grading/` | The native grader, 29 files: `grader.py`, `verify.py` (the verdicts of the 14 checks), `plan.py` (the case plan), `replay.py` (the independent replay), `artifacts.py`, `audit_collector.py`, `checks.json`, `evidence.schema.json`, `README.md`, `DRIVER.md`, and the grader side's own copies of the contract, `contracts/`, and of the workload, `oracle_workload/`. |
-| `tests/image/evaluator.Dockerfile` | The build file of the evaluator container image. |
+| `tests/runtime/evaluator.Dockerfile` | The build file of the evaluator container image. |
 
 The starter code has no build step. The static contract check it ships, `task/public_tests/check_contract.py` (called by the starter code's `selftest.sh`), needs only python3, which the runtime image has.
 
-Outside the task directory, this task also uses the following shared files:
+The observer and runtime build use the following sources, with paths relative to the repository root:
 
 | Path | Contents |
 | --- | --- |
-| `shared/cbtools/runtime/f3/` | The development driver: `driver.py` (case orchestration, fault injection, evidence assembly), `observe.py` (audit socket collection, following the volume operation log, process registration), `sandbox.py` (volumes, interpreter launcher, deserialization probe) and `assets.py` (generating and verifying the runtime lock). During grading they are imported by the observer and `verify_runtime.py`. `corpus.py` in the same directory assembles the corpus and is not read during grading. |
-| `shared/f3/` | The build files of the F3 runtime image: `runtime.Dockerfile`, `runtime-requirements.txt`, `fetch.sh`, `write-lock.py`. |
-| `shared/corpus/` | The build script `build.py` of corpus-v1, the pinned list `corpus-v1.pin` of 455 texts, and the build environment `requirements.txt`. |
-| `shared/pins.env` | The download addresses, versions and checksums used by the two sets of image build files above. |
-| `shared/f1-tools/cmd/idfs` | The source of the fault volume idfs. It is compiled when the evaluator container image is built. |
+| `tasks/f3-d2/tests/training/` | The development driver: `driver.py` (case orchestration, fault injection, evidence assembly), `observe.py` (audit socket collection, following the volume operation log, process registration), `sandbox.py` (volumes, interpreter launcher, deserialization probe) and `assets.py` (generating and verifying the runtime lock). During grading they are imported by the observer and `verify_runtime.py`. The corpus is prepared separately under `datasets/corpus/`. |
+| `images/training/` | F3 runtime recipe and its supporting files `runtime-requirements.txt`, `fetch.sh` and `write-lock.py`. |
+| `datasets/corpus/` | The build script `build.py` of corpus-v1, the pinned list `corpus-v1.pin` of 455 texts, and the build environment `requirements.txt`. |
+| `images/training/pins.env` | The download addresses, versions and checksums used by the two sets of image build files above. |
+| `infrastructure/fault-injection/idfs` | The source of the fault volume idfs. It is compiled when the evaluator container image is built. |
 
 ## Grading
 
@@ -46,11 +48,11 @@ Outside the task directory, this task also uses the following shared files:
 
 This task involves three images whose names are easy to confuse, so they are defined here first.
 
-- The **grader image** contains the adapter, the native grader and the supervisor. `tests/test.sh` calls `grader/grade`, which uses the local grader image by default.
+- The common grader image supplies system tools. The supervisor and adapter come from the working checkout.
 - **Runtime image**: published tag `f3-d2-runtime-1c125780`. It contains the frozen interpreter (CPython 3.13.16, torch 2.14.1+cpu, numpy 2.5.5, safetensors 0.8.0), the corpus corpus-v1 and the runtime lock. The build container and the platform containers use it, and `environment/Dockerfile` is based on it too.
 - **Evaluator container image**: published tag `f3-d2-grader-13d743b8`; the environment variable is `CB_F3D2_GRADER_IMAGE`. It is the runtime image plus the fault volume idfs, and the evaluator container uses it. The word grader in the tag and the variable name refers to this image, not to the grader image above.
 
-`tests/run` pins the image IDs of the latter two images with the constants `RUNTIME_IMAGE` and `GRADER_IMAGE`, and `tests/release.json` records the same digests. `CB_F3D2_RUNTIME_IMAGE` and `CB_F3D2_GRADER_IMAGE` can point to equivalent local images, but the image IDs must equal the constants, or grading does not start.
+`[runtime.bindings]` in `task.toml` maps `CB_F3D2_RUNTIME_IMAGE` and `CB_F3D2_GRADER_IMAGE` to `f3-runtime` and `f3-d2-evaluator`. The launcher resolves their default tags in [images/catalog.toml](../../images/catalog.toml).
 
 ### Roles and containers
 
@@ -61,17 +63,17 @@ The profile declares four roles, all started by the local Docker.
 - **builder (the build container)**: one, using the runtime image, uid 1001. It runs `/opt/app/deploy.sh build` once on a writable copy of the submission, with a time limit of 1800 seconds.
 - **platform (the platform containers)**: one per case, plus one for the deployment probes, using the runtime image, uid 1001. Each has its own PID namespace, no network (loopback only), a read-only root filesystem, a process limit of 4096, a CPU limit of 2 cores and a memory limit of 8 GiB without swap. The built submission is mounted read-only at `/opt/app`, the grader side's copy of the workload read-only at `/opt/idd/train` and the corpus read-only at `/datasets/corpus-v1`; the runtime lock is at `/opt/idd/runtime-lock.json`, `/data` is a fault volume with a quota of 32 GiB, `/tmp` is a 1 GiB tmpfs, and the audit socket is under `/run/idd`.
 
-The observer `tests/container_observer.py` is not in any of these containers. It runs as root in the adapter's environment (the grader container when the grader image is used, the host when the adapter is run directly). It holds the fault volumes and their control sockets, the audit sockets and the checkpoint snapshots, reads the containers' cgroups and delivers the signals. It is built on the development driver `shared/cbtools/runtime/f3/`: case orchestration, fault injection and evidence assembly come from the development driver, while the node sandbox, process observation and audit reception are replaced with implementations on top of Docker containers.
+The observer `tests/container_observer.py` is not in any of these containers. It runs as root in the adapter's environment (the grader container when the grader image is used, the host when the adapter is run directly). It holds the fault volumes and their control sockets, the audit sockets and the checkpoint snapshots, reads the containers' cgroups and delivers the signals. It is built on the development driver `tasks/f3-d2/tests/training/`: case orchestration, fault injection and evidence assembly come from the development driver, while the node sandbox, process observation and audit reception are replaced with implementations on top of Docker containers.
 
 ### Procedure
 
-1. `tests/run` first does the preflight, before the submission is used at all. It verifies the conditions listed in the "Host requirements and environment variables" section and the image IDs of the two images. It then starts a short-lived container from the evaluator container image to run `tests/verify_runtime.py`: the CPU supports x86-64-v3; the digest of the interpreter tree equals `image_digest` in the lock; the installed torch, numpy and safetensors files match the locked wheels file by file; the digest of the corpus manifest equals the value in the lock. Finally, another short-lived container reads out the lock in the runtime image, and the two locks must be identical. If anything does not match, the adapter ends with exit code 3, the last line of output states the reason, `result.json` is not written and no score is produced.
+1. Before opening the submission, `tests/driver.py` checks the host resources, CPU capabilities and evaluator corpus. It records the runtime details for this run.
 2. Without `--submission`, copy `environment/app` to `native/submission` in the output directory, then run `solution/solve.sh` on the copy to obtain the reference solution. Otherwise copy the submission. A submission may contain only regular files and directories; if it contains a symbolic link or a special file, all 14 checks are recorded as FAIL.
 3. Start the evaluator container, and take the runtime lock, idfs, the corpus and the interpreter's `venv/bin` out of it into `native/`.
 4. Start `tests/grading/grader.py` in the evaluator container. The grader generates the request (the case plan from `plan.py`, a new nonce, and the digest of the submission tree) and then calls `tests/driver`. `tests/driver` hands over to the observer through two files under `native/grading/`, `observer.request` and `observer.exit`.
 5. The observer first builds once, then runs the deployment probes on a separate platform container: readiness sampling once per second, 32 times in all; every invalid job description; command-line protocol probes; probes with write methods on the read-only interface and GETs that should be rejected; `deploy.sh stop` twice; and finally `selftest.sh` once (time limit 300 seconds). It then runs 7 cases, with a default concurrency limit of 10 and a new platform container for each case. After each case reaches a terminal state and its query results have been collected, the runner is stopped and restarted once, and the metrics, events and Prometheus are queried again. A case is rerun once in another new container only when one of the observer's own actions fails (a container did not start, a fault was not delivered on time, its own records could not be read). If the same action fails again in the rerun, that stage is skipped and the rest of the evidence is collected as usual. Things the submission did not do or answered wrongly are not rerun. Likewise, the deployment probes are repeated once in a new container only when the observer itself fails, and the probes already completed are kept. The results are written to `capture.json`.
 6. The grader verifies the nonce and submission digest in `capture.json`, computes the independent replay for the (seed, number of steps) combinations of the collected cases (seed 17, 61 steps; retried once on failure), and then runs the 14 verdicts of `verify.py`.
-7. `tests/run` deletes all containers of this run and writes `result.json` as described in the "Verdicts" section below. Exit code 0 means that all 14 checks passed, 1 that some check is FAIL, 2 that none is FAIL but some check lacks observations, and 3 that the host does not meet the requirements and grading did not start.
+7. `tests/driver.py` deletes all containers of this run and writes `result.json` as described in the "Verdicts" section below. Exit code 0 means that all 14 checks passed, 1 that some check is FAIL, 2 that none is FAIL but some check lacks observations, and 3 that the host does not meet the requirements and grading did not start.
 
 ### Checks
 
@@ -146,11 +148,11 @@ When the submission cannot be built or never becomes ready, `F3D2-DEPLOY` is FAI
 On an idle Linux grading host that meets the native run requirements below, run the following command from the repository root. Use a complete checkout, or an exported directory with the shared dependencies already assembled, and provide the complete application tree and a brand-new output directory. The host needs a working local Docker engine, non-interactive sudo and enough space to keep the raw evidence of both runs.
 
 ```sh
-CB_DOCKER="sudo -n docker" python3 -I -B tools/f3_throughput.py \
-    --task F3-D2 --submission /path/to/app --out /scratch/f3-d2-trial
+CB_DOCKER="sudo -n docker" python3 -I -B tasks/f3-d2/tests/throughput.py \
+    --submission /path/to/app --out /scratch/f3-d2-trial
 ```
 
-The tool prepares the images from the release manifest and reuses the native containers and auditor. The reference platform and the submission run `single-17` one after the other on the same pair of physical cores, with two other cores for observation; the other cases and the deployment probes are skipped. Do not run any other load at the same time. The single-machine trial takes the time from the `step_begin` of the first step until the grader first confirms success, and divides 61 updates × a global batch of 32, that is, 1,952 training samples, by the number of seconds. The timing includes evaluation, logging, checkpoints, persisting the final model and worker exit. The numerical replay happens outside the timing.
+The tool prepares the images using the same `task.toml` bindings and image catalog as grading and reuses the native containers and auditor. The reference platform and the submission run `single-17` one after the other on the same pair of physical cores, with two other cores for observation; the other cases and the deployment probes are skipped. Do not run any other load at the same time. The single-machine trial takes the time from the `step_begin` of the first step until the grader first confirms success, and divides 61 updates × a global batch of 32, that is, 1,952 training samples, by the number of seconds. The timing includes evaluation, logging, checkpoints, persisting the final model and worker exit. The numerical replay happens outside the timing.
 
 The top-level `throughput.json` records the raw times, the sample count, the samples per second of both sides and the ratio of the submission's throughput to the reference throughput. Only complete evidence is accepted: no faults, no retries, equal work, and independent replay and durability checks passed. Without a valid pair, no ratio is produced. The trial does not write a grading result and does not change the 14 official criteria or the points. Normal grading does not start any extra training.
 
@@ -159,7 +161,7 @@ The top-level `throughput.json` records the raw times, the sample count, the sam
 - The CPU supports x86-64-v3 (AVX2 and so on). The frozen runtime and its lock require this, and step 1 checks it.
 - Linux with the cgroup v2 unified hierarchy. The observer reads and writes files under the containers' cgroups.
 - The kernel has FUSE (`/dev/fuse`). The fault volume is a FUSE filesystem.
-- Docker Engine in root mode. The observer needs root to mount tmpfs and FUSE, to ptrace processes in the containers and to enter the containers' network namespaces. When the grader image is used, all of this happens in the privileged grader container, and beyond the three items above the host needs only Docker Engine and bash.
+- Docker Engine in root mode. The observer needs root to mount tmpfs and FUSE, to ptrace processes in the containers and to enter the containers' network namespaces. When the grader image is used, all of this happens in the privileged grader container, and the host also needs the [standard grading tools](../../docs/grading.md#what-the-host-must-provide).
 - The 7 cases run at the same time by default, and each case's container is limited to 2 cores, so the preflight requires at least 14 available logical CPUs. The observer, the audit receiver processes and the fault volume processes are not bound by this limit and take additional CPU, which is why `task.toml` says 20. When there are not enough CPUs, lower the parallelism with `CB_F3D2_PARALLEL`; the case plan, time windows and seeds do not change with the parallelism.
 - Leave at least 35 GiB on the filesystem that holds the output directory, for the kept checkpoints, replay trajectories and working directory.
 - The memory limit of each case's container is 8 GiB. The task files do not record the memory needed for a whole grading run.
@@ -186,25 +188,23 @@ The output directory contains `result.json`, the evidence directory `f3-d2/` and
 
 ### Rebuilding the images
 
-Both images use the repository root as the build context.
+Run these commands at the repository root. The two builds use the root as their context.
 
 ```bash
-docker build --file shared/f3/runtime.Dockerfile \
-    --build-arg BASE_IMAGE="$(sed -n 's/^BASE_IMAGE=//p' shared/pins.env)" --tag f3-runtime .
-docker build --file tasks/f3-d2/tests/image/evaluator.Dockerfile \
-    --build-arg RUNTIME_IMAGE=f3-runtime --tag f3-d2-evaluator .
+./icb build f3-runtime
+./icb build f3-d2-evaluator
 ```
 
-- Building the runtime image needs network access: it downloads uv, CPython and three wheels, and fetches 455 texts from a Project Gutenberg mirror according to `shared/corpus/corpus-v1.pin` (in bulk with rsync, falling back to HTTPS on failure). After its header and footer are removed, the SHA-256 of each text is verified; then a pinned version of tokenizers trains the BPE vocabulary and the token files are written. If a text on the mirror is missing or changed, the build fails by default. With `--build-arg CB_CORPUS_STRICT=0` it builds anyway, but the result is no longer the same corpus. If all texts match but the manifest digest differs, there is only a warning, which means that tokenizer training gave a different result on this machine.
+- Building the runtime image needs network access: it downloads uv, CPython and three wheels, and fetches 455 texts from a Project Gutenberg mirror according to `datasets/corpus/corpus-v1.pin` (in bulk with rsync, falling back to HTTPS on failure). After its header and footer are removed, the SHA-256 of each text is verified; then a pinned version of tokenizers trains the BPE vocabulary and the token files are written. If a text on the mirror is missing or changed, the build fails by default. For a direct `docker build` using [images/training/Dockerfile](../../images/training/Dockerfile), `--build-arg CB_CORPUS_STRICT=0` permits a different corpus. The `./icb build f3-runtime` command uses the strict default. If all texts match but the manifest digest differs, there is only a warning, which means that tokenizer training gave a different result on this machine.
 - `image_digest` in the runtime lock is not the digest of a container image but of the interpreter tree: the paths and contents of all files in `venv` and in the Python installation directory it points to, excluding bytecode caches.
-- A rebuilt image has a new image ID. To use it, change the two constants in `tests/run`, the digests in `tests/release.json` and the `FROM` in `environment/Dockerfile`, and grade the reference solution again with it.
-- The evaluator container image named in `tests/release.json` contains systemd, PRoot and a copy of the repository. The evaluator container does not need these files, and `evaluator.Dockerfile` does not put them in. The platform under test and the build container use the separate runtime image.
+- To use these local builds, set `CB_F3D2_RUNTIME_IMAGE=infracraftbench-f3-runtime:dev` and `CB_F3D2_GRADER_IMAGE=infracraftbench-f3-d2-evaluator:dev` when grading.
+- The published evaluator image `f3-d2-grader-13d743b8` contains systemd, PRoot and a copy of the repository. The evaluator container does not need these files, and `evaluator.Dockerfile` does not put them in. The platform under test and the build container use the separate runtime image.
 
 ### The development driver without Docker
 
-`shared/cbtools/runtime/f3/` is itself a driver that can run on a host without root: it uses PRoot to provide the contract paths and a systemd user slice to limit resources, and runs under the grader side's own uid. PRoot is not a security boundary, so this driver is for development only. The profile used for grading does not take this path.
+`tasks/f3-d2/tests/training/` is itself a driver that can run on a host without root: it uses PRoot to provide the contract paths and a systemd user slice to limit resources, and runs under the grader side's own uid. PRoot is not a security boundary, so this driver is for development only. The profile used for grading does not take this path.
 
-Its runtime directory needs four things: `bin/proot` (the static binary of PRoot v5.5.0, SHA-256 `db185300a9daabbce86aca7632d8c7fdc4249f6f153171954013b70c5f491ec0`), `bin/idfs` (compiled under `shared/f1-tools` with `CGO_ENABLED=0 go build ./cmd/idfs`), `venv/` (Python 3.13 with the three wheels pinned in `shared/pins.env`, plus PyYAML and jsonschema) and `wheels/` (those three wheels themselves). The host also needs x86-64-v3, cgroup v2 with `cpu memory pids` delegated to the user slice, `fusermount3` and `systemd-run --user`. Write the runtime lock with `python3 shared/f3/write-lock.py --assets shared/cbtools/runtime/f3/assets.py --runtime DIR --corpus CORPUS_DIR --out DIR/runtime-lock.json`, and start the driver with `CB_F3_RUNTIME=DIR PYTHONPATH=shared python3 -B -m cbtools.runtime.f3.driver`. The reference solution is assembled by `solution/solve.sh`.
+Its runtime directory needs four things: `bin/proot` (the static binary of PRoot v5.5.0, SHA-256 `db185300a9daabbce86aca7632d8c7fdc4249f6f153171954013b70c5f491ec0`), `bin/idfs` (compiled under `infrastructure` with `CGO_ENABLED=0 go build ./fault-injection/idfs`), `venv/` (Python 3.13 with the three wheels pinned in `images/training/pins.env`, plus PyYAML and jsonschema) and `wheels/` (those three wheels themselves). The host also needs x86-64-v3, cgroup v2 with `cpu memory pids` delegated to the user slice, `fusermount3` and `systemd-run --user`. Write the runtime lock with `python3 images/training/write-lock.py --assets images/training/f3assets.py --runtime DIR --corpus CORPUS_DIR --out DIR/runtime-lock.json`, and start the driver with `CB_F3_RUNTIME=DIR PYTHONPATH=tasks/f3-d2/tests python3 -B -m training.driver`. The reference solution is assembled by `solution/solve.sh`.
 
 ## Regression test cases
 

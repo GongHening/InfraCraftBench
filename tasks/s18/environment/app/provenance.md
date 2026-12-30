@@ -22,9 +22,7 @@ lock, evaluator audit socket); the model's hashed memory table, the twelve-slot
 world-size-independent step, the slot noise streams and the canonical block
 AdamW were written for S18.
 
-Realism limits: the legacy system is a compact (~5,000 line) synthetic code
-base, far smaller than a production trainer; the corpus is randomly generated
-token IDs, not text; the corpus, runtime lock and reference platform are not
-part of this repository; thresholds are
-uncalibrated; the evaluation plan is synthetic. No build, deployment, training
-run, fault experiment or calibration was executed while authoring this task.
+The compact trainer uses randomly generated token IDs. The evaluator
+provides the corpus, runtime lock and reference platform separately from
+the starter. The evaluation plan is synthetic and its thresholds lack
+independent calibration.

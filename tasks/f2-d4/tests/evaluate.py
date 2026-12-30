@@ -13,9 +13,9 @@ import traceback
 
 import yaml
 
-from cbtools.grader.f2.paired import result_fields
+from native_grader.f2.paired import result_fields
 from corpus import generate
-from native.grade import Grader
+from native_grader.grade import Grader
 
 HERE = Path(__file__).resolve().parent
 TASK = HERE.parent

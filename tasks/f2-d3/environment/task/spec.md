@@ -1,10 +1,10 @@
 # INF-2: an OpenAI-compatible inference endpoint with continuous batching and preemption on one memory-constrained accelerator          <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 
-Task F2-D3 · variant p000 · spec version 1.0.0-dev
+Task F2-D3 · variant p000
 
-**Grading revision · binary-v3 / paired-v2.** For TTFT and TPOT,
-the paired speed rule in Section 7 supersedes the absolute performance targets in
-`task/reqs.yaml`. The original time budgets still normalize latency by request length.
+**Grading · binary-v3 / paired-v2.** For TTFT and TPOT,
+use the same-host comparison in Section 7. The per-request time budgets
+normalize latency by request length.
 The workloads, response deadlines and 250 ms device-to-client pacing rule remain mandatory.
 
 ## 1. Background
@@ -46,7 +46,7 @@ leaking device memory or growing in host memory.
 - More than one model, LoRA adapters, more than one device or replica.
 - Authentication, tenants, rate limits, request priorities and billing.
 - Tool and function calling, logprobs, n > 1, multimodal input and the legacy completions API.
-- Prompt-prefix caching and chunked prefill as requirements: both are allowed (FAQ-11, Section 11) and become requirements with a later release.
+- Prompt-prefix caching and chunked prefill as requirements: both are optional (FAQ-11, Section 11).
 - Durability: nothing needs to survive a restart.
 
 ## 3. Conventions
@@ -65,7 +65,7 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   through the node agent, and any process that such a process starts. "The device" is the SimAccel
   device of the node (Section 5).
 - Every requirement has an ID (`REQ-…`). Report on each ID in `task/reqs.yaml` in your `STATUS.yaml`
-  (Section 10). Use this revision of the specification for the performance objectives.
+  (Section 10). See Section 7 for the performance objectives.
 - A chat completion response has to complete within 120000 ms and any other response within 5000 ms,
   unless a requirement, a later section or an interface card states another bound; a response that comes
   later counts as a failure. Each of these bounds runs from the moment the grader has completely sent the
@@ -311,7 +311,7 @@ with a complete reference run (R) on the same host. The pair uses matching arriv
 inputs, sampling conditions and expected output lengths. First verify the required work,
 response contents, device origin, deadlines and applicable pacing rules. For every
 speed statistic below, `95 × C ≤ 100 × R` MUST hold for the check to earn its points.
-The original absolute targets and the fraction of “good” requests are diagnostic.
+Absolute budgets and the fraction of “good” requests are diagnostic.
 
 **Device time.** The latency requirements of the table below are measured on deployments whose device
 runs at time scale 0.05 (Section 5), and the workload runs on the same accelerated clock. The grader
@@ -389,12 +389,11 @@ conditions hold.
 2. For every measured request, divide TTFT by `6 × base_TTFT + b` and, for outputs
    of at least 16 tokens, TPOT by `5 × base_TPOT + 5 ms`. Compare the maximum TTFT ratio
    and maximum applicable TPOT ratio separately. Both must pass the paired speed rule.
-   This keeps all 459 requests in the comparison. The former absolute test allowed
-   no misses at 459 requests.
+   The comparison covers all 459 requests.
 
-REQ-F2-KV-001 retains its absolute first-token deadline. Its run consists of 464 requests
+REQ-F2-KV-001 has an absolute first-token deadline. Its run consists of 464 requests
 in 29 waves of 16 concurrent requests. A wave is sent when every response of the previous
-wave has ended. The original binomial rule allows zero misses at 464 requests.
+wave has ended. All 464 requests must meet the deadline.
 This run uses time scale 1.0 and has no warm-up.
 
 **Admission during a running request.** For REQ-F2-BAT-001 the server also has to interleave requests:

@@ -1,8 +1,9 @@
 # S5: Tidewater, online migration from three replicas to erasure coding
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S5` to build the local image `infracraftbench-grader:s5`, then run `tasks/s5/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S5 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -19,16 +20,14 @@ The task also covers replicas deleted by mistake within a single primary term. A
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Metadata: profile version name, and the requirements for the environment and the grading host. A profile is a fixed set of seeds, role names, checks and coverage requirements. |
+| `task.toml` | Grading profile, environment and host requirements, and the `toolchain` dependency. |
 | `environment/Dockerfile` | The agent's working image: the toolchain image used to build and run submissions during grading, plus the starter code tree under `/app`. |
 | `environment/app/` | The starter code tree, which is what the agent sees at `/app`: `chunkserver/` (C++17 chunk service), `meta/` (Go metadata service and witness), `sdk/python/` and `sdk/java/`, `tools/tidectl/`, `scripts/local_cluster.py` (a development cluster of 15 processes on the local machine), `tests/public_test.py` (public regression tests), `task/` (change request, requirements table, interface cards, topology, workload and fault plans), and `STATUS.yaml` (the initial declaration with all 41 requirements set to `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Places the reference solution on the starter code tree. |
 | `solution/app/` | The reference solution overwrites 35 original files and adds 5 Go test files. It completes the metadata lease and witness, fencing of the old primary, WAL prefix alignment on rejoin, `pause`, `resume` and `rollback` in `tidectl`, reconstruction after the scrub finds corruption, reconstruction of lost fragments in the same rack after the repair delay has passed, reclamation of expired and garbage data containers, and the metrics and alerts specified by the interface cards. It also rate-limits background traffic and lowers its CPU and I/O priority. |
 | `solution/deleted.txt` | The list of files the reference solution deletes from the starter code tree. It is currently empty; `solution/app/STATUS.yaml` is assembled together with the reference solution. |
-| `tests/test.sh` | The grading entry point. Without `--submission` it grades the reference solution. |
-| `tests/run`, `tests/driver.py` | The entry point of the grader. `driver.py` starts all containers on the host side and gathers the verdicts. |
+| `tests/test.sh`, `tests/driver.py` | The entry point of the grader. `driver.py` starts all containers on the host side and gathers the verdicts. |
 | `tests/profile.json` | The profile: seeds, role names, checks (including whether each counts toward the verdict) and coverage requirements. This task uses `single-host-v6`. |
-| `tests/release.json` | The published images used by this task (by digest). |
 | `tests/performance.json` | Records the required check and the better direction for each performance metric. `tests/fixture/measurements.py` computes comparable values from the data measured in the local checks and the topology. |
 | `tests/fixture/` | Programs that run in the grading containers, mounted read-only at `/fixture`: `native_suite.py` (runs the native grader), `trial.py` (the workload, faults and criteria of one topology trial), `fabric.py` (the rack relay), and `fast_crc.py` and `crc32c.c` (an accelerated implementation of CRC32C). `replica_aba.py` handles the operations and verdicts for reclamation retries within one term, and `test_replica_aba.py` holds the regression cases for its criteria. |
 | `tests/grading/` | The native grader, that is, the grading source shipped with the task; the grading containers read a private copy of it at `/grading`. `grader.py` is the main program; `local_checks.py` and `sdk_checks.py` are the local checks and the SDK checks; `client.py`, `codec.py`, `content.py`, `common.py` and `history.py` are the protocol client, the independently implemented encoder and data container parser, workload content generation, constants, and the version history check; `checks.json` and `requirements.json` are the check catalog and the requirements table; `evidence.py` is kept only because `grader.py` imports it. |
@@ -37,9 +36,9 @@ The task also covers replicas deleted by mistake within a single primary term. A
 
 ### Entry point and images
 
-`tests/run` and `tests/driver.py` are responsible for this task's native checks, container scheduling and evidence collection. The common supervisor reads the results of the round, verifies the coverage records, and evaluates the performance of the submission against reference data from the same host and configuration.
+`tests/test.sh` starts `tests/driver.py`, which handles this task's native checks, container scheduling and evidence collection. The common supervisor reads the results of the round, verifies the coverage records, and evaluates the performance of the submission against reference data from the same host and configuration.
 
-All containers of this task use the same toolchain image (`toolchain-abd627d7` in `tests/release.json`, which contains Go, GCC, a JDK and Python); no separate data image is used. The launcher pulls it by digest and applies the local tag given by `tags` in `release.json`. By default `driver.py` finds the image by this tag; the environment variable `CB_S5_IMAGE` can name another equivalent image. `driver.py` records the ID of the image actually used in `raw/image.json`.
+All containers use the same toolchain with Go, GCC, a JDK and Python. `task.toml` selects `toolchain` from [images/catalog.toml](../../images/catalog.toml). The launcher creates the local alias `infracraftbench-toolchain:dev` from `toolchain-abd627d7` if missing. `CB_S5_IMAGE` can select an equivalent image. `driver.py` records the actual image ID in `raw/image.json`.
 
 ### Containers and roles
 
@@ -141,7 +140,7 @@ In this task's directory, run `python3 -B -m unittest discover -s tests/fixture 
 
 ## Planted defects
 
-The starter code tree deliberately contains 21 defects, plus 1 legacy trace that is irrelevant to grading. Locations are relative to `environment/app/`; "class" is the type of integration problem assigned to each defect when the task was written; requirements omit the prefix `REQ-S5-`, and checks omit the prefix `S5-`. The last column is filled in by the direct symptom of each individual defect; "None" means that the existing assertions do not judge that defect directly, but the related requirements still apply.
+The starter code tree deliberately contains 21 defects, plus 1 legacy trace that is irrelevant to grading. Locations are relative to `environment/app/`. “Class” identifies the type of integration problem. Requirements omit the prefix `REQ-S5-`, and checks omit the prefix `S5-`. The last column is filled in by the direct symptom of each individual defect; "None" means that the existing assertions do not judge that defect directly, but the related requirements still apply.
 
 | No. | Location | Defect | Class | Requirements involved | Checks that detect it directly |
 | --- | --- | --- | --- | --- | --- |

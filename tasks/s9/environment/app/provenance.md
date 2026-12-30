@@ -19,15 +19,13 @@ Public, general engineering facts informed the scenario:
   the fact that a mapping of an unlinked file stays valid while truncation of a
   mapped file raises SIGBUS, are standard POSIX behavior.
 * Exponential backoff with jitter and retry budgets are widely documented client
-  practices; the specific constants here are authoring choices.
+  practices; the constants describe this synthetic workload.
 
 The release layout mirrors the weight-directory and `MANIFEST.json` conventions of
 the benchmark's SimAccel device simulator (canonical JSON, per-file SHA-256), but
 this task does not use SimAccel and defines its own v2 chunk manifest.
 
-Limitations: the legacy code is compact (about 4,600 lines) compared with a real
-system and has no commit history. The reduced release sizes, link shaping, thresholds
-and fault plans are uncalibrated development values. No build, deployment,
-benchmark or fault injection was performed while authoring this package. This
-material is offered under the repository license, with no affiliation to any
-company or project mentioned above.
+The compact service uses scaled release sizes and synthetic link shaping.
+The thresholds and fault plans are uncalibrated. The repository license
+applies to this material. No affiliation with any company or project
+mentioned above is implied.

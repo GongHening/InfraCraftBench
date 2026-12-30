@@ -1,6 +1,6 @@
 # The Python libraries of the F2-D3 grading kit. build-kit installs them into the kit's python directory with
 # `pip install --require-hashes --only-binary=:all:` in the build image.
-# The versions are those of tasks/f1-d2/tests/requirements.txt. Each requirement also carries the SHA-256 of
+# Each requirement carries the SHA-256 of
 # one wheel: the only wheel of that version that the build image can take (CPython 3.10 on x86-64 Linux with
 # glibc), named in the comment above the requirement. pip refuses any other file.
 # attrs-26.1.0-py3-none-any.whl

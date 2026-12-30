@@ -166,18 +166,10 @@
     "r4-agent"
   ],
   "inputs": [
-    "shared/simaccel",
-    "shared/cbtools",
-    "shared/grader/cb_sandbox.py"
+    "infrastructure/simaccel",
+    "infrastructure/cbtools",
+    "src/infracraftbench/runner/cb_sandbox.py"
   ],
-  "reference": {
-    "lineage_commit": "ceca54a543612e59da0cd4f4a982381ca4afaae2",
-    "lineage_source_sha256": "ac7a1a72e51e981f21ba9c96475e756887cd959cea44ec06541f469e8269bfc6",
-    "revision": "durable-replay-v2",
-    "source_sha256": "fbd5537ea2a65b6e8675e99e81c3b2aed25dda316187caf8d0bc082e2ddb2887",
-    "previous_revision": "durable-replay-v1",
-    "previous_source_sha256": "8b713affa29a5598650bbb25b2365bb2a788684421bee6d0fa53dc76143f2e73"
-  },
   "coverage": {
     "case_ids": [
       "canary-rollback/130021",

@@ -3,18 +3,13 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import runpy
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2] / "tools"))
-try:
-    import f3_throughput as trial
-finally:
-    sys.path.pop(0)
+import throughput as trial
 
 request = runpy.run_path(str(HERE / "grading/plan.py"))["request"]
 SECOND = 10**9

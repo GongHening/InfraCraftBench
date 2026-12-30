@@ -1,7 +1,7 @@
 # Contributing
 
 We welcome bug reports, fixes and new tasks. This guide explains how to contribute and which parts of the repository have to change
-together. The [README](README.md) describes the layout, the [grader reference](grader/README.md) the grading process, and the
+together. The [README](README.md) describes the layout, the [grader reference](docs/grading.md) the grading process, and the
 [maintainer tools](tools/README.md) how images are built and registered.
 
 ## Ways to contribute
@@ -30,13 +30,18 @@ images or grade anything, so a change to a grader or reference solution also nee
 
 Each task's `README.md` describes how it is graded.
 
+F1-D4 ships three templates for `tests/materialize.py`. Keep one `@F1_D4_PRIVATE_MARKER@`
+in each of `tests/package/hidden/contract_constants.yaml`, `tests/package/hidden/meta.yaml`
+and `tests/package/tests/params.json`. Read `contract_constants.yaml` as YAML only after
+substitution in the private working copy.
+
 - **Grading profile.** If checks, verdict rules, seeds or thresholds change, update `profile` in `tests/profile.json`,
   `[verifier].profile` in `task.toml` and the profile name in the task table of the main README.
-- **Image identity.** Set `manifest` for each entry of `images` in `tests/release.json`. Add `image_id` only if the expected image ID
-  differs from it. Images in `archives` always keep their own `image_id`.
+- **Runtime images.** Select logical names in `[runtime]` in `task.toml`. Put shared image settings in
+  [images/catalog.toml](images/catalog.toml) and data or tool paths in [assets/catalog.toml](assets/catalog.toml).
 - **Reference solution.** The grader copies the starter code `environment/app` and runs `solution/solve.sh`, which adds the files of
-  `solution/app` and removes those listed in `solution/deleted.txt`, if that file exists. The ladder tasks generated
-  from the template have no starter code, so `solution/app` is the whole reference. F2-D2, F2-D3 and F2-D4 also need the Go module
+  `solution/app` and removes those listed in `solution/deleted.txt`, if that file exists. For F1-D2 through F1-D4 and F2-D2 through F2-D4,
+  there is no starter code and `solution/app` is the whole reference. F2-D2, F2-D3 and F2-D4 also need the Go module
   directory `vendor/`. It is not in the repository: the grader takes it from the asset image `f2-vendor-30596c1c` (variable
   `CB_F2_VENDOR`), and `tests/evaluate.py` of F2-D4 includes it in the digest of the reference. After changing starter code, confirm that
   the reference still works.
@@ -44,16 +49,12 @@ Each task's `README.md` describes how it is graded.
   require it in a submission.
 - **Copies on the grader side.** Some tasks keep copies of interface files from the starter code in `tests/`. Both must be identical
   byte for byte.
-- **Shared sources.** The offline checks and the image build both take dependencies from the [shared sources](tools/inputs/shared/). Before
-  changing one, check the [patches](tools/image/patches/) and the tasks that use it. Then
-  [run the offline checks](tools/README.md#shared-sources).
-- **Grader images.** After changing a grader, a reference solution or a dependency, remove `[grader]` and the `reference_run`,
-  `reference_duration_sec` and `reference_inputs_sha256` of `[verifier]` from the `task.toml` of the affected tasks if they no longer
-  match the source. Keep the grading profile, the host requirements and the list of runtime dependencies. Build and verify a new image, then
-  [register it](tools/README.md#building-and-registering-grader-images).
-- **Rubric.** `tests/rubric.json` assigns the points of a task and is part of its grader image. Changing it invalidates the image and the
-  existing results of that task. Ranking points are in `grader/ranking.json`, which affects only summaries. After changing either,
-  update the [rubric page](docs/rubric.md) too.
+- **Independent tasks.** Keep all checks and diagnostics under the task's `tests/`. Declare required
+  [infrastructure](infrastructure/README.md) in `tests/profile.json`. The launcher mounts only the selected task.
+  Do not refer to other task directories in loaders, grading profiles or build recipes.
+- **Grader environment.** Rebuild [the common image](images/grader/Dockerfile) when system packages change.
+  Rebuild the [paired load generator](infrastructure/loadgen/) separately. Python and Bash edits take effect on the next run.
+- **Rubric.** `tests/rubric.json` assigns the points of a task. Grade affected submissions again when the rules change. After a ranking-only change in `src/infracraftbench/reporting/ranking.json`, summarize the existing results. Keep the [rubric page](docs/rubric.md) up to date.
 - **Planted defects.** If you change a defect in the starter code of a scenario or composite task, update the "Planted defects" section of
   its README.
 
@@ -66,7 +67,7 @@ Each task's `README.md` describes how it is graded.
   changed while the submission was running, every test is a FAIL. A change during the paired reference run leaves the task without a score. Graders write to the output directory or to temporary directories they create.
 - **No run records.** Agent transcripts, logs with account identifiers and grading output do not belong in the repository.
 - **Public canary.** The `instruction.md` of every task and most files of the starter code and reference solutions contain the
-  [public canary](tools/inputs/shared/canary.yaml). Add it to new files of these kinds if their format allows comments.
+  [public canary](docs/canary.yaml). Add it to new files of these kinds if their format allows comments.
 - **Language.** Write documentation, task materials and code comments in English. Text in other languages is fine as test data, for
   example for tokenizers and Unicode handling.
 

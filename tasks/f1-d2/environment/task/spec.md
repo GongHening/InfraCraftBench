@@ -1,10 +1,10 @@
 # KV-1: a shared, low-latency key-value service (single node, in memory)          <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 
-Task F1-D2 · variant p000 · spec version 1.0.0-dev
+Task F1-D2 · variant p000
 
-**Grading revision · binary-v3 / paired-v2.** For the MUST latency and throughput
-objectives, Sections 3 and 7 supersede the absolute speed targets in `task/reqs.yaml`.
-The requirement IDs, workloads, correctness checks and operational deadlines still apply.
+**Grading · binary-v3 / paired-v2.** Sections 3 and 7 define the same-host latency
+and throughput comparisons. Workloads, correctness checks and operational
+deadlines in `task/reqs.yaml` are mandatory.
 
 ## 1. Background
 
@@ -17,9 +17,9 @@ others.
 
 The platform team will provide one shared key-value service instead. Clients are latency-sensitive
 and send many small requests over long-lived connections, so the service speaks a compact binary
-protocol, KVP, with request pipelining, instead of HTTP. This first release is a single in-memory
-server. Durability and replication come in later releases; the protocol is versioned and
-capability-negotiated so that clients will not have to change when they arrive.
+protocol, KVP, with request pipelining, instead of HTTP. KV-1 runs on a single in-memory
+server. Durability and replication are outside the task. Protocol versioning and capability
+negotiation let clients work across deployments with different features.
 
 ## 2. Goals and non-goals
 
@@ -51,7 +51,7 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
 - "The server" is everything your submission deploys. "A server process" is any process started
   through the node agent.
 - Every requirement has an ID (`REQ-…`). Report on each ID in `task/reqs.yaml` in your `STATUS.yaml`
-  (Section 10). Use this revision of the specification for the performance objectives.
+  (Section 10). See Section 7 for the performance objectives.
 - Where neither a requirement nor an interface card gives a time bound for a response or for a close,
   the bound is 5000 ms. The grader waits at least that long before it counts a missing response or a
   missing close as a failure.
@@ -168,7 +168,7 @@ the test's own clients connected.
 
 **REQ-F1-ROB-002** (MUST, event-driven): When clients disconnect, the connections gauge and the number of open file descriptors of the server processes MUST return to their previous values within 5000 ms. Over twenty consecutive cycles of opening 1000 connections, completing HELLO on each, and closing them all, with the resident set size of the server processes measured 1000 ms after each cycle, the smallest measurement of the last five cycles MUST NOT exceed the largest measurement of the first five cycles by more than 64 MiB.
 
-**REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7 (former target 9.4 ms), with no error responses.
+**REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses.
 
 ## 7. Non-functional requirements
 
@@ -179,11 +179,11 @@ distributions, warm-up, load phase).
 the required work, replies and fault conditions, it compares the submission (C) with the
 reference (R) run on the same host with the same workload plan. Each latency bound from
 Section 3 MUST satisfy `95 × C ≤ 100 × R`. GET and PUT are compared separately.
-Every applicable comparison must pass for that check to earn its existing weight.
-The former absolute targets below are diagnostics. The offered rates, windows,
+Every applicable comparison must pass for that check to earn its assigned weight.
+The offered rates, windows,
 connection counts, response rules and resource limits remain mandatory.
 
-**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7 (former target 4.7 ms). During that window the server MUST NOT return any status other than OK and NOT_FOUND.
+**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 
 **REQ-F1-SLO-002** (SHOULD, ubiquitous): Under workload WL-F1-E at 500 operations per second, the p99 latency of SCAN, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, SHOULD be at most 4.7 ms.
 

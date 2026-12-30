@@ -1,6 +1,9 @@
 # X2: Quarry, a multi-tenant retrieval-augmented generation platform with verifiable freshness and deletion
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task X2 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -17,14 +20,13 @@ The reference solution assigns a sequence number to every write under the tenant
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative paths in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Task metadata: name of the grading profile, Dockerfile of the environment image, and the requirements for the grading host. |
+| `task.toml` | Grading profile, environment recipe, host requirements and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment: the toolchain image used to build submissions during grading, plus the TypeScript 5.6.3 compiler extracted from the same asset image used during grading and the starter code under `/app`. |
 | `environment/app/` | The starter code, that is, all 73 files the agent sees at `/app`: `task/` (specification, 78 requirements, interface descriptions, schemas, workload profiles, fault plan, `immutable.json`), `hng/` (the immutable embedding library, with C and Python implementations and golden vectors), `clients/` (raw HTTP clients in three languages), `sdk/` (skeletons of the SDK programs under test), `deploy/` (default configuration and examples), `platform/` (placeholder programs), `tools/public_probe.py` and `tests/` (a smoke probe and library tests), `build.sh`, `deploy.sh`, `selftest.sh`, and `STATUS.yaml`. |
 | `solution/solve.sh` | Puts the reference solution onto a copy of the starter code: it copies `solution/app/` and then deletes the paths listed in `solution/deleted.txt`. |
 | `solution/app/` | The 42 files that the reference solution adds or changes relative to the starter code: `platform/` (the services and the deployment program written in Python, and the `Dockerfile` of the runtime image, 8 files), `sdk/` (the programs under test in three languages and the Go client, 4 files), `build.sh`, `deploy.sh`, `tests/test_listener.py` (a regression test for bursts of connections on the listen queue), and `vendor/simaccel/` (the SimAccel C client, the simtok tokenizer and two header files, 27 files; the build cannot use the network, so the dependencies ship with the solution). |
 | `solution/deleted.txt` | Removes `STATUS.yaml` when the reference solution is assembled. The grader does not read this file. |
-| `tests/test.sh` | Grades one submission according to the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
-| `tests/run` | The entry point of the single-host grader. Below, this group of programs under `tests/` is called the adapter: it starts all logical nodes of the task in the Docker of one host and completes the grading. |
+| `tests/test.sh`, `tests/driver.py` | The shell entry point runs `driver.py`. This adapter starts all logical nodes through one host’s Docker engine and collects the verdicts. |
 | `tests/build` | Builds the submission's SDKs and image contents in a build container without a network; the grader side then builds the service images of the two versions. |
 | `tests/cluster.py`, `tests/blobstore.py`, `tests/recording.py`, `tests/telemetry.py`, `tests/observe.py` | The Docker topology and the grader's facilities: object storage, recording proxy, trace collector, and programs that convert device logs and container states to the format the criteria need. |
 | `tests/test_recording.py` | First opens 20 connections on a loopback address and then accepts them one by one, to check that the recording proxy can hold a whole batch of concurrent requests; it also checks that a request without a response is recorded as one failed observation. |
@@ -32,9 +34,9 @@ The reference solution assigns a sequence number to every write under the tenant
 | `tests/workload.py`, `tests/quality.py`, `tests/stateful.py`, `tests/load.py`, `tests/operations.py`, `tests/faults.py` | A helper that generates requests by seed, and the grading phases: they send requests, inject faults, call the criteria and record the result of every check. |
 | `tests/sdk_grade.py` | Runs the 4 SDK checks on the three languages through a separate SDK container. |
 | `tests/views.py`, `tests/grading/view_checks.py`, `tests/grading/test_view_checks.py` | The view workload covering isolation across replicas, online rebuild and compaction; the independent ranking criteria; and regression cases that need no cluster. |
-| `tests/profile.json`, `tests/release.json` | The grading profile (seeds, roles, checks, coverage requirements), and the digests of the published images the profile uses. |
-| `tests/grading/` | The criteria and data of the task: `checks.json` (56 checks and the requirements they correspond to), `plan.json` (single-host grading reads only its `config`, and `tests/run` substitutes a smaller delta quota; the other fields such as `thresholds` and `families` belong to the native grading procedure described below), `immutable.json` (the digests of 9 immutable files), criteria modules such as `predicates.py`, `rawscan.py` (a tool that scans raw storage bytes), and `oracle/` (the grader's copies of the immutable files, byte-identical to the corresponding files in the starter code). |
-| `tests/image/prepare` | Builds the trusted simulator from the `shared/simaccel` of a checkout and obtains the TypeScript 5.6.3 npm package pinned by SHA-256. The published asset image `x2-simulator-tools-cca1e47f-f304b88a` provides exactly these two things, with the simulator as build products only. Usage: `tests/image/prepare CHECKOUT TARGET_DIR`. The simulator is built in `TARGET_DIR/simaccel` (`CB_X2_SIM` points to a directory of this kind), and the TypeScript package is placed at `TARGET_DIR/typescript-5.6.3.tgz`. The build needs Go 1.27, GCC and GNU Make. The script sets `GOTOOLCHAIN=local`, so no Go toolchain is downloaded automatically; when `CB_X2_GO` gives the path of a go executable, the script puts its directory at the front of `PATH`. Go modules are verified against `shared/simaccel/daemon/go.sum`; without network access, point `GOPROXY` to a module mirror. When `CB_X2_TYPESCRIPT_TARBALL` is not set, the TypeScript package must also be downloaded over the network. |
+| `tests/profile.json` | Seeds, roles, checks, coverage requirements and inputs outside the task directory. |
+| `tests/grading/` | The criteria and data of the task: `checks.json` (56 checks and the requirements they correspond to), `plan.json` (single-host grading reads only its `config`, and `tests/driver.py` substitutes a smaller delta quota; the other fields such as `thresholds` and `families` belong to the native grading procedure described below), `immutable.json` (the digests of 9 immutable files), criteria modules such as `predicates.py`, `rawscan.py` (a tool that scans raw storage bytes), and `oracle/` (the grader's copies of the immutable files, byte-identical to the corresponding files in the starter code). |
+| `tests/runtime/prepare` | Builds the trusted simulator from the `infrastructure/simaccel` of a checkout and obtains the TypeScript 5.6.3 npm package pinned by SHA-256. The published asset image `x2-simulator-tools-cca1e47f-f304b88a` provides exactly these two things, with the simulator as build products only. Usage: `tests/runtime/prepare CHECKOUT TARGET_DIR`. The simulator is built in `TARGET_DIR/simaccel` (`CB_X2_SIM` points to a directory of this kind), and the TypeScript package is placed at `TARGET_DIR/typescript-5.6.3.tgz`. The build needs Go 1.27, GCC and GNU Make. The script sets `GOTOOLCHAIN=local`, so no Go toolchain is downloaded automatically; when `CB_X2_GO` gives the path of a go executable, the script puts its directory at the front of `PATH`. Go modules are verified against `infrastructure/simaccel/daemon/go.sum`; without network access, point `GOPROXY` to a module mirror. When `CB_X2_TYPESCRIPT_TARBALL` is not set, the TypeScript package must also be downloaded over the network. |
 
 The parts of the starter code that can be built and self-tested are: `./build.sh --target sdk` (needs make, a C compiler, ar, Node.js, tsc, Go and Python 3), `python3 -m unittest discover -s tests -p 'test_*.py'`, and `make -C hng/c check`.
 
@@ -44,17 +46,17 @@ The parts of the starter code that can be built and self-tested are: `./build.sh
 
 ### Entry point
 
-`single-host-v3` is driven by `tests/run`.
+`./icb grade --task X2 --out NEW_DIR` starts the shared grader. `task.toml` selects `toolchain` from [images/catalog.toml](../../images/catalog.toml) and `x2-simulator-tools` and `x2-debian` from [assets/catalog.toml](../../assets/catalog.toml).
 
-`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade`, which starts the local grader image by default. First run `tools/image/build --worktree X2` from the repository root. The launcher in the image, `shared/grader/launch`, pulls the images listed in `tests/release.json`, unpacks the assets and sets the environment variables below. The supervisor `shared/grader/supervisor` then runs `tests/run --repo CHECKOUT --out NEW_DIR [--submission DIR]`. The supervisor verifies that containers are created and removed, and digests the task directory and the `inputs` of `profile.json` (`shared/simaccel`) before and after the run.
+The launcher prepares the images and assets. The supervisor runs `tests/test.sh --repo CHECKOUT --out NEW_DIR [--submission DIR]`. It checks container lifecycles and hashes the task directory and the `inputs` declared in `tests/profile.json` (`infrastructure/simaccel` and `src/infracraftbench/runner/cb_sandbox.py`) before and after grading.
 
 | Environment variable | Meaning |
 | --- | --- |
 | `CB_DOCKER` | The Docker command. When it is not set, the adapter uses `sudo -n docker`. |
-| `CB_X2_SIM` | The directory of the trusted simulator, which must contain `daemon/bin/simaccel-daemon`, `daemon/bin/simaccel-control`, `core/build/libsimaccel_core.so`, `simtok/build/libsimtok.so` and `simtok/vocab/simtok-v0.merges`. When it is not set, the `shared/simaccel` of the checkout is used. When the directory has only build products, the oracle package and the tokenizer source that the criteria need are taken from the `shared/simaccel` of the checkout. |
-| `CB_X2_TYPESCRIPT_TARBALL` | The TypeScript 5.6.3 npm package, whose SHA-256 is checked once in `tests/run` before building. When it is not set, the package is looked for in the parent directory of `CB_X2_SIM`. |
-| `CB_X2_SOURCE_REVISION` | The source revision written to the run record when the reference solution is graded. When it is not set, the Git HEAD of the checkout is used. |
-| `CB_X2_SCRATCH_PARENT` | An existing directory that holds role state. The published configuration sets it to `/dev/shm`. |
+| `CB_X2_SIM` | The directory of the trusted simulator, which must contain `daemon/bin/simaccel-daemon`, `daemon/bin/simaccel-control`, `core/build/libsimaccel_core.so`, `simtok/build/libsimtok.so` and `simtok/vocab/simtok-v0.merges`. When it is not set, the `infrastructure/simaccel` of the checkout is used. When the directory has only build products, the oracle package and the tokenizer source that the criteria need are taken from the `infrastructure/simaccel` of the checkout. |
+| `CB_X2_TYPESCRIPT_TARBALL` | TypeScript 5.6.3 archive, by default `typescript-5.6.3.tgz` beside `CB_X2_SIM`. `tests/runtime/prepare` checks the SHA-256 on download. During grading `driver.py` checks that the file exists and `tests/build` verifies the compiler version. |
+| `CB_X2_SOURCE_REVISION` | Optional commit ID for a reference run. `driver.py` falls back to Git HEAD if available, otherwise `reference_commit` is null. The staged copy excludes `.git`. |
+| `CB_X2_SCRATCH_PARENT` | An existing directory that holds role state. `[runtime.env]` in `task.toml` sets it to `/dev/shm`. |
 
 ### Procedure
 
@@ -81,7 +83,7 @@ A role is one of the 24 names that `profile.json` declares and the supervisor ve
 | `selftest` | Toolchain image | Runs the submission's `selftest.sh` on the bridge of the seed. |
 | `config-probe` | Toolchain image | No network. Runs the submission's `deploy.sh up` with a broken configuration and requires exit code 3 and a report of `CONFIG_INVALID`; runs `up`, `status`, `down`, `upgrade`, `rollback` and `ledger-export` with a correct configuration, each limited to 60 seconds, and requires exit code 1, a single JSON error object on output, and no output file left behind. |
 
-The toolchain image and the Debian runtime image are pinned by image ID in the code (`tests/build`, `tests/cluster.py`, `tests/operations.py`). The Debian runtime image is loaded from the `docker save` archive in the asset image `x2-debian-archive-ef56ae98-f116ec4d` and must carry the local tag `quarry-base/debian-runtime:frozen`.
+The build uses `infracraftbench-toolchain:dev` and the runtime uses `quarry-base/debian-runtime:frozen`. The launcher loads the Debian archive only when the local tag is missing.
 
 ### Checks and seeds
 
@@ -89,7 +91,7 @@ There are 56 checks, of which 54 are required. A required check is one whose fai
 
 | Phase | Checks | Program |
 | --- | --- | --- |
-| Source and build | X2-IMM-001, X2-DEP-001 | `tests/run` |
+| Source and build | X2-IMM-001, X2-DEP-001 | `tests/test.sh`, `tests/driver.py` |
 | SDK | X2-SDK-001 to 004 | `tests/sdk_grade.py` |
 | Quality | X2-ING-002, X2-EMB-001, X2-IDX-001 to 003, X2-GEN-001 to 004 | `tests/quality.py` |
 | API | X2-API-001 to 003, X2-ING-003 | `tests/quality.py` |
@@ -147,10 +149,10 @@ The criteria in `tests/grading/` draw conclusions only from the grader's own rec
 
 The adapter verifies the following requirements before it touches the submission:
 
-- The files of the trusted simulator and the TypeScript package are complete, and the digest of the latter matches.
+- The files of the trusted simulator and the TypeScript package are present.
 - A Docker engine reachable through the local socket `/var/run/docker.sock` and the Docker command line. The engine has the toolchain image and the Debian runtime image with its `frozen` tag.
 - The Docker engine has at least 4 logical CPUs. The device threads and verification threads are pinned to the 4 highest-numbered available CPUs. The CPU limits of the 13 roles under test add up to 6.16 CPUs, and their memory limits add up to 14368 MiB.
-- The disk that holds the output directory has at least 8 GiB free, and `CB_X2_SCRATCH_PARENT` is writable. Role state is stored in the directory given by `CB_X2_SCRATCH_PARENT`, which the published configuration sets to `/dev/shm`. When grading is interrupted, or the adapter is terminated because the supervisor's time limit (`CB_GRADE_TIMEOUT_S`) is exceeded, the adapter has no time to delete the `x2g-*` directories it created there (with the published configuration `/dev/shm/x2g-*`; the role state in them occupies memory, and some files belong to user 1000). They must be deleted by hand: `sudo rm -rf /dev/shm/x2g-*`.
+- The disk that holds the output directory has at least 8 GiB free, and `CB_X2_SCRATCH_PARENT` is writable. Role state is stored in the directory given by `CB_X2_SCRATCH_PARENT`, which `task.toml` sets to `/dev/shm`. When grading is interrupted, or the adapter is terminated because the supervisor's time limit (`CB_GRADE_TIMEOUT_S`) is exceeded, the adapter has no time to delete the `x2g-*` directories it created there (by default `/dev/shm/x2g-*`). They consume memory, and some files belong to user 1000. Remove only the directories left by the interrupted run.
 
 ## Planted defects
 

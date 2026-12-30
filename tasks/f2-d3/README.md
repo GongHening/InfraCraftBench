@@ -1,6 +1,9 @@
 # F2-D3: INF-2, continuous batching and preemption on an accelerator with limited memory
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md); the grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task F2-D3 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -19,19 +22,19 @@ This profile is graded on a single host, and two values were reduced for that: t
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment. It is based on the published build image, with the task documents in `/task`; the working directory is `/workspace`, and `/app` is a symbolic link to it. The working directory comes with a `vendor/` directory already in place (see "Go modules"). |
 | `environment/task/` | The task documents, 39 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, `models.yaml` and `single-host-params.json`; 21 files under `interfaces/`, which are interface descriptions, JSON schemas, the SimAccel proto and header files, and the tokenizer's vocabulary and test vectors; 8 workload definitions and a description under `workload/`; and the public tests under `public_tests/`. The grader reads this directory too. |
 | `solution/solve.sh`, `solution/app/` | The Go reference solution. `solution/app/` is the complete reference solution except for the `vendor/` directory (see "Go modules"); `solve.sh` copies it to the target directory. For the implementation of continuous batching see `internal/engine/continuous.go` and its tests. |
-| `tests/test.sh` | Grades one submission under the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
-| `tests/run` | The adapter's entry point. The adapter is this task's own grader, started by the supervisor in the grader image. |
-| `tests/evaluate.py`, `tests/scenarios.py`, `tests/acquisition.py` | The three programs that run in the evaluator container: `evaluate.py` calls the native grader and writes the verdicts, `scenarios.py` replaces or wraps 19 checks (see "Checks changed for a single host"), and `acquisition.py` keeps an evidence record for each run. |
-| `tests/profile.json`, `tests/release.json` | The profile (roles, seed numbers, checks, coverage rules) and the digests of the published images. |
-| `tests/native.patch` | This task's changes to the shared grading library `shared/cbtools` (8 modules). It also contains one change to the simulated accelerator's source, `shared/simaccel`, which takes effect only when the kit is built. |
+| `tests/test.sh` | The adapter's entry point. The adapter is this task's own grader, started by the supervisor in the grader image. |
+| `tests/evaluate.py`, `tests/scenarios.py`, `tests/acquisition.py` | The three programs that run in the evaluator container: `evaluate.py` calls the native grader and writes the verdicts, `scenarios.py` replaces or wraps 20 checks (see "Single-host checks"), and `acquisition.py` keeps an evidence record for each run. |
+| `tests/profile.json` | The profile (roles, seed numbers, checks, coverage rules). |
+| `tests/native_grader/` | Local executor, cluster, submission checks, device manager and inference checks under `f2/`. |
+| `tests/runtime/simaccel/` | Task-specific device implementation for the kit build. |
 | `tests/test_deployment.py`, `tests/test_scenarios.py` | Unit tests that do not need Docker. The former tests deployment, the build, and the paths that write a verdict from any stage; the latter tests the verdict of each check with synthetic observations. |
 | `tests/trace-pins.json` | The source addresses, sizes and SHA-256 of the two trace files used in grading (conversation and code completion). |
 | `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, thresholds, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (a description of the thresholds and workload lengths; it is loaded but plays no part in the verdicts, whose thresholds come from `params.json`) and `environment/manifest.yaml`. The grader does not read the other 4 files; they are kept unchanged with the grading package (see "Checks"). |
-| `tests/build-kit`, `tests/requirements.txt`, `tests/prepare-traces.py`, `tests/seal-kit` | The build script for the grading kit, the versions of the Python libraries it installs with the SHA-256 of each wheel, the program that fetches the trace files, and the script that writes the kit's manifest. None of these four files is used during grading. |
+| `tests/build-kit`, `tests/requirements.txt`, `tests/prepare-traces.py` | Build the grading kit and prepare its trace inputs. |
 
 ## Grading
 
@@ -39,28 +42,28 @@ This profile is graded on a single host, and two values were reduced for that: t
 
 `SLO-001`, `SLO-002` and `SLO-003` measure conversations, code completion with Poisson arrivals, and code completion with arrivals from the trace. Each run has 459 requests. The time to first token (TTFT) and the time per output token (TPOT) are normalized by each request's length budget, and the maximum of each is compared separately, 6 comparisons in all. If the output has fewer than 16 tokens, only TTFT counts. The two sides share one device clock calibration value, and queueing counts toward latency. `E2E-006` verifies that the time-to-first-token limit under on-demand allocation is still 1 second. Every comparison requires submission value × 0.95 ≤ reference value.
 
-The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO item is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items according to the [metric list](tests/performance.json). A failure in another, independent check does not remove an item's eligibility. Each ID has only its one original weight, and the hard requirements and the corresponding same-host comparison must all pass. The original absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO item is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items according to the [metric list](tests/performance.json). A failure in another, independent check does not remove an item's eligibility. Each ID counts once at its assigned weight, and the hard requirements and the corresponding same-host comparison must all pass. Absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
 
 ### How to run
 
-Build the current grader image with `tools/image/build --worktree F2-D3`, then run `tests/test.sh --out DIR [--submission DIR]`. The entry point uses the local `infracraftbench-grader:f2-d3` by default. For usage, exit codes and host requirements see the [grader entry point](../../grader/README.md). The supervisor starts the adapter as `tests/run --repo <checkout> --out <empty-dir> [--submission <submission>]`.
+Run `./icb grade --task F2-D3 --out NEW_DIR [--submission DIR]`. For usage, exit codes and host requirements see the [grader entry point](../../docs/grading.md). The supervisor starts the adapter as `tests/test.sh --repo <checkout> --out <empty-dir> [--submission <submission>]`.
 
-The adapter needs two environment variables. The launcher `shared/grader/launch` sets both after unpacking the asset images listed in `tests/release.json`:
+The launcher resolves `f2-d3-kit` and `f2-vendor` from [assets/catalog.toml](../../assets/catalog.toml) and sets two environment variables for the adapter.
 
-- `CB_F2_KIT` points to the directory of the grading kit, which comes from the asset image `f2-d3-kit-v1-20261203-015323da`. The kit contains the node agent `idnode`, the simulated accelerator's daemon `simaccel-daemon` and its control program `simaccel-control` (`bin/`); the two libraries used by the oracle (`oracle/`); the Python libraries used by the evaluator container (`python/`); the shared components, model repository and two trace files mounted into the build container and the node (`runtime/`); and a `manifest.sha256`.
+- `CB_F2_KIT` points to the directory of the grading kit, which comes from the asset image `f2-d3-kit-v1-20261203-015323da`. The kit contains the node agent `idnode`, the simulated accelerator's daemon `simaccel-daemon` and its control program `simaccel-control` (`bin/`); the two libraries used by the oracle (`oracle/`); the Python libraries used by the evaluator container (`python/`); the shared components, model repository and two trace files mounted into the build container and the node (`runtime/`).
 - `CB_F2_VENDOR` points to the directory of Go modules used to build the reference solution, which comes from the asset image `f2-vendor-30596c1c`. It is used only when grading the reference solution (see "Go modules").
 
-The two images the adapter uses are the local tags `infracraftbench-build:dev` (build image) and `infracraftbench-node:dev` (node image). The launcher binds them to `toolchain-1f02c236` and `native-node-b7920a9e` in `release.json`; `CB_BUILD_IMAGE` and `CB_NODE_IMAGE` can name other images instead. The adapter works through the local Docker socket; if `DOCKER_HOST` is set, it must be an address that starts with `unix://`.
+`task.toml` selects `build` and `native-node` from [images/catalog.toml](../../images/catalog.toml). The launcher reuses local aliases `infracraftbench-build:dev` and `infracraftbench-node:dev`, creating missing ones from `toolchain-1f02c236` and `native-node-b7920a9e`, respectively. `CB_BUILD_IMAGE` and `CB_NODE_IMAGE` override the aliases. The adapter requires a local Docker socket. If set, `DOCKER_HOST` must start with `unix://`.
 
 ### What the adapter does
 
-`tests/run` does the following in order, with all output under the `--out` directory:
+`tests/test.sh` does the following in order, with all output under the `--out` directory:
 
 1. Confirm that the output directory is empty; if it is not, exit with 2. Confirm that `CB_F2_KIT` points to the unpacked kit; when `--submission` is not given, confirm that the directory `CB_F2_VENDOR` points to contains `modules.txt`.
 2. Copy the Docker client it uses itself to `evaluator-tools/` for the evaluator container.
-3. Verify the kit's files one by one against `manifest.sha256`, then verify the sizes and digests of the two trace files against `tests/trace-pins.json`; the results are recorded in `kit-validation.log`. Save the kit's manifest as `kit-manifest.sha256`, and record the IDs of the two images in `images.txt`.
-4. Stage the source files the evaluator container will run into `source/`, with the same directory structure as the checkout: `shared/cbtools`, `shared/simaccel`, and `evaluate.py`, `acquisition.py`, `scenarios.py` and `profile.json` under `tasks/f2-d3/tests/`.
-5. Apply `tests/native.patch` to `source/`, then copy the kit's two oracle libraries to `source/shared/simaccel/oracle/build/`.
+3. Verify the sizes and digests of the two workload traces against `tests/trace-pins.json`.
+4. Stage `infrastructure/cbtools` and `infrastructure/simaccel` in `source/` with the task's simulator customization. Stage `evaluate.py`, `acquisition.py`, `scenarios.py`, `native_grader/`, `profile.json` and `performance.json` under `source/tasks/f2-d3/tests/`.
+5. Copy the kit's two oracle libraries to `source/infrastructure/simaccel/oracle/build/`.
 6. Assemble the grading package `package/`: copy `tests/package/`, copy `environment/task/` to `package/task/`, and copy `instruction.md` in as well.
 7. When `--submission` is not given, put the reference solution in the grading package's `solution/` directory, which is where the evaluator container always takes the reference solution from: create `package/solution/`, run `solution/solve.sh`, then copy the directory `CB_F2_VENDOR` points to as `package/solution/vendor/`.
 8. Set the modes of the files in the grading package to 0644 or 0755, and of the directories to 0755.
@@ -75,8 +78,8 @@ Inside the evaluator container, `evaluate.py` does the following:
 
 1. Allocate CPUs (see "Host requirements").
 2. Read the grading package.
-3. Run `configure` from `scenarios.py`, which replaces or wraps the implementations of 19 checks and changes two time windows (see "Checks changed for a single host").
-4. Run the native grader (`Grader` in `shared/cbtools/grader/run.py`):
+3. Run `configure` from `scenarios.py`, which replaces or wraps the implementations of 20 checks and changes two time windows (see "Single-host checks").
+4. Run the native grader (`Grader` in `tests/native_grader/run.py`):
    - Scan the submission statically. Each of the following is a violation: a hidden marker from `tests/params.json` appears in a file, a symbolic link points outside the submission, there is a special file such as a device file, a single file exceeds 100 MB, or the total exceeds 2 GB.
    - Run `./deploy.sh build` in the build container. If Docker fails to start the build container, retry once; a non-zero build exit code or a build longer than 900 seconds is a build failure. On a static scan violation or a build failure, no check passes.
    - Deploy. Start the device container, wait for its two sockets to appear, and verify the device's startup attestation (the evaluator container uses the oracle to compute a set of expected values from this deployment's salt and hands them to the device; at startup the device compares them with the values it computes itself, and the evaluator container reads the result of the comparison and stops on a mismatch). Start the node and the deployer container, run `deploy.sh up`, and call `deploy.sh status` every 2 seconds until it reports ready. Then confirm through the device's admin interface that the model has been loaded, and observe for a period during which the service does not exit or restart and the readiness endpoint keeps returning 200. The first deployment is observed for 30 seconds and each later redeployment for 3 seconds.
@@ -114,13 +117,13 @@ The check plan is `tests/package/tests/tests.yaml`. It has 50 checks, of which 4
 | slo | 3 | The latency targets when the conversation trace is replayed at the calibrated rate (SLO-001) and when the code completion workload arrives as a Poisson process (SLO-002) and as in the trace (SLO-003). |
 | ops | 4 | Draining requests before exit on SIGTERM and the deployment contract, plus overload and recovery (OPS-003) and SIGTERM while a request is preempted (OPS-005). |
 
-The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (10 checks), `inference.py` (23 checks) and `operations.py` (17 checks) under `shared/cbtools/grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemon's event log and counters, and the expected output that the oracle computes from this deployment's salt.
+The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (10 checks), `inference.py` (23 checks) and `operations.py` (17 checks) under `tests/native_grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemon's event log and counters, and the expected output that the oracle computes from this deployment's salt.
 
-During grading these modules are not the versions in the repository. `tests/native.patch` modifies 6 of the modules, `shared/cbtools/grader/run.py` and `shared/cbtools/runtime/simaccel.py`, and is part of this task's check logic:
+The rules below are implemented in this task's `tests/native_grader/f2/`.
 
-- `api.py`: a request with `top_p` of 0 should be accepted; the context limit comes from `models.yaml`; LEAF-006 covers valid and invalid values when the request ID header is sent only once; LEAF-008 now requires that requests containing unpaired surrogates be accepted. These changes are the same as in the F2-D2 patch.
-- `inference.py`: E2E-007 reads the preemption counter 2 seconds after the workload ends; whether a request was preempted is now decided by whether the device's completion records show the same request writing the same range of positions more than once; the preemption counter must fall between the number of preempted requests and the number of repeated writes; the time to first token of requests that end early is judged by a statistical rule.
-- `operations.py`: adds scenarios such as batch cancellation, disconnecting in the preempted state and injecting a fault in the preempted state, and adjusts several device fault and shutdown checks. After a cancellation, the generation times in the device records are used to verify that there are no new tokens later than 1000 milliseconds after the disconnect; FLT-004 and FLT-005 use requests that, according to the oracle, output at least 64 tokens; if a disconnect does not land in the target state, another request is tried.
+- `api.py`: a request with `top_p` of 0 should be accepted; the context limit comes from `models.yaml`; LEAF-006 covers valid and invalid values when the request ID header is sent only once; LEAF-008 requires that requests containing unpaired surrogates be accepted. F2-D2 uses the same rules.
+- `inference.py`: E2E-007 reads the preemption counter 2 seconds after the workload ends; whether a request was preempted is determined by whether the device's completion records show the same request writing the same range of positions more than once; the preemption counter must fall between the number of preempted requests and the number of repeated writes; the time to first token of requests that end early is judged by a statistical rule.
+- `operations.py`: covers scenarios such as batch cancellation, disconnecting in the preempted state and injecting a fault in the preempted state, and checks device faults and shutdown. After a cancellation, the generation times in the device records are used to verify that there are no new tokens later than 1000 milliseconds after the disconnect; FLT-004 and FLT-005 use requests that, according to the oracle, output at least 64 tokens; if a disconnect does not land in the target state, another request is tried.
 - `context.py`, `wire.py`, `workloads.py`: the device log is sealed only once for a group of responses, which are then verified one by one; the moment the request body has been fully sent is recorded; idle connections already closed by the server are discarded before a connection is reused; invalid UTF-8 in the metrics text does not make the grader fail; the trace file's timestamps are parsed at their original precision; workload replay supports rates by phase and a warm-up phase.
 - `run.py` adds the overload throughput threshold `over_goodput` for OPS-003, which is judged on that run's overload throughput.
 - `runtime/simaccel.py`: adds two methods that read device records in bulk by request label.
@@ -129,12 +132,12 @@ Several other fields in the check plan point to content defined elsewhere. `reqs
 
 `reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` record the sentences of the requirements, the constraints of the reference decomposition tree, and their mapping to checks. The check IDs agree with `tests/package/tests/tests.yaml`. Sentences 1 and 3 of REQ-F2-KV-002 are verified by E2E-005 on a shorter workload: every request in the workload succeeds and matches the oracle, and after the workload ends, without calling flush, the device has no allocated KV blocks and no open sequences. Sentence 2 compares the number of successes across the 600-second intervals within 3600 seconds; no check corresponds to it.
 
-### Checks changed for a single host
+### Single-host checks
 
 The check plan contains no long-running mixed workload. Device memory after a workload is verified by checks such as E2E-003 and E2E-005, and overload recovery is covered by OPS-003.
 
-1. Values in the grading package. In `tests/package/tests/params.json` the device's HBM is 16 GiB, the KV capacity is 5120 tokens, the in-flight limit is 32 and the overload burst is 40. `WL-F2-PREEMPT.yaml` and `WL-F2-LONGCTX.yaml` in `environment/task/workload/` have changed ranges for the number of prompt and output tokens. The former uses 1193 to 1247 prompt tokens and 240 to 304 output tokens, so that 8 concurrent requests exceed the KV capacity and cross a block boundary early; the latter uses 3920 to 4096 prompt tokens, so that a long request occupies more than 90% of the device's KV capacity when it ends.
-2. Before grading starts, `tests/scenarios.py` replaces or wraps the implementations of 19 checks:
+1. Values in the grading package. In `tests/package/tests/params.json` the device's HBM is 16 GiB, the KV capacity is 5120 tokens, the in-flight limit is 32 and the overload burst is 40. `WL-F2-PREEMPT.yaml` and `WL-F2-LONGCTX.yaml` in `environment/task/workload/` specify the prompt and output token ranges. The former uses 1193 to 1247 prompt tokens and 240 to 304 output tokens, so that 8 concurrent requests exceed the KV capacity and cross a block boundary early; the latter uses 3920 to 4096 prompt tokens, so that a long request occupies more than 90% of the device's KV capacity when it ends.
+2. Before grading starts, `tests/scenarios.py` replaces or wraps the implementations of 20 checks:
    - LEAF-009: the metrics are already complete after deployment and before the first request is sent; labeled series are verified after the requests. LEAF-010: the response conforms to `FlushResult` in `admin.yaml`.
    - COMP-011: redeploys once and probes while the model is loading. Before loading ends, the endpoint file has been written and the addresses accept connections, `/readyz` does not return 200, a chat request gets a 503 within 1000 milliseconds, and `deploy.sh status` does not report ready.
    - E2E-002: adds one invalid request and one nonexistent model to the workload, and verifies one by one the request counts, token counts, queue depth, number of KV blocks, and the counts and means of the two histograms.
@@ -172,17 +175,17 @@ Each check gets its own PASS, FAIL or INCONCLUSIVE (the evaluation program did n
 - When a run takes longer than `max(3 × timeout_s, timeout_s + 600)` seconds, the check fails. Infrastructure errors are retried at most twice; if the check still does not succeed, it has no verdict. A cleanup error is only logged and the containers are force-removed; no check is affected.
 - The overall grading time limit is given by `CB_GRADE_TIMEOUT_S`, 43200 seconds by default. Grading stops when the time left is not enough for another check, and checks that did not run fail.
 
-The evidence files are `native/result.json`, `native/tests.json`, `native/acquisition.jsonl`, `native/build.json`, `native/build.log`, `native/grader.log`, `containers.jsonl`, `driver.log`, `cleanup.log`, `network.id`, `kit-validation.log`, `kit-manifest.sha256` and `images.txt`.
+The evidence files are `native/result.json`, `native/tests.json`, `native/acquisition.jsonl`, `native/build.json`, `native/build.log`, `native/grader.log`, `containers.jsonl`, `driver.log`, `cleanup.log`, `network.id`, `kit-validation.log` and `images.txt`.
 
 ### Host requirements
 
 - CPUs: `evaluate.py` sorts the CPUs available to the evaluator container by number. The first 4 go to node `n1` and the next 4 to the grader side: the 1st of those is dedicated to the device container, and the other 3 go to the load generator and the validators in the evaluation process. With fewer than 7 CPUs available, it exits with 3 and does not grade. `[verifier.host]` in `task.toml` says 8.
-- CPU instruction set: every CPU must support x86-64-v3 (AVX2, BMI1, BMI2, FMA, F16C, LZCNT, MOVBE). The oracle loads the kit's libraries only on such CPUs (`shared/simaccel/oracle/simaccel_oracle/paths.py`); if this is not met, it exits with 3 and does not grade.
+- CPU instruction set: every CPU must support x86-64-v3 (AVX2, BMI1, BMI2, FMA, F16C, LZCNT, MOVBE). The oracle loads the kit's libraries only on such CPUs (`infrastructure/simaccel/oracle/simaccel_oracle/paths.py`); if this is not met, it exits with 3 and does not grade.
 - There is no written requirement for memory or disk, and the adapter does not verify them. The container memory limits above can serve as a guide.
 
 ### Go modules
 
-The reference solution is built with `go build -mod=vendor`. The Go modules it depends on (gRPC, protobuf, the rpc part of genproto and three `golang.org/x` libraries, 740 files in total) are not in the repository. They are published as the asset image `f2-vendor-30596c1c`, which contains `/infracraftbench-assets/vendor` and `/infracraftbench-assets/manifest.sha256`, a list of those 740 files; the launcher verifies the files against the list after unpacking. `go.mod`, `go.sum` and `vendor_keep.go` are still in `solution/app/`.
+The reference solution is built with `go build -mod=vendor`. The Go modules it depends on (gRPC, protobuf, the rpc part of genproto and three `golang.org/x` libraries, 740 files in total) are not in the repository. They are published as the asset image `f2-vendor-30596c1c`, which contains `/infracraftbench-assets/vendor` and `/infracraftbench-assets/manifest.sha256`, a list of those 740 files. `go.mod`, `go.sum` and `vendor_keep.go` are still in `solution/app/`.
 
 - When grading the reference solution, the adapter copies this tree as `package/solution/vendor/`. The assembled reference solution has 810 files.
 - When grading a submission, the grader adds nothing to it. The build container has no network and no module mirror, so a submission that uses third-party modules must carry them in its own directory.
@@ -190,8 +193,8 @@ The reference solution is built with `go build -mod=vendor`. The Go modules it d
 
 ### Recipes for the kit and the images
 
-`tests/build-kit <checkout> <new-dir> [trace-dir]` compiles the node agent in `shared/f1-tools` and `shared/simaccel` in a container of the build image (after applying the change to the simulated accelerator from `tests/native.patch`), assembles the shared components and the model repository with `shared/cbtools/runtime/prepare.py`, and installs the Python libraries according to `tests/requirements.txt`. That list gives the versions of nine libraries (the same as in `tasks/f1-d2/tests/requirements.txt`) and the SHA-256 of each library's wheel. pip installs with `--require-hashes --only-binary=:all:` and stops if the digest of a downloaded file does not match. `tests/prepare-traces.py` copies the two trace files from the given directory, or downloads them from the addresses recorded in `tests/trace-pins.json` when no directory is given, and verifies their sizes and digests. `tests/seal-kit` writes `manifest.sha256`. The build needs network access to download the Go modules and Python libraries.
+`tests/build-kit <checkout> <new-dir> [trace-dir]` copies `tests/runtime/simaccel/` over its private SimAccel source tree, compiles the simulator and the node agent from `infrastructure` in the build container, assembles the shared components and the model repository with `infrastructure/cbtools/runtime/prepare.py`, and installs the Python libraries according to `tests/requirements.txt`. That list gives the versions of nine libraries and the SHA-256 of each library's wheel. pip installs with `--require-hashes --only-binary=:all:` and stops if the digest of a downloaded file does not match. `tests/prepare-traces.py` copies the two trace files from the given directory, or downloads them from the addresses recorded in `tests/trace-pins.json` when no directory is given, and verifies their sizes and digests. The build needs network access to download the Go modules and Python libraries.
 
-The change that `tests/native.patch` makes to the simulated accelerator is this: when a device fault interrupts a Step, the daemon records each interrupted entry in its own diagnostic log. FLT-012 relies on these records to confirm which request the fault interrupted, so the daemon in the kit must be built with this change.
+The task uses `tests/runtime/simaccel/daemon/internal/dev/step.go`. When a device fault interrupts a Step, the daemon records each interrupted entry in its own diagnostic log. FLT-012 relies on these records to confirm which request the fault interrupted, so the daemon in the kit must be built with this change.
 
-The recipe for the build image is `shared/images/build.Dockerfile`. The recipe for the node image is the `node` stage of `shared/images/f2-runtime.Dockerfile`; see `shared/images/README.md`.
+The recipe for the build image is `images/toolchain/build.Dockerfile`. The recipe for the node image is the `node` stage of `images/toolchain/f2-runtime.Dockerfile`; see `images/toolchain/README.md`.

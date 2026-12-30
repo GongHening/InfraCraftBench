@@ -14,11 +14,9 @@ from unittest.mock import Mock, patch
 import yaml
 
 HERE = Path(__file__).parent
-import cbtools.grader.f2
-cbtools.grader.f2.__path__.insert(0, str(HERE / 'native'))     # as tests/run installs the modules
-from cbtools.grader.f2 import api, wire
-from native import context, inference, operations
-from native.context import Inconclusive, InfraError, TestFailure
+from native_grader.f2 import api, wire
+from native_grader.f2 import context, inference, operations
+from native_grader.f2.context import Inconclusive, InfraError, TestFailure
 
 CONFIG = json.loads((HERE / 'package/tests/params.json').read_text())
 MS = 1_000_000
@@ -189,7 +187,7 @@ class MetricsTests(unittest.TestCase):
                 self.judge(**change)
 
     def test_addresses_are_added_up(self):
-        from cbtools.grader import promparse
+        from native_grader import promparse
         text = ('llm_requests_total{model="sim-7b-v1",code="200"} 2\nllm_requests_total{model="unknown",code="200"} 1\n'
                 'llm_kv_blocks_used 3\nllm_ttft_seconds_count 2\n')
         ctx = synthetic()
@@ -305,7 +303,7 @@ class CacheTests(unittest.TestCase):
         ctx = synthetic('OPS-009')
         ctx.cached_blocks.return_value = list(flushed)
         module = SimpleNamespace(bounded_cache_view=Mock(side_effect=views))
-        with patch.dict('sys.modules', {'cbtools.grader.f2.inference': module}), \
+        with patch.dict('sys.modules', {'native_grader.f2.inference': module}), \
              patch.object(operations, 'wait_until_ns') as wait, \
              patch.object(operations, 'replay', return_value=[wire.Response(ended_ns=7), wire.Response(ended_ns=9)]):
             operations.sustained(ctx)
@@ -356,7 +354,7 @@ class ThroughputTests(unittest.TestCase):
         def closed(ctx, name, clients, seconds):
             with lock:
                 return [None] * (next(intervals) if name == 'MIX' else 6)
-        with patch.object(inference, 'closed', closed), patch.dict('sys.modules', {'cbtools.grader.f2.operations': ops}):
+        with patch.object(inference, 'closed', closed), patch.dict('sys.modules', {'native_grader.f2.operations': ops}):
             inference.concurrent_work(ctx)
         ops.still_running.assert_called_once()
 

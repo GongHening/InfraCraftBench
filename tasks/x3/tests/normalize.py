@@ -34,7 +34,7 @@ checks = check_rows(profile, plan, rows)
 gates = [check['status'] for check in checks if check['gate']]
 status = 'FAIL' if 'FAIL' in gates else 'PASS' if set(gates) == {'PASS'} else 'INCONCLUSIVE'
 evidence = [path for path in (
-    'grade.log', 'preflight.log', 'native.exit', 'runtime-lock.json', 'image-identities.json', 'reference-source.json',
+    'grade.log', 'preflight.log', 'native.exit', 'runtime-lock.json', 'reference-source.json',
     'native/evidence/evidence.json', 'native/evidence/runtime-export.json',
     *('native/' + name for name in ('result.json', 'partial-results.json', 'driver.stdout', 'driver.stderr', 'plan.json',
                                  'cli-observations.json')),

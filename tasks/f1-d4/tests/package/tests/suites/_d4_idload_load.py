@@ -27,7 +27,7 @@ import time
 
 import yaml
 
-from cbtools.grader.context import InfraError, Inconclusive
+from native_grader.context import InfraError, Inconclusive
 from _d4_helpers import write_json
 from _d4_named_load import KEYS, NamedLoad, timely_fraction
 

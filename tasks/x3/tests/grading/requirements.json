@@ -677,7 +677,7 @@
     "id": "REQ-X3-MEM-001",
     "level": "MUST",
     "section": "5.13",
-    "text": "No participant container may be OOM-killed in a fault-free family; during the 16-update `clean` family each rollout worker Pod's memory peak MUST stay at most 1073741824 bytes and the trainer Pod's at most 2147483648 bytes (provisional).",
+    "text": "No participant container may be OOM-killed in a fault-free family; during the 16-update `clean` family each rollout worker Pod's memory peak MUST stay at most 1073741824 bytes and the trainer Pod's at most 2147483648 bytes.",
     "checks": [
       "X3-MEM-001"
     ],

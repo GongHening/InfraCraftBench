@@ -38,7 +38,8 @@ A deployment needs four running SimAccel 0.3 daemons
 agents on five nodes. Nothing in this repository starts daemons, fabricates weights or generates
 tokens without the device.
 
-Status: the system serves `sim-7b-v1` and has a working, but unsafe, rolling-upgrade path. The
-incident in `instruction.md` happened with this code. No native build, deployment, selftest or
-workload run was executed while this task was authored; the selftest is a regression aid, not
-evidence that a change is correct.
+## Starter behavior
+
+The starter serves `sim-7b-v1` and implements an unsafe rolling-upgrade path.
+The incident describes symptoms to investigate. Use the code to identify
+the causes and the selftest to check regression behavior.

@@ -1,26 +1,9 @@
 #!/usr/bin/env bash
-# Stage the grading sources of S11 in an empty directory: prepare-evaluator DESTINATION [--paced]
-# The native sources (grading/) get the adapter's changes (evaluator/grading.patch) and its collection
-# programs (evaluator/driver). With --paced the collectors that send at an absolute deadline are added
-# (paced_baseline.py, paced_observe.py and deadline.py).
+# Copy S11's native evaluator and collectors to a private working directory.
 set -euo pipefail
-
-destination=$1
+destination=${1:?expected a destination directory}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-inputs="$here/evaluator"
 cp -a "$here/grading/." "$destination/"
-cp -a "$here/../../../shared/simaccel/interfaces/simaccel_admin.proto" "$destination/oracle/"
+cp -a "$here/../../../infrastructure/simaccel/interfaces/simaccel_admin.proto" "$destination/oracle/"
 cp "$here/performance.json" "$destination/performance.json"
-cd -- "$destination"
-patch --batch --forward --fuzz=0 -p1 < "$inputs/grading.patch"
-cp -a "$inputs/driver" ./driver
-
-if [[ "${2:-}" == --paced ]]; then
-    mkdir paced-input
-    cp -a driver paced-input/driver
-    patch -d paced-input --batch --forward --fuzz=0 -p1 < "$inputs/pacing.patch"
-    cp "$inputs/deadline.py" driver/deadline.py
-    mv paced-input/driver/baseline.py driver/paced_baseline.py
-    sed 's/^from baseline import /from paced_baseline import /' paced-input/driver/observe.py > driver/paced_observe.py
-    rm -rf -- paced-input
-fi
+cp -a "$here/evaluator/driver" "$destination/driver"

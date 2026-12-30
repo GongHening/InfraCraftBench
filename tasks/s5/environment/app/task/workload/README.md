@@ -2,7 +2,7 @@
 # WL-S5 development workload (synthetic)
 
 * `WL-S5.json` — populations, size classes, operation rates and the `tw-content-v1` content
-  generator. Every number is an authored development value, not a production statistic.
+  generator. All values describe a synthetic workload.
 * `generate.py --seed N --scale S --out FILE` — seeded JSONL schedule with the same structure.
   `--scale 0.02` gives a laptop-sized run against the local deployment; `1.0` is the full size of
   `WL-S5.json`. The graded trials use the compact corpus of `../spec.md` §4.

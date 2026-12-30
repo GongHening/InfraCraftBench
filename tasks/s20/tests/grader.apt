@@ -1,3 +1,0 @@
-# Ubuntu packages the S20 grading program calls on the host side, beyond the grader base image.
-# topology.py creates the per-case SSH keys with ssh-keygen and reaches every node through ssh.
-openssh-client

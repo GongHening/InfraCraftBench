@@ -1,11 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Reference decomposition tree of F1-D3 (spec §4, "D 3" row), its contracts and coupling edges.
-# Not part of the participant package; the oracle ablations O1/O2 hand out derived views of it.
-# - The D2 subtree (protocol service, engine, operations plane) is kept as is. Spec §4 lists eight
-#   persistence leaves; they are merged into four here so that every internal node branches 2-4 ways
-#   (spec §4: responsibilities may be merged, the depth may not change).
-# - Coupling edges: the D2 instances (F1-D2:*) still hold at D3 and are re-checked by the inherited
-#   tests; the F1-D3:* instances are new. `client` and `environment` are outside the tree.
+# Reference decomposition tree and coupling constraints for F1-D3. The persistence subtree
+# groups log, snapshot and recovery responsibilities. The protocol, engine and operations
+# checks also cover inherited F1-D2 constraints. The client and environment roles are external
+# to the tree. See trace.csv for the mapping from requirements and checks to nodes and traps.
 task: F1-D3
 nodes:
   - id: root

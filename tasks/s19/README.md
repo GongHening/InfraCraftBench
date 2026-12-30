@@ -1,8 +1,9 @@
 # S19: Heron, hangs and activation memory in pipeline-parallel training
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S19` to build the local image `infracraftbench-grader:s19`, then run `tasks/s19/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S19 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -13,18 +14,17 @@ Heron is a system for training a small causal GPT on a CPU-only cluster. The mod
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, and the only copy in the repository. |
-| `task.toml` | Task metadata: grading profile, grading host requirements. |
+| `task.toml` | Grading profile, host requirements and the `s19-runtime` and `f3-corpus-v1` dependencies. |
 | `environment/Dockerfile` | The image recipe of the agent's working environment: the published runtime image plus the starter tree placed in `/app`. |
 | `environment/app/` | The starter tree, 88 files in total. `codebase/trainer/heron/` is the stage runtime (11 files), `codebase/controller/` is the Go module (`heron-controller`, `heron-agent` and the command line `heronctl`, 20 files), `codebase/watchdog/` is the C++17 watchdog (11 files), and `codebase/workload/heron_workload/` is the immutable workload library (8 files). `task/` holds the immutable specification, requirements, interface cards, workload description and fault plan (22 files). `tests/` holds the public unit tests, the self-test runner and an end-to-end smoke test. The top level also has `build.sh`, `deploy.sh`, `selftest.sh`, `README.md`, `SCORING.md`, `provenance.md`, `toolchains.lock.json`, `deploy/topology.example.json` and `STATUS.yaml`. `STATUS.yaml` is a self-assessment skeleton that lists every requirement as `not_done`, which the task statement asks the agent to rewrite. |
 | `solution/` | The reference solution. `solve.sh` overlays `solution/app/` on the starter tree; it contains the controller, agent, stage runtime, watchdog and tests. The recovery state of `local_stage` lives on each worker node, and the controller coordinates the new process and the new rendezvous address. |
-| `tests/test.sh` | Grades one submission under the [binary scoring rules](../../docs/scoring.md); grades the bundled reference solution when `--submission` is not given. |
-| `tests/run`, `tests/single_host.py` | The grader's entry point. `run` picks an interpreter and starts `single_host.py`, which does the preparation, drives all cases, seals the captured results and combines them into the verdict. |
+| `tests/test.sh`, `tests/single_host.py` | The grader's entry point. `test.sh` picks an interpreter and starts `single_host.py`, which does the preparation, drives all cases, seals the captured results and combines them into the verdict. |
 | `tests/cluster.py`, `capture_case.py`, `observe.py`, `faults.py`, `partition.py`, `readiness.py` | Execution of a single case: creating the network and node containers, submitting the job and polling the public interfaces, observing processes and checkpoints from outside the containers, injecting faults, and sampling readiness. |
 | `tests/single_plan.py`, `tests/scoring.py` | The case sizes of the single-host profile, the timing windows, the corrupted shard verification and the logic that combines results. |
 | `tests/management_proxy.py`, `tests/instrumentation/sitecustomize.py` | The evaluator's HTTP proxy (delays on the management path) and the observation hooks installed in the stage processes. |
 | `tests/evaluator/` | The evaluator's criteria and data, 55 files in total. `checks.json` maps each of the 38 checks to one criterion function. The criteria are in `checks_core.py`, `checks_pipeline.py`, `checks_ckpt.py`, `checks_ft.py`, `checks_local.py` and `checks_obs.py`; S19-CKP-002, S19-PRF-001 and S19-PRF-002 run through wrappers of the same name in `tests/scoring.py`. `plan.py` generates the cases and probes; `replay.py` is the independent single-process numerical reference; `baseline_engine.py` is the comparison training engine for paired timing; `evidence.py` and `evidence.schema.json` define the structure of the captured results; `contracts/task/` (22 files) and `oracle_workload/` (8 files) are the evaluator's copies of `task/` and of the workload library in the starter tree. |
-| `tests/image/` | The recipe of the runtime image, `Runtime.Dockerfile`; a record of the image contents, `runtime-assets.json`; and `runtime-lock.json`, a copy of the runtime lock in the asset directory. Grading does not read these three files. |
-| `tests/profile.json`, `tests/release.json` | The profile declares the seeds, container roles, checks and the cases that the captured results should cover; `release.json` records the digests of the published images and assets used by this task. |
+| `tests/runtime/` | The runtime recipe and package list for the published build. |
+| `tests/profile.json` | Seeds, container roles, checks and cases the captured results should cover. |
 
 The starter tree ships two entry points that can be run directly. `./build.sh` builds the three Go programs, the watchdog and the watchdog's test program offline, and checks that the Python source of the stage runtime can be parsed; it needs `go`, `g++` and `python3`. `./selftest.sh --out <file>` runs the public tests after the build and writes a JUnit report. These are the two scripts that the grader runs in the runtime image.
 
@@ -34,17 +34,17 @@ The starter tree ships two entry points that can be run directly. `./build.sh` b
 
 ### Entry point
 
-`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade --task S19`, which starts the local grader image by default. The launcher in the grader image pulls the runtime image and the asset image by the digests in `tests/release.json`, verifies the image IDs, unpacks the asset image next to the output directory, and sets the environment variable `S19_RUNTIME_DIR` to the unpacked top-level directory. The supervisor then runs `tests/run --repo <checkout> --out <output> [--submission <submission>]`.
+`./icb grade --task S19 --out NEW_DIR` starts the shared grader. `task.toml` selects `s19-runtime` from [images/catalog.toml](../../images/catalog.toml) and `f3-corpus-v1` from [assets/catalog.toml](../../assets/catalog.toml). The launcher sets `S19_RUNTIME_DIR` to the unpacked asset directory. The supervisor runs `tests/test.sh --repo <checkout> --out <output> [--submission <submission>]`.
 
-The grader validates the captured results with Draft 2020-12 JSON Schema and needs jsonschema 4 or newer. `run` chooses an interpreter in the following order: the interpreter named by the environment variable `S19_EVAL_PYTHON` or `CB_PYTHON`; a `python3` that can import this validator; and if there is neither, it creates a container from the runtime image without starting it, copies CPython 3.13 and jsonschema 4.26.0 from the image to a temporary directory next to the output directory, and deletes that directory when grading ends.
+The grader validates the captured results with Draft 2020-12 JSON Schema and needs jsonschema 4 or newer. `test.sh` chooses an interpreter in the following order: the interpreter named by the environment variable `S19_EVAL_PYTHON` or `CB_PYTHON`; a `python3` that can import this validator; and if there is neither, it creates a container from the runtime image without starting it, copies CPython 3.13 and jsonschema 4.26.0 from the image to a temporary directory next to the output directory, and deletes that directory when grading ends.
 
-The temporary directory is named `.s19-evaluator-python.XXXXXXXX`, where the last eight characters are random. `run` deletes it when it exits, including an exit caused by SIGTERM or SIGINT; the directory remains when `run` is killed by SIGKILL. After a forced stop, first verify that the temporary directory belongs to this run, then clean it up. The container created to export the interpreter carries the label of this run and is cleaned up together with the run's other containers.
+The temporary directory is named `.s19-evaluator-python.XXXXXXXX`, where the last eight characters are random. `test.sh` deletes it when it exits, including an exit caused by SIGTERM or SIGINT; the directory remains when `test.sh` is killed by SIGKILL. After a forced stop, first verify that the temporary directory belongs to this run, then clean it up. The container created to export the interpreter carries the label of this run and is cleaned up together with the run's other containers.
 
 ### Preparation
 
 `single_host.py` first verifies the host, runtime and declared test plan (steps 1 to 4); the submission has not been read at this point. If anything is not satisfied, grading does not start: the exit code is 3, the last line of output says what is missing, and no `result.json` is written.
 
-1. Verify the asset directory: the SHA-256 of `runtime-lock.json` must be `64b0db73…` (pinned in `tests/cluster.py`), and the SHA-256 of `corpus-v1/manifest.json` must equal `dataset_manifest_sha256` in the lock (`d63b07ca…`).
+1. Check that the corpus manifest agrees with the dataset specified by the selected runtime.
 2. Assemble the bundled reference solution: copy `environment/app` to `<output>/raw/reference-materialized` and run `solution/solve.sh` on it. This step is also completed when a submission is graded, because the comparison platform for paired timing is built from the reference solution. The tree is placed under the output directory because the task directory must not change in any way during a grading run.
 3. Verify that the seeds in `tests/evaluator/plan.py` and the checks in `checks.json` agree with `tests/profile.json`.
 4. Verify the host: at least 6 logical CPUs are available, the processor has the x86-64-v3 instruction set, cgroup v2 is in use, the kernel is 5.19 or newer, Docker works and the runtime image with ID `sha256:31bacd4a…` is present locally, and `nsenter` and `nft` can be run as root (or through `sudo -n`).
@@ -150,23 +150,22 @@ In the output directory, `result.json` is the verdict. `raw/capture.json` is the
 
 ### Images and assets
 
-- The local grader image is used by default. `--image` selects another compatible `binary-v3` image.
-- Runtime image `s19-runtime-31bacd4a`: `docker.io/congraaa/infracraftbench@sha256:31bacd4a0c6bf0fc242a73d11e705ac623097a89328d7adb9166a03154311280`. Its image ID is the same as this digest and is also pinned in `tests/release.json` and in `IMAGE` in `tests/cluster.py`. The build, the self-test, the five nodes, the numerical reference and the proxy all use it, and `environment/Dockerfile` is also based on it. It consists of a base image with the Go and C++ toolchains (`docker.io/congraaa/infracraftbench@sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340`) plus two parts: CPython 3.13.16 installed with uv 0.13.0 (`/opt/infracraftbench/cpython`), and a virtual environment (`/opt/infracraftbench/torch-venv`) with Torch 2.14.1+cpu, NumPy 2.5.5, safetensors 0.8.0, jsonschema 4.26.0 and others. The SHA-256 of the three wheels and the versions of the distributions in the virtual environment are recorded in `tests/image/runtime-assets.json`; the interpreter version and the digests of the three wheels agree with `F3_PYTHON_VERSION`, `TORCH_SHA256`, `NUMPY_SHA256` and `SAFETENSORS_SHA256` of `shared/pins.env` in the shared library.
-- Asset image `f3-corpus-v1-d63b07ca-6734fa63` (`sha256:6734fa63…`, see `tests/release.json`): provides the training corpus `corpus-v1/` and the runtime lock `runtime-lock.json`. The corpus is generated from 455 Project Gutenberg texts and is not in the repository; its sources and license notes are in `PROVENANCE.yaml` at the repository root. The shared library is not in the working tree; `tools/image/stage-inputs` takes it from the commit it is pinned to. In it, `shared/corpus` holds the script for rebuilding the corpus, `build.py`, the text list `corpus-v1.pin`, and the dependency versions of the build environment, `requirements.txt`; `--expect-manifest` of `build.py` verifies the manifest digest `d63b07ca…` (that is, `CORPUS_MANIFEST_SHA256` in `shared/pins.env`). Grading does not read `shared/corpus` or `shared/pins.env`.
+- `--image` selects an alternate build of the shared grader.
+- Runtime image `s19-runtime-31bacd4a`. The adapter uses the local alias `infracraftbench-s19-runtime:dev`.
+- Asset image `f3-corpus-v1-d63b07ca-6734fa63` supplies `corpus-v1/` and `runtime-lock.json`.
 
 ### Host requirements
 
 - 30 available logical CPUs. The five nodes of each case are limited to 6 CPUs in total, and apart from the paired timing runs, at most five cases run at the same time. When fewer logical CPUs are available, one case runs per 6 CPUs, nodes do not compete for CPU, and grading takes correspondingly longer. With fewer than 6, grading does not start.
 - Linux 5.19 or a newer kernel (for the cgroup's `memory.peak`), cgroup v2 only, and a processor that supports x86-64-v3.
 - The grader reads `/proc` entries and cgroup files of processes in the node containers, sends signals to these processes and accesses the nodes directly by their addresses on the internal network. The grader container therefore runs privileged and uses the host's process, cgroup and network namespaces.
-- Docker uses the containerd image store: the grader looks up the runtime image by image ID, and this ID equals the digest of the image manifest.
 - The memory limits of the node containers add up to 12 GiB per case, and to 60 GiB with five cases in parallel; `task.toml` does not state memory or disk.
 
-When running `tests/run` directly, without the grader image, you must set `S19_RUNTIME_DIR` and `CB_SINGLE_HOST_RUN` (the run identifier written to the container labels) yourself; `CB_DOCKER` defaults to `sudo -n docker`.
+When running `tests/test.sh` directly, without the grader image, you must set `S19_RUNTIME_DIR` and `CB_SINGLE_HOST_RUN` (the run identifier written to the container labels) yourself; `CB_DOCKER` defaults to `sudo -n docker`.
 
 ## Planted defects
 
-The starter tree is a legacy system with deliberate defects. The table below comes from the defect register made when the task was written. Locations are relative to `environment/app/`, and `trainer/`, `controller/` and `watchdog/` are all under `codebase/`. The grader does not read this register.
+The table lists the planted defects in the starter. Locations are relative to `environment/app/`, and `trainer/`, `controller/` and `watchdog/` are all under `codebase/`. The grader does not read this table.
 
 | ID | Location | Defect | Checks that find it | Category |
 | --- | --- | --- | --- | --- |

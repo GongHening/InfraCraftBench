@@ -1,0 +1,14 @@
+*
+!go.mod
+!go.sum
+!loadgen/
+loadgen/*
+!loadgen/idload/
+!internal/
+internal/*
+!internal/kvp/
+!internal/workload/
+**/*_test.go
+**/.env
+**/*.key
+**/*.pem

@@ -163,7 +163,7 @@
     }
   ],
   "inputs": [
-    "shared/simaccel",
+    "infrastructure/simaccel",
     "LICENSE"
   ],
   "coverage": {

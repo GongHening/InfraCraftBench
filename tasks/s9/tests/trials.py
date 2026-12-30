@@ -525,6 +525,7 @@ def main():
     args.out.mkdir(exist_ok=True)
     key = secrets.token_bytes(32)
     # This v3 corpus domain separator is part of the reproducible workload.
+    # The domain separator fixes the corpus bytes for this profile.
     nonce = hmac.new(key, b"conwaybench/S9/single-host-v3/corpus", hashlib.sha256).digest()
     key_file = args.out / "evaluator.key"
     fd = os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

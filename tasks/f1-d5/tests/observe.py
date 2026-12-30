@@ -66,7 +66,7 @@ scenario_filter = {name.split("=", 1)[1] for name in sys.argv[1:] if name.starts
 phase = next((name.split("=")[1] for name in sys.argv[1:] if name.startswith("phase=")), "qualification")
 checks = json.loads(Path("/grader/checks.json").read_text())
 if phase in ("regular", "qualification"):
-    # Graded runs pass an explicit allowlist. Keep the historical order for
+    # Graded runs pass an explicit allowlist. Use a fixed order for
     # ad hoc multi-check collections, which share one deployment.
     priority = {"F1-D5-DEP-001": -2, "F1-D5-OPS-002": -1,
                 "F1-D5-OBS-002": len(checks) + 1, "F1-D5-FLT-005": len(checks) + 2,

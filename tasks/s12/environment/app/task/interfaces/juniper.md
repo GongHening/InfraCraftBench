@@ -5,8 +5,7 @@ This card is normative for the S12 change request. Version `juniper-api-v1` is w
 in `juniper/` implements; `v2` adds tenant-scoped adapter versions, the `latest` alias, pins and
 per-adapter usage. Every v1 request that a v1 client could send keeps its v1 meaning unless this card
 says otherwise. The device semantics are those of `simaccel.md` (interface 0.3); the tokenizer is
-`tokenizer.md`. Numbers marked *(provisional)* are authored development values, not calibrated
-measurements.
+`tokenizer.md`. Workload parameters are synthetic and lack independent calibration.
 
 ## 1. Services
 

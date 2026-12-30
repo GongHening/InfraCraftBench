@@ -32,7 +32,7 @@ def limits(name, filesystem):
 
 def build(run_process, source, output, environment, log):
     work = source.parent
-    sdk_uid = 21101  # x3build in the pinned builder image
+    sdk_uid = 21101  # x3build in the builder image
     for private in (work, Path(environment['HOME']), source, *source.rglob('*')):
         os.chown(private, sdk_uid, sdk_uid, follow_symlinks=False)
     name = 'cbx3-sdk-build-' + secrets.token_hex(8)

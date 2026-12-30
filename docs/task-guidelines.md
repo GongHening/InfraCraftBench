@@ -32,7 +32,7 @@ Two engineers who read the task independently should write graders that accept t
 
 ## Solvable
 
-Provide the reference as source in `solution/`. Run it through the normal entry point, `tests/test.sh` without `--submission`, on a
+Provide the reference as source in `solution/`. Run it through the normal entry point, `./icb grade --task ID --out DIR` without `--submission`, on a
 host with the documented resources. Also grade it as a submission: the paired comparison must work with two equal systems.
 
 ## Difficult for a good reason
@@ -73,9 +73,9 @@ feed the verdict code with correct and defective observations. `tools/check-offl
 
 - [ ] `instruction.md` is complete and starts with the public canary
 - [ ] `task.toml` has metadata, the profile name and honest host requirements
-- [ ] Base images are pinned by digest, and builds of a submission work offline
-- [ ] `profile.json` lists every check, seed and coverage rule, and `release.json` pins the runtime images
-- [ ] `tests/rubric.json` gives every required check a group and points, and `grader/ranking.json` weights each group
+- [ ] The base images are available and the submission builds offline
+- [ ] `profile.json` lists every check, seed and coverage rule, and `[runtime]` in `task.toml` selects the required images and assets
+- [ ] `tests/rubric.json` gives every required check a group and points, and `src/infracraftbench/reporting/ranking.json` weights each group
 - [ ] The reference passes on a clean host, alone and as a submission
 - [ ] Known defective variants fail the intended checks
 - [ ] `README.md` explains grading, planted defects and the reference solution to maintainers

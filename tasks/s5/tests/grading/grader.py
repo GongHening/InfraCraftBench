@@ -375,7 +375,7 @@ def main():
               "infrastructure": infrastructure,
               "limitations": ["Relative performance is evaluated separately from the functional checks.",
                               "Topology checks depend on the external driver that collects the raw evidence.",
-                              "Authoring was not runtime-validated."]}
+                              "The standalone report does not certify the runtime environment."]}
     (out / "result.json").write_text(json.dumps(clean_json(result), indent=2, allow_nan=False) + "\n")
     print(json.dumps({"task": "S5", "status": overall, "result": str(out / "result.json")}))
     return 0 if overall == "PASS" else 1 if overall == "FAIL" else 2

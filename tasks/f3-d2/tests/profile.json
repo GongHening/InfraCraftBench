@@ -68,9 +68,7 @@
       "gate": true
     }
   ],
-  "inputs": [
-    "shared/cbtools"
-  ],
+  "inputs": [],
   "coverage": {
     "seeds": [
       {

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Build the four grading tools of F1-D4 (idfs, idcheck, idload, idnode) on the grading host.
+#
+#   prepare CHECKOUT NEW_DIR
+#
+# The task uses infrastructure with its own idfs.go as fault-injection/idfs/main.go. The tools are
+# compiled in a container of the build and node image, which CB_F1_D4_IMAGE names; when no image of that
+# name exists it is built from the Dockerfile next to this file. The Go modules are fetched from
+# proxy.golang.org. The tools are left in NEW_DIR/bin.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+repo=$(realpath "${1:?repository path required}")
+out=$(realpath -m "${2:?tool output path required}")
+[[ ! -e "$out" ]]
+mkdir -p "$out/bin" "$out/source"
+cp -R "$repo/infrastructure/"{go.mod,go.sum,internal,fault-injection,loadgen} "$out/source/"
+cp "$here/idfs.go" "$out/source/fault-injection/idfs/main.go"
+read -r -a docker <<< "${CB_DOCKER:-docker}"
+image=${CB_F1_D4_IMAGE:-infracraftbench-f1-d4:single-host-v1}
+if ! "${docker[@]}" image inspect "$image" >/dev/null 2>&1; then
+    # The Dockerfile comes on standard input and the build has no context: the recipe copies no file. The
+    # Docker client refuses --file together with a Dockerfile on standard input.
+    "${docker[@]}" build --tag "$image" - < "$here/Dockerfile"
+fi
+labels=()
+if [[ -n ${CB_SINGLE_HOST_RUN:-} ]]; then
+    labels=(--label "org.infracraftbench.run=$CB_SINGLE_HOST_RUN" --label org.infracraftbench.role=preflight)
+fi
+"${docker[@]}" run --rm "${labels[@]}" --user "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$out,dst=/tooling" --workdir /tooling/source \
+    --env GOPROXY=https://proxy.golang.org --env GOMODCACHE=/tooling/modules \
+    --env GOCACHE=/tooling/go-cache --env CGO_ENABLED=0 "$image" \
+    bash -euc 'go build -trimpath -mod=readonly -o /tooling/bin/ ./fault-injection/idfs ./fault-injection/idnode ./loadgen/idcheck ./loadgen/idload'
+"${docker[@]}" image inspect "$image" --format '{{.Id}}' > "$out/image-id"
+sha256sum "$out"/bin/* > "$out/tools.sha256"

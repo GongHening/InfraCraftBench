@@ -1,8 +1,11 @@
 # S1: Harborstone, slow-disk faults while heartbeats stay healthy
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md); the grading profile is in [task.toml](task.toml).
+[Task specification](environment/app/task/spec.md) · [Scoring](environment/app/SCORING.md)
 
-In the repository root, run `tools/image/build --worktree S1` to build the local image `infracraftbench-grader:s1`, then run `tasks/s1/tests/test.sh --out NEW_DIR`.
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task S1 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -15,16 +18,15 @@ The full requirements are in `instruction.md` and `environment/app/task/spec.md`
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it start from `/app`. |
-| `task.toml` | Metadata: name of the grading profile, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Grading profile, environment and host requirements, and the `s1-toolchain` dependency. [images/catalog.toml](../../images/catalog.toml) maps its published tag to `cb-s1-rocks:dev`. |
 | `environment/Dockerfile` | The agent's working environment: puts the starter code in `/app` on top of this task's toolchain image. The toolchain image is a published image, and submissions are also built in it during grading. |
 | `environment/app/` | The starter code, 40 files: the Go service (`cmd/`, `internal/`), the Rust engine (`engine/`), the two SDKs (`sdk/`), the interface descriptions (`interfaces/`), the task description and the workloads and fault plans for development (`task/`), the public tests (`tests/public_test.py`), the build and deployment scripts, and the `STATUS.yaml` promised in the task statement (all 15 requirements marked `not_done`). |
 | `solution/` | The reference solution. `app/` has only the 16 files that differ from the starter code: 11 replaced and 5 added. `solve.sh` copies them over the starter code. |
-| `tests/test.sh` | Uses the local grader image by default; without `--submission` it grades the reference solution. |
-| `tests/run` | The grader's entry point, started by the supervisor (`shared/grader/supervisor`). |
-| `tests/profile.json`, `tests/release.json` | The grading profile (seeds, roles, checks, cases); the images used by this task and their digests. |
+| `tests/test.sh`, `tests/driver.py` | The supervisor starts `test.sh`, which runs `driver.py`. |
+| `tests/profile.json` | Seeds, roles, checks and cases. |
 | `tests/performance.json` | Declares the required check each metric belongs to and the direction of comparison; the unit of each metric is in its name. |
 | `tests/test_*.py` | Local unit tests; they start no containers. |
-| `tests/Containerfile`, `tests/Evaluatorfile` | The recipes of the two images built on the spot during grading: the former builds the submission without network in the toolchain image, the latter compiles the grader side's own three programs. |
+| `tests/runtime/Containerfile`, `tests/runtime/Evaluatorfile` | The recipes of the two images built on the spot during grading: the former builds the submission without network in the toolchain image, the latter compiles the grader side's own three programs. |
 | `tests/evaluator/` | The rest of the grader's source, 14 files: cluster and container management (`runtime.py`), the timetable of workloads and faults (`scenario.py`), the check of slow-disk takeover and of receipts across restarts (`relay.py`), the verdicts (`score.py`, `behavior.py`, `history.py`, `local_mode.py`), the preloaded data (`fixture.py`, `preload.py`, `generate.py`, `traffic.py`), and three programs compiled in the grader-side image: the virtual disk library that delays and records disk calls (`device.c`), the witness that forwards and records requests between nodes (`witness.go`) and the load client (`load.go`). |
 
 ## Grading
@@ -39,23 +41,23 @@ The adapter writes the comparable values to `performance_metrics` in `result.jso
 
 The local regression command for the grading logic is `python3 -B -m unittest discover -s tests -p 'test_*.py'`, run from this task's directory. `tests/test_relay.py` covers historical receipts, tombstones, disconnects, the repair budget and the slow-disk witness. `tests/test_performance.py` covers slow requests, error responses, alert order, per-seed functional verdicts and metric completeness. `tests/test_trial.py` verifies each verdict with one synthetic load scenario. `tests/test_driver.py` covers every exit path of the grader, the checks of the submission tree and `STATUS.yaml`, collection retries and the interface rules. `tests/test_sdk.py` runs the SDK cases with the reference solution's Python SDK.
 
-Run `tasks/s1/tests/test.sh --out NEW_DIR [--submission SUBMISSION_DIR]`. It starts the local grader image through `grader/grade`, and the image runs the supervisor and the adapter. `--image` can name another compatible `binary-v3` image. The result is in `NEW_DIR/result.json` and the raw records are in `NEW_DIR/raw/`. Exit code 0 means that every scored item passed, and 1 that some scored item failed. If the host does not meet the requirements, grading does not start, the exit code is 2 and no score is produced.
+Run `./icb grade --task S1 --out NEW_DIR [--submission SUBMISSION_DIR]`. The shared grader runs the supervisor and adapter. `--image` can name a different build of the shared grader. The result is in `NEW_DIR/result.json` and the raw records are in `NEW_DIR/raw/`. Exit code 0 means that every scored item passed, and 1 that some scored item failed. If the host does not meet the requirements, grading does not start, the exit code is 2 and no score is produced.
 
 A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. The submitted source tree must not contain links that point outside the tree, dangling links, sockets or device files; otherwise it scores 0 points.
 
-A submission is a complete source tree, that is, the starter code plus the changes. When no submission is given, `tests/run` copies `environment/app/` to its own working directory and then runs `solution/solve.sh` to obtain the source tree of the reference solution.
+A submission is a complete source tree, that is, the starter code plus the changes. When no submission is given, `tests/driver.py` copies `environment/app/` to its own working directory and then runs `solution/solve.sh` to obtain the source tree of the reference solution.
 
 ### Procedure
 
-1. Host verification. Before touching the submission, the grader verifies the [host requirements](#host-requirements) and the ID of the toolchain image, builds the grader-side image from `tests/Evaluatorfile`, and then uses a `preflight` container to actually try out the network, address reachability and the process IDs of disk events. If anything is not satisfied, it ends with exit code 3, the last line says what is missing, and no result is written.
-2. Build. Remove build products from the source tree, then run `./build.sh` as a non-root user in a Docker build without network or cache, following `tests/Containerfile`, to obtain the candidate image.
+1. Host verification. Before touching the submission, the grader verifies the [host requirements](#host-requirements) and the availability of the toolchain image, builds the grader-side image from `tests/runtime/Evaluatorfile`, and then uses a `preflight` container to actually try out the network, address reachability and the process IDs of disk events. If anything is not satisfied, it ends with exit code 3, the last line says what is missing, and no result is written.
+2. Build. Remove build products from the source tree, then run `./build.sh` as a non-root user in a Docker build without network or cache, following `tests/runtime/Containerfile`, to obtain the candidate image.
 3. Twelve scenarios. Each of the three seeds (352091, 230343, 768988) runs three load plans (sustained, jitter, restart) and one separate takeover plan (relay). Three scenarios run at the same time, each with its own process and its own set of containers, networks and data directories.
 4. Regression and SDKs. After the twelve scenarios, another cluster is started for the interface regression and the public self-test, and then the two SDKs are checked separately.
-5. Summary. `tests/run` gives the status of each of the 15 checks in `tests/profile.json` and the overall status.
+5. Summary. `tests/driver.py` gives the status of each of the 15 checks in `tests/profile.json` and the overall status.
 
 A problem in one scenario, stage or collection action affects only the checks that depend on it; the other checks reach their verdicts as usual. When the overall time limit expires, the grader receives SIGTERM, stops the remaining cases and writes the result from the verdicts it already has.
 
-`tests/run --trial PLAN-SEED` runs only one scenario, for troubleshooting; the adapter's overall status obtained this way is always INCONCLUSIVE.
+For troubleshooting, `tests/test.sh --repo CHECKOUT --out NEW_DIR --trial PLAN-SEED` runs one scenario. The adapter always reports INCONCLUSIVE for this partial run.
 
 ### Containers in a scenario
 
@@ -166,11 +168,10 @@ These requirements are also recorded in `[verifier.host]` of `task.toml`.
 - `net.unix.max_dgram_qlen` must be at least 512 (the systemd default). Disk events are carried over Unix datagram sockets, and a queue that is too short loses events.
 - The working directory `CB_S1_WORK_ROOT` and the socket directory `CB_S1_SOCKET_DIR` are in `/var/tmp/infracraftbench-s1` by default, and the parent of the data directories, `CB_S1_STATE_ROOT`, is `/dev/shm/infracraftbench-s1` by default. Unix socket addresses have a maximum length, so keep the paths short.
 - The grader accesses the containers' addresses on Docker bridges directly from the host's network namespace. In the SDK checks, containers must be able to reach ports on which the host listens at the bridge's gateway address.
-- The Docker engine must use the containerd image store: `tests/run` compares the image ID of the toolchain image with a pinned digest, and this digest, recorded in `tests/release.json`, is also the image's manifest digest.
 
 ## Planted defects
 
-The problems left in the starter code on purpose are listed below; the content comes from the defect list written when the task was authored. The grader does not read this list. The "Category" column is the classification of integration problems in the benchmark design.
+The table lists the planted defects in the starter. “Category” identifies the type of integration problem. Grading uses the checks listed for each defect.
 
 | ID | Location (relative to `environment/app/`) | Problem | Checks that detect it | Category |
 | --- | --- | --- | --- | --- |

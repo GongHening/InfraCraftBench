@@ -24,8 +24,6 @@ operation order, numerical rules and contracts are defined independently in
 `task/`. The model, sampler, numerical conventions and shard codec follow the
 InfraCraftBench F3 training family conventions and are written for this task.
 
-Realism limits: the system is compact (a few thousand lines in Python, Go and
-C++) compared with production trainers; it runs a tiny CPU model; the incident
-timeline in `task/workload/README.md` is illustrative, not measured; thresholds
-are provisional. The maintainer README records subsequent evaluation of the
-separate reference implementation.
+The compact Python, Go and C++ trainer runs a small CPU model. The incident
+timeline in `task/workload/README.md` is illustrative. The resource limits
+are workload parameters without independent calibration.

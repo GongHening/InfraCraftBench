@@ -41,12 +41,12 @@ Python 3.11+. Nothing is downloaded; there are no third-party dependencies.
 `./deploy.sh --inventory FILE --node ID` runs one node of the graded topology. The local cluster is a
 functional convenience: it isolates nothing and proves nothing about faults or performance.
 
-## Honest status
+## Starter behavior
 
 * Replicated PUT/GET/range/DELETE, versions, tombstones, idempotent uploads, the WAL, replica
   fan-out, block CRC verification and the public tests are the working 1.4 baseline.
 * The erasure-coding path is a prototype behind `features.ec_migrate`. It is known to be unsafe;
   see the incident. Metadata failover, repair, scrubbing, space accounting, metrics and the SDKs'
   read paths have the gaps described in `task/spec.md`.
-* No component of this package was built or run while authoring the task; treat comments and
-  tests as legacy artifacts of varying quality, and the interface cards as the contract.
+* The interface cards define the contract. Comments and tests in the starter describe
+  legacy behavior and may be incomplete.

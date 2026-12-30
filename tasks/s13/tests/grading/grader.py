@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S13 development evaluator. Run only inside a disposable evaluator sandbox.
+"""S13 standalone evaluator. Run only inside a disposable evaluator sandbox.
 
 python3 grader.py --submission DIR --out DIR [--topology-evidence FILE --evidence-key-file FILE]
                   [--simtok-merges FILE]
@@ -279,8 +279,8 @@ def write_result(results, out, source_hash, stage, infrastructure, started):
               "checks": rows, "requirements": requirements, "infrastructure": infrastructure,
               "gate": {s: gates.count(s) for s in ("PASS", "FAIL", "BLOCKED", "INCONCLUSIVE", "ERROR_INFRA", "VERIFIER_BUG")},
               "elapsed_s": time.monotonic() - started,
-              "release_blockers": ["runtime validation of the evaluator and driver", "same-host performance validation",
-                                   "negative and mutant controls", "realism review of the legacy system"]}
+              "release_blockers": ["Standalone results do not certify the evaluator, driver or same-host performance.",
+                                   "The report does not establish control coverage or workload realism."]}
     (out / "result.json").write_text(json.dumps(result, indent=1, default=str, allow_nan=False) + "\n")
     print(json.dumps({"task": TASK, "status": status, "result": str(out / "result.json"), "gate": result["gate"]}))
     return {"PASS": 0, "FAIL": 1}.get(status, 2)

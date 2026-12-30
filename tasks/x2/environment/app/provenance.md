@@ -22,7 +22,7 @@ Limits of realism:
 - Corpus sizes (about 1.1 million chunks at most), rates and resource limits are small enough
   for a kind cluster; production systems are larger.
 - Thresholds (freshness, deletion, purge, recall, latency, availability) are authored
-  development values, not measurements or calibrated reference results.
+  workload settings without independent calibration.
 - The deletion check inspects raw bytes for markers; it requires plaintext storage, which a
   real system might replace with encryption plus key destruction.
 - The evaluator's collection driver, BlobStore and fault infrastructure are described by

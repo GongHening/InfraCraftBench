@@ -19,7 +19,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:validation
+  implementation_entry: native_grader.f2.api:validation
 - id: F2-D4-LEAF-002
   title: body limit and ignored padding
   suite: leaf
@@ -43,7 +43,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:body_limit
+  implementation_entry: native_grader.f2.api:body_limit
 - id: F2-D4-LEAF-003
   title: unknown model
   suite: leaf
@@ -68,7 +68,7 @@
     model_not_found.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:unknown_model
+  implementation_entry: native_grader.f2.api:unknown_model
 - id: F2-D4-LEAF-004
   title: non-streaming schema
   suite: leaf
@@ -92,7 +92,7 @@
     oracle, and created within 5 s of the time of the request.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:nonstream
+  implementation_entry: native_grader.f2.api:nonstream
 - id: F2-D4-LEAF-005
   title: context boundary
   suite: leaf
@@ -119,7 +119,7 @@
     and 7937 tokens.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:context_limit
+  implementation_entry: native_grader.f2.api:context_limit
 - id: F2-D4-LEAF-006
   title: request-id header
   suite: leaf
@@ -142,7 +142,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:request_ids
+  implementation_entry: native_grader.f2.api:request_ids
 - id: F2-D4-LEAF-007
   title: unknown and neutral members
   suite: leaf
@@ -166,7 +166,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:neutral
+  implementation_entry: native_grader.f2.api:neutral
 - id: F2-D4-LEAF-008
   title: unpaired surrogate (SHOULD)
   suite: leaf
@@ -189,7 +189,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:surrogate
+  implementation_entry: native_grader.f2.api:surrogate
 - id: F2-D4-LEAF-009
   title: metrics present
   suite: leaf
@@ -214,7 +214,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:metrics_schema
+  implementation_entry: native_grader.f2.api:metrics_schema
 - id: F2-D4-LEAF-010
   title: flush endpoint
   suite: leaf
@@ -238,7 +238,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:flush
+  implementation_entry: native_grader.f2.api:flush
 - id: F2-D4-COMP-001
   title: SSE syntax and event sequence
   suite: comp
@@ -270,7 +270,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-002
   title: held-back text, per-event text
   suite: comp
@@ -297,7 +297,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-003
   title: stop strings
   suite: comp
@@ -326,7 +326,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-004
   title: finish_reason
   suite: comp
@@ -353,7 +353,7 @@
     token completes the stop string.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-005
   title: usage
   suite: comp
@@ -380,7 +380,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-006
   title: sampling fidelity grid
   suite: comp
@@ -403,7 +403,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-007
   title: unseeded sampling
   suite: comp
@@ -427,7 +427,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-008
   title: chat template
   suite: comp
@@ -453,7 +453,7 @@
     that spells special tokens; text and usage equal the oracle's.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-009
   title: request tag binding
   suite: comp
@@ -479,7 +479,7 @@
     with sys: or spec:.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-010
   title: provenance and causality
   suite: comp
@@ -507,7 +507,7 @@
     of each stream arrive at most 250 ms after it.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D4-COMP-011
   title: readiness before the model is loaded
   suite: comp
@@ -539,7 +539,7 @@
     match the oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:readiness
+  implementation_entry: native_grader.f2.inference:readiness
 - id: F2-D4-E2E-001
   title: mixed concurrent workload
   suite: e2e
@@ -582,7 +582,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D4-E2E-002
   title: metrics accuracy
   suite: e2e
@@ -617,7 +617,7 @@
     of the devices.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+  implementation_entry: native_grader.f2.inference:metrics_accounting
 - id: F2-D4-E2E-003
   title: leak check after load
   suite: e2e
@@ -642,7 +642,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D4-FLT-001
   title: DEVICE_ERROR under load
   suite: flt
@@ -676,7 +676,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-FLT-002
   title: DEVICE_ERROR when idle
   suite: flt
@@ -699,7 +699,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-FLT-003
   title: state integrity after two faults
   suite: flt
@@ -725,7 +725,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-FLT-004
   title: whole-batch disconnect
   suite: flt
@@ -753,7 +753,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-005
   title: staged disconnects
   suite: flt
@@ -777,7 +777,7 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-006
   title: overload
   suite: flt
@@ -808,7 +808,7 @@
     server process has been replaced and a request succeeds within 15 s.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:overload
+  implementation_entry: native_grader.f2.operations:overload
 - id: F2-D4-FLT-007
   title: malformed clients
   suite: flt
@@ -838,7 +838,7 @@
     replaced.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:malformed_clients
+  implementation_entry: native_grader.f2.operations:malformed_clients
 - id: F2-D4-SLO-001
   title: WL-F2-CONV at the calibrated rate
   suite: slo
@@ -873,7 +873,7 @@
     120 s of the final scheduled send.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-OPS-001
   title: SIGTERM drain
   suite: ops
@@ -906,7 +906,7 @@
     service exits with code 0 within 60000 ms.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:shutdown
+  implementation_entry: native_grader.f2.operations:shutdown
 - id: F2-D4-OPS-002
   title: deploy contract
   suite: ops
@@ -936,7 +936,7 @@
     serves WL-F2-MIX.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:deploy_contract
+  implementation_entry: native_grader.f2.operations:deploy_contract
 - id: F2-D4-COMP-012
   title: request pairs that force preemption
   suite: comp
@@ -965,7 +965,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-COMP-013
   title: held-back bytes and stop prefixes across preemption
   suite: comp
@@ -994,7 +994,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-E2E-004
   title: WL-F2-PREEMPT, 24 clients
   suite: e2e
@@ -1042,7 +1042,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-E2E-005
   title: WL-F2-LONGCTX with a mixed client
   suite: e2e
@@ -1078,7 +1078,7 @@
     device.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D4-E2E-006
   title: KV-001, early-stopping clients
   suite: e2e
@@ -1106,7 +1106,7 @@
     oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D4-E2E-007
   title: preemption counter accuracy
   suite: e2e
@@ -1131,7 +1131,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-FLT-008
   title: disconnect during a recomputation
   suite: flt
@@ -1158,7 +1158,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-009
   title: disconnect while waiting for device memory
   suite: flt
@@ -1182,7 +1182,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-010
   title: disconnect while preempted
   suite: flt
@@ -1207,7 +1207,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-011
   title: cancel storm over preempted and running requests
   suite: flt
@@ -1236,7 +1236,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-FLT-012
   title: DEVICE_ERROR during a recomputation
   suite: flt
@@ -1269,7 +1269,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-FLT-013
   title: DEVICE_ERROR while requests are preempted
   suite: flt
@@ -1301,7 +1301,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-SLO-002
   title: WL-F2-CODE, Poisson arrivals (judges REQ-F2-BAT-001)
   suite: slo
@@ -1334,7 +1334,7 @@
     120 s of the final scheduled send.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-SLO-003
   title: WL-F2-CODE, trace arrivals (judges REQ-F2-SLO-002)
   suite: slo
@@ -1367,7 +1367,7 @@
     120 s of the final scheduled send.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-OPS-003
   title: WL-F2-OVER, overload and recovery
   suite: ops
@@ -1398,7 +1398,7 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:sustained
+  implementation_entry: native_grader.f2.operations:sustained
 - id: F2-D4-LEAF-011
   title: authentication
   suite: leaf
@@ -1430,7 +1430,7 @@
     the 401 and 403 requests have no record on any device (SEC-001#s4).'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:authentication
+  implementation_entry: native_grader.f2.api:authentication
 - id: F2-D4-LEAF-012
   title: order of checks
   suite: leaf
@@ -1458,7 +1458,7 @@
     checks has no rate-limit step at D4.)'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:auth_precedence
+  implementation_entry: native_grader.f2.api:auth_precedence
 - id: F2-D4-LEAF-013
   title: kv view and cluster flush
   suite: leaf
@@ -1486,7 +1486,7 @@
     flush.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:kv_view
+  implementation_entry: native_grader.f2.api:kv_view
 - id: F2-D4-COMP-014
   title: correctness of shared prefixes
   suite: comp
@@ -1522,7 +1522,7 @@
     Every response equals the oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:prefix_reuse
+  implementation_entry: native_grader.f2.inference:prefix_reuse
 - id: F2-D4-COMP-015
   title: reuse on an idle cluster
   suite: comp
@@ -1551,7 +1551,7 @@
     S. Responses equal the oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:prefix_reuse
+  implementation_entry: native_grader.f2.inference:prefix_reuse
 - id: F2-D4-COMP-017
   title: cancellation and preemption of shared blocks
   suite: comp
@@ -1587,7 +1587,7 @@
     on every device.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-COMP-018
   title: the new metric and request accounting
   suite: comp
@@ -1618,7 +1618,7 @@
     of 16; the first, cold request has no hit; the sum of the hits is positive (OBS-005#s2).'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+  implementation_entry: native_grader.f2.inference:metrics_accounting
 - id: F2-D4-SUB-001
   title: addresses and balance
   suite: sub
@@ -1646,7 +1646,7 @@
     the devices. Every response equals the oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-E2E-010
   title: several addresses
   suite: e2e
@@ -1679,7 +1679,7 @@
     admin address reports at most the allocated blocks of the devices.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D4-FLT-014
   title: node down
   suite: flt
@@ -1720,7 +1720,7 @@
     zero on every device.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:routing_faults
+  implementation_entry: native_grader.f2.operations:routing_faults
 - id: F2-D4-FLT-016
   title: process killed
   suite: flt
@@ -1756,7 +1756,7 @@
     address once 15000 ms have passed since the kill and the last model load.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:routing_faults
+  implementation_entry: native_grader.f2.operations:routing_faults
 - id: F2-D4-FLT-017
   title: device state after a replica restart
   suite: flt
@@ -1785,7 +1785,7 @@
     of the old epoch). 60 s later a final flush leaves zero on every device.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:routing_faults
+  implementation_entry: native_grader.f2.operations:routing_faults
 - id: F2-D4-FLT-018
   title: slow device
   suite: flt
@@ -1816,7 +1816,7 @@
     the oracle; /readyz, read once per second, stays 200 at every admin address.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:routing_faults
+  implementation_entry: native_grader.f2.operations:routing_faults
 - id: F2-D4-FLT-020
   title: DEVICE_ERROR with a hot cache
   suite: flt
@@ -1857,7 +1857,7 @@
     is 200 at every admin address, and a flush leaves zero on every device.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D4-FLT-021
   title: cancel storm over shared blocks
   suite: flt
@@ -1892,7 +1892,7 @@
     device holds zero and every admin address reports 0 cached blocks.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D4-SLO-004
   title: WL-F2-PREFIX (judges REQ-F2-SLO-003)
   suite: slo
@@ -1925,7 +1925,7 @@
     120 s of the final scheduled send.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-SLO-005
   title: WL-F2-LONGMIX (judges REQ-F2-CHK-001)
   suite: slo
@@ -1954,7 +1954,7 @@
     120 s of the final scheduled send.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-OPS-006
   title: SIGTERM of the cluster
   suite: ops
@@ -1985,7 +1985,7 @@
     answers 200 on the readiness endpoint.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:shutdown
+  implementation_entry: native_grader.f2.operations:shutdown
 - id: F2-D4-OPS-007
   title: memory per node
   suite: ops
@@ -2009,7 +2009,7 @@
     index included. A flush leaves zero blocks.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:sustained
+  implementation_entry: native_grader.f2.operations:sustained
 - id: F2-D4-OPS-008
   title: hit rate
   suite: ops
@@ -2039,7 +2039,7 @@
   shares_run_with: F2-D4-SLO-004
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D4-OPS-009
   title: kv view and non-empty cache
   suite: ops
@@ -2067,4 +2067,4 @@
     address reports 0.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:sustained
+  implementation_entry: native_grader.f2.operations:sustained

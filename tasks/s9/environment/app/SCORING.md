@@ -36,7 +36,7 @@ Each check either passes or does not. Every MUST requirement has at least one ga
 
 A test that does not pass earns nothing, whatever the reason: a wrong result, a failed build, a timeout, or behavior that was not observed. The other tests keep their points.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result.
+The `binary-v3` rubric gives every scored item a PASS or FAIL result.
 The capability groups allocate 80 points to functional checks, split equally
 within each group. Checks with performance measurements share the remaining 20
 points equally, with one performance item per check. Performance points require
@@ -69,8 +69,10 @@ The evaluator reports each measurement from the single run.
 * Compare the five 24-node plans separately, from the controller's 201 to
   the last node published and active on the pinned root.
 * Measure local deployment, lease close, eviction and resumed publication,
-  daemon readiness and resumed requests. The request delay applies only if
-  data still needs to be fetched after readiness.
+  daemon readiness and resumed requests. Skip the resumed-request delay only if
+  the reference had already published the required revision at every
+  restart readiness probe. A measured reference delay requires a
+  submission measurement.
 * Measure cessation of new requests and restoration of the previous roots
   separately for failed canaries and operator aborts.
 * For shared roots, measure both warmups, both canary groups, A's rollback

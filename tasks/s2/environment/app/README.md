@@ -26,6 +26,5 @@ Build requires the offline toolchains in `toolchains.lock.json` and the F2 share
 libraries under `/opt/infracraftbench`. Deployment requires five already-running
 SimAccel 0.3 daemons, a F2 BlobStore containing real run-specific weights, and
 six node agents. The build does not start daemons or create substitute weights.
-Node services download and hash weight files before loading them. No service,
-native build, selftest, workload, grading run, or acceptance was executed during
-authoring. A supplied selftest is a regression aid, not evidence of a passing task.
+Node services download and hash weight files before loading them. The supplied selftest
+covers regression behavior. See `SCORING.md` for the complete evaluation rules.

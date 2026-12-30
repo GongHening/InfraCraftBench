@@ -16,11 +16,11 @@ import time
 import jsonschema
 import yaml
 
-from cbtools.grader.context import Inconclusive, InfraError
-from cbtools.grader.f2 import api, inference, operations, registry, wire
-from cbtools.grader.results import load_status
-from cbtools.grader.stats import early_stopping_pass
-from cbtools.grader.f2.workloads import Workloads, closed, judge_slo, replay
+from native_grader.context import Inconclusive, InfraError
+from native_grader.f2 import api, inference, operations, registry, wire
+from native_grader.results import load_status
+from native_grader.stats import early_stopping_pass
+from native_grader.f2.workloads import Workloads, closed, judge_slo, replay
 from cbtools.runtime.namespace import AgentError
 
 

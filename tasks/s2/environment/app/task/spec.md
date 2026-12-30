@@ -5,7 +5,7 @@ The assignment is an incident repair on an existing system. At elapsed 120 s,
 external demand rises from 12 to 36 logical calls/s and one of five replicas
 slows by a factor of four. The billing service's main process is killed at
 180 s. The extra demand and the slowdown end at T0=240 s. The diagnostic variant
-uses 60 calls/s. These are fixed initial values pending calibration. The captured
+uses 60 calls/s. These fixed workload values lack independent calibration. The captured
 baseline is [60,120); measurement continues through 600 s so every candidate
 recovery time through T0+60 has a complete five-minute window.
 

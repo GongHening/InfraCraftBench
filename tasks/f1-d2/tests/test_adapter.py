@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from cbtools.grader.context import InfraError
-from cbtools.grader.run import DeployFailed, Grader
+from native_grader.context import InfraError
+from native_grader.run import DeployFailed, Grader
 import result
 
-with patch.dict(os.environ, CB_F1_KIT=".", CB_F1_TASK="F1-D2", CB_F1_TRIAL=".",
+with patch.dict(os.environ, CB_F1_KIT=".", CB_F1_TRIAL=".",
                 CB_F1_NETWORK="offline", CB_SINGLE_HOST_RUN="test"):
     import evaluate
 

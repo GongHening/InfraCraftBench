@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from cbtools.runtime.f3 import driver
+from training import driver
 
 GRADING = Path(__file__).resolve().parent / "grading"
 sys.path.insert(0, str(GRADING))

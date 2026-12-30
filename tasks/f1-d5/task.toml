@@ -9,14 +9,9 @@ depth = 5
 
 [verifier]
 profile = "single-host-v7-split-history-paired"
-reference_run = "single-host-f1-d5-a17a26937fb54a929c50b01c5696d111"
-reference_duration_sec = 2544
-reference_inputs_sha256 = "71543d1295abdef3d927698843bc4fed496c455637c3f2b636e506c841734841"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:b7ae72819392d2d00b644f5e975cb393d319f50219444a3a93ad4e14169f62cb"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "inline"
+positive_metrics = ["w_put_ops_s"]
+custom_comparison = true
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -27,7 +22,7 @@ dockerfile = "environment/Dockerfile"
 # each, five data nodes with 2 CPUs and 6144 MiB each, from task/interfaces/inventory.example.json of the
 # starting tree); the relays, the SDK runner, the evaluator and the virtual disks run beside them.
 #
-# disk is what tests/run requires to be free in the file system of the output directory before it touches
+# disk is what tests/test.sh requires to be free in the file system of the output directory before it touches
 # the submission. A phase writes one backing directory per role there, each through a virtual disk with a
 # quota of 1 GiB, and removes them when it ends.
 disk = "10G"
@@ -36,3 +31,10 @@ requires = [
     "privileged containers: the grading program needs root through sudo -n to mount one FUSE disk per role, to change owners below the output directory and to unmount the disks",
     "FUSE (/dev/fuse)",
 ]
+
+[runtime]
+assets = ["f1-d5-tools"]
+
+[runtime.bindings]
+CB_F1_D5_BUILD_IMAGE = "build"
+CB_F1_D5_NODE_IMAGE = "f1-d5-node"

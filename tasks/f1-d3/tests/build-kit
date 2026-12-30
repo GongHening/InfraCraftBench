@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Build the storage tools and Python libraries for F1-D3.
+#   build-kit CHECKOUT NEW_KIT
+set -euo pipefail
+repo=$(realpath "${1:?checkout path}")
+kit=$(realpath -m "${2:?new kit path}")
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+mkdir "$kit"
+mkdir -p "$kit/work/infrastructure" "$kit/bin" "$kit/python"
+cp -a "$repo/infrastructure/"{Makefile,go.mod,go.sum,internal,fault-injection,loadgen} "$kit/work/infrastructure/"
+cp "$here/requirements.txt" "$kit/work/"
+read -r -a engine <<< "${CB_DOCKER:-docker}"
+"${engine[@]}" run --rm --init --cpus 8 --memory 8g --pids-limit 1024 \
+    --label "org.infracraftbench.run=${CB_SINGLE_HOST_RUN:-trusted-kit-$(basename "$kit")-$$}" \
+    --label org.infracraftbench.role=runtime-builder --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-modules \
+    -v "$kit:/kit" -w /kit/work/infrastructure "${CB_BUILD_IMAGE:-infracraftbench-build:dev}" bash -euc '
+        python3 -m pip install --disable-pip-version-check --target /kit/python -r ../requirements.txt
+        make build-tools
+        install -m 755 build/bin/* /kit/bin/
+    ' > "$kit/build.log" 2>&1

@@ -25,7 +25,7 @@ FIXTURE = HERE / "fixture"      # programs that run inside the fixture container
 GRADING = HERE / "grading"      # the native grading sources; the containers get a private copy at /grading
 PROFILE = json.loads((HERE / "profile.json").read_text())
 TOPOLOGY = json.loads((TASK / "environment/app/task/topology.json").read_text())
-IMAGE = os.environ.get("CB_S5_IMAGE", "infracraftbench-toolchain:abd627d7")
+IMAGE = os.environ.get("CB_S5_IMAGE", "infracraftbench-toolchain:dev")
 DOCKER = shlex.split(os.environ.get("CB_DOCKER", "sudo -n docker"))
 RUN = os.environ.get("CB_SINGLE_HOST_RUN", "s5-" + uuid.uuid4().hex)
 LABEL = "org.infracraftbench.run=" + RUN
@@ -449,7 +449,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--submission", type=Path)
     opt = parser.parse_args()
-    sys.path.insert(0, str(opt.repo.resolve() / "shared/grader"))
+    sys.path.insert(0, str(opt.repo.resolve() / "src/infracraftbench/runner"))
     root = opt.out.resolve()
     evidence = root / "raw"
     evidence.mkdir(parents=True)

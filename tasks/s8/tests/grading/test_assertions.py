@@ -37,7 +37,7 @@ import perf_trial
 
 
 def load_run():
-    loader = SourceFileLoader("s8_run", str(HERE.parent / "run"))
+    loader = SourceFileLoader("s8_run", str(HERE.parent / "driver.py"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("s8_run", loader))
     loader.exec_module(module)
     return module

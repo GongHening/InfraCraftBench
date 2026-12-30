@@ -22,7 +22,7 @@ def fixture():
     # observations. Envelope validation and deployment belong to the driver.
     v = View.__new__(View)
     v.plan = "canary-rollback"
-    v.vocab = simtok_ref.Vocab(ROOT.parents[3] / "shared/simaccel/simtok/vocab/simtok-v0.merges")
+    v.vocab = simtok_ref.Vocab(ROOT.parents[3] / "infrastructure/simaccel/simtok/vocab/simtok-v0.merges")
     v.catalog = simtok_ref.Catalog(ROOT / "contracts/release-catalog.json")
     v._prompts, v._parsed = {}, {}
     v.by_tag, v.legs, v.loads = defaultdict(list), defaultdict(list), defaultdict(list)

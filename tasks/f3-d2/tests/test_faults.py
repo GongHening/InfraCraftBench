@@ -22,7 +22,7 @@ from test_admission import GRADING, driver, evidence, job, observations, reply, 
 from test_snapshot_capture import observer
 
 HERE = Path(__file__).resolve().parent
-loader = SourceFileLoader("f3d2_run", str(HERE / "run"))
+loader = SourceFileLoader("f3d2_run", str(HERE / "driver.py"))
 adapter = module_from_spec(spec_from_loader("f3d2_run", loader))
 loader.exec_module(adapter)
 SECOND = 1_000_000_000

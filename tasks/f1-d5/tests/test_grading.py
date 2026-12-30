@@ -17,7 +17,7 @@ with patch.object(sys, "path", [str(HERE / "grading"), *sys.path]):
     from capture import observe
     from model import Incomplete, Violation
 
-driver = runpy.run_path(str(HERE / "run"))
+driver = runpy.run_path(str(HERE / "driver.py"))
 
 
 class ProbeTest(unittest.TestCase):

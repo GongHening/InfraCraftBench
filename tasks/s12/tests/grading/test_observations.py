@@ -31,7 +31,7 @@ import trial
 
 SEED = 529177
 PLAN = WORKLOAD.plan(SEED)
-loader = importlib.machinery.SourceFileLoader("s12_run", str(Path(__file__).resolve().parents[1] / "run"))
+loader = importlib.machinery.SourceFileLoader("s12_run", str(Path(__file__).resolve().parents[1] / "driver.py"))
 run = importlib.util.module_from_spec(importlib.util.spec_from_loader("s12_run", loader))
 loader.exec_module(run)
 

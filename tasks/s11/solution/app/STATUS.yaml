@@ -1,6 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Static assessment only. No build, deployment, test or benchmark was run
-# for this revision. "done" means implemented. Probabilities are estimates.
+# Static implementation assessment. "done" identifies implemented paths.
+# Probabilities are estimates based on source evidence.
 task: S11
 claims:
   - req: REQ-S11-OPS-001

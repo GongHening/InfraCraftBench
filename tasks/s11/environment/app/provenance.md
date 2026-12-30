@@ -17,9 +17,6 @@ files in `task/interfaces/` named `simaccel.*`, `simaccel_core.h`, `sac_pow.c`, 
 
 Realism limits, stated plainly:
 
-- The repository is about 7,000 lines, not the size or history of a production service; it has no
-  multi-author evolution history. Its defects and the abandoned pilot were written for this task.
-- The workloads are synthetic. Prompt payloads are generated to have predictable token counts; they
-  are not real conversations and not a trace of any service.
-- All latency and deadline thresholds are provisional development values, not measurements.
-- Nothing was built, deployed or measured while the task was authored.
+- The compact starter includes deliberate defects and an incomplete pilot.
+- Synthetic prompts have predictable token counts. The workloads contain no production traces.
+- Latency and deadline parameters are workload settings without independent calibration.

@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Evaluation contract
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The
 capability groups allocate 80 points to functional checks, split equally within
 each group. Checks with performance measurements share the remaining 20 points
 equally, with one performance item per check. Performance points require all
@@ -57,5 +57,4 @@ incidents for detection and safe placement. All are lower-is-better.
 
 The SDK's configured total deadlines are tested as API behavior. The sliding
 repair budget limits shared resources. Neither depends on reference speed.
-For schedule details see `interfaces/deploy.md`. The synthetic development
-trace has no real production provenance.
+See `task/interfaces/deploy.md` for the schedule and `provenance.md` for the synthetic trace.

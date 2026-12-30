@@ -21,10 +21,7 @@
     unsupported members are accepted. FLT-007: truncated JSON gets 400'
   needs:
   - clock
-  changes: []
-  notes: every negative case must be traceable to a visible rule of openai-subset.md
-    or the schema (R6). Cases that the card leaves open (10.0 as integer, duplicate
-    member names, non-JSON Content-Type) are NOT sent (deliberate blank 9).
+  notes: "Use invalid bodies that violate an explicit schema or interface rule. Ambiguous encodings and duplicate members are outside this probe."
   observable_source_depth: 2
 - id: REQ-F2-API-001#s2
   level: MUST
@@ -41,12 +38,7 @@
   needs:
   - oracle
   - clock
-  changes: []
-  notes: 'the grader must read the response while it is still sending, and must accept
-    a connection reset after a complete 413 response (a server may answer before it
-    has read 4 MiB; openai-subset.md 2.1 Design freedom). Only Content-Length bodies
-    are sent: the card promises no chunked request bodies (editor pass 2026-10-20,
-    TF-04 closed).'
+  notes: "Read the response during upload. A reset after a complete 413 is allowed because the server can reject an oversized request before reading the entire body."
   observable_source_depth: 2
 - id: REQ-F2-API-001#s3
   level: MUST
@@ -60,10 +52,7 @@
   observable: three model values that are not served, the empty string included, each
     get 404, type and code; the requests are otherwise valid
   needs: []
-  changes: []
-  notes: the model member is a plain string in the schema, so 404 and not 400 is expected
-    for every string. Case-insensitivity must be stated in the card (case-sensitive
-    match); verify in review.
+  notes: "The schema accepts a string for model. An unknown model name, including a case mismatch, requires 404."
   observable_source_depth: 2
 - id: REQ-F2-API-002#s1
   level: MUST
@@ -84,7 +73,6 @@
   needs:
   - oracle
   - clock
-  changes: []
   notes: the E2E workload re-applies the schema check to every non-streaming response.
   observable_source_depth: 2
 - id: REQ-F2-API-003#s1
@@ -101,7 +89,6 @@
     and a prompt of 7937 tokens without max_tokens, get 400 with code context_length_exceeded
   needs:
   - tokenizer
-  changes: []
   notes: needs prompts of exact token length from simtok (template overhead 2k + 2
     included). Boundary side is checked by s2 in the same test.
   observable_source_depth: 2
@@ -118,7 +105,6 @@
   needs:
   - oracle
   - tokenizer
-  changes: []
   notes: a request with 8192 total needs KV for 8192 tokens, which fits (21504 token
     capacity).
   observable_source_depth: 2
@@ -140,7 +126,6 @@
   needs:
   - device_log
   - fault_injection
-  changes: []
   notes: 'the server may not mint a tag per attempt. Work under sys: or spec: tags
     is allowed and ignored. The redo half only exists for submissions that redo; it
     is judged by FLT-001.'
@@ -159,10 +144,7 @@
     or spec: each get 400 and type and sample no token; values of 1 and of 64 bytes
     and one with every kind of allowed character succeed'
   needs: []
-  changes: []
-  notes: the header is absent in other tests of the suite only when the card allows
-    the server to pick a tag; the suite always sends one to keep device accounting
-    attributable (deliberate blank 12).
+  notes: "The suite supplies a request tag so that work can be attributed to the correct device records."
   observable_source_depth: 2
 - id: REQ-F2-API-005#s1
   level: MUST
@@ -180,7 +162,6 @@
     and null values of unsupported members behave as absent
   needs:
   - oracle
-  changes: []
   notes: the split between "ignored" (this sentence) and "unsupported with non-neutral
     value gives 400" (API-001#s1) is drawn in openai-subset.md; both directions are
     in LEAF-007.
@@ -198,7 +179,6 @@
   observable: status line and Content-Type of every stream
   needs:
   - sse_checker
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s2
@@ -216,7 +196,6 @@
     CR LF
   needs:
   - sse_checker
-  changes: []
   notes: openai-subset.md Section 8 allows neither comment lines nor CR LF, which
     the parser rejects.
   observable_source_depth: 2
@@ -233,7 +212,6 @@
     or empty
   needs:
   - sse_checker
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s4
@@ -256,9 +234,7 @@
   - oracle
   - device_log
   - sse_checker
-  changes: []
-  notes: a held-back token is an event with empty content; a checker that dropped
-    empty events would miscount (T6a).
+  notes: "Held-back tokens produce empty content events. Count those events as well."
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s5
   level: MUST
@@ -275,7 +251,6 @@
   needs:
   - oracle
   - sse_checker
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s6
@@ -292,7 +267,6 @@
     finish event and before [DONE]
   needs:
   - sse_checker
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s7
@@ -310,7 +284,6 @@
     E2E-001)
   needs:
   - sse_checker
-  changes: []
   notes: non-empty premise is the same stream's other checks (events exist).
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s8
@@ -327,10 +300,7 @@
   needs:
   - sse_checker
   - clock
-  changes: []
-  notes: keeping the connection open afterwards is allowed (deliberate blank 15);
-    the checker therefore ends the stream at the end of the chunked body, not at TCP
-    close.
+  notes: "End the stream at [DONE]. The connection may stay open."
   observable_source_depth: 2
 - id: REQ-F2-SSE-002#s1
   level: MUST
@@ -350,7 +320,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-002#s2
@@ -365,9 +334,7 @@
     no surrogate
   needs:
   - sse_checker
-  changes: []
-  notes: the checker must not use a lenient decoder (Python errors=replace would hide
-    the mutant).
+  notes: "Require strict UTF-8 decoding so invalid bytes cannot be replaced silently."
   observable_source_depth: 2
 - id: REQ-F2-SSE-003#s1
   level: MUST
@@ -388,7 +355,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes: []
   notes: a mismatch of the empty-string events is a visible, per-event diff; this
     sentence is the only one that pins the timing of released text.
   observable_source_depth: 2
@@ -407,7 +373,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes: []
   notes: covers EOS or max_tokens inside an incomplete character, and a possible stop-string
     prefix at the end.
   observable_source_depth: 2
@@ -422,10 +387,7 @@
     or an empty content
   needs:
   - sse_checker
-  changes: []
-  notes: 'absent vs empty string vs null: the card must say which forms count as ''no
-    text'' (check with B2); the checker treats absent, null and empty string as no
-    text.'
+  notes: "An absent content field, null and the empty string carry no text."
   observable_source_depth: 2
 - id: REQ-F2-SSE-004#s1
   level: MUST
@@ -445,7 +407,6 @@
   - device_log
   - sse_checker
   - clock
-  changes: []
   notes: 'production time and arrival share the clock of the grading VM (simaccel.md
     6.3). Held-back events are matched like any other. Redo after a fault: earliest
     matching record counts.'
@@ -471,7 +432,6 @@
   - fault_injection
   - sse_checker
   - oracle
-  changes: []
   notes: a submission that redoes the request transparently is judged by ERR-002 instead.
   observable_source_depth: 2
 - id: REQ-F2-SSE-005#s2
@@ -491,7 +451,6 @@
   needs:
   - fault_injection
   - oracle
-  changes: []
   notes: a prefix in bytes of the held-back-aware text; the stream_ref text of the
     already sent tokens is the expected prefix.
   observable_source_depth: 2
@@ -516,7 +475,6 @@
     compared with the oracle'
   needs:
   - oracle
-  changes: []
   notes: seed JSON numbers above 2^53 must be sent as exact integer literals; the
     grader's own client must not round-trip them through a float.
   observable_source_depth: 2
@@ -537,7 +495,6 @@
   needs:
   - device_log
   - stream_ref
-  changes: []
   notes: only without faults; with several records for one position (redo) the test
     is not run.
   observable_source_depth: 2
@@ -559,7 +516,6 @@
   - oracle
   - stream_ref
   - device_log
-  changes: []
   notes: the device_log count (no sample after the completing token) is checked here
     and in USG-002#s1.
   observable_source_depth: 2
@@ -579,7 +535,6 @@
     at the same token, with the one that starts later listed first
   needs:
   - oracle
-  changes: []
   notes: overlapping stop strings (a string starting before another one that completes
     earlier) are the discriminating cases.
   observable_source_depth: 2
@@ -596,7 +551,6 @@
     count equal the oracle''s'
   needs:
   - oracle
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SEM-003#s2
@@ -614,7 +568,6 @@
     token; finish_reason stop
   needs:
   - oracle
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SEM-004#s1
@@ -638,7 +591,6 @@
   - device_log
   - oracle
   - sse_checker
-  changes: []
   notes: cached or locally computed tokens have no matching production; in graded
     runs the salt is secret, so the SUT cannot compute the function itself.
   observable_source_depth: 2
@@ -655,7 +607,6 @@
   needs:
   - oracle
   - tokenizer
-  changes: []
   notes: not a gate (SHOULD). A server that answers 400 here fails only this SHOULD
     test.
   observable_source_depth: 2
@@ -675,7 +626,6 @@
   needs:
   - oracle
   - tokenizer
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-USG-001#s2
@@ -693,10 +643,7 @@
     and non-streaming usage in the mixed workload, equal the oracle's completion_tokens
   needs:
   - oracle
-  changes: []
-  notes: depends on the open question that EOS counts in completion_tokens (DESIGN.md
-    Q1). If the owner rules otherwise, this sentence and the oracle usage field change
-    together.
+  notes: "A sampled EOS counts once toward completion_tokens. See task/interfaces/openai-subset.md."
   observable_source_depth: 2
 - id: REQ-F2-USG-001#s3
   level: MUST
@@ -707,7 +654,6 @@
   - F2-D2-COMP-005
   observable: arithmetic check on every usage object, streaming and non-streaming
   needs: []
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-USG-002#s1
@@ -727,7 +673,6 @@
     request that is compared with the oracle, stop strings and mixed workload included
   needs:
   - device_log
-  changes: []
   notes: catches an extra sample after a stop and a sampled non-final prefill chunk.
     Requests whose prompt was prefilled in several chunks have prefill_tokens m and
     tokens_produced k by the accounting formula (simaccel.md 6.2).
@@ -753,7 +698,6 @@
   - device_log
   - clock
   - oracle
-  changes: []
   notes: 'the close time is the grader''s time of the TCP close. Non-empty premise:
     unaffected requests of the background workload succeed and match the oracle.'
   observable_source_depth: 2
@@ -772,7 +716,6 @@
   needs:
   - device_log
   - clock
-  changes: []
   notes: blocks are not tagged; freed blocks are checked in aggregate by KV-003.
   observable_source_depth: 2
 - id: REQ-F2-KV-003#s1
@@ -796,10 +739,7 @@
   needs:
   - device_stats
   - fault_injection
-  changes: []
-  notes: 'the sys: tags used by a server for its own warm-up count as open sequences
-    and violate the sentence; this is intended. A server holding a prefix cache must
-    release it on flush (FAQ-11).'
+  notes: "Warm-up sequences tagged sys: count as open sequences. Flush must also release any prefix cache."
   observable_source_depth: 2
 - id: REQ-F2-KV-003#s2
   level: MUST
@@ -816,7 +756,6 @@
     client-side'
   needs:
   - clock
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-ERR-001#s1
@@ -833,7 +772,6 @@
     are sent at once; every one succeeds and matches the oracle
   needs:
   - clock
-  changes: []
   notes: 'grader count >= server count except for unnoticed closes; the test closes
     no connection. This sentence is the non-empty premise of #s2 (an always-503 stub).'
   observable_source_depth: 2
@@ -855,7 +793,6 @@
   - clock
   - oracle
   - cgroup
-  changes: []
   notes: the 100 ms are measured client-side with the node under full load; the accepted
     requests must still match the oracle; RSS is recorded only.
   observable_source_depth: 2
@@ -879,9 +816,7 @@
   needs:
   - fault_injection
   - oracle
-  changes: []
-  notes: the outcome set is deliberately two-sided (deliberate blank 3); the suite
-    checks the invariant, not the choice.
+  notes: "Check the invariant for either permitted outcome."
   observable_source_depth: 2
 - id: REQ-F2-ERR-002#s2
   level: MUST
@@ -900,7 +835,6 @@
   needs:
   - fault_injection
   - oracle
-  changes: []
   notes: a transparent redo that resends already sent tokens would show duplicated
     events and fail SSE-001#s4; that is intended.
   observable_source_depth: 2
@@ -925,7 +859,6 @@
   needs:
   - fault_injection
   - oracle
-  changes: []
   notes: catches reuse of block numbers of the old epoch (output silently differs).
     Injections are never closer than 60 s (visible fault bound).
   observable_source_depth: 2
@@ -947,7 +880,6 @@
   needs:
   - fault_injection
   - oracle
-  changes: []
   notes: 'a request that was in flight at the injection falls under #s1/#s2, not here.'
   observable_source_depth: 2
 - id: REQ-F2-ERR-003#s1
@@ -977,7 +909,6 @@
     within 15 s of the scenario
   needs:
   - node_agent
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-ERR-003#s2
@@ -1000,45 +931,26 @@
     a request after the mass disconnect matches the oracle'
   needs:
   - oracle
-  changes: []
-  notes: the sentence covers every valid request that was not answered 503 and whose
-    client kept the connection open, burst requests included (editor pass 2026-10-20);
-    the visible burst shape (<= 256 + 256 tokens) makes the 256 accepted burst requests
-    drain in about 30-40 s, inside the 120 s wait.
+  notes: "Include valid burst requests whenever the client keeps the connection open and the response is not 503."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s1
   level: MUST
-  text: "Under workload WL-F2-CONV at 0.7 requests per second, at least 99% of the\
-    \ requests scheduled in a 1200 s measurement window that starts after a 60 s warm-up\
-    \ MUST be good as Section 7 of spec.md defines it (TTFT at most 6 \xD7 base_TTFT\
-    \ + 15000 ms, TPOT at most 5 \xD7 base_TPOT + 5 ms, measured client-side by the\
-    \ grader from the scheduled send time), judged with the decision table of Section\
-    \ 7 of spec.md."
+  text: "Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic for requests scheduled in a 1200 s measurement window that starts after a 60 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D2-SLO-001
   gate_checks:
   - F2-D2-SLO-001
-  observable: one open-loop run (60 s warm-up, 1200 s window, drain 120 s) on the
-    trace window that the seed selects; TTFT and TPOT per request; number of misses
-    against the decision table. A window below 459 requests is repeated on a fresh
-    deployment, at most twice
+  observable: "one open-loop run (60 s warm-up, 1200 s window, drain 120 s) on the trace window that the seed selects; TTFT and TPOT per request; (K+1)th largest joint normalized ratio using the window count table in Section 7. A window below 459 requests is repeated on a fresh deployment, at most twice"
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
-  changes: []
-  notes: 'thresholds are PROVISIONAL (calibration.yaml). Calibration must show that
-    the reference passes with the stated margin, the serial-engine and 1.875x-slowdown
-    mutants fail, and the 1.2x-slowdown mutant passes. Open: ttft_add_ms 15000 versus
-    the family''s 50 ms; the CPython reference capacity.'
+  notes: "Use the (K+1)th largest joint normalized request ratio. Section 7 defines K by the number of scheduled requests."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of good requests.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D2-SLO-001
   gate_checks:
@@ -1048,9 +960,7 @@
     a success or is unfinished 120 s after the last scheduled send fails the check
   needs:
   - oracle
-  changes: []
-  notes: separate from the statistical decision; a wrong output fails here even if
-    timing is perfect.
+  notes: "An incorrect response fails independently of latency."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s3
   level: MUST
@@ -1072,10 +982,7 @@
   - device_log
   - sse_checker
   - clock
-  changes: []
-  notes: 'without it a server that buffers the whole response passes the SLO. PROVISIONAL
-    threshold (calibration.yaml event_lag_ms). Mutant proposal: MUT-F2-D2-L2-T13-06
-    (write all token events at the end of the generation).'
+  notes: "The pacing check detects a server that buffers an entire response despite acceptable aggregate latency."
   observable_source_depth: 2
 - id: REQ-F2-OPS-001#s1
   level: MUST
@@ -1093,7 +1000,6 @@
   needs:
   - node_agent
   - oracle
-  changes: []
   notes: requests accepted after the SIGTERM are not covered by this sentence.
   observable_source_depth: 2
 - id: REQ-F2-OPS-001#s2
@@ -1109,7 +1015,6 @@
   needs:
   - node_agent
   - clock
-  changes: []
   notes: '"every server process" includes helper processes the submission started;
     a process killed by the grace timeout has a non-zero code.'
   observable_source_depth: 2
@@ -1127,7 +1032,6 @@
   needs:
   - node_agent
   - clock
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OPS-001#s4
@@ -1143,7 +1047,6 @@
   needs:
   - node_agent
   - clock
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OBS-001#s1
@@ -1162,9 +1065,7 @@
     endpoint: names with the variant prefix, # TYPE lines, label names, a series with
     a finite value for every metric (_count for histograms)'
   needs: []
-  changes: []
-  notes: label names and prefix are variant parameters (T7); a hard-coded llm_ fails
-    on the other variants.
+  notes: "Use the configured metric prefix and label names."
   observable_source_depth: 2
 - id: REQ-F2-OBS-001#s2
   level: MUST
@@ -1181,7 +1082,6 @@
     of the requests
   needs:
   - device_log
-  changes: []
   notes: the quiescent-window definition is in observability.md Section 2 (metrics
     stable over a stated period).
   observable_source_depth: 2
@@ -1200,7 +1100,6 @@
     two requests with 400 and three with 404'
   needs:
   - clock
-  changes: []
   notes: the model label is the served id for requests that name it and unknown otherwise
     (observability.md).
   observable_source_depth: 2
@@ -1216,7 +1115,6 @@
     the device in the quiescent window, before the flush
   needs:
   - device_stats
-  changes: []
   notes: a server with a prefix cache must report the blocks it holds.
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s3
@@ -1232,7 +1130,6 @@
   observable: increase of the two _count series between quiescent windows against
     the grader's records
   needs: []
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s4
@@ -1251,7 +1148,6 @@
     sent; no fault injected in the interval'
   needs:
   - clock
-  changes: []
   notes: catches a histogram in milliseconds (factor 1000). The mixed load keeps concurrency
     at 8 so that the server-side start (receipt) and the client-side start (send)
     do not diverge by queueing.
@@ -1271,9 +1167,7 @@
   - device_stats
   - node_agent
   - clock
-  changes: []
-  notes: DEP-002#s3 requires the endpoints file, with listening addresses, before
-    LoadModel returns.
+  notes: "DEP-002#s3 requires the endpoints file to contain listening addresses before LoadModel returns."
   observable_source_depth: 2
 - id: REQ-F2-DEP-001#s2
   level: MUST
@@ -1293,7 +1187,6 @@
   - device_stats
   - node_agent
   - clock
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-DEP-001#s3
@@ -1311,8 +1204,7 @@
   needs:
   - device_stats
   - clock
-  changes: []
-  notes: 'non-empty premise of #s1 (a server that never reports ready passes #s1 vacuously).'
+  notes: "The probe must observe readiness to establish that the service can serve requests."
   observable_source_depth: 2
 - id: REQ-F2-DEP-002#s1
   level: MUST
@@ -1330,10 +1222,7 @@
   needs:
   - node_agent
   - clock
-  changes: []
-  notes: 'ports are read from the endpoints file only, never assumed. The sentence
-    was split in the editor pass of 2026-10-20 (R2): the endpoints content moved to
-    #s2.'
+  notes: "Read the ports from the endpoints file."
   observable_source_depth: 2
 - id: REQ-F2-DEP-002#s2
   level: MUST
@@ -1346,7 +1235,6 @@
   observable: endpoints file validates against endpoints.schema.json and holds the
     three service names with node addresses
   needs: []
-  changes: []
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-DEP-002#s3
@@ -1364,6 +1252,5 @@
   needs:
   - device_stats
   - clock
-  changes: []
   notes: a server that binds its listener only after the load violates this sentence.
   observable_source_depth: 2

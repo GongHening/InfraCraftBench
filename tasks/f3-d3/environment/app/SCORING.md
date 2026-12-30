@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Scoring
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability
 groups allocate 100 points to functional checks, split equally within each group.
 A test that does not pass earns nothing, whatever the reason: a wrong result, a failed
 build, a timeout, or behavior that was not observed. The other tests keep their points.

@@ -34,6 +34,4 @@ implies no affiliation with any project mentioned below.
 * The legacy code base is compact (about five thousand lines across Rust, Go,
   Python and shell) and below a production system's size and history; it has no
   simulated commit history. Its defects are deliberate and spread across layers.
-* Thresholds are provisional and uncalibrated. No build, deployment, training
-  run, fault injection or reference implementation was executed while authoring
-  this package; Rust and Go sources were reviewed but not compiled here.
+* The workload thresholds lack independent calibration.

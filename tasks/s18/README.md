@@ -1,8 +1,9 @@
 # S18: Osprey, sharded optimizer state and checkpoint resharding
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S18` to build the local image `infracraftbench-grader:s18`, then run `tasks/s18/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S18 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -19,13 +20,12 @@ When a job sets `checkpoint.parity = "xor-v1"`, all saves use osprey-ckpt-v3 ins
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent. The paths it refers to, such as `task/spec.md`, are relative to `/app`. |
-| `task.toml` | Metadata: name of the grading profile (called the profile below), and grading host requirements. |
+| `task.toml` | Grading profile, host requirements and the `s18-runtime` dependency. |
 | `environment/Dockerfile` | The agent's image reuses the toolchain base of the runtime image, copies the Python environment, corpus and runtime lock from the runtime image, then places the starter code in `/app`. |
 | `environment/app/` | The starter code tree. `codebase/` is the source of Osprey 0.9, in which `codebase/workload/` is the training workload that must not be changed; `task/` holds the specification, the requirement table, the interface cards (files under `task/interfaces/` that define the interfaces item by item) and the public fault plan; there are also `build.sh`, `deploy.sh`, `selftest.sh` and `STATUS.yaml` (the initial declaration that marks every requirement as `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Places the reference solution on top of the starter code tree. |
 | `solution/app/` | The 19 files that the reference solution adds or changes relative to the starter code tree. The reference solution deletes no files and does not change `STATUS.yaml`. |
-| `tests/test.sh` | Grades one submission under the [binary scoring rules](../../docs/scoring.md); grades the reference solution when no submission is given. |
-| `tests/run`, `tests/driver.py` | The grading entry point and the grading procedure. |
+| `tests/test.sh`, `tests/bootstrap.py`, `tests/driver.py` | The shell entry point starts `bootstrap.py`, which resolves paths and launches the grading driver with root privileges. |
 | `tests/schedule.py`, `tests/checks.py` | The table of training and fault cases; the verdict of each check. |
 | `tests/cluster.py`, `tests/observer.py`, `tests/device.py` | Start the container of each role (the controller and six worker nodes) and verify the identity of training processes; access the controller's API; receive the records of storage calls and hand out the fault table. |
 | `tests/baseline.py`, `tests/inspector.py` | Two programs that run in tool containers: the grader's own four-rank comparison platform, and the static checks. |
@@ -33,20 +33,20 @@ When a job sets `checkpoint.parity = "xor-v1"`, all saves use osprey-ckpt-v3 ins
 | `tests/grading/` | Modules implemented independently by the grader: the checkpoint parser `ckptfmt.py`, independent XOR parity and its fault injection `stripes.py`, the layout `layout.py`, the single-process replay `replay.py`, the memory probe `footprint_probe.py`, the inspection tool fixtures `fixtures.py` and `inspector_probe.py`, the static checks `staticscan.py`, metric parsing `promtext.py`, the table of invalid requests `plan.py`, the exception types used in verdicts `outcomes.py`, plus a copy of the requirement table `requirements.json` and a copy of the training workload `oracle_workload/`. |
 | `tests/test_stripes.py` | Positive and negative regression cases for the grader's parity checker. They cover uneven tail blocks, read-only reconstruction, cancelling double corruption, verification order, tampering with the parity file, whole-shard digests, version isolation, and an import fixture with two bad blocks in the same stripe. |
 | `tests/test_checks.py`, `tests/test_driver.py`, `tests/test_observations.py`, `tests/test_performance.py` | Offline tests of the verdicts, grading procedure, observations and performance metrics. |
-| `tests/image/` | The build recipe of the runtime image: `Dockerfile`, and `corpus.py`, which generates the corpus and the runtime lock. |
-| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage requirements); the digests of the published images. |
+| `tests/runtime/` | The build recipe of the runtime image: `Dockerfile`, and `corpus.py`, which generates the corpus and the runtime lock. |
+| `tests/profile.json` | The profile (seeds, roles, checks, coverage requirements); the runtime dependency names. |
 
 ## Grading
 
 The grading profile of this task is `single-host-v2.2`.
 
-`tests/test.sh --out NEW_DIR [--submission DIR]` starts the local grader image by default through `grader/grade`, and the supervisor in the image then calls `tests/run`. A submission is the complete directory tree of `/app`. Without `--submission`, `driver.py` copies `environment/app` to `submission/` in the output directory and runs `solution/solve.sh` on this copy to obtain the reference solution. `tests/run` accepts `--repo`, but the grader finds the files of this task from its own location and does not use the argument.
+`./icb grade --task S18 --out NEW_DIR` starts the shared grader. A submission is the complete directory tree of `/app`. Without `--submission`, `driver.py` copies `environment/app` to `submission/` in the output directory and runs `solution/solve.sh` on this copy to obtain the reference solution. `tests/bootstrap.py` resolves and forwards `--repo`. `driver.py` locates task files relative to its own path.
 
-The grader needs root: it reads `/proc/<pid>/root` of processes in containers and the cgroup of each role container, and sends signals to processes in containers. When `tests/run` is not root, it re-executes `driver.py` with `sudo -n`.
+The grader needs root: it reads `/proc/<pid>/root` of processes in containers and the cgroup of each role container, and sends signals to processes in containers. When the caller lacks root privileges, `tests/bootstrap.py` checks `sudo -n` and uses it to start `driver.py`.
 
 ### Containers and roles
 
-All containers start from the runtime image (`s18-v1-runtime-cea5e1ac` in `tests/release.json`, local tag `infracraftbench-s18-runtime:single-host-v1`, which the environment variable `CB_S18_IMAGE` can rename). The memory and swap limit of each container is 4 GiB, and at most 8 containers exist at the same time.
+All containers use the `s18-runtime` image selected in `task.toml`. [images/catalog.toml](../../images/catalog.toml) maps `s18-v1-runtime-cea5e1ac` to `infracraftbench-s18-runtime:single-host-v1`. `CB_S18_IMAGE` selects an alternate local image. The memory and swap limit of each container is 4 GiB, and at most 8 containers exist at the same time.
 
 1. `preflight`: before the submission is copied, a container without any submission content is started to verify the "Grading host requirements".
 2. `offline-build`: runs `build.sh` on a writable copy of the submission, without network access. If the submission directory cannot be copied or the build fails, all checks are recorded as FAIL and the later containers are not started.
@@ -163,19 +163,19 @@ In `tests/`, run `python3 -B -m unittest test_checks test_driver test_observatio
 
 Before copying the submission, the grader verifies the requirements below and uses a `preflight` container to actually try the runtime image, the shared volume and the memory accounting files. If any of them is not met, it ends with exit code 3, says in the last line of output what is missing, and writes no `result.json`.
 
-- The host provides `/dev/fuse`, and mounts made inside a container can propagate to the Docker engine. The grader image installs `libfuse3-dev` through `grader.apt`.
+- The host provides `/dev/fuse`, and mounts made inside a container can propagate to the Docker engine. The grader image installs `libfuse3-dev` through the common Dockerfile.
 
 - An x86-64-v3 CPU, with at least 14 physical cores in the set of CPUs available to the grader. From the available CPUs, the grader takes 14 logical CPUs by physical core, two for each role.
 - Linux 5.19 or a newer kernel, and cgroup v2: the grader reads `memory.peak`.
-- Docker, and a caller who can start privileged containers: `grader/grade` starts the container of the grader image as privileged, and the grader runs in this container. The grader's root rights (see above) are obtained inside this container, so no sudo rule is needed for it on the host: when the caller is not root, the grader image configures password-free `sudo` in the container for the user that runs the grader.
+- Docker, and a caller who can start privileged containers: `./icb grade` starts the container of the grader image as privileged, and the grader runs in this container. The grader's root rights (see above) are obtained inside this container, so no sudo rule is needed for it on the host: when the caller is not root, the grader image configures password-free `sudo` in the container for the user that runs the grader.
 
 ### Recipe of the runtime image
 
-For grading, the runtime image is pulled from the image registry by digest and does not need to be built. `tests/image/` keeps its recipe for later rebuilds: `Dockerfile` installs the Python runtime on top of the InfraCraftBench build image (with the Go and C++ toolchains) and uses `corpus.py` to generate the corpus `/datasets/corpus-v1` and the runtime lock `/opt/osprey/runtime-lock.json`. The build command is below. In it, `infracraftbench-build:dev` is the local tag of the build image, whose image ID is written through `BASE_ID` to `base_image_id` in the runtime lock:
+For grading, the runtime image is pulled from the image registry by tag when missing and does not need to be built. `tests/runtime/` keeps its recipe for later rebuilds: `Dockerfile` installs the Python runtime on top of the InfraCraftBench build image (with the Go and C++ toolchains) and uses `corpus.py` to generate the corpus `/datasets/corpus-v1` and the runtime lock `/opt/osprey/runtime-lock.json`. The build command is below. In it, `infracraftbench-build:dev` is the local tag of the build image, whose image ID is written through `BASE_ID` to `base_image_id` in the runtime lock:
 
 ```bash
 docker build --build-arg BASE_ID="$(docker image inspect infracraftbench-build:dev --format '{{.Id}}')" \
-  -t infracraftbench-s18-runtime:single-host-v1 tasks/s18/tests/image
+  -t infracraftbench-s18-runtime:single-host-v1 tasks/s18/tests/runtime
 ```
 
 ## Planted defects

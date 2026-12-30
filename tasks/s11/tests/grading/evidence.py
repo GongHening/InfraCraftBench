@@ -8,6 +8,7 @@ channel: a check becomes INCONCLUSIVE, never PASS, when a channel that it reads 
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -147,8 +148,8 @@ def load_file(directory: Path, entry: dict, kind: str) -> dict:
         raise Missing("cannot read %s: %s" % (name, exc)) from exc
     require(len(raw) == entry["bytes"] and hashlib.sha256(raw).hexdigest() == entry["sha256"], "evidence file altered: " + name)
     try:
-        value = json.loads(raw, parse_constant=_reject_constant)
-    except ValueError as exc:
+        value = json.loads(gzip.decompress(raw) if name.endswith(".gz") else raw, parse_constant=_reject_constant)
+    except (ValueError, OSError, EOFError) as exc:
         raise Missing("%s is not JSON: %s" % (name, exc)) from exc
     _finite(value)
     if kind != "run":

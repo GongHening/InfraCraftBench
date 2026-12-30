@@ -1,4 +1,4 @@
-"""Offline regression tests. Run with the staged shared/ directory on PYTHONPATH."""
+"""Offline regression tests. Run with infrastructure/ on PYTHONPATH."""
 from contextlib import suppress
 import io
 import json
@@ -19,15 +19,12 @@ from urllib.error import HTTPError
 import yaml
 
 from cbtools import kvp
-from cbtools.grader import results, run
-from cbtools.grader.context import Inconclusive, InfraError, TestContext, TestFailure
-from cbtools.paths import IMPORT_ROOT
+from native_grader import results, run
+from native_grader.context import Inconclusive, InfraError, TestContext, TestFailure
 from cbtools.runtime.namespace import AgentError, LocalCluster, SignalTargetGone
 
 HERE = Path(__file__).resolve().parent
-SUITES = IMPORT_ROOT / "f1-suites"
-with patch.object(sys, "path", [str(HERE), str(HERE / "package/tests/suites"),
-                               str(SUITES / "d3-d4"), str(SUITES / "common"), *sys.path]), \
+with patch.object(sys, "path", [str(HERE), str(HERE / "package/tests/suites"), *sys.path]), \
         patch.dict(os.environ, CB_F1_D4_NETWORK="offline", CB_SINGLE_HOST_RUN="test",
                    CB_F1_D4_RECEIPT=os.devnull):
     import _d4_record

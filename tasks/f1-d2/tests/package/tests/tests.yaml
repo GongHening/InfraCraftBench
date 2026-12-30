@@ -552,8 +552,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-002
   entry: b2_leaf:handshake_rejection
   suite: leaf
@@ -569,8 +567,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-002 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-003
   entry: b2_leaf:binary_vectors
   suite: leaf
@@ -586,8 +582,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-003 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-004
   entry: b2_leaf:fragmented_pipeline
   suite: leaf
@@ -603,8 +597,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-004 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-005
   entry: b2_leaf:unknown_and_precedence
   suite: leaf
@@ -620,8 +612,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-005 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-006
   entry: b2_leaf:malformed_bodies
   suite: leaf
@@ -636,8 +626,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-006 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-007
   entry: b2_leaf:capability_scope
   suite: leaf
@@ -653,8 +641,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-007 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-008
   entry: b2_leaf:field_size_boundaries
   suite: leaf
@@ -670,8 +656,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-008 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-009
   entry: b2_leaf:frame_limits
   suite: leaf
@@ -688,8 +672,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-009 (bxtests-F1-D2-1)
 - id: F1-D2-B-LEAF-010
   entry: b2_leaf:invalid_header_close
   suite: leaf
@@ -704,8 +686,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-010 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-001
   entry: b2_semantics:versions_and_conditions
   suite: comp
@@ -723,8 +703,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-002
   entry: b2_semantics:ttl_bounds
   suite: comp
@@ -743,8 +721,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-002 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-003
   entry: b2_semantics:ttl_replacement
   suite: comp
@@ -762,8 +738,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-003 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-004
   entry: b2_semantics:tombstone_retention
   suite: comp
@@ -780,8 +754,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 100
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-004 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-005
   entry: b2_semantics:capacity_exact
   suite: comp
@@ -800,8 +772,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-005 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-006
   entry: b2_semantics:minimum_capacity
   suite: comp
@@ -819,8 +789,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-006 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-007
   entry: b2_semantics:expiry_capacity
   suite: comp
@@ -839,8 +807,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-007 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-008
   entry: b2_semantics:randomized_accounting
   suite: comp
@@ -861,8 +827,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-008 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-009
   entry: b2_scans:ordered_ranges
   suite: comp
@@ -882,8 +846,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-009 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-010
   entry: b2_scans:large_pages_and_replay
   suite: comp
@@ -902,8 +864,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-010 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-011
   entry: b2_scans:mutations_between_pages
   suite: comp
@@ -923,8 +883,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-011 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-012
   entry: b2_observability:metric_contract
   suite: comp
@@ -940,8 +898,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-012 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-013
   entry: b2_observability:counters_and_gauges
   suite: comp
@@ -957,8 +913,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-013 (bxtests-F1-D2-1)
 - id: F1-D2-B-COMP-014
   entry: b2_observability:connections_accounting
   suite: comp
@@ -975,8 +929,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-014 (bxtests-F1-D2-1)
 - id: F1-D2-B-E2E-001
   entry: b2_e2e:mixed_history
   suite: e2e
@@ -994,8 +946,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-E2E-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-E2E-002
   entry: b2_e2e:deep_pipeline_history
   suite: e2e
@@ -1011,8 +961,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-E2E-002 (bxtests-F1-D2-1)
 - id: F1-D2-B-E2E-003
   entry: b2_e2e:contention_history
   suite: e2e
@@ -1030,8 +978,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-E2E-003 (bxtests-F1-D2-1)
 - id: F1-D2-B-FLT-001
   entry: b2_faults:malformed_isolation
   suite: flt
@@ -1046,8 +992,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-FLT-002
   entry: b2_faults:abrupt_disconnects
   suite: flt
@@ -1063,8 +1007,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-002 (bxtests-F1-D2-1)
 - id: F1-D2-B-FLT-003
   entry: b2_faults:connection_cycles
   suite: flt
@@ -1083,8 +1025,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-003 (bxtests-F1-D2-1)
 - id: F1-D2-B-FLT-004
   entry: b2_faults:slow_readers
   suite: flt
@@ -1102,8 +1042,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1400
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-004 (bxtests-F1-D2-1)
 - id: F1-D2-B-FLT-005
   entry: b2_faults:memory_under_load
   suite: flt
@@ -1119,8 +1057,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-005 (bxtests-F1-D2-1)
 - id: F1-D2-B-SLO-001
   entry: b2_slo:baseline
   suite: slo
@@ -1137,8 +1073,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1600
-  author_family: OpenAI
-  origin: F1-D2-B-SLO-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-SLO-003
   entry: b2_slo:idle_slowloris
   suite: slo
@@ -1154,8 +1088,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1800
-  author_family: OpenAI
-  origin: F1-D2-B-SLO-003 (bxtests-F1-D2-1)
 - id: F1-D2-B-OPS-001
   entry: b2_ops:deployment_and_health
   suite: ops
@@ -1172,8 +1104,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-001 (bxtests-F1-D2-1)
 - id: F1-D2-B-OPS-002
   entry: b2_ops:graceful_shutdown
   suite: ops
@@ -1191,8 +1121,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-002 (bxtests-F1-D2-1)
 - id: F1-D2-B-OPS-003
   entry: b2_ops:deployment_down
   suite: ops
@@ -1208,5 +1136,3 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1300
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-003 (bxtests-F1-D2-1)

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Use the same collector preparation and pacing as test.sh.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+dest=$(mktemp -d)
+trap 'rm -rf -- "$dest"' EXIT
+"$here/prepare-evaluator" "$dest"
+python3 -m compileall -q "$dest"

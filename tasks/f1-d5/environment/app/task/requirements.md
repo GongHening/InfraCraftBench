@@ -161,13 +161,13 @@ Checks: F1-D5-ROB-001
 
 ## REQ-F1-ROB-003 (MUST)
 
-While 24 idle connections that completed HELLO and 2 slowloris connections (each has sent only part of its HELLO frame) are open, the p99 latency of GET and of PUT under workload WL-F1-A at 40 operations per second, measured client-side by the grader from the scheduled send time over a 4 s window after a 1 s warm-up, MUST be at most 50 ms, with no status other than OK. Those 26 connections MUST still be open when the window ends.
+While 24 idle connections that completed HELLO and 2 slowloris connections (each has sent only part of its HELLO frame) are open, the p99 latency of GET and of PUT under workload WL-F1-A at 40 operations per second, measured client-side by the grader from the scheduled send time over 2 pooled 4 s windows after a 1 s warm-up, MUST meet the same-host rule in SCORING.md, with no status other than OK. Those 26 connections MUST still be open at the end of each window.
 
 Checks: F1-D5-SLO-001
 
 ## REQ-F1-SLO-001 (MUST)
 
-Under workload WL-F1-A at 40 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 4 s window after a 1 s warm-up, MUST be at most 25 ms. During that window the server MUST NOT return any status other than OK.
+Under workload WL-F1-A at 40 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over 2 pooled 4 s windows after a 1 s warm-up, MUST meet the same-host rule in SCORING.md. During both windows the server MUST NOT return any status other than OK.
 
 Checks: F1-D5-SLO-001
 
@@ -275,7 +275,7 @@ Checks: F1-D5-SLO-001
 
 ## REQ-F1-SNP-002 (MUST)
 
-While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 40 operations per second, measured client-side by the grader over a 4 s window after a 1 s warm-up, MUST be at most 75 ms, with no status other than OK. For this requirement the grader requests a snapshot of the loaded shard through the admin API during warm-up and the whole measurement window (each request is sent 1000 ms after the previous one was answered); at least one of them MUST be answered with 200, and the whole window is judged.
+While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 40 operations per second, measured client-side by the grader from the scheduled send time over 2 pooled 4 s windows after a 1 s warm-up, MUST meet the same-host rule in SCORING.md, with no status other than OK. For this requirement the grader requests a snapshot of the loaded shard through the admin API during warm-up and throughout each measurement window (each request is sent 1000 ms after the previous one was answered); at least one of them MUST be answered with 200, and each full window is judged.
 
 Checks: F1-D5-SLO-001
 
@@ -305,7 +305,7 @@ Checks: F1-D5-FLT-004
 
 ## REQ-F1-SLO-003 (MUST)
 
-Under workload WL-F1-W (closed loop, 8 connections, `config.sync` = `always`), the PUT throughput MUST be at least 40 operations per second and the p99 latency of PUT MUST be at most 250 ms, with no status other than OK, in at least two of three consecutive 4 s windows after a 1 s warm-up.
+Under workload WL-F1-W (closed loop, 8 connections, `config.sync` = `always`), pair the three consecutive 4 s windows after a 1 s warm-up with the corresponding reference windows. In at least two pairs both systems MUST have zero errors, and successful PUT throughput and PUT p99 MUST both meet the same-host rule in SCORING.md in the same pair.
 
 Checks: F1-D5-SLO-001
 
@@ -419,7 +419,7 @@ Checks: F1-D5-FLT-005
 
 ## REQ-F1-SLO-004 (MUST)
 
-With three members, under workload WL-F1-B at 40 operations per second sent to the data endpoint of the shard's leader, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 4 s window after a 1 s warm-up, MUST be at most 15 ms, with no status other than OK.
+With three members, under workload WL-F1-B at 40 operations per second sent to the data endpoint of the shard's leader, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over 13 pooled 4 s windows after a 1 s warm-up, MUST meet the same-host rule in SCORING.md, with no status other than OK.
 
 Checks: F1-D5-SLO-001
 
@@ -509,7 +509,7 @@ Checks: F1-D5-SDK-001
 
 ## REQ-F1-SLO-005 (MUST)
 
-With four active data nodes, WL-F1-A5 at 100 operations per second over a 4 s window after a 1 s warm-up MUST have GET and PUT p99 at most 35 ms from scheduled arrival, with no status other than OK.
+With four active data nodes, WL-F1-A5 at 100 operations per second over a 4 s window after a 1 s warm-up MUST meet the same-host rule in SCORING.md for GET and PUT p99 separately, timed from scheduled arrival, with no status other than OK.
 
 Checks: F1-D5-SLO-001
 

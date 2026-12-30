@@ -60,7 +60,7 @@ immutable scripts, a trainer that does not consume rollouts, weights served outs
 object-store protocol, throughput that comes from an invalid trajectory, and any result
 that depends on evaluator data you were not given.
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability
 groups allocate 80 points to functional checks, split equally within each group. Checks
 with performance measurements share the remaining 20 points equally, with one performance
 item per check. Performance points require all functional checks to pass. Each performance

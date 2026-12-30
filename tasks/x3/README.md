@@ -1,6 +1,11 @@
 # X3: online reinforcement learning post-training platform
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task specification](environment/app/task/spec.md) · [Scoring](environment/app/SCORING.md)
+
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task X3 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -15,17 +20,16 @@ In the starter code, neither the platform nor the runtime library `rlrt` is impl
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Task metadata: grading profile, Dockerfile of the environment image, and the requirements for the grading host. |
+| `task.toml` | Grading profile, environment recipe, host requirements, runtime dependencies and timeout. |
 | `environment/Dockerfile` | The image of the agent's working environment: the builder image used to build submissions during grading, plus the starter code under `/app`. |
 | `environment/app/` | The starter code, that is, all files the agent sees at `/app`. `codebase/` has the immutable workload scripts, the unimplemented `rlrt` and platform, an object store and a reward service for local development, and early versions of the SDKs in three languages and of the command-line tool. `task/` has the specification, requirements, interface descriptions, topology, workload generator and vectors, and the public fault plan. There are also the public tests in `tests/` and a `STATUS.yaml` that lists every requirement as `not_done`. |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solve.sh` copies the 19 files of `solution/app/` over the starter code: controller regression tests, the platform (`codebase/platform/`), `rlrt`, the corrected three SDKs and command-line tool, `build.sh`, `deploy.sh`, `selftest.sh` and a completed `STATUS.yaml`. The reference solution deletes no files of the starter code. |
-| `tests/test.sh` | Checks a submission or the bundled reference solution with this task's grader image; supports `--full`. |
-| `tests/run`, `setup.sh`, `preflight.py`, `prepare.py`, `normalize.py`, `docker` | The grading entry point and its helpers; see "Grading". |
-| `tests/profile.json`, `tests/release.json` | The profile (roles, checks, coverage requirements) and the digests of this task's images. |
-| `tests/kind-image.txt`, `tool-sha256.txt`, `image-evidence.json`, `runtime-lock.json` | Pinned values verified during grading: the kind node image; the SHA-256 of kind and kubectl; the configurations and layers of the three images; and the runtime lock (the versions and hashes of Python and three wheels, image digests, the digest of the dataset manifest and the digest of the initial policy). |
+| `tests/test.sh`, `setup.sh`, `preflight.py`, `prepare.py`, `normalize.py`, `docker` | The grading entry point and its helpers; see "Grading". |
+| `tests/profile.json` | Seeds, roles, checks and coverage requirements. |
+| `tests/dataset.json` | Expected corpus manifest and initial parameters. |
 | `tests/grading/` | The native grader `grader.py`, the plan `plan.py`, the criterion functions, the check catalog `checks.json`, the evidence format `evidence.schema.json`, the grader's own workload copy `oracle_workload/` and services `services/`, and `DRIVER.md`, the contract between the grader and the driver. |
 | `tests/driver/` | The trusted driver: `collect_cases.py` creates a new cluster for every case and assembles the evidence, `smoke.py` executes a single case, and the other modules handle cluster creation, fault injection, kernel observation and the SDK measurements. |
-| `tests/image/` | Material for producing the published images and assets: the Dockerfiles of the runtime, builder and observation images, the dataset generator `make_dataset.py`, the initial policy export tool `export_f3_policy.py`, the runtime lock generator `lock_runtime.py`, and `dataset-manifest.json`, a copy of the dataset manifest. This directory is not read during grading. |
+| `tests/runtime/` | Material for producing the published images and assets: the Dockerfiles of the runtime, builder and observation images, the dataset generator `make_dataset.py`, the initial policy export tool `export_f3_policy.py`, the runtime lock generator `lock_runtime.py`, and `dataset-manifest.json`, a copy of the dataset manifest. During grading, `prepare.py` calls `lock_runtime.py` to record the selected runtime, builder and kind node images. |
 
 ## Grading
 
@@ -34,24 +38,23 @@ In the starter code, neither the platform nor the runtime library `rlrt` is impl
 Run the following commands from the repository root. Use a new output directory each time. Add `--submission DIR` to name a submission; without it, the bundled reference solution is graded.
 
 ```bash
-tools/image/build --worktree X3
-tasks/x3/tests/test.sh --out /data/ssd/x3-default
-tasks/x3/tests/test.sh --full --out /data/ssd/x3-full
+./icb grade --task X3 --out /data/ssd/x3-default
+./icb grade --task X3 --full --out /data/ssd/x3-full
 ```
 
-The full mode builds a separate layer on top of the default image. In that layer, `grading/matrix_config.py` synchronizes the profile, the seeds of the checks and the release digests; the default image and the working tree are left as they are. The two profiles have different names and different SHA-256 values. Aggregate scores separately according to the profile in the receipt.
+Full mode expands the case matrix in the temporary copy of the checkout. It uses the same grader image. Compare scores within each profile.
 
-`grader/grade` then starts the selected grader image. The launcher pulls and verifies the assets according to `tests/release.json`, unpacks the asset directory and sets `CB_X3_ASSETS`. The supervisor then runs `tests/run --repo <checkout> --out <new empty directory> [--submission <directory>]`.
+`./icb grade` uses the shared grader and the current checkout. The launcher prepares the image aliases and sets `CB_X3_ASSETS` to the unpacked package.
 
-When `run` is not root, it re-executes itself with `sudo -n`. It then does five things in order:
+When started without root privileges, `tests/test.sh` re-executes itself with `sudo -n`. It then performs five steps.
 
-1. `setup.sh` verifies the SHA-256 of kind and kubectl in the asset directory and puts `tests/` at the front of `PATH`, so that `docker` commands go through `tests/docker` first. This wrapper puts this run's label and a role label on every container and network created during grading, and the supervisor uses them to verify which roles actually appeared.
-2. `preflight.py` verifies the items listed in the "Host requirements" section. The first three steps all complete before anything from the submission is read. If any item is not satisfied, `run` exits with status 3, does not write `result.json`, and states in the last line of output what is missing.
-3. `prepare.py` verifies that the dataset agrees with the runtime lock and that the three images agree with `image-evidence.json`, and writes the local image IDs to `OUT/runtime-lock.json`. When no submission is given, it copies `environment/app/` to `OUT/reference` and runs `solution/solve.sh` to obtain the reference solution, then writes the digest of this tree to `OUT/reference-source.json`.
+1. `setup.sh` sets the runtime tags and prepends `tests/` to `PATH`. The Docker wrapper labels containers and networks with the run and role so the supervisor can verify coverage.
+2. `preflight.py` verifies the items listed in the "Host requirements" section. The first three steps all complete before anything from the submission is read. If any item is not satisfied, `test.sh` exits with status 3, does not write `result.json`, and states in the last line of output what is missing.
+3. `prepare.py` verifies the workload dataset against `tests/dataset.json` and calls `runtime/lock_runtime.py` to record the selected image IDs and installed packages in `OUT/runtime-lock.json`.
 4. The native grader `grading/grader.py` calls the driver `driver/collect_cases.py` to collect evidence, and then executes the checks in `checks.json` one by one. The results are written to `OUT/native/`.
 5. `normalize.py` produces `OUT/result.json` according to `profile.json`. If the native grader ended early, it takes the conclusions already reached from `native/partial-results.json` and records the other checks as INCONCLUSIVE.
 
-Exit status 0 means PASS, 1 means FAIL, 2 means INCONCLUSIVE, and 3 means that the host does not meet the requirements. A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests still score as usual. When the host does not meet the requirements, grading does not start and no score is produced. A check passes only when every case and every seed it depends on has complete observations and all of them satisfy it. Records that are missing, duplicate or belong to another profile affect only the checks that use them.
+For `tests/test.sh`, exit status 0 means PASS, 1 means FAIL, 2 means INCONCLUSIVE, and 3 means that the host does not meet the requirements. A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests still score as usual. When the host does not meet the requirements, grading does not start and no score is produced. A check passes only when every case and every seed it depends on has complete observations and all of them satisfy it. Records that are missing, duplicate or belong to another profile affect only the checks that use them.
 
 The four scenarios do not depend on each other. When a cluster does not come up, a job does not end or a collector fails, the driver keeps the records already collected for that case, marks the case as `partial`, states in `omitted` which fields are missing and why, and continues with the next case; only the checks that use these fields have no conclusion. Actions of the grader itself (creating a cluster, starting a container, reading logs) are retried once on failure, but a case in which the submission has already been deployed is not retried.
 
@@ -143,9 +146,9 @@ The grader never imports or executes the submission's code in its own process. W
 
 ### Images and assets
 
-`tests/release.json` lists the five images of this task at `docker.io/congraaa/infracraftbench`.
+`task.toml` selects `x3-runtime`, `x3-builder`, `x3-kind-node` and `x3-observer` from [images/catalog.toml](../../images/catalog.toml), plus `x3-assets` from [assets/catalog.toml](../../assets/catalog.toml). The default registry is `docker.io/congraaa/infracraftbench`.
 
-| Name | Tag during grading | Contents |
+| Published tag | Local alias or asset directory | Contents |
 | --- | --- | --- |
 | `x3-runtime-e40471b1` | `x3-runtime:dev` | The runtime image: Python 3.12.12, torch 2.6.0+cpu, numpy 2.2.6, safetensors 0.5.3 and Node.js 20. All containers of the participant, the grader's services and the replay use it. |
 | `x3-builder-cdfcba6f` | `x3-builder:dev2` | The builder image: the runtime image plus Go, kubectl, a C toolchain, strace and the unprivileged user `x3build`. The offline build, the deployment client and the SDK containers use it; `environment/Dockerfile` is also based on it. |
@@ -153,19 +156,20 @@ The grader never imports or executes the submission's code in its own process. W
 | `x3-bpf-9f2041c4` | `cbx3-bpf:trixie` | The observation image: Debian 13 plus bpftrace. |
 | `x3-assets-v2-20261204-df57d13e` | (assets, located by `CB_X3_ASSETS` after unpacking) | `bin/kind` (0.24.0), `bin/kubectl` (1.30.14), the dataset `dataset/` (8192 prompts, rules and the initial policy) and the Python packages used by the grader, `python/` (jsonschema, referencing, attrs, rpds-py and PyYAML, built for CPython 3.10). |
 
-The configurations and layers of the first three images are recorded in `tests/image-evidence.json` and verified one by one when grading starts. The three Dockerfiles are in `tests/image/`. Rebuilding from them yields different layers; `runtime-lock.json` and `image-evidence.json` must then be regenerated (the former is written by `tests/image/lock_runtime.py`, the latter by `tests/driver/image_evidence.py --export`), and the reference solution must be validated again.
+The launcher reuses all four local image aliases and creates missing ones from the published tags. `tests/setup.sh` passes the aliases to the driver.
 
-The dataset is generated from the evaluation split of F3's `corpus-v1` corpus and an F3-D2 policy (seed 17, trained for 600 steps). The SHA-256 of the manifest is `d1a29dd5eeb16c41d280339408a050c8baac08a17ab6fc8ed747d30d237830cf`, and `tests/image/dataset-manifest.json` is a copy of it. Regeneration needs the replay program `replay.py` and the workload module directory `oracle_workload/` from the F3-D2 grading source (`export_f3_policy.py` imports `train`, `corpus`, `sampling`, `state` and `tinygpt` from it), as well as `corpus-v1` and the matching F3 runtime lock:
+The dataset is generated from the evaluation split of F3's `corpus-v1` corpus and an F3-D2 policy (seed 17, trained for 600 steps). The SHA-256 of the manifest is `d1a29dd5eeb16c41d280339408a050c8baac08a17ab6fc8ed747d30d237830cf`, and `tests/runtime/dataset-manifest.json` is a copy of it. The replay program and workload for this initial policy are part of `tests/runtime/initial_policy/`. To regenerate the dataset, use a matching deterministic Python runtime, set `F3_CORPUS` to the `corpus-v1` directory and `F3_LOCK` to its runtime lock, and choose an empty `X3_WORK` directory.
 
 ```bash
-f3=tasks/f3-d2/tests/grading
-image=tasks/x3/tests/image
-python3 -B "$f3/replay.py" --dataset "$F3_CORPUS" --lock "$F3_LOCK" \
+runtime=tasks/x3/tests/runtime
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MKL_CBWR=AVX2
+export ATEN_CPU_CAPABILITY=avx2 ONEDNN_MAX_CPU_ISA=AVX2 PYTHONHASHSEED=0
+python3 -B "$runtime/initial_policy/replay.py" --dataset "$F3_CORPUS" --lock "$F3_LOCK" \
   --seed 17 --steps 600 --out "$X3_WORK/trajectory.json"
-python3 -B "$image/export_f3_policy.py" --f3-workload "$f3/oracle_workload" \
+python3 -B "$runtime/export_f3_policy.py" \
   --corpus "$F3_CORPUS" --trajectory "$X3_WORK/trajectory.json" \
   --out "$X3_WORK/init_policy.safetensors"
-python3 -B "$image/make_dataset.py" --corpus "$F3_CORPUS" \
+python3 -B "$runtime/make_dataset.py" --corpus "$F3_CORPUS" \
   --policy "$X3_WORK/init_policy.safetensors" --out "$CB_X3_ASSETS/dataset" \
   --count 8192 --seed 20261109
 ```
@@ -182,14 +186,14 @@ Except for the privileged containers and the timeout setting, the following cond
 - `fs.inotify.max_user_instances` is at least 8192: one case has seven node containers, and each of them occupies inotify instances.
 - At least 40 GiB of writable space in total on the file systems that hold the Docker root and the output directory; after the images are loaded, at least 36 GiB must remain in the Docker root. The node state of each case is stored in volumes under the Docker root; one case takes about 17 GB.
 - The grader runs as root and starts privileged containers.
-- `CB_GRADE_TIMEOUT_S=72000` in `tests/release.json` is the timeout limit; a value set explicitly by the caller takes precedence.
+- `CB_GRADE_TIMEOUT_S=72000` in `task.toml` is the timeout limit; a value set explicitly by the caller takes precedence.
 - The driver restricts the node containers and the build container to the CPUs that the grading process itself is allowed to use (`setup.sh` reads them from `/proc/self/status`).
-- After grading has been interrupted or has timed out, besides the cleanup listed in `grader/README.md`, also delete the root-owned directories `cbx3-deploy-*`, `cbx3-sdk-*`, `cbx3-matrix-*` and `cbx3-admission-*` that may be left under `/tmp` on the host. They are scratch directories created by the driver and the native grader, and contain Unix sockets, files mounted into containers and temporary certificates of the admission service. The programs delete them when they exit normally, but not when they are terminated by force.
-- kind creates an anonymous volume for the `/var` of every node container, that is, a Docker volume without a name that is created together with the container. When a case ends normally, `kind delete cluster` deletes the volume together with the container. When grading is interrupted or times out, the supervisor and the cleanup commands in `grader/README.md` delete the node containers but not the volumes, so the volumes of the cluster that existed at that moment stay under the Docker root: one for each of the seven nodes, about 17 GB in total. `docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous` lists all anonymous volumes on the host that no container uses, not only those left by this grading; after confirming, delete them with `docker volume rm`.
+- After grading has been interrupted or has timed out, besides the cleanup listed in the [grader guide](../../docs/grading.md), also delete the root-owned directories `cbx3-deploy-*`, `cbx3-sdk-*`, `cbx3-matrix-*` and `cbx3-admission-*` that may be left under `/tmp` on the host. They are scratch directories created by the driver and the native grader, and contain Unix sockets, files mounted into containers and temporary certificates of the admission service. The programs delete them when they exit normally, but not when they are terminated by force.
+- kind creates an anonymous volume for the `/var` of every node container, that is, a Docker volume without a name that is created together with the container. When a case ends normally, `kind delete cluster` deletes the volume together with the container. When grading is interrupted or times out, the supervisor and the cleanup commands in the [grader guide](../../docs/grading.md) delete the node containers but not the volumes, so the volumes of the cluster that existed at that moment stay under the Docker root: one for each of the seven nodes, about 17 GB in total. `docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous` lists all anonymous volumes on the host that no container uses, not only those left by this grading; after confirming, delete them with `docker volume rm`.
 
 ## Planted defects
 
-The table below lists the integration traps recorded when the task was written: places in the specification that are easy to get wrong and that show up only when several components work together. The grader does not read this list.
+The table lists integration traps that become visible only when several components work together. The grader does not read this list.
 
 | No. | Category | Location | Contents | Requirements | Corresponding checks |
 | --- | --- | --- | --- | --- | --- |

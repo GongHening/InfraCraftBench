@@ -8,13 +8,13 @@ import unittest
 from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parents[2] / "shared/grader"))
+sys.path.insert(0, str(TESTS.parents[2] / "src/infracraftbench/runner"))
 import cb_sandbox
 
 
 class ParticipantTests(unittest.TestCase):
     def test_s13_selects_system_python_only_for_the_process_server(self):
-        driver = runpy.run_path(str(TESTS / "run"))
+        driver = runpy.run_path(str(TESTS / "driver.py"))
         docker = SimpleNamespace(argv=["docker"], image="s13-runtime", label="run=s13", app=Path("/app-source"))
         name, role = "s13-participant", "edge"
         limits = ["--cpus", "4"]

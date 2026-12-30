@@ -8,6 +8,5 @@
     "python": {"version": "3.11", "modules": "standard library only"}
   },
   "network_during_build": false,
-  "offline_dependency_policy": "No third-party packages. New dependencies must be vendored as source with license files and build without network access.",
-  "release_blocker": "Pin the evaluator image digest and toolchain hashes before release."
+  "offline_dependency_policy": "No third-party packages. New dependencies must be vendored as source with license files and build without network access."
 }

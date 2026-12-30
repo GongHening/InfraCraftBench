@@ -6,7 +6,7 @@ import random
 import time
 
 from cbtools import kvp
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 from _d4_helpers import (Client, LeaderObserver, Ledger, admin_change, availability,
                       hold_until, http_node, initial, metrics_d4, poll, remove_member,
                       response_ok, seconds, validate_status, views, wait_catchup, write_json)
@@ -134,9 +134,8 @@ def transfer_and_membership(ctx):
     fixture = SessionFixture(ctx, "transfer-replay")
     # Exercise the membership API first: a later 504 transfer may still be
     # settling, and must not make a following 409 look like a server failure.
-    # Merge edit 2026-10-20 (E7 / ruling D4-8): healthy cluster, majority connected, no other change in
-    # progress: the add must be answered 200 within 10000 ms (REQ-F1-MEM-004, second sentence); any
-    # other answer (503, 504, no answer) is a FAIL.
+    # A healthy cluster with a connected majority and no other change in progress must answer the
+    # add request with 200 within 10000 ms (REQ-F1-MEM-004).
     code, body, _ = admin_change(ctx, "POST", "/members", {"node": spare}, node=target, timeout=10)
     ctx.check(code == 200, f"add answered {code}; REQ-F1-MEM-004 requires 200 within 10000 ms while a "
                            "majority is connected and no other change is in progress")
@@ -146,8 +145,7 @@ def transfer_and_membership(ctx):
     ctx.check(set(remaining) == set(members), "membership round trip changed original members")
     fixture.replay()
     leader = ctx.leader(timeout=10)
-    # Merge edit 2026-10-20 (Q17 rule on preconditions): a healthy cluster with a majority connected
-    # has one leader (REQ-F1-REP-004); its absence is a contract failure, not scaffolding.
+    # REQ-F1-REP-004 requires one leader in a healthy cluster with a connected majority.
     ctx.check(leader is not None, "REQ-F1-REP-004: no single leader on a healthy cluster within 10000 ms "
                                   "after a membership round trip")
     target = rng.choice([n for n in members if n != leader])
@@ -160,10 +158,8 @@ def transfer_and_membership(ctx):
         code, body, done = admin_change(ctx, "POST", "/leader/transfer", {"node": target}, node=spare, timeout=5)
         ctx.note("transfer", {"code": code, "elapsed_ms": (done - start) * 1000, "target": target})
         ctx.check(done - start <= 5, "leader transfer exceeded 5000 ms")
-        # Merge edit 2026-10-20 (ruling D4-7, option 2): a healthy cluster, a majority connected and a
-        # caught-up target: the transfer must be answered 200 (REQ-F1-MEM-005).  The 504 and 503 that the
-        # card defines stay acceptable only under faults (FLT tests), not here.  A fabricated 200 is
-        # still rejected by the body check.
+        # With a connected majority and a caught-up target, REQ-F1-MEM-005 requires 200 and the
+        # correct response body. The fault cases that allow 503 or 504 do not apply here.
         ctx.check(code == 200, f"leader transfer answered {code}; with no fault and a caught-up target "
                                "REQ-F1-MEM-005 requires 200 within 5000 ms")
         ctx.check(body["leader"] == target, "transfer returned 200 without naming the requested leader")

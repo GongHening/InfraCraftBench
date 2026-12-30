@@ -214,8 +214,8 @@
     }
   ],
   "inputs": [
-    "shared/cbtools",
-    "shared/simaccel"
+    "infrastructure/cbtools",
+    "infrastructure/simaccel"
   ],
   "coverage": {
     "seeds": [

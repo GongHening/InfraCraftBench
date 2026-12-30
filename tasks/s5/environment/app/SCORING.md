@@ -32,7 +32,7 @@ contract.
 
 ## Scoring
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups allocate
+The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups allocate
 80 points to functional checks, split equally within each group. Checks with performance measurements
 share the remaining 20 points equally, with one performance item per check. Performance points require
 all functional checks to pass. Each performance item passes when all applicable measurements meet its

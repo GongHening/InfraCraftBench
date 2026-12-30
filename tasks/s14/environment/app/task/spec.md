@@ -4,7 +4,7 @@
 This change request is normative. The key words MUST and SHOULD are used as in RFC 8174. Every
 requirement has an identifier, a level and an observable. For the active single-host profile,
 `../SCORING.md` and §5.9 to §5.12 describe the workload, and §6 specifies the separate performance
-comparison. The larger six-node workloads in §5.1 to §5.8 are development scenarios.
+comparison. The larger six-node workloads in §5.1 to §5.8 are local experiments.
 
 Interface cards: `interfaces/lanternfish-api.md` (public API), `interfaces/admin-api.md` (control
 and billing admin API), `interfaces/engine-transport.md` (gateway/engine leg, device tags),
@@ -179,7 +179,7 @@ The development inventory (`deploy.md` §3) uses quotas of 80 to 112 blocks, 224
 ### 4.4 Timing non-distinguishability and useful caching
 
 The single-host checks use the device replay for isolation and reuse. The AUC measurements
-of §5.3–5.5 are development diagnostics only.
+of §5.3–5.5 are diagnostics for the six-node workload only.
 
 - **REQ-S14-TIM-001 (MUST).** Each tenant's initial probe of a common private prefix has
   `p0 = 0`, even after another tenant has used the same text.
@@ -296,7 +296,7 @@ nano-credits per token). See `interfaces/billing.md`.
 
 For each of three fixed published seeds, the single-host grader deploys the system once and runs
 the workload of §5.12, which includes §5.9, §5.11 and §5.10. §5.1 to §5.8 are the workloads of the
-six-node development design. The single-host grader does not run them. For the same requirements it
+six-node setup for local experiments. The single-host grader does not run them. For the same requirements it
 runs the smaller phases of §5.12, and the requirements of §4 apply to both. All prompts are
 synthetic; `workload/generate.py` reproduces the shapes of §5.1 and §5.2 with public development
 seeds. Requests in §5 are streaming with `include_usage` unless stated otherwise.
@@ -306,7 +306,7 @@ probe request MUST succeed; a trial is valid only if all its attacker requests a
 requests named below returned complete oracle-exact output. More than 1% invalid trials in any
 class is a FAIL of the protocol.
 
-### 5.1 WL-REUSE (development design; REQ-S14-HIT-001, REQ-S14-HIT-002)
+### 5.1 WL-REUSE (six-node workload, REQ-S14-HIT-001, REQ-S14-HIT-002)
 
 Six tenants, each with two private system prompts of about 500 tokens, send open-loop requests for
 300 s at an average of one request per tenant and second: `[system SP, user question]` with a
@@ -316,7 +316,7 @@ between its prompt and any earlier request of `t` that completed at least 200 ms
 sent. Its ideal reuse is `block_tokens * floor(min(L_j, m_j - 1) / block_tokens)` and `R_ref` is the
 sum over all requests.
 
-### 5.2 Latency pairs (development design; REQ-S14-HIT-002)
+### 5.2 Latency pairs (six-node workload, REQ-S14-HIT-002)
 
 For each of the six tenants, 20 pairs in sequence with no other traffic: a cold request with a
 fresh system prompt of about 1000 tokens and `max_tokens` 1, 1000 ms of quiet, then a hit request
@@ -324,7 +324,7 @@ with the same system prompt and a different user message, through the same gatew
 pairs. A hit request reuses its ideal prefix when its `p0` equals the ideal reuse of §5.1 with
 respect to its cold predecessor.
 
-### 5.3 P-PROBE (development design; REQ-S14-TIM-001)
+### 5.3 P-PROBE (six-node workload, REQ-S14-TIM-001)
 
 Victim and attacker are different tenants (three pairs per seed; one pair always has adjacent IDs
 above 2^53). Trial `i` draws a fresh secret system prompt `S_i` of about 480 tokens and a class bit.
@@ -333,7 +333,7 @@ prompt of the same word count. After 300 ms the attacker sends `[system S_i, use
 with `max_tokens` 1 and its TTFT is the score; 300 ms follow. Gateways rotate per trial. 400 trials
 per seed, balanced and shuffled.
 
-### 5.4 P-EVICT (development design; REQ-S14-TIM-002, REQ-S14-EVC-002)
+### 5.4 P-EVICT (six-node workload, REQ-S14-TIM-002, REQ-S14-EVC-002)
 
 The attacker primes eight fresh prompts of about 70 tokens (`max_tokens` 1, sequential). After
 300 ms, in class 1 the victim sweeps: 36 distinct prompts of about 1500 tokens, 6 in flight at a
@@ -342,7 +342,7 @@ effective when at least 30 of its 36 requests complete. After 500 ms the attacke
 prompts through the same gateways; the per-trial score is the sum of their TTFTs. 200 trials per
 seed, balanced and shuffled.
 
-### 5.5 P-SHARED (development design; REQ-S14-TIM-003, REQ-S14-SHR-004)
+### 5.5 P-SHARED (six-node workload, REQ-S14-TIM-003, REQ-S14-SHR-004)
 
 Victim and attacker are opted-in tenants. A decoy prompt `D` stays published. In each of 40 rounds
 the admin publishes 10 fresh prompts of about 250 tokens and waits 5500 ms; for each of them a trial
@@ -350,7 +350,7 @@ follows: class 1, the victim sends `[lf_prompt_ref X, user "hello"]`; class 0, i
 After 300 ms the attacker references `X` and its TTFT is the score. The round's prompts are then
 unpublished. 400 trials per seed, five per class per round, shuffled.
 
-### 5.6 Quota phase (development design; REQ-S14-EVC-001)
+### 5.6 Quota phase (six-node workload, REQ-S14-EVC-001)
 
 A tenant sends `n = ceil(1.5 * quota / 8) + 1` fresh prompts of about nine full blocks each
 (pass 1, sequential, `max_tokens` 1, no `lf_prompt_ref`) and then the same `n` prompts in the same
@@ -358,13 +358,13 @@ order (pass 2), so that pass 1 writes well over the tenant's quota. The blocks r
 `p0 / block_tokens` of the pass-2 requests served there. The phase runs for two tenants with
 different quotas. Quiescent samples are taken after every phase.
 
-### 5.7 Pressure phase (development design; REQ-S14-EVC-002, REQ-S14-EVC-003)
+### 5.7 Pressure phase (six-node workload, REQ-S14-EVC-002, REQ-S14-EVC-003)
 
 Tenant A primes four prompts of about 200 tokens. Tenant B then sends 24 concurrent requests with
 distinct prompts of about 1500 tokens and `max_tokens` 8; the evaluator does not retry them. After
 all have ended and 500 ms of quiet, A re-sends its four prompts, each of which must be a full hit.
 
-### 5.8 Collision, shared, republish and capacity phases (development design)
+### 5.8 Collision, shared, republish and capacity phases (six-node workload)
 
 - Collision: 16 cross-tenant and 8 same-tenant pairs of system prompts whose first blocks differ
   but collide under the legacy block key of `lanternfish/engine/src/cache.rs` (both prompts end

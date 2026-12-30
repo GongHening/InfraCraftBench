@@ -8,7 +8,7 @@ from cbtools.protocols.kvp import DecodeError
 
 
 class ObserveNativeChecks:
-    # F1-D2, F1-D3 and F2-D2 require a real observation for every declared case,
+    # The grader requires a real observation for every declared case,
     # even once the pass threshold has become unreachable. The native runner
     # still stops on infrastructure errors and inconclusive checks.
     all_seeds = True

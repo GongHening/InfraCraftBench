@@ -7,7 +7,7 @@ import uuid
 import grader
 
 DOCKER = "/runner/docker"
-IMAGE = "sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340"
+IMAGE = "infracraftbench-toolchain:dev"
 WORK = Path("/participant/work")
 Popen = subprocess.Popen
 

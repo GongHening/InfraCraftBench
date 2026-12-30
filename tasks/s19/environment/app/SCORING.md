@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Scoring
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result.
+The `binary-v3` rubric gives every scored item a PASS or FAIL result.
 The capability groups allocate 80 points to functional checks, split equally
 within each group. Checks with performance measurements share the remaining 20
 points equally, with one performance item per check. Performance points require
@@ -58,8 +58,9 @@ A wrong fault attribution fails at any speed.
 The evaluator reports median observed seconds for startup, cancellation, healthy
 jobs, checkpoint publication and cleanup, fault detection and recovery, budget
 exhaustion, catalog propagation, local replacement and redo, event and gauge
-visibility, and the steady-state median step. Outage event timing applies only
-when an outage includes a commit. Both runs must have comparable evidence.
+visibility, and the steady-state median step. Skip `outage_event_s` only when
+the evaluator verifies that the reference made no commits during the outage
+on any seed. A measured reference time requires a submission measurement.
 The supervisor performs the comparison. The paired training control still
 checks the complete trajectory. Bubble ratio is diagnostic.
 

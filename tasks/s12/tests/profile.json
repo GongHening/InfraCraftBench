@@ -166,7 +166,7 @@
     }
   ],
   "inputs": [
-    "shared/simaccel"
+    "infrastructure/simaccel"
   ],
   "coverage": {
     "seeds": [

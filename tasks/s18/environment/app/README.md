@@ -36,7 +36,7 @@ Training needs the frozen runtime (`/opt/infracraftbench/torch-venv`,
 the work environment provides, and the audit socket, which only the evaluator
 provides. None of these are part of the repository.
 
-## Honest status of 0.9
+## Starter behavior of 0.9
 
 * Works at world size 4 with `memory_log2_rows` 18: replicated AdamW, Gloo
   all-reduce of a flat gradient bucket, synchronous rank-0 checkpoints in the
@@ -46,4 +46,4 @@ provides. None of these are part of the repository.
   world-size-independent trajectory defined in `task/interfaces/workload.md`.
 * Known operational complaints: restarts after crashes during a save, checkpoint
   directories that disappear or linger, metrics that reset after restarts.
-* No benchmark, calibration or acceptance run is claimed for this package.
+* Workload assumptions and calibration limits are documented in `provenance.md`.

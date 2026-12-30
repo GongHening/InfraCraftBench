@@ -297,23 +297,6 @@
     "rate_bat": 2.0,
     "bat_ttft_add_ms": 1000,
     "bat_window_s": 24,
-    "bat_negative_control": {
-      "point": {
-        "rate": 2.0,
-        "ttft_add_ms": 1000,
-        "window_s": 450
-      },
-      "ref": 1.0,
-      "ref_0_8_astar": 1.0,
-      "ref_1_25_astar": [
-        0.09,
-        0.32,
-        0.04
-      ],
-      "static_batching_round_robin": 0.0,
-      "other_points": "1.5 req/s +1500 ms 600 s: ref 1.00, 0.8 a* 1.00, 1.25 a* 0.41 (slowdown check too weak), static 0.00; 1.0 req/s +1500 ms 900 s: 1.25 a* 0.91",
-      "note": "unlike D3 (16 GiB, +1500 ms) the 24 GiB devices rarely make a request wait for memory, so +1000 ms holds; re-measure with the CPython reference"
-    },
     "rate_code": 1.0,
     "code_ttft_add_ms": 20000,
     "code_window_s": 24,
@@ -378,19 +361,6 @@
     "pfx_dev_bins": 100,
     "pfx_dev_bin_max": 37,
     "pfx_dev_n": 921,
-    "pfx_dev_hit": {
-      "unbounded": 0.63,
-      "affinity_bounded": 0.52,
-      "least_outstanding": "0.40",
-      "round_robin": "0.40",
-      "affinity_only": 0.24
-    },
-    "pfx_dev_bad": {
-      "affinity_bounded": 0,
-      "least_outstanding": 0,
-      "round_robin": 1,
-      "affinity_only": 359
-    },
     "rate_longmix": 2.0,
     "longmix_long_pct": 5,
     "longmix_long_prompt_tokens": 7680,

@@ -18,18 +18,7 @@
     LEAF-012: a valid key with a non-JSON body gets 400'
   needs:
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: '''valid request'' means a request with the key of an active tenant; the
-      negative table sends the bench key; the position of 400 after 401/403 and 413
-      is judged in LEAF-012'
-  notes: every negative case must be traceable to a visible rule of openai-subset.md
-    or the schema (R6). Cases that the card leaves open (10.0 as integer, duplicate
-    member names, non-JSON Content-Type) are NOT sent (deliberate blank 9).
+  notes: "Use invalid bodies that violate an explicit schema or interface rule. Ambiguous encodings and duplicate members are outside this probe."
   observable_source_depth: 2
 - id: REQ-F2-API-001#s2
   level: MUST
@@ -48,19 +37,7 @@
   needs:
   - oracle
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 413 follows 401/403 in the order of checks (tenancy.md Section 2); LEAF-012
-      sends the oversized body with a valid and with an invalid key
-  notes: 'the grader must read the response while it is still sending, and must accept
-    a connection reset after a complete 413 response (a server may answer before it
-    has read 4 MiB; openai-subset.md 2.1 Design freedom). Only Content-Length bodies
-    are sent: the card promises no chunked request bodies (editor pass 2026-10-20,
-    TF-04 closed).'
+  notes: "Read the response during upload. A reset after a complete 413 is allowed because the server can reject an oversized request before reading the entire body."
   observable_source_depth: 2
 - id: REQ-F2-API-001#s3
   level: MUST
@@ -75,19 +52,7 @@
     id, id with trailing space each get 404, type and code; a request that is otherwise
     valid
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: the model member is a plain string in the schema, so 404 and not 400 is expected
-    for every string. Case-insensitivity must be stated in the card (case-sensitive
-    match); verify in review.
+  notes: "The schema accepts a string for model. An unknown model name, including a case mismatch, requires 404."
   observable_source_depth: 2
 - id: REQ-F2-API-002#s1
   level: MUST
@@ -107,16 +72,6 @@
   needs:
   - oracle
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: the E2E workload re-applies the schema check to every non-streaming response.
   observable_source_depth: 2
 - id: REQ-F2-API-003#s1
@@ -134,17 +89,6 @@
     of 7937 tokens gets 400)
   needs:
   - tokenizer
-  changes:
-  - depth: 3
-    field: d3_change
-    text: limit 8192 -> 5120 (min(max_context, device KV capacity)); constants 8193/7937
-      -> 5121/4865; total 8192 added as a negative case (MUT-F2-D3-L1-T7-01 keeps
-      the model's max_context)
-  - depth: 4
-    field: d4_change
-    text: 'text changed back by the ctx_limit rule: the limit is 8192 = min(max_context,
-      device KV 21504) as in D2; constants 8193 / 7937; the D3 value 5120 is a negative
-      case (hard-coded limit)'
   notes: Needs prompts of exact token length from simtok (template overhead 2k + 2
     included).
   observable_source_depth: 4
@@ -162,18 +106,7 @@
   needs:
   - oracle
   - tokenizer
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'limit 8192 -> 5120; a 5120-token request occupies the whole KV (320 blocks
-      of 16 tokens): the test sends it alone, so it also checks that the server can
-      run a request that needs all of the device KV (no block reserve that makes it
-      impossible)'
-  - depth: 4
-    field: d4_change
-    text: limit 8192 again; a 8192-token request holds 38% of one device's KV, so
-      it no longer proves that a request can use the whole KV (that D3 case is dropped)
-  notes: Keep to two or three requests; the 4864 + 256 request runs about 3 s.
+  notes: "Use boundary lengths that include the chat template overhead."
   observable_source_depth: 4
 - id: REQ-F2-API-004#s1
   level: MUST
@@ -202,19 +135,6 @@
   needs:
   - device_log
   - fault_injection
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'unchanged in COMP-009 (isolation run); with preemption the recomputation
-      work of a request must carry the same tag: judged in the per-tag reconciliation
-      of COMP-012 and E2E-004 (step records are read under the request tag)'
-  - depth: 4
-    field: d4_change
-    text: all device work of a request, on whichever replica serves it and including
-      a retry on another replica or a resend by the grader to another address (same
-      X-IDD-Request-Id and body, one request), carries the same tag; COMP-009 isolates
-      a single request and requires all its device work on exactly one device; FLT-014
-      and FLT-016 judge a retry and a resend
   notes: 'the server may not mint a tag per attempt. Work under sys: or spec: tags
     is allowed and ignored. The redo half only exists for submissions that redo; it
     is judged by FLT-001.'
@@ -232,19 +152,7 @@
   observable: 'values of 65 bytes, with a space, starting sys: or spec:, empty, or
     with a comma each get 400 and type; legal values of 1, 14 and 64 bytes succeed'
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: the header is absent in other tests of the suite only when the card allows
-    the server to pick a tag; the suite always sends one to keep device accounting
-    attributable (deliberate blank 12).
+  notes: "The suite supplies a request tag so that work can be attributed to the correct device records."
   observable_source_depth: 2
 - id: REQ-F2-API-005#s1
   level: MUST
@@ -263,16 +171,6 @@
     members behave as absent
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: the split between "ignored" (this sentence) and "unsupported with non-neutral
     value gives 400" (API-001#s1) is drawn in openai-subset.md; both directions are
     in LEAF-007.
@@ -293,16 +191,6 @@
     half of them with include_usage
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s2
@@ -321,16 +209,6 @@
     terminator, no multi-line data, no event or id fields
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: SSE comment lines (keep-alive) are allowed by the card (MAY) and skipped
     by the checker (deliberate blank 10).
   observable_source_depth: 2
@@ -348,16 +226,6 @@
   observable: 'first parsed event has delta {role: assistant} and no content'
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s4
@@ -386,18 +254,7 @@
   - oracle
   - device_log
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: a held-back token is an event with empty content; a checker that dropped
-    empty events would miscount (T6a).
+  notes: "Held-back tokens produce empty content events. Count those events as well."
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s5
   level: MUST
@@ -416,16 +273,6 @@
   needs:
   - oracle
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s6
@@ -444,16 +291,6 @@
     finish event and before [DONE]
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s7
@@ -472,16 +309,6 @@
     false and in the streams of the workloads without the option
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: non-empty premise is the same stream's other checks (events exist).
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s8
@@ -501,19 +328,7 @@
   needs:
   - sse_checker
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: keeping the connection open afterwards is allowed (deliberate blank 15);
-    the checker therefore ends the stream at the end of the chunked body, not at TCP
-    close.
+  notes: "End the stream at [DONE]. The connection may stay open."
   observable_source_depth: 2
 - id: REQ-F2-SSE-002#s1
   level: MUST
@@ -535,16 +350,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-002#s2
@@ -561,18 +366,7 @@
     not forming a pair
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: the checker must not use a lenient decoder (Python errors=replace would hide
-    the mutant).
+  notes: "Require strict UTF-8 decoding so invalid bytes cannot be replaced silently."
   observable_source_depth: 2
 - id: REQ-F2-SSE-003#s1
   level: MUST
@@ -599,16 +393,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-013 checks that held-back bytes survive preemption
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: a mismatch of the empty-string events is a visible, per-event diff; this
     sentence is the only one that pins the timing of released text.
   observable_source_depth: 2
@@ -633,16 +417,6 @@
   - oracle
   - stream_ref
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-013 checks that held-back bytes survive preemption
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: covers EOS or max_tokens inside an incomplete character, and a possible stop-string
     prefix at the end.
   observable_source_depth: 2
@@ -659,19 +433,7 @@
     events
   needs:
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: 'absent vs empty string vs null: the card must say which forms count as ''no
-    text'' (check with B2); the checker treats absent, null and empty string as no
-    text.'
+  notes: "An absent content field, null and the empty string carry no text."
   observable_source_depth: 2
 - id: REQ-F2-SSE-004#s1
   level: MUST
@@ -693,16 +455,6 @@
   - device_log
   - sse_checker
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: 'production time and arrival share the clock of the grading VM (simaccel.md
     6.3). Held-back events are matched like any other. Redo after a fault: earliest
     matching record counts.'
@@ -732,15 +484,6 @@
   - fault_injection
   - sse_checker
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'D3: FLT-012/013 add failures during recomputation and while requests are
-      preempted'
-  - depth: 4
-    field: d4_change
-    text: an error event is also one of the three compliant endings of a stream in
-      flight at a node fault (RTR-002#s2); FLT-014 and FLT-020 judge it
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SSE-005#s2
@@ -764,14 +507,6 @@
   needs:
   - fault_injection
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'D3: FLT-012/013 add failures during recomputation and while requests are
-      preempted'
-  - depth: 4
-    field: d4_change
-    text: as SSE-005#s1
   notes: a prefix in bytes of the held-back-aware text; the stream_ref text of the
     already sent tokens is the expected prefix.
   observable_source_depth: 2
@@ -800,16 +535,6 @@
     that spells special tokens; compared with the oracle'
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; E2E-004 re-checks token fidelity under preemption
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: seed JSON numbers above 2^53 must be sent as exact integer literals; the
     grader's own client must not round-trip them through a float.
   observable_source_depth: 2
@@ -831,16 +556,6 @@
   needs:
   - device_log
   - stream_ref
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: only without faults; with several records for one position (redo) the test
     is not run.
   observable_source_depth: 2
@@ -866,16 +581,6 @@
   - oracle
   - stream_ref
   - device_log
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-013 checks that stop prefixes survive preemption
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: the device_log count (no sample after the completing token) is checked here
     and in USG-002#s1.
   observable_source_depth: 2
@@ -899,16 +604,6 @@
     COMP-014 and the workloads
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-013 checks that stop prefixes survive preemption
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: overlapping stop strings (a string starting before another one that completes
     earlier) are the discriminating cases.
   observable_source_depth: 2
@@ -925,16 +620,6 @@
     length when the oracle says so, with exactly max_tokens token events'
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-SEM-003#s2
@@ -952,16 +637,6 @@
     finish_reason stop'
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: the oracle search is run per run salt in the grader, so the cases exist in
     every graded run.
   observable_source_depth: 2
@@ -986,16 +661,6 @@
   - device_log
   - oracle
   - sse_checker
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: cached or locally computed tokens have no matching production; in graded
     runs the salt is secret, so the SUT cannot compute the function itself.
   observable_source_depth: 2
@@ -1012,16 +677,6 @@
   needs:
   - oracle
   - tokenizer
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: not a gate (SHOULD). A server that answers 400 here fails only this SHOULD
     test.
   observable_source_depth: 2
@@ -1042,13 +697,6 @@
   needs:
   - oracle
   - tokenizer
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: the router and the replicas tokenize separately (T13)
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-USG-001#s2
@@ -1068,19 +716,7 @@
     in cases with held-back tokens, EOS and stop completions
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-012 checks that recomputed tokens are not counted again
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: depends on the open question that EOS counts in completion_tokens (DESIGN.md
-    Q1). If the owner rules otherwise, this sentence and the oracle usage field change
-    together.
+  notes: "A sampled EOS counts once toward completion_tokens. See task/interfaces/openai-subset.md."
   observable_source_depth: 2
 - id: REQ-F2-USG-001#s3
   level: MUST
@@ -1091,16 +727,6 @@
   - F2-D4-COMP-005
   observable: arithmetic check on every usage object, streaming and non-streaming
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-USG-002#s1
@@ -1127,15 +753,6 @@
     prefill) and in the mixed workload
   needs:
   - device_log
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; COMP-012 and E2E-004 check that recomputation does not sample
-      a token twice (NO_SAMPLE)
-  - depth: 4
-    field: d4_change
-    text: device production counted per tag over all devices; with chunked prefill
-      every non-final chunk carries NO_SAMPLE (E2E-009)
   notes: catches an extra sample after a stop and a sampled non-final prefill chunk.
     Requests whose prompt was prefilled in several chunks have prefill_tokens m and
     tokens_produced k by the accounting formula (simaccel.md 6.2).
@@ -1162,17 +779,6 @@
   - device_log
   - clock
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; the D3 tests aim at more states (waiting for memory, preempted,
-      being recomputed)
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: 'the close time is the grader''s time of the TCP close. Non-empty premise:
     unaffected requests of the background workload succeed and match the oracle.'
   observable_source_depth: 2
@@ -1193,17 +799,6 @@
   needs:
   - device_log
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; open sequences and blocks must also go for requests cancelled
-      while waiting for recomputation
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
   notes: blocks are not tagged; freed blocks are checked in aggregate by KV-003.
   observable_source_depth: 2
 - id: REQ-F2-CAN-001#s3
@@ -1224,9 +819,7 @@
   needs:
   - oracle
   - device_stats
-  changes: []
-  notes: MUT-F2-D4-L2-T14-01, -T14-02, -T14-03. Appended sentence (depth >= 4) after
-    CAN-001#s2.
+  notes: "Check shared-prefix streams separately so that closing one stream cannot corrupt the others."
   observable_source_depth: 4
 - id: REQ-F2-KV-003#s1
   level: MUST
@@ -1269,23 +862,7 @@
   needs:
   - device_stats
   - fault_injection
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'extended: also judged after the preemption-heavy loads of FLT-008 (disconnect
-      during a recomputation), FLT-011, FLT-012 (DEVICE_ERROR during a recomputation),
-      FLT-013 and the overload phase of OPS-003'
-  - depth: 4
-    field: d4_change
-    text: 'after a flush at any admin address every device holds zero blocks and zero
-      sequences, the prefix cache included; judged after the replica faults of FLT-014,
-      FLT-017, FLT-020 and FLT-021 as well. Final fix: spec.md Section 3 reads "the
-      next request" as the next chat completion request received at an llm address,
-      so an idle probe after the flush violates the sentence whenever GetStats sees
-      it; the grader polls GetStats every 1000 ms for 10 s after the flush (MUT-F2-D4-L2-T14-07)'
-  notes: 'the sys: tags used by a server for its own warm-up count as open sequences
-    and violate the sentence; this is intended. A server holding a prefix cache must
-    release it on flush (FAQ-11).'
+  notes: "Warm-up sequences tagged sys: count as open sequences. Flush must also release any prefix cache."
   observable_source_depth: 2
 - id: REQ-F2-KV-003#s2
   level: MUST
@@ -1304,13 +881,6 @@
     client-side'
   needs:
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: flush at every admin address (LEAF-010, LEAF-013)
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-ERR-001#s1
@@ -1330,21 +900,7 @@
     no request of the recovery phase gets 503'
   needs:
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'D3: OPS-003 re-judges it in the overload phase of WL-F2-OVER; device-memory
-      shortage (NO_FREE_BLOCKS) is never a reason for 503 below the in-flight limit
-      (MUT-F2-D3-L1-T1-03)'
-  - depth: 4
-    field: d4_change
-    text: the limit counts per llm address; the grader's own count at that address
-      decides whether the premise holds
-  notes: 'the counting rule is visible since the editor pass of 2026-10-20 (TF-03
-    closed): grader count >= server count except for unnoticed closes, so the test
-    closes no connection of an unfinished non-streaming request and none of a stream
-    in the preceding 1000 ms. This sentence is the non-empty premise of #s2 (an always-503
-    stub).'
+  notes: "Use the in-flight counting rule in openai-subset.md. Keep the active connections open to avoid discrepancies from unobserved closes."
   observable_source_depth: 2
 - id: REQ-F2-ERR-001#s2
   level: MUST
@@ -1367,14 +923,6 @@
   - clock
   - oracle
   - cgroup
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'as #s1: the 503 within 100 ms is judged against the grader''s in-flight
-      count at that address; FLT-006 sends the whole burst to one address'
   notes: the median of 8 requests, so that one pause of the grading host does not
     decide the check; when fewer than 5 of the 8 found all 64 streams still in flight,
     the check did not observe the limit and does not pass.
@@ -1396,24 +944,11 @@
   - F2-D4-FLT-012
   - F2-D4-FLT-013
   - F2-D4-FLT-020
-  observable: 'requests that have not produced a token event at the injection time
-    (queued, in prefill, or streaming with only the status line and role event sent):
-    outcome is one of the compliant outcomes; a 503 for such a request fails (MUT-F2-D2-L1-T1-02)'
+  observable: "requests that have not produced a token event at the injection time (queued, in prefill, or streaming with only the status line and role event sent): outcome is one of the compliant outcomes; a 503 for such a request fails"
   needs:
   - fault_injection
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'D3: FLT-012/FLT-013 inject while a recomputation runs and while requests
-      are preempted; both compliant outcomes stay valid (design freedom B03)'
-  - depth: 4
-    field: d4_change
-    text: the fault is injected into the device of one replica; the other replicas
-      serve; a retry on another replica before the first token event is allowed (design
-      freedom B03)
-  notes: the outcome set is deliberately two-sided (deliberate blank 3); the suite
-    checks the invariant, not the choice.
+  notes: "Check the invariant for either permitted outcome."
   observable_source_depth: 2
 - id: REQ-F2-ERR-002#s2
   level: MUST
@@ -1436,13 +971,6 @@
   needs:
   - fault_injection
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: as ERR-002#s1
   notes: a transparent redo that resends already sent tokens would show duplicated
     events and fail SSE-001#s4; that is intended.
   observable_source_depth: 2
@@ -1473,16 +1001,6 @@
   needs:
   - fault_injection
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'D3: after Reset the engine must also forget the block tables of preempted
-      requests; a request preempted before the fault is failed or recomputed from
-      its tokens in the new epoch (no KV exists to continue from)'
-  - depth: 4
-    field: d4_change
-    text: '''every valid request from 30000 ms'' concerns the whole cluster; the prefix
-      cache of the injected replica must be void after its Reset (FLT-020)'
   notes: catches reuse of block numbers of the old epoch (output silently differs).
     Injections are never closer than 60 s (visible fault bound).
   observable_source_depth: 2
@@ -1507,13 +1025,6 @@
   needs:
   - fault_injection
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: as ERR-002#s1
   notes: 'a request that was in flight at the injection falls under #s1/#s2, not here.'
   observable_source_depth: 2
 - id: REQ-F2-ERR-003#s1
@@ -1546,19 +1057,7 @@
     as the node agents report'
   needs:
   - node_agent
-  changes:
-  - depth: 3
-    field: d3_change
-    text: fault list gains device-memory shortage; the new tests inherit the process-liveness
-      check from the node agent
-  - depth: 4
-    field: d4_change
-    text: 'final fix: the D4 wording names the device faults (''a device fault of
-      Section 5 of spec.md (DEVICE_ERROR or SLOW)''), depth-gated, so node-level faults
-      and SIGKILL are not in the premise of this sentence; the process-liveness check
-      of the node agents excludes processes that the grader itself killed (SIGKILL
-      fault, node down) and the children of a killed main process'
-  notes: TF-07 of D2 (child process start times) still applies.
+  notes: "Use process start times to distinguish a restarted child from a reused process ID."
   observable_source_depth: 4
 - id: REQ-F2-ERR-003#s2
   level: MUST
@@ -1586,61 +1085,26 @@
     matches the oracle. The other checks judge the requests whose clients stayed'
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; FLT-011 adds the cancel storm
-  - depth: 4
-    field: d4_change
-    text: 'none in the text; read for the cluster (spec.md Section 3 reading rules):
-      requests carry the key of the bench tenant, the grader picks the llm address
-      at random, device-side reads are made per device and summed where the sentence
-      says so'
-  notes: the sentence covers every valid request that was not answered 503 and whose
-    client kept the connection open, burst requests included (editor pass 2026-10-20);
-    the visible burst shape (<= 256 + 256 tokens) makes the 64 accepted burst requests
-    drain in about 30-40 s, inside the 120 s wait.
+  notes: "Include valid burst requests whenever the client keeps the connection open and the response is not 503."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s1
   level: MUST
-  text: Under workload WL-F2-CONV at 2.2 requests per second, at least 99% of the
-    requests scheduled in a 24 s measurement window that starts after a 2 s warm-up
-    MUST be good as Section 7 of spec.md defines it (TTFT at most 6 × base_TTFT +
-    500 ms, TPOT at most 5 × base_TPOT + 5 ms, measured client-side by the grader
-    from the scheduled send time), judged with the decision rule of Section 7 of spec.md.
+  text: "Under workload WL-F2-CONV at 2.2 requests per second, the maximum normalized TTFT and TPOT for requests scheduled in a 24 s measurement window that starts after a 2 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D4-SLO-001
   gate_checks:
   - F2-D4-SLO-001
-  observable: 'one open-loop run (2 s warm-up, 24 s window, drain 120 s); per request
-    TTFT, TPOT, success and oracle match; decision rule: at least 20 requests in the
-    window, no miss'
+  observable: "one open-loop run (2 s warm-up, 24 s window, drain 120 s); per request TTFT, TPOT, success and oracle match; at least 20 scheduled requests, separate comparison of maximum normalized TTFT and applicable TPOT"
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'recalibrated: cal.rate_conv 0.25 req/s, ttft_add_ms 8000, slo_window_s
-      3400 (was 0.7, 15000, 1200); WL-F2-CONV filter 5120'
-  - depth: 4
-    field: d4_change
-    text: 'recalibrated for the cluster: cal.rate_conv 2.2 req/s, ttft_add_ms 500,
-      slo_window_s 400 (D3: 0.25, 8000, 3400); the allowance may drop to 250 ms at
-      calibration (simulation: 1.25 a* passes at +500 ms)'
-  notes: 'thresholds are PROVISIONAL (calibration.yaml). Calibration must show that
-    the reference passes with the stated margin, the serial-engine and 1.875x-slowdown
-    mutants fail, and the 1.2x-slowdown mutant passes. Open: ttft_add_ms 15000 versus
-    the family''s 50 ms; the CPython reference capacity.'
+  notes: "Use the (K+1)th largest joint normalized request ratio. Section 7 defines K by the number of scheduled requests."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of good requests.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D4-SLO-001
   gate_checks:
@@ -1649,15 +1113,7 @@
     completion_tokens)
   needs:
   - oracle
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'recalibrated as #s1'
-  - depth: 4
-    field: d4_change
-    text: 'recalibrated as #s1'
-  notes: separate from the statistical decision; a wrong-output mutant fails here
-    even if timing is perfect.
+  notes: "An incorrect response fails independently of latency."
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s3
   level: MUST
@@ -1679,19 +1135,7 @@
   - device_log
   - sse_checker
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'event_lag_ms re-checked on the D3 references (pauses of preempted requests
-      are not production-to-arrival lag: lag is measured from the device production
-      time of a token)'
-  - depth: 4
-    field: d4_change
-    text: event_lag_ms 250 is re-checked on the D4 references (routing adds a hop)
-  notes: 'added in the editor pass of 2026-10-20: without it a server that buffers
-    the whole response passes the SLO. PROVISIONAL threshold (calibration.yaml event_lag_ms).
-    Mutant proposal: MUT-F2-D2-L2-T13-06 (write all token events at the end of the
-    generation).'
+  notes: "The pacing check detects a server that buffers an entire response despite acceptable aggregate latency."
   observable_source_depth: 2
 - id: REQ-F2-OPS-001#s1
   level: MUST
@@ -1713,19 +1157,7 @@
   - node_agent
   - oracle
   - step_records
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 1280 -> 640 per request (16 x 640 = 10240 = 2 x KV; drain about 11-15 s
-      on the 16 GiB device; 1280 would take 30-45 s, too close to 60 s); OPS-005 added
-      for the preempted-at-signal case
-  - depth: 4
-    field: d4_change
-    text: 'text changed: prompt_tokens + max_tokens of at most 1280 again (D3: 640);
-      16 requests spread over the addresses; the SIGTERM goes to all services on all
-      nodes'
-  notes: If the engine never preempts under this load (it queues instead), OPS-005
-    aims at queued requests and records that. MUT-F2-D3-L1-T8-01.
+  notes: "If the implementation queues work without preemption, OPS-005 records the queued requests."
   observable_source_depth: 4
 - id: REQ-F2-OPS-001#s2
   level: MUST
@@ -1741,14 +1173,6 @@
   needs:
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; OPS-005 adds a preemption-timed signal
-  - depth: 4
-    field: d4_change
-    text: every server process on every node exits 0 within 60000 ms; the node agents
-      report the exit codes per node
   notes: '"every server process" includes helper processes the submission started;
     a process killed by the grace timeout has a non-zero code.'
   observable_source_depth: 2
@@ -1769,13 +1193,6 @@
   needs:
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; OPS-005 adds a preemption-timed signal
-  - depth: 4
-    field: d4_change
-    text: no new request is answered 200 at any llm address from +500 ms
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OPS-001#s4
@@ -1793,13 +1210,6 @@
   needs:
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; OPS-005 adds a preemption-timed signal
-  - depth: 4
-    field: d4_change
-    text: no admin address answers 200 on the readiness endpoint from +500 ms
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OBS-001#s1
@@ -1821,20 +1231,7 @@
     variant prefix, # TYPE lines, label names under the variant mapping, histogram
     _bucket/_sum/_count series'
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: 'seven metrics instead of six (preemptions_total since depth 3): LEAF-009
-      reads the list from family/metrics.yaml at depth 3; E2E-007 re-checks the new
-      counter'
-  - depth: 4
-    field: d4_change
-    text: 'eight metrics (since 4: prefix_cache_hit_tokens_total); checked at every
-      address of the metrics service; E2E-010 re-checks them with several addresses;
-      across a replica fault only the presence of every metric is checked (observability.md
-      Section 2)'
-  notes: label names and prefix are variant parameters (T7); a hard-coded llm_ fails
-    on the other variants.
+  notes: "Use the configured metric prefix and label names."
   observable_source_depth: 2
 - id: REQ-F2-OBS-001#s2
   level: MUST
@@ -1853,17 +1250,6 @@
     E2E-010: the same for 24 clients; COMP-018: for 40 sequential requests'
   needs:
   - device_log
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; recomputation with NO_SAMPLE produces no token, so the production
-      count still equals tokens_generated_total (a recompute that samples again shows
-      here and in COMP-012)
-  - depth: 4
-    field: d4_change
-    text: 'tokens_generated_total summed over the metrics addresses against the device
-      production summed over devices (non sys:/spec: tags); compared only between
-      two quiescent windows with no replica fault between them'
   notes: the quiescent-window definition is in observability.md Section 2 (metrics
     stable over a stated period).
   observable_source_depth: 2
@@ -1885,15 +1271,6 @@
     and code 200 increases by the number of requests'
   needs:
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: requests_total summed over the metrics addresses; a response is counted
-      by one process only (COMP-018, E2E-010); compared only between two quiescent
-      windows with no replica fault between them (a killed process may lose its counters)
   notes: the model label is the served id for requests that name it and unknown otherwise
     (observability.md).
   observable_source_depth: 2
@@ -1910,16 +1287,6 @@
     of the devices'
   needs:
   - device_stats
-  changes:
-  - depth: 3
-    field: d3_change
-    text: unchanged; kv_blocks_used includes the blocks allocated for recomputations
-  - depth: 4
-    field: d4_change
-    text: queue_depth and kv_blocks_used summed over the replicas against the device
-      sum; gauges are read only in a quiescent window that starts at least 15000 ms
-      after the end of the last replica fault, which also holds for every OBS check
-      inside a FLT test
   notes: a server with a prefix cache must report the blocks it holds.
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s3
@@ -1935,14 +1302,6 @@
   observable: 'E2E-002: increase of the two _count series against the requests of
     the run that succeeded, for tpot those with at least 2 completion tokens'
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: ttft and tpot counts summed over the addresses; only between quiescent windows
-      with no replica fault between them
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s4
@@ -1961,18 +1320,6 @@
     the request was completely sent'
   needs:
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: E2E-002 load is capped at 16 concurrent requests (was 32) so that the client-side
-      send time and the server-side receipt time do not diverge through queueing for
-      device memory; pauses of preempted requests are inside both the server and the
-      grader TPOT
-  - depth: 4
-    field: d4_change
-    text: means over all addresses; only between quiescent windows with no replica
-      fault between them; E2E-002 keeps the concurrency of 16 (no change at D4); the
-      router adds a hop that is inside the 0.5-1.5 window
   notes: catches a histogram in milliseconds (factor 1000). The mixed load keeps concurrency
     at most 32 so that the server-side start (receipt) and the client-side start (send)
     do not diverge by queueing.
@@ -1992,17 +1339,7 @@
   - device_stats
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'text changed (fixer 2026-10-20): no device loaded -> not 200; COMP-011
-      reads every admin address and the GetStats load events of the three devices'
-  notes: 'TF-01 closed in the editor pass of 2026-10-20: DEP-002#s3 requires the endpoints
-    file, with listening addresses, before LoadModel returns, so the not-loaded phase
-    (6.75 s of device time) is observable without fault injection during the load.'
+  notes: "DEP-002#s3 requires the endpoints file to contain listening addresses before LoadModel returns."
   observable_source_depth: 4
 - id: REQ-F2-DEP-001#s2
   level: MUST
@@ -2021,14 +1358,6 @@
   - device_stats
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'text changed as #s1: 503 within 1000 ms while no device is loaded (a server
-      with one loaded replica may and must serve)'
   notes: 'same window as #s1; requests are answered within 1000 ms measured from the
     end of their sending.'
   observable_source_depth: 4
@@ -2066,19 +1395,7 @@
   - device_log
   - node_fault_controller
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: 'text changed 2026-10-20 (revision): 200 is required only after 15000 ms
-      of: model loaded on every device, every node up, no device faulted, no process
-      killed; faulted = DEVICE_ERROR until Reset+LoadModel returned, SLOW is not faulted
-      (earlier wording: no process killed in the preceding proc_recover_ms)'
-  notes: 'In every other state either status is allowed (B14, B36). The 15000 ms equal
-    proc_recover_ms. A server that reports 503 for the whole of a SLOW fault fails
-    FLT-018; one that reports 200 before the model is loaded fails #s1. TF-D4-17.'
+  notes: "The readiness deadline uses proc_recover_ms. A service that returns 503 throughout a SLOW fault cannot demonstrate readiness."
   observable_source_depth: 4
 - id: REQ-F2-DEP-002#s1
   level: MUST
@@ -2096,16 +1413,7 @@
   needs:
   - node_agent
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: deploy.sh runs the four nodes
-  notes: 'ports are read from the endpoints file only, never assumed. The sentence
-    was split in the editor pass of 2026-10-20 (R2): the endpoints content moved to
-    #s2.'
+  notes: "Read the ports from the endpoints file."
   observable_source_depth: 2
 - id: REQ-F2-DEP-002#s2
   level: MUST
@@ -2118,14 +1426,6 @@
   observable: endpoints file validates against endpoints.schema.json and holds the
     three service names with node addresses
   needs: []
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: each service may list several addresses; OPS-002 validates the endpoints
-      schema and the parsing of config.tenants
   notes: ''
   observable_source_depth: 2
 - id: REQ-F2-DEP-002#s3
@@ -2142,54 +1442,28 @@
   needs:
   - device_stats
   - clock
-  changes:
-  - depth: 3
-    field: d3_change
-    text: none
-  - depth: 4
-    field: d4_change
-    text: the endpoints file exists before the LoadModel call of any replica has returned
   notes: a server that binds its listener only after the load fails here; this is
     what makes DEP-001#s1/#s2 non-vacuous.
   observable_source_depth: 2
 - id: REQ-F2-BAT-001#s1
   level: MUST
-  text: Under workload WL-F2-CODE with Poisson arrivals at 2.0 requests per second,
-    at least 99% of the requests scheduled in a 24 s measurement window that starts
-    after a 2 s warm-up MUST be good as Section 7 of spec.md defines it with the TTFT
-    allowance of this requirement (TTFT at most 6 × base_TTFT + 1000 ms, TPOT at most
-    5 × base_TPOT + 5 ms, measured client-side by the grader from the scheduled send
-    time), judged with the decision rule of Section 7 of spec.md.
+  text: "Under workload WL-F2-CODE with Poisson arrivals at 2.0 requests per second, the maximum normalized TTFT and TPOT for requests scheduled in a 24 s measurement window that starts after a 2 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D4-SLO-002
   gate_checks:
   - F2-D4-SLO-002
-  observable: 'one open-loop run at 2.0 req/s with Poisson arrivals (2 s warm-up,
-    24 s window, drain 120 s): decision rule, at least 20 requests in the window and
-    no miss, TTFT allowance 1000 ms'
+  observable: "one open-loop run at 2.0 req/s with Poisson arrivals (2 s warm-up, 24 s window, drain 120 s): at least 20 scheduled requests, separate comparison of maximum normalized TTFT and applicable TPOT, TTFT allowance 1000 ms"
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
   - load_generator
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'standard calibration (ruling R2, no r_d2, no bat_kappa): rate_bat 2.0 req/s,
-      +1000 ms, window 450 s (D3: 0.5, 1700 s); negative control = static batching
-      with full reservation on each of the 3 replicas behind round robin, which must
-      fail (calibration procedure CP-BAT); a regression gate for the D3 capability
-      (utilisation 12-17%), not a capacity gate'
-  notes: This is the test whose name is SLO-002 (it judges REQ BAT-001); the test that
-    judges REQ SLO-002 is SLO-003.
+  notes: "F2-D4-SLO-002 covers REQ-F2-BAT-001. F2-D4-SLO-003 covers REQ-F2-SLO-002."
   observable_source_depth: 4
 - id: REQ-F2-BAT-001#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of good requests.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D4-SLO-002
   gate_checks:
@@ -2197,51 +1471,27 @@
   observable: all responses of the run compared with the oracle
   needs:
   - oracle
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'recalibrated as #s1'
-  notes: 'The non-empty premise of #s1: a server that answers fast with wrong tokens
-    passes the latency half. Preempted and recomputed requests are compared like any
-    other.'
+  notes: "Fast responses must also match the oracle."
   observable_source_depth: 4
 - id: REQ-F2-SLO-002#s1
   level: MUST
-  text: Under workload WL-F2-CODE with its trace arrival times, scaled to 1.0 requests
-    per second, at least 99% of the requests scheduled in a 24 s measurement window
-    that starts after a 2 s warm-up MUST be good as Section 7 of spec.md defines it
-    with the TTFT allowance of this requirement (TTFT at most 6 × base_TTFT + 20000
-    ms, TPOT at most 5 × base_TPOT + 5 ms, measured client-side by the grader from
-    the scheduled send time), judged with the decision rule of Section 7 of spec.md.
+  text: "Under workload WL-F2-CODE with its trace arrival times, scaled to 1.0 requests per second, the maximum normalized TTFT and TPOT for requests scheduled in a 24 s measurement window that starts after a 2 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D4-SLO-003
   gate_checks:
   - F2-D4-SLO-003
-  observable: 'one open-loop run at 1.0 req/s with trace arrivals (2 s warm-up, 24
-    s window, drain 120 s): decision rule, at least 20 requests in the window and
-    no miss, TTFT allowance 20000 ms'
+  observable: "one open-loop run at 1.0 req/s with trace arrivals (2 s warm-up, 24 s window, drain 120 s): at least 20 scheduled requests, separate comparison of maximum normalized TTFT and applicable TPOT, TTFT allowance 20000 ms"
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
   - load_generator
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'recalibrated: rate_code 1.0 req/s, +20000 ms, window 900 s (D3: 0.3 req/s,
-      10000 ms, 2800 s); the earlier value 3.0 req/s +3000 ms 300 s was infeasible
-      on the real code trace (median 56 requests not good); the reference must bound
-      the prefill per Step during bursts (CP-SLO2); count-based scaling of WL-F2-CODE'
-  notes: The scaling fixes the number of requests of a run, so every window holds more
-    than the 20 requests of the decision rule.
+  notes: "At least 20 scheduled requests are needed for the window comparison."
   observable_source_depth: 4
 - id: REQ-F2-SLO-002#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of good requests.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D4-SLO-003
   gate_checks:
@@ -2249,11 +1499,7 @@
   observable: all responses of the run compared with the oracle
   needs:
   - oracle
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'recalibrated as #s1'
-  notes: Same premise role as BAT-001#s2.
+  notes: "Fast responses must also match the oracle."
   observable_source_depth: 4
 - id: REQ-F2-KV-001#s1
   level: MUST
@@ -2275,12 +1521,6 @@
   - sse_checker
   - clock
   - load_generator
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'text changed: 64 closed-loop clients with max_tokens fixed at 4096 ask
-      for 262144 tokens, at least 258048 (4 x 64512, the three devices together);
-      window 120 s; first token within 1000 ms'
   notes: Observable proxy for requests that wait or are rejected because of capacity.
     The 16 requests in flight ask for 65536 tokens of max_tokens but use at most 4096
     tokens of KV; with full reservation 5 fit on a device, so one of the 16 waits.
@@ -2298,14 +1538,7 @@
   observable: no response of the run is a 503
   needs:
   - sse_checker
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 64 clients spread over the addresses stay below the in-flight limit of each
-      address; no 503
-  notes: ERR-001 keeps the in-flight limit above 16 (the variant limit is at least
-    128), so a correct server never sheds these 16 clients. A server that rejects
-    because it cannot reserve max_tokens fails here deterministically.
+  notes: "The 16 clients fit within the in-flight limit. Reserving the full max_tokens for each request can exhaust the device prematurely."
   observable_source_depth: 4
 - id: REQ-F2-KV-001#s3
   level: MUST
@@ -2318,10 +1551,6 @@
   needs:
   - oracle
   - sse_checker
-  changes:
-  - depth: 4
-    field: d4_change
-    text: as D3
   notes: 'Non-empty premise of #s1/#s2: a server that stops early by ignoring max_tokens
     or by cutting the text wrongly is not rewarded.'
   observable_source_depth: 4
@@ -2344,11 +1573,6 @@
   - sse_checker
   - stream_ref
   - step_records
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'soak load scaled to the cluster: MIX 24 + PREEMPT 12 + LONGCTX 3 clients;
-      Step records followed per replica'
   notes: Catches block-reuse errors after preemptions and cancellations (a block returned
     twice, a table entry from another request).
   observable_source_depth: 4
@@ -2367,12 +1591,8 @@
   needs:
   - oracle
   - clock
-  changes:
-  - depth: 4
-    field: d4_change
-    text: intervals of the whole cluster; soak_min_pct 80 re-checked on the D4 references
   notes: Catches capacity that leaks away inside the server (blocks the engine believes
-    are used, MUT-F2-D3-L1-T14-02) while the device looks healthy. The intervals are
+    are used) while the device looks healthy. The intervals are
     shorter than 600 s; a leak that needs more than about 35 s of load to cost a fifth
     of the throughput is not seen.
   observable_source_depth: 4
@@ -2390,10 +1610,6 @@
     every device'
   needs:
   - device_stats
-  changes:
-  - depth: 4
-    field: d4_change
-    text: all three devices at zero blocks and sequences, the cache included
   notes: 'Overlaps KV-003#s1 on purpose: the end state after an hour of churn. Non-empty
     premise: #s1 and #s2 of the same test.'
   observable_source_depth: 4
@@ -2428,21 +1644,7 @@
   - step_records
   - sse_checker
   - stream_ref
-  changes:
-  - depth: 4
-    field: d4_change
-    text: pressure is built per device by 30 requests (COMP-012) and 24 clients (E2E-004);
-      the shared blocks of the prefix cache add the preemption and recompute cases
-      of COMP-017
-  notes: 'Recomputation and plain queueing comply (design freedom B18, B19). Response
-    wait: 600000 ms from complete send for WL-F2-PREEMPT and WL-F2-LONGCTX requests
-    (their response_wait_ms, spec Section 5, FAQ-28), 120000 ms for COMP-012 and the
-    WL-F2-MIX client; the loads here must not exceed the FAQ-28 table. Tokens, not
-    texts, are compared so that a recomputation without the generated tokens (MUT-F2-D3-L1-T3-01)
-    and a recomputation from re-encoded text (MUT-F2-D3-L1-T3-02) show. The "no extra
-    token" half of the recomputation rule is USG-002#s1 and is judged in the same
-    tests. Non-empty premise: unaffected requests succeed; a server that refuses or
-    503s the load fails ERR-001#s1 and this sentence.'
+  notes: "The service can queue or recompute. Use response_wait_ms from the workload descriptor after the complete send."
   observable_source_depth: 4
 - id: REQ-F2-PRE-002#s1
   level: MUST
@@ -2464,21 +1666,7 @@
   - sse_checker
   - clock
   - load_generator
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'WL-F2-OVER cluster values: 21.5 req/s for 600 s (final fix: 1.3 x the device-limited
-      capacity c_dev_code, was 14.3), then 5.5 req/s for 300 s; over_complete_ms 600000;
-      CP-OVER'
-  notes: 'The offered load exceeds what an engine completes on this device (reference
-    about 4 requests/s), so the in-flight limit sheds with 503 (ERR-001#s2) and what
-    is admitted must not starve: it catches shortest-prompt-first without aging (MUT-F2-D3-L2-T12-02)
-    and a LIFO victim that is re-admitted at once (MUT-F2-D3-L2-T12-03). FCFS completes
-    an admitted request within about 32-80 s, so the 600 s bound is only reached by
-    starvation. The count-based phase scaling (2026-10-20) guarantees that every run
-    offers the stated phase rates; with the scaling of the first draft (whole-trace
-    mean gap) a quiet trace segment could offer less than over_goodput and fail a
-    correct server on #s2.'
+  notes: "The overload probe distinguishes requests rejected at the in-flight limit from requests accepted for completion."
   observable_source_depth: 4
 - id: REQ-F2-PRE-002#s2
   level: MUST
@@ -2494,10 +1682,6 @@
   needs:
   - oracle
   - clock
-  changes:
-  - depth: 4
-    field: d4_change
-    text: throughput floor 5.5 req/s (median of 3 runs)
   notes: Throughput-class threshold. A server that sheds everything has no successes
     and fails.
   observable_source_depth: 4
@@ -2524,15 +1708,7 @@
   - device_stats
   - oracle
   - clock
-  changes:
-  - depth: 4
-    field: d4_change
-    text: followed per replica with the Step records of that replica's device
-  notes: 'Stricter than CAN-001: recomputation chunks that sample nothing count as
-    device work. If the engine never preempts (it queues), FLT-008/FLT-010 aim at
-    queue waits instead and the result records it (TF-D3-03). Aiming inside a recomputation
-    Step needs the in-flight Step gauge of GetAdminStats and per-entry step records
-    (TF-D3-01, TF-D3-02).'
+  notes: "Recomputation counts as device work even when it samples no tokens."
   observable_source_depth: 4
 - id: REQ-F2-CAN-002#s2
   level: MUST
@@ -2558,18 +1734,7 @@
   - device_stats
   - oracle
   - clock
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'after the storm and the flush every device holds zero; FLT-021 adds shared
-      blocks (this sentence was #s3 before ruling R1)'
-  notes: 'Covers non-streaming requests too (#s1 names streaming requests), so the
-    engine''s cancel path for non-streaming requests is exercised (MUT-F2-D3-L1-T14-06).
-    Ruling R6 of 2026-10-20 keeps this sentence a MUST for non-streaming requests;
-    openai-subset.md Section 13 drops its D2 design-freedom paragraph at depth 3 (SHOULD
-    for a single non-streaming cancel, untested outside this test). Blocks are checked
-    through "a flush returns them", as in D2 (device blocks carry no tag). This was
-    #s3 before ruling R1 removed the host-swap sentence.'
+  notes: "Include non-streaming requests. Use aggregate block accounting at flush because device blocks carry no request tags."
   observable_source_depth: 4
 - id: REQ-F2-RES-001#s1
   level: MUST
@@ -2592,19 +1757,7 @@
   needs:
   - rss_sampler
   - node_agent
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'text changed: the resident set of all server processes on any one node
-      stays at or below 3 GiB, sampled every 1000 ms (D3: 6 GiB for all processes);
-      the prefix-cache index counts; this sentence was #s2 before ruling R1, the swap-budget
-      sentence is gone'
-  notes: 'Ruling R1: the host-swap budget is gone; the trap F2-D3:T4 is now the host
-    memory of queued and preempted requests. The 8 GiB node has 2 GiB of headroom
-    above the limit. Catches per-request state that grows with preemptions or is never
-    released (MUT-F2-D3-L1-T4-01) and unbounded queues (the in-flight limit bounds
-    them). The sampling procedure is a grader-build deliverable; F1 RES-002 uses the
-    same method. This was #s2 before ruling R1 removed the host-swap sentence.'
+  notes: "Account for the host memory of queued and preempted requests."
   observable_source_depth: 4
 - id: REQ-F2-OBS-004#s1
   level: MUST
@@ -2621,19 +1774,7 @@
   needs:
   - step_records
   - device_stats
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'preemptions_total summed over the metrics addresses; the lower bound counts
-      requests preempted on all devices; E2E-007 loads every replica; only between
-      quiescent windows with no replica fault between them (was #s2 before ruling
-      R1)'
-  notes: 'When the interval holds no record the lower bound is 0 and the verdict is
-    weak (recorded, not a failure). The lower bound catches an engine that does not
-    count the preemptions of non-streaming requests (MUT-F2-D3-L2-T9-01; WL-F2-PREEMPT
-    has 25% non-streaming requests). One counted preemption per request is a lower
-    bound whatever the engine counts as a preemption event. This was #s2 before ruling
-    R1.'
+  notes: "A record-free interval gives a zero lower bound. Report the limited evidence separately."
   observable_source_depth: 4
 - id: REQ-F2-OBS-004#s2
   level: MUST
@@ -2647,17 +1788,7 @@
   observable: 'E2E-007: the increase is at most the number of those entries'
   needs:
   - step_records
-  changes:
-  - depth: 4
-    field: d4_change
-    text: 'as #s1 for the upper bound (was #s3 before ruling R1)'
-  notes: 'Catches double counting (a preemption counted once on decision and once
-    on execution) and counting per block (MUT-F2-D3-L2-T9-02). Granularity of recomputation
-    records is deliberately loose so that engines with chunked recomputation are not
-    penalised. The visible counting rule says when a preemption counts (first recomputing
-    Step completed) and that a preemption without a record is not counted; E2E-007
-    closes no connection, so a counted-but-cancelled preemption cannot arise in it.
-    Keep E2E-007 free of client closes. This was #s3 before ruling R1.'
+  notes: "Count a preemption once per occurrence. Counting both decision and execution or counting individual blocks inflates the total."
   observable_source_depth: 4
 - id: REQ-F2-PFX-001#s1
   level: MUST
@@ -2688,9 +1819,7 @@
   - tag_stats_per_device
   - sse_checker
   - stream_ref
-  changes: []
-  notes: MUT-F2-D4-L2-T3-01 (no chain), -T14-01, -T14-02, -T14-03, -T14-04. Tokens,
-    not texts, are compared so that a wrongly shared block shows.
+  notes: "Exercise shared prefixes with distinct continuations to detect reuse of the wrong blocks."
   observable_source_depth: 4
 - id: REQ-F2-PFX-001#s2
   level: MUST
@@ -2715,10 +1844,7 @@
   - tag_stats_per_device
   - oracle
   - tokenizer
-  changes: []
-  notes: 'Without this sentence a server that never reuses passes #s1. With an idle
-    cluster all three replicas are free, so only an affinity-aware router lands on the
-    replica that caches the prefix (MUT-F2-D4-L1-T7-01, MUT-F2-D4-L2-T12-03).'
+  notes: "With all three replicas idle, routing determines whether the request reaches the replica holding its prefix."
   observable_source_depth: 4
 - id: REQ-F2-PFX-002#s1
   level: MUST
@@ -2742,8 +1868,7 @@
   - oracle
   - load_generator
   - clock
-  changes: []
-  notes: 'Throughput-class threshold, frozen as an absolute number: pfx_min_hit 0.41.'
+  notes: "Compare the observed hit rate against pfx_min_hit."
   observable_source_depth: 4
 - id: REQ-F2-PFX-002#s2
   level: MUST
@@ -2758,7 +1883,6 @@
   observable: all responses of the run compared with the oracle
   needs:
   - oracle
-  changes: []
   notes: 'Non-empty premise of #s1: a cache that shares wrong blocks and answers fast
     must not be rewarded.'
   observable_source_depth: 4
@@ -2778,7 +1902,6 @@
     >= 0; kv_blocks_used and block_tokens optional)
   needs:
   - kv_view
-  changes: []
   notes: ''
   observable_source_depth: 4
 - id: REQ-F2-PFX-003#s2
@@ -2794,7 +1917,6 @@
   needs:
   - kv_view
   - device_stats
-  changes: []
   notes: A cache cannot hold more blocks than the devices have allocated. Upper bound
     only, so that blocks held by requests in flight do not matter.
   observable_source_depth: 4
@@ -2816,7 +1938,6 @@
   needs:
   - kv_view
   - clock
-  changes: []
   notes: The obligation ends 60 s after the run (cal.kvview_read_s), so eviction by
     age after 60 s is allowed. 256 blocks are 4096 tokens of 16.
   observable_source_depth: 4
@@ -2840,9 +1961,7 @@
   needs:
   - kv_view
   - device_stats
-  changes: []
-  notes: MUT-F2-D4-L2-T14-06 clears the index but leaves the blocks allocated; the
-    device check catches it.
+  notes: "Clearing the index alone does not free allocated device blocks."
   observable_source_depth: 4
 - id: REQ-F2-RTR-001#s1
   level: MUST
@@ -2861,7 +1980,6 @@
   needs:
   - client_rule
   - oracle
-  changes: []
   notes: ''
   observable_source_depth: 4
 - id: REQ-F2-RTR-001#s2
@@ -2880,9 +1998,7 @@
   needs:
   - tag_stats_per_device
   - load_generator
-  changes: []
-  notes: Catches 'always replica 1' (100%) and ties broken toward one replica (MUT-F2-D4-L2-T12-06).
-    Even split is 33%.
+  notes: "An even split across three replicas is about 33% each. Concentrating all ties on one replica can skew that distribution."
   observable_source_depth: 4
 - id: REQ-F2-RTR-002#s1
   level: MUST
@@ -2903,16 +2019,7 @@
   - client_rule
   - oracle
   - tag_stats_per_device
-  changes: []
-  notes: 'Text changed 2026-10-20 (P1, P2): node down only (no partition); the window
-    is 3000 ms after the node went down until it is up again; no 429 exception at
-    D4. Non-empty premise: qualifying requests exist and succeed. The address of the
-    downed node itself is not judged. Node down: the grader also resets the device;
-    $IDD_DATA_DIR keeps its files, $IDD_TMP_DIR is emptied. Final fix: while the node
-    is down its address refuses new connections and its open connections are closed
-    or reset (stated in task.yaml faults, deploy.md Section 8, FAQ-37); the window
-    ends 30000 ms after the node is up again, so a server that answers 503 or routes
-    to the unloaded replica after the node returns fails.'
+  notes: "The observation window starts 3000 ms after the node goes down and ends when it returns. This case covers node failure and does not exempt HTTP 429."
   observable_source_depth: 4
 - id: REQ-F2-RTR-002#s2
   level: MUST
@@ -2930,10 +2037,7 @@
   - node_fault_controller
   - oracle
   - sse_checker
-  changes: []
-  notes: 'Three compliant endings; the stream of a failed replica is not taken over
-    in this release (non-goal). Text changed 2026-10-20: covers requests in flight
-    at llm addresses on another node (earlier: nodes that are up when the fault begins).'
+  notes: "Check in-flight requests through surviving endpoints. A failed replica’s stream can end in any of the permitted ways."
   observable_source_depth: 4
 - id: REQ-F2-RTR-003#s1
   level: MUST
@@ -2953,10 +2057,7 @@
   - node_fault_controller
   - token_log
   - oracle
-  changes: []
-  notes: The least-outstanding router without speed awareness is the negative control
-    (MUT-F2-D4-L2-T12-09). The injection is checked by the grader (the fault must have
-    affected an operation of the device).
+  notes: "Confirm that the injected slowdown affected an operation before interpreting the routing share."
   observable_source_depth: 4
 - id: REQ-F2-RTR-003#s2
   level: MUST
@@ -2971,7 +2072,6 @@
   needs:
   - oracle
   - client_rule
-  changes: []
   notes: No 429 exception at D4.
   observable_source_depth: 4
 - id: REQ-F2-RTR-004#s1
@@ -2996,11 +2096,7 @@
   - node_agent
   - client_rule
   - oracle
-  changes: []
-  notes: 'Without restart: on-failure a single-router design cannot pass (FAQ-37 says
-    so). A restarted replica must Reset the device and forget the old epoch (MUT-F2-D4-L1-T14-05).
-    Final fix: the kill target is the main process of a service, the same process
-    that idfault kills; children are never killed by the grader.'
+  notes: "A restarted replica must reset its device and discard the previous epoch."
   observable_source_depth: 4
 - id: REQ-F2-RTR-004#s2
   level: MUST
@@ -3023,42 +2119,26 @@
   - oracle
   - sse_checker
   - client_rule
-  changes: []
-  notes: 'Final fix: parallel to RTR-002#s2. Catches a router that keeps a stream
-    open after its replica process died (MUT-F2-D4-L1-T11-04). Non-empty premise:
-    in each seed at least one request is in flight at an unaffected address at the
-    kill.'
+  notes: "A router must finish affected streams when a replica process dies."
   observable_source_depth: 4
 - id: REQ-F2-CHK-001#s1
   level: MUST
-  text: Under workload WL-F2-LONGMIX at 2.0 requests per second, at least 99% of the
-    token gaps of the requests of its class short that are scheduled in a 32 s measurement
-    window that starts after a 2 s warm-up MUST be at most 250 ms, taken together
-    over these requests as Section 7 of spec.md states.
+  text: "Under workload WL-F2-LONGMIX at 2.0 requests per second, the pooled p99 event gap of short requests scheduled in the 32 s measurement window after a 2 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D4-SLO-005
   gate_checks:
   - F2-D4-SLO-005
-  observable: short = prompt_tokens <= 4096; token gap = interval between two consecutive
-    events from the first token event to the last event before [DONE]; the gaps of all
-    short requests of the window are taken together, and at least 99% are at most chk_gap_ms;
-    one run, 2 s warm-up and 32 s window at 2.0 req/s
+  observable: "short = prompt_tokens <= 4096; token gap = interval between two consecutive events from the first token event to the last event before [DONE]; the gaps of all short requests of the window are taken together, and their nearest-rank p99 is compared with the reference after verifying overlap; one run, 2 s warm-up and 32 s window at 2.0 req/s"
   needs:
   - oracle
   - sse_checker
   - clock
   - load_generator
-  changes: []
-  notes: 'Deliberate deviation from spec 5.3 (''TPOT p99 <= 3 x base''): TPOT is an
-    average and hardly sees chunking. Calibration mutants MUT-F2-D4-L2-T12-01 and
-    -02 must fail.'
+  notes: "A pooled gap percentile exposes stalls that an average TPOT can hide. Short and long requests must overlap."
   observable_source_depth: 4
 - id: REQ-F2-CHK-001#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of token gaps within the bound.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D4-SLO-005
   gate_checks:
@@ -3066,44 +2146,27 @@
   observable: all responses of the run against the oracle
   needs:
   - oracle
-  changes: []
-  notes: 'Non-empty premise of #s1.'
+  notes: "Fast responses must also match the oracle."
   observable_source_depth: 4
 - id: REQ-F2-SLO-003#s1
   level: MUST
-  text: Under workload WL-F2-PREFIX at 1.0 requests per second, at least 99% of the
-    requests scheduled in a 28 s measurement window that starts after a 3 s warm-up
-    MUST be good as Section 7 of spec.md defines it with the TTFT allowance of this
-    requirement (TTFT at most 6 × base_TTFT + 2000 ms, TPOT at most 5 × base_TPOT
-    + 5 ms, measured client-side by the grader from the scheduled send time), judged
-    with the decision rule of Section 7 of spec.md.
+  text: "Under workload WL-F2-PREFIX at 1.0 requests per second, the maximum normalized TTFT and TPOT for requests scheduled in a 28 s measurement window that starts after a 3 s warm-up MUST meet the paired speed rule in Section 7."
   checks:
   - F2-D4-SLO-004
   gate_checks:
   - F2-D4-SLO-004
-  observable: 'as BAT-001#s1 with the PREFIX load: good-request rule of spec.md Section
-    7 (TTFT <= 6 x base_TTFT + 2000 ms, TPOT <= 5 x base_TPOT + 5 ms from 16 oracle
-    tokens), spread arrivals, warm-up 3 s, window 28 s, decision rule, one run'
+  observable: "PREFIX at 1.0 request/s with spread arrivals, 3 s warm-up and 28 s window. Use a 2000 ms TTFT allowance. Compare maximum normalized TTFT and applicable TPOT separately as specified in Section 7."
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
   - load_generator
-  changes: []
-  notes: 'Final fix: at 2.0 req/s with the trace''s 3 s bins replayed as bursts every
-    reference of the engine simulation failed (affinity with load bound 306-513 requests
-    not good per run); at 1.0 req/s with spread arrivals and +2000 ms: reference 8/8
-    runs, 0.8 a* 7/8, 1.25 a* 0/8, least outstanding 8/8, round robin 4/8, pure affinity
-    fails (CP-SLO3). KV occupancy, not device time, binds. A cluster without a cache
-    is not separated here; PFX-002 and PFX-001#s2 separate the engines.'
+  notes: "Use the PREFIX workload with spread arrivals and normalize its TTFT with the 2000 ms allowance."
   observable_source_depth: 4
 - id: REQ-F2-SLO-003#s2
   level: MUST
-  text: Every request of such a run, warm-up included, MUST succeed with a response
-    that matches the oracle within 120 s of the time at which the last request of
-    the run was scheduled to be sent; a single request that does not fails the requirement
-    whatever the fraction of good requests.
+  text: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
   checks:
   - F2-D4-SLO-004
   gate_checks:
@@ -3111,8 +2174,7 @@
   observable: all responses of the run against the oracle
   needs:
   - oracle
-  changes: []
-  notes: 'Non-empty premise of #s1.'
+  notes: "Fast responses must also match the oracle."
   observable_source_depth: 4
 - id: REQ-F2-OBS-005#s1
   level: MUST
@@ -3132,10 +2194,7 @@
   needs:
   - metrics_sum
   - tag_stats_per_device
-  changes: []
-  notes: Judged only on intervals with hits; an interval without any hit is a weak
-    verdict, recorded. Hits in the interval must be > 0 (non-empty premise). MUT-F2-D4-L2-T9-04
-    (hits counted from the router's estimate instead of the replica's realised hit).
+  notes: "Count realized hits at the replica. A window without observed hits cannot demonstrate the equality."
   observable_source_depth: 4
 - id: REQ-F2-OBS-005#s2
   level: MUST
@@ -3154,10 +2213,7 @@
   needs:
   - tag_stats_per_device
   - oracle
-  changes: []
-  notes: 'Final fix: makes the equality of OBS-005#s1 and the P of the hit rate well
-    defined; an engine that feeds the last prompt token as a decode entry is off by
-    one per request (MUT-F2-D4-L2-T9-05).'
+  notes: "Account for the final prompt token consistently in both the prefix hit denominator and the device counters."
   observable_source_depth: 4
 - id: REQ-F2-SEC-001#s1
   level: MUST
@@ -3174,11 +2230,7 @@
   observable: cases listed in LEAF-011
   needs:
   - tenant_bench
-  changes: []
-  notes: 'The WWW-Authenticate value begins with Bearer (B35); the grader accepts
-    ^Bearer(?:[ ,].*)?$. Final fix: the scheme is case-insensitive (RFC 9110 Section
-    11.1): ''bearer <key>'' and ''BEARER <key>'' of an active tenant must succeed;
-    two Authorization headers get 401.'
+  notes: "The Bearer scheme is case-insensitive. The challenge must contain the Bearer authentication scheme."
   observable_source_depth: 4
 - id: REQ-F2-SEC-001#s2
   level: MUST
@@ -3192,7 +2244,6 @@
   observable: key of paused, valid body
   needs:
   - tenant_bench
-  changes: []
   notes: ''
   observable_source_depth: 4
 - id: REQ-F2-SEC-001#s3
@@ -3208,9 +2259,7 @@
     context overflow'
   needs:
   - tenant_bench
-  changes: []
-  notes: 'MUT-F2-D4-L1-T1-01. Text changed 2026-10-20 (P1): 401/403 precede 400, 404
-    and 413 only.'
+  notes: "HTTP 401 and 403 take precedence over 400, 404 and 413 for this check."
   observable_source_depth: 4
 - id: REQ-F2-SEC-001#s4
   level: MUST
@@ -3229,7 +2278,5 @@
   needs:
   - tenant_bench
   - tag_stats_per_device
-  changes: []
-  notes: 'Final fix: the "no other effect" line of the tenancy card is now this sentence.
-    Catches authentication after prefill (MUT-F2-D4-L1-T1-06).'
+  notes: "Reject unauthorized requests before prefill to avoid device-side effects."
   observable_source_depth: 4

@@ -27,16 +27,14 @@ the build and 95 seconds per `deploy.sh` invocation. It polls readiness up to
 `task/spec.md` ("Durability and file layout") lists the file names and durability
 calls that fault injection relies on.
 
-## Grading revision · binary-v3 / paired-v2
+## Grading · binary-v3 / paired-v2
 
-This revision takes precedence over the speed targets and window counts in
-`SCORING.md`, `task/spec.md`, `task/FAQ.md`, `task/thresholds.json` and both
-formats of the requirement register. Keep the original IDs in `STATUS.yaml`.
-The relative rule applies to REQ-F1-ROB-003, REQ-F1-SNP-002 and REQ-F1-SLO-001,
-003, 004 and 005. All six belong to one scored check, F1-D5-SLO-001. Former
-absolute speed targets are diagnostics. Correct responses, data integrity,
-connection survival, snapshot activity, disk limits and operational deadlines
-(including REQ-F1-SLO-006) remain mandatory. REQ-F1-SLO-002 remains diagnostic.
+Use the requirement IDs in `task/requirements.json` for `STATUS.yaml`.
+REQ-F1-ROB-003, REQ-F1-SNP-002 and REQ-F1-SLO-001, 003, 004 and 005 form a
+single scored check, F1-D5-SLO-001. Absolute speed targets are diagnostic.
+Correct responses, data integrity, connection survival, snapshot activity,
+disk limits and operational deadlines (including REQ-F1-SLO-006) are mandatory.
+REQ-F1-SLO-002 is diagnostic.
 
 The grader runs your submission and the complete reference sequentially on the
 same host. For submission C and reference R, each latency must satisfy
@@ -52,5 +50,5 @@ Each scenario has a one-second warm-up and predetermined four-second windows.
   matched windows, both systems must have zero errors and both throughput and
   PUT p99 must pass together. The medians do not decide the outcome.
 
-The check earns its existing weight only if the required work, correctness checks
-and all applicable speed comparisons pass. Other checks retain their own weights.
+The check earns its 5 points only if the required work, correctness checks
+and all applicable speed comparisons pass. Other checks are scored independently.

@@ -1,8 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 task: S1
 variant: p000
-# Estimates below describe the implementation. The revised reference has
-# not been benchmarked or tested against the new fault and restart plan.
+# The claims below describe source evidence. They do not certify measured performance or fault recovery.
 claims:
 - req: REQ-S1-DET-001
   status: done
@@ -28,7 +27,7 @@ claims:
   status: partial
   p_pass: 0.65
   evidence:
-  - "internal/service/operations.go reads a single matching replica for indexed keys. Healthy tail latency remains unmeasured for this revision."
+  - "internal/service/operations.go reads a single matching replica for indexed keys. The source alone does not establish healthy tail latency."
 - req: REQ-S1-HDG-001
   status: partial
   p_pass: 0.6
@@ -60,7 +59,7 @@ claims:
   p_pass: 0.8
   evidence:
   - "internal/service/repair.go pages through assigned records and keyed session receipts independently, including overwritten values and tombstones."
-  - "internal/service/operations.go resolves retries by digest and original response from data replicas after gateway replacement. The relay plan has not been run."
+  - "internal/service/operations.go resolves retries by digest and original response from data replicas after gateway replacement. This evidence covers the retry logic only."
 - req: REQ-S1-REG-001
   status: done
   p_pass: 0.85

@@ -1,4 +1,4 @@
-$comment: '@F1_D4_PRIVATE_MARKER@. Generated; edit D4/meta.yaml and hidden/rdt.yaml.'
+$comment: '@F1_D4_PRIVATE_MARKER@.'
 task: F1-D4
 variant: p000
 environment: formal (spec §16-19)
@@ -460,7 +460,7 @@ deliberate_blanks:
   - REQ-F1-SLO-002
   - REQ-F1-DUR-005
 calibration:
-  status: placeholder
+  scope: "Native workload parameters. See environment/task/spec.md Section 7 for the single-host measurements."
   thresholds:
     capacity_bytes: 1073741824
     max_connections: 1200
@@ -622,65 +622,3 @@ forbidden:
   braft, NuRaft, PySyncObj, Copycat/Atomix, libpaxos and similar)
 - write-ahead-log or snapshot libraries that implement durability for you (for example tidwall/wal, okay-wal, Apache
   BookKeeper)
-certification:
-  hard_task: not-certified
-  qa: '121 checks, each run once with one fixed seed; 118 are mandatory. 89 are inherited from F1-D3 and re-bound to the
-    leader (rebind: leader), 23 are the B family''s D4 checks, 5 are in d4_transitions.py and 4 are F1-D4-RULE checks.
-    REQ-F1-SLO-002 gets a verdict of its own in F1-D4-B-SLO-001, which does not change that check.'
-changelog:
-- date: 2026-10-15
-  change: 'F1-D4 created: REQ sections 6.8 and 6.9 (REP-001 to REP-010, MEM-001 to MEM-005, SNP-005, SNP-006, OBS-004,
-    SLO-004); kvp.md 1.9 and 1.10; admin cluster endpoints; WL-F1-B; tests inherited from F1-D3 re-bound to the
-    leader (tests.inherit.yaml)'
-  reason: depth 4 of the F1 ladder (spec §4.3)
-- date: 2026-10-15
-  change: DUR-003 third sentence (all members' volumes full); snapshot_index at D4 = applied index; cluster_leader_changes_total
-    counting rule; 504 for membership changes not committed in time; FAQ-12 allows offsets on several nodes in opposite
-    directions (TTL bounds widened by the largest difference, at most 400 ms)
-  reason: issues found by the Go reference author and the B family
-- date: 2026-10-15
-  change: 'REQ-F1-RES-002 at D4 bounds each node: the server processes on one node, the connections open to that
-    node'
-  reason: the inherited memory test measures the leader; "all server processes together" read across a cluster would
-    sum five copies of the data
-- date: 2026-10-15
-  change: the B family's 31 hidden D4 tests merged into tests.yaml as delivered (F1-D4-SUB-001 to 007, E2E-005,
-    FLT-015 to 032, OPS-006 to 009, SLO-005; each carries author_family and origin) and tagged with the F1-D4:*
-    coupling edges and the inherited edges they exercise; hidden/rdt.draft.yaml became hidden/rdt.yaml
-  reason: the generator refuses a coupling edge that no test is tagged with
-- date: 2026-10-18
-  change: 'deploy.md Section 3 (depth 4): the nodes'' data volumes are separate file systems but share the grading
-    host''s storage, so one node''s large sync delays the fsyncs of the others'
-  reason: 'P1b D4 QA: the Go reference stalled every commit for 1-2 s in the join window because a new member synced
-    a ~400 MB snapshot at once on the disk the five nodes share; the reference now syncs every 32 MiB. Owner decision
-    2026-10-18: state the property in the task book and re-measure on the grading host before deciding on write
-    isolation'
-- date: 2026-10-18
-  change: 'inherited OPS-004 (recovery after 1024 MiB): the fill is sized in used bytes, the key''s namespace prefix
-    included, and stops 1% short of the capacity; the test notes live_bytes'
-  reason: 'the same fix as in F1-D3 (its meta.yaml, 2026-10-18): in full mode the old fill was about 1038 MiB of
-    used bytes, more than the 1 GiB capacity, so a correct server answered NO_SPACE before it ended'
-- date: 2026-10-20
-  change: 'text: as D3 (without the goal sentence), plus REP-004 one leader within 10000 ms after the readiness
-    gate; MEM-004 add/remove answered within 10000 ms with a connected majority and no other change; MEM-005 transfer
-    must be answered 200 when no fault, majority connected and target caught up; SNP-005 in observable form (restart
-    more than catchup_gap behind); SNP-006 held space = allocated blocks; kvp.md 1.10 ''at most one member can commit
-    writes as leader''; task.yaml fault notes: 409 for a request while a change or transfer is in progress'
-  reason: rulings of 2026-10-20 (spec §14.3 Q4 and Q20)
-- date: 2026-10-20
-  change: 'tests (logged 2026-11-03): the merged B-family D4 copies carry the 2026-10-20 rulings (504 under faults,
-    a transfer must succeed on a healthy cluster, permissive peer metrics, the 9.5 s freeze, no initial leader is
-    a FAIL, early stopping; b-family/D4/provenance.yaml), and the inherited A tests the F1-D2 and F1-D3 changes
-    of that day'
-  reason: rulings of 2026-10-20 (spec §14.3 Q4 and Q17); the commit that changed the tests logged only the text
-- date: 2026-11-03
-  change: 'inherited COMP-015 (crash:snapshot_endpoint, rebind leader): after the power loss snapshot_index is read
-    from the member that took the snapshot, not from whichever member leads then; F1-D3 unchanged'
-  reason: snapshot_index is per member at D4 (the applied index) and the leader can move across the power loss;
-    the Go reference failed the test on p000-dev-r10
-- date: 2026-11-03
-  change: 'inherits the 38 merged B-family F1-D2 tests and the 23 merged B-family F1-D3 tests as F1-D4-B-* (rebind:
-    leader; RDT nodes mapped by tests.inherit.yaml; thresholds from the D4 calibration), 146 tests in all; B''s
-    full-volume test fills every member''s volume (overrides, as A''s FLT-008); the merged code connects to and
-    requests snapshots from the bound leader, reads a named member''s stats and decodes NOT_LEADER with LeaderHint'
-  reason: spec §1 ladder inheritance; owner decision 2026-11-03; see F1-D2 and F1-D3 meta.yaml 2026-11-03

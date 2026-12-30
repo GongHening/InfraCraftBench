@@ -21,7 +21,6 @@ Only correctness is graded on the reference run. See `SCORING.md`.
 The evaluator skips `outage_event_s` only when it verifies that the reference
 made no commits during the outage on any seed.
 When the reference reports a value, the submission must report one too.
-This rule supersedes the corresponding exception in `SCORING.md`.
 
 ## Deliverables
 

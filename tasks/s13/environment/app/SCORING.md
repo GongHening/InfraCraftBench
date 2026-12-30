@@ -6,7 +6,7 @@ requirements are diagnostic and carry no points. Graded checks sample the requir
 without a dedicated check is still part of the contract. The evaluator owns the mapping from
 requirements to checks; your copy of the task cannot change it.
 
-**Score.** The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups
+**Score.** The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups
 allocate 80 points to functional checks, split equally within each group. Checks with performance
 measurements share the remaining 20 points equally, with one performance item per check. Performance
 points require all functional checks to pass. Each performance item passes when all applicable

@@ -1,7 +1,7 @@
 {
   "schema": "infracraftbench-toolchains-v1",
   "status": "declared-unpinned",
-  "status_note": "evaluator provisioning required; versions are minimums for authoring, exact digests live in the evaluator runtime lock and are not invented here",
+  "status_note": "Versions are minimum requirements. The evaluator runtime lock supplies exact digests.",
   "languages": [
     "python",
     "go",

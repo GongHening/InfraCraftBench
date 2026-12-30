@@ -163,7 +163,7 @@
     "native-participant"
   ],
   "inputs": [
-    "shared/grader/cb_sandbox.py"
+    "src/infracraftbench/runner/cb_sandbox.py"
   ],
   "coverage": {
     "seeds": [

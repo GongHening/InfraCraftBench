@@ -1,4 +1,4 @@
-agent_image: registry.internal/infracraftbench/agent-base@sha256:<digest>
+agent_image: registry.internal/infracraftbench/agent-base:dev
 task_layer:
   preloaded_images: []
   whitelist_delta: []

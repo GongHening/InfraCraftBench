@@ -30,9 +30,8 @@ Realism limits, stated plainly:
   task avoids by construction.
 * Rewards are synthetic token rules, not human preferences or task success; learning
   quality is not graded, only the correctness of the loop.
-* Workloads and fault families are authored examples without production traces.
+* Workloads and fault families are synthetic examples without production traces.
   The evaluator compares performance against its reference on the same host.
 * The evaluator assets (runtime image, wheels, prompt set derived from F3 `corpus-v1`,
   initial policy) are provisioned outside this package and have no digests here.
 * The benchmark maintains its reference platform separately from this starter.
-  The maintainer README records the profiles tested to date.

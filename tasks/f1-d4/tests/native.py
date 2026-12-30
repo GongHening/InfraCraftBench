@@ -12,8 +12,8 @@ import subprocess
 import sys
 import time
 
-from cbtools.grader import results, run
-from cbtools.grader.context import InfraError, TestFailure
+from native_grader import results, run
+from native_grader.context import InfraError, TestFailure
 from cbtools.runtime import containers
 from cbtools.runtime.namespace import AgentError, SignalTargetGone
 

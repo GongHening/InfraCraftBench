@@ -6,7 +6,7 @@ out=$(realpath -m "$1")
 src=$(realpath "$2")
 run_id=$3
 read -r -a engine <<< "${CB_DOCKER:-sudo -n docker}"
-builder=sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340
+builder=infracraftbench-toolchain:dev
 mkdir -p "$out"
 log="$out/build.log"
 start=$(date +%s%N)

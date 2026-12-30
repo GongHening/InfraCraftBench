@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 from _common import judge_slo, now_ms, no_restarts, run_load
 from _space_error import switch as switch_space_error
 
@@ -159,7 +159,7 @@ def snapshot_endpoint(ctx):
             ctx.check(c.put(ctx.key(b"se%d" % i), b"x" * 100).ok, "PUT")
     n2 = n + 20
     # On a rebound replicated service (F1-D4) snapshots are per member and snapshot_index is that member's
-    # (observability card; ruling E9/D4-11), while the leader can move across the power loss: remember the
+    # (observability card), while the leader can move across the power loss: remember the
     # member that took the snapshot and ask it afterwards, not whichever member leads then.
     snap_node = ctx.bound_node() if ctx.rebind == "leader" else None
     st, body = _snapshot_200(ctx, "snapshot_endpoint (second snapshot)")

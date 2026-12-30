@@ -45,7 +45,7 @@ class Temporary(unittest.TestCase):
 class CollectionTests(Temporary):
     def collect(self, problem=None, **patches):
         """Capture and judge a run without containers. Return the native result and the final receipt."""
-        lock_path = TESTS / "runtime-lock.json"
+        lock_path = GRADING / "runtime-fixture.json"
         lock = json.loads(lock_path.read_text())
         names = [f"{kind}-{SEED}" for kind in KINDS]
         request = dict(nonce="0" * 64, submission_sha256="1" * 64, dataset_manifest_sha256=lock["dataset_manifest_sha256"],
@@ -146,7 +146,7 @@ class ReceiptTests(Temporary):
         submission.mkdir()
         (submission / "a").symlink_to("missing")
         out = self.root / "out"
-        lock = TESTS / "runtime-lock.json"
+        lock = GRADING / "runtime-fixture.json"
         names = [f"{kind}-{SEED}" for kind in KINDS]
 
         def evaluator(work, *arguments, role, **_):

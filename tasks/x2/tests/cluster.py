@@ -21,11 +21,11 @@ from telemetry import Collector
 PART = "org.infracraftbench.run"
 ROLE = "org.infracraftbench.role"
 WORKER = "org.infracraftbench.x2.worker"
-BASE = "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1"
+BASE = "quarry-base/debian-runtime:frozen"
 WORKERS = tuple(f"w{i}" for i in range(1, 7))
 SIMACCEL_FILES = ("daemon/bin/simaccel-daemon", "daemon/bin/simaccel-control", "core/build/libsimaccel_core.so",
                   "simtok/build/libsimtok.so", "simtok/vocab/simtok-v0.merges")
-SIMACCEL_SOURCES = Path(__file__).resolve().parents[3] / "shared/simaccel"
+SIMACCEL_SOURCES = Path(__file__).resolve().parents[3] / "infrastructure/simaccel"
 
 
 def docker(*args, check=True, timeout=180):

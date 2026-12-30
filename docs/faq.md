@@ -20,12 +20,12 @@ No. Inference tasks use a simulated accelerator, and training tasks run PyTorch 
 
 ### Is there a leaderboard?
 
-There is no hosted leaderboard. `grader/summarize` computes the ranking score locally. [Report your
+There is no hosted leaderboard. `./icb summarize` computes the ranking score locally. [Report your
 results](evaluation.md#report-your-results) lists what to publish with it.
 
 ### Which tasks should I start with?
 
-S14 has the shortest registered reference run apart from F3-D2 and moderate host needs.
+Start with [S14](../tasks/s14/). The [quickstart](quickstart.md) walks through grading its reference solution and reading the result.
 
 ## Running an evaluation
 
@@ -40,7 +40,7 @@ No. Runs compare timings and observe the whole host. Use one host per run.
 
 ### Can I run the tasks with Harbor?
 
-Not directly. The directory layout is similar, but `tests/test.sh` expects the host's Docker engine and this checkout.
+The task directory needs a supervisor, a private working copy and access to the host Docker engine. Use `./icb grade` for this run.
 
 ### Does the agent have to work in the provided image?
 
@@ -48,9 +48,8 @@ It should. The image has the toolchains that the offline build uses, and the ins
 
 ### How long does grading take?
 
-Registered reference runs take between 10 and 80 minutes. Grading a submission takes up to about twice as long when the reference is
-run for comparison, and longer if that run has to be repeated. The [host table](tasks.md#host-requirements) has the
-figures for each task.
+Duration depends on the host, workload and submission. Allow time for a full reference run after the submission
+when performance checks qualify for comparison. The supervisor can retry an unusable reference run once.
 
 ## Results
 
@@ -73,15 +72,15 @@ They are only compared after every required functional check has passed. Fix the
 
 ### Why does `summarize` reject my result?
 
-- `run does not use the current rubric`: the result was made with another version of the rubric than your checkout has.
+- `inconsistent rubric or unsupported scoring format` means the result and receipt disagree or the scoring format is unsupported. The summary recomputes points from the current rules.
 - `only submissions can be summarized`: the directory contains a reference run.
 - `expected a regular .bench/receipt.json`: the hidden `.bench/` directory was not copied along.
 - `duplicate task`: you passed two results of one task. Choose one.
 
-### Why are some names in the results in Chinese?
+### Where can I find the groups and points for a task?
 
-The registered grader images were built when the rubric still had Chinese group names. The points are the same. The
-[rubric](rubric.md) page lists both names.
+The [rubric](rubric.md) lists each group, its required check count and its raw and ranking points.
+See `tasks/<task>/tests/rubric.json` for the corresponding check IDs.
 
 ## Troubleshooting
 
@@ -92,7 +91,7 @@ Choose a path for `--out` that does not exist. Results are never overwritten.
 ### A run was killed and left containers behind
 
 Make sure that no other grading is running, then follow the
-[manual cleanup steps](../grader/README.md#interrupting-a-grading-run).
+[manual cleanup steps](grading.md#interrupting-a-grading-run).
 
 ### The host is missing something
 

@@ -260,10 +260,7 @@
 - id: REQ-F1-ROB-003
   level: MUST
   ears: state-driven
-  text: While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99
-    latency of GET and of PUT under workload WL-F1-A at 12000 operations per second, measured client-side
-    by the grader from the scheduled send time over a 600 s window after warm-up, MUST be at most 15.8
-    ms, with no error responses.
+  text: "While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses."
   interfaces:
   - workload/WL-F1-A.yaml
   faq: []
@@ -271,10 +268,7 @@
 - id: REQ-F1-SLO-001
   level: MUST
   ears: ubiquitous
-  text: Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately,
-    of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after
-    warm-up, MUST be at most 7.9 ms. During that window the server MUST NOT return any status other than
-    OK and NOT_FOUND.
+  text: "Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND."
   interfaces:
   - workload/WL-F1-A.yaml
   faq: []
@@ -458,10 +452,7 @@
 - id: REQ-F1-SNP-002
   level: MUST
   ears: state-driven
-  text: While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations
-    per second, measured client-side by the grader, MUST be at most 23.7 ms. For this requirement the
-    grader requests a snapshot through the admin API every 5000 ms over the whole measurement window (each
-    request is sent 5000 ms after the previous one was answered), and the whole window is judged.
+  text: "While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole measurement window (each request is sent 5000 ms after the previous one was answered), and the whole window is judged."
   interfaces:
   - interfaces/admin.yaml
   - workload/WL-F1-A.yaml
@@ -508,8 +499,7 @@
 - id: REQ-F1-SLO-003
   level: MUST
   ears: ubiquitous
-  text: Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the PUT throughput
-    MUST be at least 33900 operations per second and the p99 latency of PUT MUST be at most 99.1 ms.
+  text: "Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the successful PUT throughput and the p99 latency of PUT MUST both meet the paired speed rule of Section 7 in the same window."
   interfaces:
   - workload/WL-F1-W.yaml
   faq: []

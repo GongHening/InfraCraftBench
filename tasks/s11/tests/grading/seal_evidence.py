@@ -9,6 +9,7 @@ every file, records which plan and seed it holds, and signs the manifest with HM
 decides a check. Run it in the evaluator domain; the key must never reach the system under test.
 """
 import argparse
+import gzip
 import hashlib
 import hmac
 import json
@@ -23,22 +24,29 @@ def entry(directory: Path, path: Path) -> dict:
     return {"file": path.relative_to(directory).as_posix(), "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
 
 
-def main() -> int:
+def read_capture(path: Path) -> dict:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as reader:
+            return json.load(reader)
+    return json.loads(path.read_text())
+
+
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dir", type=Path, required=True)
     parser.add_argument("--key-file", type=Path, required=True)
     parser.add_argument("--meta", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     key = args.key_file.read_bytes()
     if len(key) < 32:
         parser.error("the key must hold at least 32 random bytes")
     meta = json.loads(args.meta.read_text())
     runs, baselines = [], []
-    for path in sorted((args.dir / "runs").glob("*.json")):
-        head = json.loads(path.read_text())
+    for path in sorted([*(args.dir / "runs").glob("*.json"), *(args.dir / "runs").glob("*.json.gz")]):
+        head = read_capture(path)
         runs.append({"plan": head["plan"], "seed": head["seed"], **entry(args.dir, path)})
-    for path in sorted((args.dir / "baselines").glob("*.json")):
-        head = json.loads(path.read_text())
+    for path in sorted([*(args.dir / "baselines").glob("*.json"), *(args.dir / "baselines").glob("*.json.gz")]):
+        head = read_capture(path)
         baselines.append({"seed": head["seed"], **entry(args.dir, path)})
     payload = {"schema": SCHEMA, "collector": COLLECTOR, "collector_version": meta["collector_version"], "run_id": meta["run_id"],
                "source_sha256": meta["source_sha256"], "baseline_sha256": meta.get("baseline_sha256"),

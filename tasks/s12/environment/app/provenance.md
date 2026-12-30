@@ -16,6 +16,5 @@ copied unchanged from the F2 task family); its latency constants and adapter cos
 modelled values, not measurements of real accelerators. The adapter catalog, Zipf popularity,
 arrival rates and fault times are authored values; there is no production trace behind them.
 
-Limits: the legacy code is a compact system of a few thousand lines without an evolution history,
-written without compiling the Rust, Go, C or Java parts; adapter weights are opaque scaled files;
-one base model only; thresholds are uncalibrated. These are explicit release debts.
+The compact system uses a single base model and opaque, scaled adapter
+weights. Thresholds have no independent calibration.

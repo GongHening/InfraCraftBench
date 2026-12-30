@@ -18,9 +18,7 @@ TESTS = Path(__file__).resolve().parents[1]
 def config(tests):
     raw = (tests / "profile.json").read_bytes()
     profile = json.loads(raw)
-    release = json.loads((tests / "release.json").read_bytes())
     checks = json.loads((tests / "grading/checks.json").read_bytes())
-    assert "profile" not in release
     matrix.validate(profile, checks)
     return profile, checks
 
@@ -28,14 +26,12 @@ def config(tests):
 class ProfileTest(unittest.TestCase):
     def test_expansion_checks_the_matrix_independently_of_formatting(self):
         profile, checks = config(TESTS)
-        release = json.loads((TESTS / "release.json").read_bytes())
         if profile["profile"] == matrix.DEFAULT:
-            full, _, images = matrix.full_config(json.dumps(profile).encode(), checks, release)
-            self.assertEqual(images, release)
+            full, _ = matrix.full_config(json.dumps(profile).encode(), checks)
             self.assertEqual(json.loads(full)["profile"], matrix.FULL)
         profile["seeds"] = [999]
         with self.assertRaisesRegex(ValueError, "case matrix disagree"):
-            matrix.full_config(json.dumps(profile).encode(), checks, release)
+            matrix.full_config(json.dumps(profile).encode(), checks)
 
     def test_measurement_coverage_and_worst_seed(self):
         sys.path.insert(0, str(TESTS))
@@ -90,7 +86,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(len(current["cases"]), 4)
         with tempfile.TemporaryDirectory() as tmp:
             tests = Path(tmp) / "tests"
-            for name in ("profile.json", "release.json", "grading/checks.json", "grading/plan.py",
+            for name in ("profile.json", "grading/checks.json", "grading/plan.py",
                          "grading/matrix_config.py", "grading/contracts/gen_jobs.py"):
                 (tests / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(TESTS / name, tests / name)

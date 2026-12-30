@@ -1,6 +1,9 @@
 # X5: two-region disaster recovery for an AI platform
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task X5 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -11,16 +14,15 @@ Starting from a tree that has almost nothing but interfaces and starter code, th
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. |
-| `task.toml` | Task metadata: grading profile, and the requirements for the grading host. |
+| `task.toml` | Grading profile, host requirements and runtime dependencies. |
 | `environment/Dockerfile` | The image recipe of the agent's working environment: the published toolchain image plus the starter tree at `/app`. |
 | `environment/app/` | The starter tree, 91 files in total. `task/` has the specification, requirements, interface cards, workload generator, fault plan and topology. `codebase/` has the starter code of `drctl` (Go) and the two SDKs, witness and WAN tools for development, the immutable training workload `codebase/workload/`, the empty skeleton of the training library `codebase/idtrain.py`, and a placeholder directory for the platform. `deploy/` has the kind configuration and manifest templates, and `tests/` has the public contract tests. `STATUS.yaml` is a self-assessment skeleton that lists every requirement as `not_done`; the task statement asks the agent to rewrite it. |
 | `solution/` | The reference solution. `solve.sh` copies the 32 files of `solution/app/` onto the starter tree: 12 replace files of the same name in the starter tree and 20 are new (13 modules of the platform, `deploy/Platform.Dockerfile`, `deploy/lifecycle.py`, `codebase/train_bootstrap.py`, one TypeScript declaration file and three runbooks). The reference solution deletes no files of the starter tree, so there is no `deleted.txt`. The reference solution does not rewrite `STATUS.yaml`. |
-| `tests/test.sh` | Grades one submission according to the [scoring rules](../../docs/scoring.md); without `--submission` it grades the bundled reference solution. |
-| `tests/run`, `tests/regional.py` | The entry point of the grader. `run` only starts `regional.py`, which starts the containers, drives the cases and reduces the results. |
+| `tests/test.sh`, `tests/regional.py` | `test.sh` starts `regional.py`, which launches containers, drives the cases and combines their results. |
 | The other `.py` files under `tests/` and `clock_offset.c` | Helper modules of `regional.py`: `simaccel.py` (simulator devices, binary digests, independent recomputation of inference), `training_runtime.py` (scheduling of training processes), `operator_drill.py` (executes the runbooks), `serving_capture.py` (inference requests), `tenant_scope.py` (tenant isolation probes), `local_sandbox.py` (the sandbox of the local checks), `native_reducer.py` (passes the collected observations to the criterion functions), `failback_policy.py`, `upgrade_observer.py`, `docker_placement.py` and `docker_lifecycle.py` (criteria used only in single-host grading), `case_steps.py` (which steps of a case each check depends on), and `clock_offset.c`, which adjusts the real-time clock of a region. |
 | `tests/toolkit/` | The grader's own facilities and probes: the witness service, a WAN proxy that can be cut, the OTLP receiver, the traffic generator, probes for objects, the registry and the replication format, preparation of weights and data, pointer scans, training observation and HTTP collection. |
 | `tests/native/` | The native grader. `grader.py` is the entry point, and `checks.json` maps each of the 56 checks to a criterion function. The criteria are in `dr.py`, `replication.py`, `serving.py`, `telemetry.py`, `training.py`, `ledger.py`, `quota_rebalance.py` and `platform_checks.py`, and the local checks are in `local_checks.py`, `sdk_harness.py` and `cli_harness.py`. `operator_rehearsal.py` executes the submission's `selftest.sh`, the complete `build.sh` and `deploy.sh`, and `operator_host.py` simulates a container engine and two clusters for it. `plan.json` has the parameter ranges of the case families. `replay.py`, `ckpt_digest.py` and `oracle_tokens.py` independently recompute training trajectories, checkpoint states and inference output. `DRIVER.md` describes the kinds of observation records the criteria read and the actual steps of each case family. |
-| `tests/profile.json`, `tests/release.json` | The profile declares the seeds, container roles, checks and the paths outside the task directory that grading reads; `release.json` records the digests of the published images and assets this task uses. |
+| `tests/profile.json` | Seeds, container roles, checks and inputs outside the task directory. |
 
 The starter tree has two entry points that can be run directly. `./build.sh --clients-only` builds the programs under test of the two SDKs and `drctl`, and needs `python3`, `node`, `tsc` and `go`. `python3 -B tests/junit_runner.py --junit <file>` runs the public contract tests.
 
@@ -28,7 +30,7 @@ The starter tree has two entry points that can be run directly. `./build.sh --cl
 
 ### Entry point
 
-`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade --task X5`, which starts the local grader image by default. First run `tools/image/build --worktree X5` from the repository root. The launcher in the grader image pulls the toolchain image and the asset image by the digests in `tests/release.json`, verifies the image IDs, applies the local tags listed in `tags` to the toolchain image, unpacks the asset image next to the output directory, and sets two environment variables: `CB_X5_TRAINING` points to the top-level directory after unpacking, and `CB_X5_SIMULATOR` points to the `kit` in it. The supervisor then runs `tests/run --repo <checkout> --out <output directory> [--submission <submission directory>]`.
+`./icb grade --task X5 --out NEW_DIR` starts the shared grader. `task.toml` selects `toolchain` from [images/catalog.toml](../../images/catalog.toml) and `x5-assets` from [assets/catalog.toml](../../assets/catalog.toml). The launcher prepares the local alias `infracraftbench-toolchain:dev` and sets `CB_X5_TRAINING` to the unpacked directory and `CB_X5_SIMULATOR` to its `kit/` subdirectory. The supervisor then runs `tests/test.sh --repo <checkout> --out <output directory> [--submission <submission directory>]`.
 
 Without `--submission`, the bundled reference solution is graded: `regional.py` copies `environment/app` to `<output directory>/reference` and then executes `solution/solve.sh` on it. This tree must be under the output directory because the containers mount it from the host, and the task directory must not change in any way during a grading run (the supervisor computes the digest of the task directory once before and once after grading).
 
@@ -36,9 +38,9 @@ Without `--submission`, the bundled reference solution is graded: `regional.py` 
 
 Steps 1 to 3 complete before the submission is touched. They also require at least 15 GiB of free space on the file system that holds the output directory, and a processor with AVX2. If any item is not satisfied, grading does not start and no score is produced: `regional.py` exits with code 3, the last line of output states what is missing, and no `result.json` is written.
 
-1. Verify the toolchain image: find the image by its local tag; the image ID must equal the `sha256:abd627d7…` pinned in `regional.py`. The environment variable `CB_X5_BASE` can substitute another tag name, but the image ID must still be the same.
+1. Resolve the toolchain image by its tag or `CB_X5_BASE` and record the ID used for the build.
 2. In a container without a network, compile `clock_offset.c` to a shared library. The platform containers preload it, so the grader can shift the real-time clock of a region by a number of milliseconds by rewriting one file; the monotonic clock and the host clock are not affected.
-3. Verify the assets: the SHA-256 of the four simulator files in `kit` must equal the values pinned in `simaccel.py`; `runtime-lock.json` must specify CPython 3.13.16, Torch 2.14.1+cpu, NumPy 2.5.5, safetensors 0.8.0 and the instruction set x86-64-v3, with the corpus manifest digest `d63b07ca…`.
+3. Record the simulator files used by this run and check the training corpus against the workload manifest.
 4. Build the platform image, with the submission's `codebase/platform` as the build context, `deploy/Platform.Dockerfile` as the recipe and `PLATFORM_BASE` set to the toolchain image, without a network during the build and with a time limit of 1200 seconds. When the build fails or times out, X5-DEP-001 fails, and the other checks that need the platform have no observations and do not score; the local checks run as usual.
 
 ### Local checks
@@ -151,17 +153,17 @@ The following practices of the grader determine what several checks actually obs
 
 ### Images and assets
 
-| Name (`tests/release.json`) | Contents and use |
+| Published tag | Contents and use |
 | --- | --- |
 | `toolchain-abd627d7` | The toolchain image, with offline Go, Node, TypeScript, Python and the SimAccel client libraries. The local checks build the submission in it, the platform image is based on it, and the grader's containers and the training processes also start from it. `environment/Dockerfile` uses the same image. |
 | `x5-assets-v1-20261204-dce929ba` | The asset image. The top level is the directory used for training: `cpython-3.13.16-linux-x86_64-gnu`, the installation prefix of CPython 3.13.16; `venv`; `runtime-lock.json`; and the corpus `corpus-v1` (`manifest.json`, `train.bin`, `eval.bin`, `tokenizer.json`). Under `kit` are the four simulator files: `simaccel-daemon`, `simaccel-control`, `libsimaccel.so` and `libsimtok.so`. |
 
-The configuration of `venv` records the absolute location of the interpreter prefix (given by the `home` field in `pyvenv.cfg`). In the containers, the grader mounts the prefix at that location and mounts `venv` at its path on the host, so the unpacked directory can be anywhere on the host. The corpus is the same one the F3 tasks use, and the SHA-256 of its `manifest.json` is `d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7`; `shared/corpus` has the recipe that rebuilds this corpus and is not read during grading. The independent recomputation for the simulator also reads source code at three places in `shared/simaccel`: `oracle/simaccel_oracle`, `simtok/python` and `simtok/vocab`, which are listed in `inputs` of `profile.json`.
+The configuration of `venv` records the absolute location of the interpreter prefix (given by the `home` field in `pyvenv.cfg`). In the containers, the grader mounts the prefix at that location and mounts `venv` at its path on the host, so the unpacked directory can be anywhere on the host. The corpus is the same one the F3 tasks use, and the SHA-256 of its `manifest.json` is `d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7`; `datasets/corpus` has the recipe that rebuilds this corpus and is not read during grading. The independent recomputation for the simulator also reads source code at three places in `infrastructure/simaccel`: `oracle/simaccel_oracle`, `simtok/python` and `simtok/vocab`, which are listed in `inputs` of `profile.json`.
 
 ### Host requirements
 
-- A Docker host that can run `grader/grade`, with a processor that supports x86-64-v3 (AVX2).
-- Running three cases at the same time needs 36 available logical CPUs, and the file system that holds the output directory must still have 60 GiB free when the cases start. The grader image copies its internal checkout next to the output directory, and the launcher unpacks the asset image there as well. When the grader reads the free space, these two parts already occupy the same file system, so this file system must have 80 GiB free before grading starts. When the conditions are not met, the grader automatically reduces the parallelism.
+- A Docker host that can run `./icb grade`, with a processor that supports x86-64-v3 (AVX2).
+- Running three cases at the same time needs 36 available logical CPUs, and the file system that holds the output directory must still have 60 GiB free when the cases start. The grader stages the current task and its dependencies next to the output directory. The launcher unpacks the assets there too. When the grader reads the free space, these two parts already occupy the same file system, so this file system must have 80 GiB free before grading starts. When the conditions are not met, the grader automatically reduces the parallelism.
 - The raw collection has a large number of small files, so the file system that holds the output directory also needs about one million free inodes. The output directory may be on tmpfs.
 
 ## Planted defects

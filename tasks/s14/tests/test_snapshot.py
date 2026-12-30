@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE / "grading"), str(HERE.parents[2] / "shared/simaccel/oracle")]
+sys.path[:0] = [str(HERE), str(HERE / "grading"), str(HERE.parents[2] / "infrastructure/simaccel/oracle")]
 
 import evaluator
 import relay

@@ -6,17 +6,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import time
 
-# native_coverage is a module of the F1-D2 adapter. The sources are staged in the layout of the
-# checkout, so the module is in the tests directory of that task, next to this task's directory.
-sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "f1-d2" / "tests"))
-
-from cbtools.grader.context import InfraError
+from native_grader.context import InfraError
 from native_coverage import ObserveNativeChecks
-from cbtools.grader.run import Grader, parse_cpus
-from cbtools.runtime.inference import InferenceCluster
+from native_grader.run import Grader, parse_cpus
+from native_grader.cluster import InferenceCluster
 from cbtools.runtime.simaccel import Device
 from simaccel_oracle.canary import canary, to_json
 

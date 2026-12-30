@@ -148,7 +148,5 @@
       }
     ]
   },
-  "inputs": [
-    "shared/cbtools"
-  ]
+  "inputs": []
 }

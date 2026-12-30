@@ -9,14 +9,7 @@ depth = 6
 
 [verifier]
 profile = "single-host-v3"
-reference_run = "single-host-s11-e3a08445f58241ae942c20b805e5c1d9"
-reference_duration_sec = 2576
-reference_inputs_sha256 = "14b3b3fcb64685158256e81c0646aeba024541c327e87cc0bf303345567407b2"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:ed19c44bbc8eb01fd07ee8151cc0976332eb06fceaa7aac6ea12009a8cec3c56"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -35,3 +28,10 @@ requires = [
     "12 GiB free in the directory of the scratch volume",
     "no other workload during the run for comparable reference and submission timings",
 ]
+
+[runtime]
+assets = ["f2-vendor"]
+
+[runtime.bindings]
+CB_S11_BUILD_IMAGE = "toolchain"
+CB_S11_NODE_IMAGE = "s11-node"

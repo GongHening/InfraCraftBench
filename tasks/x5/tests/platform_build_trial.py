@@ -1,4 +1,4 @@
-"""Opt-in paired timings for the X5 platform image only. Never called by tests/run."""
+"""Opt-in paired timings for the X5 platform image only. Never called by tests/test.sh."""
 import argparse
 import json
 import os
@@ -25,9 +25,9 @@ def measure(folder, source):
             result = driver.docker("image", "inspect", image, "--format", "{{json .RootFS.Layers}}", capture_output=True)
             return json.loads(result.stdout)
 
-        expected = layers(regional.DEFAULT_BASE_ID)
+        expected = layers(driver.base_id)
         if not expected or layers(driver.image)[:len(expected)] != expected:
-            raise ValueError("built image does not derive from the frozen platform base")
+            raise ValueError("built image does not derive from the selected platform base")
         if source_digest(source) != digest:
             raise ValueError("source changed during build")
         if driver.platform_build["elapsed_s"] <= 0:

@@ -1,7 +1,10 @@
 # Halyard uses the same public tools as S11. Import the S13 client libraries
 # and vocabulary at the default paths in toolchains.lock.json.
-FROM docker.io/congraaa/infracraftbench@sha256:5f08305d63a7460c852573f6f103e5095700c9d89321a2787c48bec707bf7464 AS runtime
-FROM docker.io/congraaa/infracraftbench@sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340
+ARG ICB_S13_RUNTIME=docker.io/congraaa/infracraftbench:s13-runtime-5f08305d
+ARG ICB_TOOLCHAIN=docker.io/congraaa/infracraftbench:toolchain-abd627d7
+
+FROM ${ICB_S13_RUNTIME} AS runtime
+FROM ${ICB_TOOLCHAIN}
 COPY --from=runtime /opt/s13/lib/libsimaccel.so /opt/s13/lib/libsimtok.so /opt/infracraftbench/lib/
 COPY --from=runtime /opt/s13/simaccel/simtok/vocab/simtok-v0.merges /opt/infracraftbench/share/
 ENV LD_LIBRARY_PATH=/opt/infracraftbench/lib \

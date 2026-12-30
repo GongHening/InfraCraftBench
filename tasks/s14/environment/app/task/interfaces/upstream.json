@@ -1,36 +1,36 @@
 {
   "simaccel.md": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/simaccel.md",
+    "source": "tasks/s2/environment/app/task/interfaces/simaccel.md",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
-    "sha256": "fac687a7476dc7d403a674a864d4e0ce899270bfed3e937853a45ff2c928126d"
+    "sha256": "02f9274058d8a4b55e052251de63ee74a10ed2cbfa869b260e1e560071fc5b78"
   },
   "simaccel.proto": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/simaccel.proto",
+    "source": "tasks/s2/environment/app/task/interfaces/simaccel.proto",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
-    "sha256": "6ec096540613c38468f6481c0ed17b4d74dd3d720e7cf50f96a7ba794f00b83a"
+    "sha256": "f4ddd314c2cf74ca4825dea2e711bfc6edd9c11fe77223481e9342be8728a710"
   },
   "simaccel.h": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/simaccel.h",
+    "source": "tasks/s2/environment/app/task/interfaces/simaccel.h",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
     "sha256": "f03169c3f4d334808d9956f725653c73d8370eda2e42dbb868f0e4b8c6e91b18"
   },
   "simaccel_core.h": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/simaccel_core.h",
+    "source": "tasks/s2/environment/app/task/interfaces/simaccel_core.h",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
-    "sha256": "9d0812ad9c9c00d73406bcce1c302dc404f5cf71e5df6db5292455b20d7a98f2"
+    "sha256": "9e6e1b08d609f573f585ca8d6333ca06d36ddca33ce11a093e5d40c40e840427"
   },
   "sac_pow.c": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/sac_pow.c",
+    "source": "tasks/s2/environment/app/task/interfaces/sac_pow.c",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
     "sha256": "f8ff210c13071d137943c71389b69552543c82daa651fc0f35908b714f0c5691"
   },
   "simtok.h": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/simtok.h",
+    "source": "tasks/s2/environment/app/task/interfaces/simtok.h",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
     "sha256": "42c1fbb354fbfe2e4e619ada02abe233eddc497724016ac0a79c6813d7c6a886"
   },
   "tokenizer.md": {
-    "source": "tasks/S2-inference/authoring/base/task/interfaces/tokenizer.md",
+    "source": "tasks/s2/environment/app/task/interfaces/tokenizer.md",
     "origin": "F2 SimAccel interface 0.3 participant whitelist (InfraCraftBench canary and package names)",
     "sha256": "d441bc8698b2a7e45db3a35d3d86ab0a1c927d687f210582c59a99ca2333284b"
   }

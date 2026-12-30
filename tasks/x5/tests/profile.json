@@ -291,10 +291,10 @@
     ]
   },
   "inputs": [
-    "shared/simaccel/oracle/simaccel_oracle",
-    "shared/simaccel/simtok/python",
-    "shared/simaccel/simtok/vocab",
-    "shared/grader/cb_sandbox.py"
+    "infrastructure/simaccel/oracle/simaccel_oracle",
+    "infrastructure/simaccel/simtok/python",
+    "infrastructure/simaccel/simtok/vocab",
+    "src/infracraftbench/runner/cb_sandbox.py"
   ],
   "verified_failure_roles": {
     "X5-SEC-002": [

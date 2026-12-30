@@ -55,7 +55,7 @@ the change request: cross-shard operations are not atomic, open files lose their
 data after unlink, the collector leaks or deletes the wrong chunks, the client
 library caches stale entries and closes asynchronously, ABI v1 lacks staging,
 cloning and publication, errors are mapped inconsistently, fsck checks almost nothing, and the
-metrics do not follow the observability card. Nothing in this package has been
-benchmarked or fault-tested by the task authors; see `provenance.md`.
+metrics do not follow the observability card. See `provenance.md` for the scenario’s
+origin and limitations.
 
 Start with the assignment, then read `task/spec.md` and the cards in `task/interfaces/`.

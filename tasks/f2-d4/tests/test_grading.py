@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 
 import cluster
 import evaluate
-from native import grade
-from supervisor.single_host import _verify_native
+from native_grader import grade
+from infracraftbench.runner.single_host import _verify_native
 
 
 class ReportTests(unittest.TestCase):

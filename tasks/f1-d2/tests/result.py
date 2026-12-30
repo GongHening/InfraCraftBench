@@ -12,8 +12,8 @@ from pathlib import Path
 import sys
 
 EVIDENCE = ("native/result.json", "native/tests.json", "native/grader.log", "native/build.log", "containers.jsonl",
-            "driver.log", "images.jsonl", "cleanup.log", "kit.sha256", "paired-tools.sha256", "evaluator-port-range.txt",
-            "volume-backend.txt", "native-check-observations.jsonl")
+            "driver.log", "images.jsonl", "cleanup.log", "paired-tools.sha256", "evaluator-port-range.txt",
+            "native-check-observations.jsonl")
 # BLOCKED: the submission was not accepted or not built, so there was nothing to check.
 VERDICTS = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "FAIL"}
 
@@ -32,7 +32,7 @@ def result(profile, rows):
             "success": {"PASS": True, "FAIL": False}.get(status)}
 
 
-def paired_observations(doc, policy, volume_backend=None):
+def paired_observations(doc, policy):
     """Collect the single trusted run of each passing owner, even after other checks failed."""
     metrics, workloads = {}, {}
     for check in doc["checks"]:
@@ -53,11 +53,6 @@ def paired_observations(doc, policy, volume_backend=None):
         if not isinstance(plan, dict) or not plan or not isinstance(values, dict):
             continue
         identity = {"check": owner, "seed": seed, "plan": plan}
-        if doc["task"] == "F1-D3":
-            # stat(1) reports ext4 as ext2/ext3. Never include the random mount path.
-            if volume_backend not in ("tmpfs", "ext2/ext3"):
-                continue
-            identity["volume_backend"] = volume_backend
         try:
             raw = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
         except (ValueError, TypeError):
@@ -75,8 +70,7 @@ def main(profile, out):
     tests = out / "native/tests.json"
     doc = result(json.loads(profile.read_text()), json.loads(tests.read_text()) if tests.exists() else [])
     policy = json.loads(profile.with_name("performance.json").read_text())
-    backend = out / "volume-backend.txt"
-    doc.update(paired_observations(doc, policy, backend.read_text().strip() if backend.exists() else None))
+    doc.update(paired_observations(doc, policy))
     doc["evidence"] = [name for name in EVIDENCE if (out / name).is_file() and (out / name).stat().st_size]
     (out / "result.json").write_text(json.dumps(doc, indent=2) + "\n")
     return ("PASS", "FAIL", "INCONCLUSIVE").index(doc["status"])

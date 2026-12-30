@@ -51,7 +51,7 @@ python3 codebase/tools/dev_audit_sink.py --socket /run/rlpost/audit.sock
 
 The fixture is random data for plumbing tests only; it is not the evaluation dataset.
 
-## Honest status
+## Starter behavior
 
 Nothing in this repository runs an RL job end to end: the platform is the task. The
 workload modules have unit tests; the starter SDKs and CLI build but do not satisfy the

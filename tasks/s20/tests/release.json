@@ -1,9 +1,0 @@
-{
-  "repository": "docker.io/congraaa/infracraftbench",
-  "platform": "linux/amd64",
-  "images": {
-    "s20-runtime-99394c83": {
-      "manifest": "sha256:99394c83a8c4f2d0c850198ca93c534f9a5d715d00ca0950da80fd7549b702da"
-    }
-  }
-}

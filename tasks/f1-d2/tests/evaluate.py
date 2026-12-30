@@ -9,14 +9,12 @@ import subprocess
 import tempfile
 import time
 
-from cbtools.grader.context import InfraError
+from native_grader.context import InfraError
 from native_coverage import ObserveNativeChecks
-from cbtools.grader.run import DeployFailed, Grader, log
+from native_grader.run import DeployFailed, Grader, log
 from cluster import StorageCluster, ROOT, LABEL
 KIT = Path(os.environ["CB_F1_KIT"])
-# The profile of the task being graded. The adapter stages it the way the checkout holds it,
-# <stage>/tasks/<id>/tests/, next to this program's own tasks/f1-d2/tests/.
-SELECTED = Path(__file__).resolve().parents[2] / os.environ["CB_F1_TASK"].lower() / "tests"
+SELECTED = Path(__file__).resolve().parent
 PROFILE = json.loads((SELECTED / "profile.json").read_text())
 BUILD = os.environ.get("CB_BUILD_IMAGE", "infracraftbench-build:dev")
 BUILD_LIMIT_S = 900
@@ -104,7 +102,7 @@ class SingleHostGrader(ObserveNativeChecks, Grader):
         self.teardown()
 
     def teardown(self):
-        # The labels let tests/run remove what stays behind; the next deployment has new names and a new address.
+        # The labels let tests/test.sh remove what stays behind; the next deployment has new names and a new address.
         try:
             super().teardown()
         except Exception as exc:
@@ -207,27 +205,10 @@ def main():
                 raise RuntimeError("participant build failed")
             grader.deploy({}, stability_s=3)
             print("participant build, node provisioning and readiness passed", flush=True)
-            if PROFILE["task"] == "F1-D3":
-                grader.shared = True
-                scoped = os.environ.get("CB_F1_QUALIFY_CASES")
-                selected = (scoped or "F1-D3-B-LEAF-012").split(",")
-                catalog = {test["id"]: test for test in grader.tests}
-                if len(set(selected)) != len(selected) or not all(case in catalog for case in selected):
-                    raise ValueError("invalid native qualification check selection")
-                verdicts = []
-                for identity in selected:
-                    verdict = grader.run_test(catalog[identity])
-                    verdicts.append(verdict)
-                    print(json.dumps(verdict), flush=True)
-                (ROOT / "qualification.json").write_text(json.dumps(verdicts, indent=2) + "\n")
-                # A scope requested explicitly is a completed evidence capture;
-                # the paired reviewer reports and returns its observed verdict.
-                if not scoped and any(verdict["status"] != "PASS" for verdict in verdicts):
-                    raise RuntimeError("native qualification did not pass")
         finally:
             grader.teardown()
         return 0
-    grader.run()    # tests/run turns native/tests.json into the result
+    grader.run()    # tests/test.sh turns native/tests.json into the result
     return 0
 
 

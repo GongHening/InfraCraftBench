@@ -1,10 +1,10 @@
 # F1-D4: KV-3, three-replica highly available key-value service
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree F1-D4` to build the local image `infracraftbench-grader:f1-d4`, then run `tasks/f1-d4/tests/test.sh --out NEW_DIR`.
-
-Building the grader image needs Go 1.27.3. Alternatively, set `ICB_IDLOAD_BINARY` to the absolute path of this version's `idload`. The [build script](../../tools/image/build-idload) installs the selected binary in the grader image. At run time the adapter automatically replaces the old load generator in its copy of the kit with the new one; the original asset is left unchanged. See [the grader entry point](../../grader/README.md#f1-load-generator) for details.
+Run `./icb grade --task F1-D4 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
+The common image supplies the [F1 load generator](../../docs/grading.md#f1-load-generator).
 
 ## Task
 
@@ -19,24 +19,23 @@ This task is level 4 of the F1 storage ladder; the previous level is F1-D3. The 
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Metadata: profile name, and the requirements on the agent environment and the grading host. |
+| `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published build-and-node image, with the task documents in `/task`, the empty working directory at `/workspace`, and `/app` as a symbolic link to it. |
 | `environment/task/` | The task documents, 26 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, `single-host.md`, the interface descriptions and JSON schemas under `interfaces/`, the four workload definitions under `workload/`, and the public tests under `public_tests/`. `single-host.md` explains how the nodes' data volumes and the various faults are implemented during grading. The grader reads this directory too. |
 | `solution/solve.sh`, `solution/app/` | The reference solution, 58 files, implemented in Go. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. |
-| `tests/test.sh` | Grades one submission by the [scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
-| `tests/run` | The adapter's entry point. The adapter is this task's own grader, that is, this set of files under `tests/`, started by the supervisor in the grader image. |
+| `tests/test.sh` | The adapter's entry point. The adapter is this task's own grader, that is, this set of files under `tests/`, started by the supervisor in the grader image. |
 | `tests/materialize.py` | Copies the grading package into the in-memory file system of this run and replaces the placeholders with the hidden marker (see "What the adapter does"). |
-| `tests/native.py` | Runs the native grader (`Grader` in `shared/cbtools/grader/run.py`) and adjusts the nodes' data volumes, node addresses, container labels, run records and seed scheduling (see "Changes to the native grader in this task"). |
+| `tests/native.py` | Runs the native grader (`Grader` in `tests/native_grader/run.py`) and adjusts the nodes' data volumes, node addresses, container labels, run records and seed scheduling (see "Changes to the native grader in this task"). |
 | `tests/normalize.py` | Turns the native grader's ledger, matched against the profile, into the `result.json` that the supervisor reads, one row per check. |
 | `tests/bin/docker` | A wrapper for the `docker` command, first in `PATH` only while the native grader runs: it adds this run's label to the build container and passes every other call unchanged to the real Docker client. |
-| `tests/profile.json`, `tests/release.json` | The profile (roles, seeds, checks, coverage rules) and the digests of the published images. `release.json` also sets the grading time limit for the launcher. |
+| `tests/profile.json` | The profile (roles, seeds, checks, coverage rules). `task.toml` also sets the grading time limit for the launcher. |
 | `tests/test_grading.py` | Offline unit tests of the adapter and of this task's check modules; they start no containers. |
-| `tests/package/` | Grading material specific to this task, including 16 check modules. |
-| `tests/image/` | Recipes of the image and the grading tools: `Dockerfile`, `prepare` and `idfs.patch`; see "Image and tool recipes". |
+| `tests/package/` | Check plan, hidden material and all 41 check modules. |
+| `tests/runtime/` | Recipes of the image and the grading tools: `Dockerfile`, `prepare` and `idfs.go`; see "Image and tool recipes". |
 
 ### Grading package
 
-The grading package that `shared/f1-suites/assemble` assembles has 77 files. This task provides the 25 files under `tests/package/`, the 26 files under `environment/task/`, and `instruction.md`. Another 25 check modules come from `shared/f1-suites/`.
+The grading package has 77 files. The adapter combines 50 files from `tests/package/`, 26 files from `environment/task/` and `instruction.md`.
 
 After assembly, the files in the grading package meant for the grader side are the following.
 
@@ -48,30 +47,30 @@ After assembly, the files in the grading package meant for the grader side are t
 | `tests/suites/` | 41 check modules. | Yes |
 | `hidden/contract_constants.yaml` | Constants used by the checks. | Yes |
 | `environment/manifest.yaml` | The grading environment's description of itself, copied verbatim into the native result. | Yes |
-| `hidden/meta.yaml` | The authoring record: the size of the reference decomposition tree, the coupling constraints between nodes, the design freedom left to the agent, the thresholds and the change log. | Opened only by `materialize.py`, to replace the placeholder |
+| `hidden/meta.yaml` | Size of the reference decomposition tree, coupling constraints, design choices left to the agent and threshold parameters. | Opened only by `materialize.py`, to replace the placeholder |
 | `hidden/rdt.yaml`, `hidden/reqs.sentences.yaml`, `hidden/trace.csv` | The reference decomposition tree, the sentence-by-sentence original text of the requirements, and the table that maps requirements to checks (with CRLF line endings). | No |
 
 The "Yes" and "No" entries come from reading the code: the native grader, the check modules and the adapter open files in the grading package only by fixed names and never walk the directory. From `environment/task/`, grading reads `reqs.yaml`, `topology.yaml`, the four schemas under `interfaces/`, the workload definitions under `workload/`, and `public_tests/`.
 
-The hidden marker is the value of `hidden` in `shared/canary.hidden.yaml`. If this value appears in a submission, grading material has reached the agent, and the static scan rejects the submission. This task's grading package does not contain the value directly: three files of `tests/package/` (`tests/params.json`, `hidden/contract_constants.yaml`, `hidden/meta.yaml`) contain the placeholder `@F1_D4_PRIVATE_MARKER@`, and only at grading time does `tests/materialize.py` replace it with the real value.
+The hidden marker is the value of `hidden` in `tests/canary.hidden.yaml`. If this value appears in a submission, grading material has reached the agent, and the static scan rejects the submission. This task's grading package does not contain the value directly: three files of `tests/package/` (`tests/params.json`, `hidden/contract_constants.yaml`, `hidden/meta.yaml`) contain the placeholder `@F1_D4_PRIVATE_MARKER@`, and only at grading time does `tests/materialize.py` replace it with the real value.
 
 ## Grading
 
 ### Same-host performance comparison
 
-`B-SLO-001` and `B-SLO-003` use WL-F1-A to measure the baseline and slow-connection scenarios, and `SLO-005` measures WL-F1-B sent to the leader with three members. All three measurements schedule 4,000 arrivals per second and compare GET and PUT separately. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot; the snapshot must succeed and overlap the measurement. That makes 9 metrics. The old targets for A, slow connections, B and the snapshot are 25, 50, 15 and 75 ms respectively; the old targets for W are 4,000 successful writes per second and 250 ms.
+`B-SLO-001` and `B-SLO-003` use WL-F1-A to measure the baseline and slow-connection scenarios, and `SLO-005` measures WL-F1-B sent to the leader with three members. All three measurements schedule 4,000 arrivals per second and compare GET and PUT separately. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot; the snapshot must succeed and overlap the measurement. That makes 9 metrics.
 
 Tail latency is the smallest time bound that satisfies the original binomial test at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. Closed-loop writes count from the actual send time. For latency, submission × 0.95 ≤ reference must hold. For successful throughput, submission ≥ reference × 0.95 must hold.
 
-The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. Each ID carries its original weight only once, and the hard requirements and the corresponding same-host comparison must all pass. The original absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. Each ID counts once at its assigned weight, and the hard requirements and the corresponding same-host comparison must all pass. Absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
 
 ### How to run
 
-`tests/test.sh --out DIR [--submission DIR]` uses the local grader image by default. Usage, exit codes and the general host requirements are described in `grader/README.md`. The grader image first runs the launcher `shared/grader/launch`, which does the following three things according to `tests/release.json` and then has the supervisor run `tests/run --repo <checkout> --out <empty-dir> [--submission <submission>]`.
+Run `./icb grade --task F1-D4 --out NEW_DIR [--submission DIR]` as described in the [grader guide](../../docs/grading.md). The launcher resolves the names in `task.toml` using the [image](../../images/catalog.toml) and [asset](../../assets/catalog.toml) catalogs. It prepares the following settings before the supervisor starts `tests/test.sh --repo <checkout> --out <empty-dir> [--submission <submission>]`.
 
-- It pulls the build-and-node image `f1-d4-image-0fe2f683` and sets the environment variable `CB_F1_D4_IMAGE` to it. The build of the submission, the five nodes and the deployer container all use this image.
-- It pulls and unpacks the tool image `f1-d4-tools-v2-20261204-905a79e5` and sets `CB_F1_D4_TOOLS` to the unpacked directory. It holds four grading tools: `idnode` (node agent), `idload` (load generator), `idcheck` (linearizability checker) and `idfs` (fault-injecting volume).
-- It sets `CB_GRADE_TIMEOUT_S` to 72000; see "Grading time limit".
+- `CB_F1_D4_IMAGE` defaults to the `f1-d4` image (`f1-d4-image-0fe2f683`). The build of the submission, the five nodes and the deployer container all use this image.
+- `CB_F1_D4_TOOLS` points to the unpacked `f1-d4-tools` package (`f1-d4-tools-v2-20261204-905a79e5`). It holds four grading tools: `idnode` (node agent), `idload` (load generator), `idcheck` (linearizability checker) and `idfs` (fault-injecting volume).
+- `CB_GRADE_TIMEOUT_S` defaults to 72000 unless the caller sets it. See “Grading time limit”.
 
 The adapter also reads the following environment variables, all of which have defaults:
 
@@ -86,12 +85,12 @@ Without `CB_F1_D4_TOOLS` the adapter compiles the tools on the spot; without `CB
 
 ### What the adapter does
 
-`tests/run` does the following in order. Except for the in-memory file system of step 5, every file it writes is in the `--out` directory (written `<out>` below).
+`tests/test.sh` does the following in order. Except for the in-memory file system of step 5, every file it writes is in the `--out` directory (written `<out>` below).
 
 1. Checks Docker, privileges, required commands, Python modules, CPU, memory, the subnet, FUSE, path length and the kernel's network-fault features; see "Host requirements".
-2. Calls `shared/f1-suites/assemble` to assemble this task's material and the shared check modules into `<out>/package`. Without `--submission`, creates `<out>/reference` and runs `solution/solve.sh` to put the reference solution there.
-3. Writes to `evaluator.sha256` the SHA-256 of every file in the grading package, and of `image/idfs.patch`, `image/Dockerfile`, `materialize.py`, `native.py`, `normalize.py`, `performance.json`, `profile.json` and `run`.
-4. If the directory that `CB_F1_D4_TOOLS` names has no executable `idfs`, runs `tests/image/prepare` to compile the four tools into `<out>/tooling`. Then installs the new `idload` and the other three tools in `<out>/paired-tools`, and writes the SHA-256 of the four tools actually used to `tools.sha256`.
+2. Copies this task's package, public specification and statement to `<out>/package`. Without `--submission`, creates `<out>/reference` and runs `solution/solve.sh` to put the reference solution there.
+3. Writes to `evaluator.sha256` the SHA-256 of every file in the grading package, and of `runtime/idfs.go`, `runtime/Dockerfile`, `materialize.py`, `native.py`, `normalize.py`, `performance.json`, `profile.json` and `test.sh`.
+4. If the directory that `CB_F1_D4_TOOLS` names has no executable `idfs`, runs `tests/runtime/prepare` to compile the four tools into `<out>/tooling`. Then installs `idload` from the separate `CB_IDLOAD_DIR` package and the other three tools in `<out>/paired-tools`, and writes the SHA-256 of the four tools actually used to `tools.sha256`.
 5. Creates a directory and mounts a tmpfs with a 48 GiB limit on it, called the runtime directory below. The nodes' data volumes, temporary directories and logs are all in it.
 6. Runs `tests/materialize.py` as root: it copies `<out>/package` into the runtime directory, replaces the placeholder in the three files with the hidden marker, and writes the SHA-256 of every file after the replacement to `materialized-package.sha256`. The grading package with the real value exists only in the runtime directory and disappears with the unmount at the end of the run.
 7. Creates an internal Docker network labeled with this run and saves its configuration as `topology.json`, then runs a trial container with a node's specification to confirm that the image works and can see the runtime directory.
@@ -114,7 +113,7 @@ This task adjusts the single-host grading behavior through `tests/native.py`; se
 - Addresses. The five nodes of each deployment take a new set of addresses in this run's subnet: the 1st deployment uses the addresses at offsets 11 to 15 (10.77.48.11 to 10.77.48.15 in the default subnet), the n-th takes five consecutive addresses starting at offset `11 + 5 × (n − 1)`, and when the subnet is used up the sequence starts over. If the same set of addresses were used repeatedly, connections left in TIME_WAIT by the previous deployment would occupy the port combinations available to the grading client and make connections fail, so adjacent deployments do not use the same set.
 - Labels and records. The node and deployer containers are attached to this run's network instead, and carry the labels `org.infracraftbench.run=<run-id>` and `org.infracraftbench.role=<role>`. Every container start and stop is recorded in `containers.jsonl`. For each execution of a check, one line is written to `native/cases.jsonl`: the case, the seed, the deployment it ran on, the duration and how it ended.
 
-`tests/image/idfs.patch` adds a control endpoint `POST /space-error` to `idfs`: within a limited count and time, requests that grow a file or preallocate space return ENOSPC, without actually occupying space. The three checks for "the volumes of all members are full" (`F1-D4-FLT-008`, `F1-D4-B-FLT-011`, `F1-D4-RULE-DUR-003-S3`) use it through `tests/package/tests/suites/_space_error.py`, at most 1024 times per member and for at most 60 seconds. The patch also removes the original `POST /fill` endpoint and makes the delay setting apply to reads too.
+`tests/runtime/idfs.go` adds a control endpoint `POST /space-error` to `idfs`: within a limited count and time, requests that grow a file or preallocate space return ENOSPC, without actually occupying space. The three checks for "the volumes of all members are full" (`F1-D4-FLT-008`, `F1-D4-B-FLT-011`, `F1-D4-RULE-DUR-003-S3`) use it through `tests/package/tests/suites/_space_error.py`, at most 1024 times per member and for at most 60 seconds. This version omits `POST /fill` and applies the delay setting to reads too.
 
 When power loss is simulated, the service may exit on its own after being enumerated and before KILL is sent. If the node agent reports that the target process no longer exists, the grader re-checks the state of the corresponding service on that node. Only after confirming that the original process has exited does it go on to check the volume and the recovery result. When judging the exit code after an `fsync` fault, the grader also checks the normal exit codes recorded on that node during the power loss, to exclude exits caused by the KILL the grader sent.
 
@@ -154,8 +153,6 @@ The `entry` field of each check is "module:function", and the assembled modules 
 - 23 checks were written for this task, in the modules `d4_sub.py`, `d4_e2e.py`, `d4_faults.py`, `d4_ops.py`, `d4_slo.py` and `_d4_sessions.py`.
 - 5 checks are in `d4_transitions.py` (`F1-D4-FLT-033` to `035`, `F1-D4-SUB-008`, `F1-D4-OPS-010`).
 - 4 checks have IDs of the form `F1-D4-RULE-<requirement>-S<sentence>`, each for one sentence of a requirement: one uses `disk_full` of `crash.py`, and three are in `cb_f1_additions.py`.
-
-The 79 checks that carry the `author_family` and `origin` fields in the plan (56 inherited `F1-D4-B-*` checks and the 23 written for this task) were written by another model family.
 
 Some other fields in the plan point to content defined elsewhere. `reqs` looks like `REQ-F1-API-006#s2`, where `#s2` means the 2nd sentence of that requirement; the original text of each sentence is in `tests/package/hidden/reqs.sentences.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes, defined in `tests/package/hidden/rdt.yaml`. The grader does not read these two files; it only computes the pass rate of each kind of constraint from the values of `traps` and writes it to `native/result.json`.
 
@@ -201,14 +198,14 @@ Before it touches the submission, the adapter checks the conditions below as wel
 
 ### Grading time limit
 
-By default the supervisor gives the adapter 43200 seconds. This task's `tests/release.json` sets the limit to 72000 seconds through `CB_GRADE_TIMEOUT_S`. If the caller has already set that variable, the caller's value takes precedence. When there is not enough time left to execute a check, the adapter no longer starts it, records it as not observed, and still writes `result.json` normally.
+By default the supervisor gives the adapter 43200 seconds. This task's `task.toml` sets the limit to 72000 seconds through `CB_GRADE_TIMEOUT_S`. If the caller has already set that variable, the caller's value takes precedence. When there is not enough time left to execute a check, the adapter no longer starts it, records it as not observed, and still writes `result.json` normally.
 
 ### Image and tool recipes
 
-The three files in `tests/image/` are not run when grading with the published images; the adapter only records the SHA-256 of two of them in `evaluator.sha256`.
+The three files in `tests/runtime/` are not run when grading with the published images; the adapter only records the SHA-256 of two of them in `evaluator.sha256`.
 
-- `prepare <checkout> <new-dir>` compiles the four grading tools: it copies `shared/f1-tools`, applies `idfs.patch` to the copy, and compiles with `go build -trimpath` (`CGO_ENABLED=0`) in a container of the build-and-node image, downloading the Go modules from proxy.golang.org. The four tools in the published tool image `f1-d4-tools-v2-20261204-905a79e5` were compiled in `f1-d4-image-0fe2f683`. The step that turns the compiled files into the tool image is not in the repository. The launcher takes the four tools from the directory `/infracraftbench-assets` of that image; if the directory has a `manifest.sha256`, the launcher checks the extracted files against it. When `CB_F1_D4_TOOLS` is not set, the adapter also uses `prepare` to compile on the spot.
-- `idfs.patch` is the patch that `prepare` applies; its content is described in "Changes to the native grader in this task". It targets `shared/f1-tools/cmd/idfs/main.go`; after a change to that file, confirm that the patch still applies.
+- `prepare <checkout> <new-dir>` compiles the four grading tools: it copies `infrastructure`, installs `idfs.go` as `fault-injection/idfs/main.go`, and compiles with `go build -trimpath` (`CGO_ENABLED=0`) in a container of the build-and-node image, downloading the Go modules from proxy.golang.org. The four tools in the published tool image `f1-d4-tools-v2-20261204-905a79e5` were compiled in `f1-d4-image-0fe2f683`. [assets/pack.sh](../../assets/pack.sh) can package `<new-dir>/bin` so the launcher finds the four tools directly under `/infracraftbench-assets/`. When `CB_F1_D4_TOOLS` is not set, the adapter also uses `prepare` to compile on the spot.
+- `idfs.go` is the F1-D4 implementation of `fault-injection/idfs/main.go` used by `prepare`.
 - `Dockerfile` is a substitute for when the published image is not available: when `prepare` cannot find the image `CB_F1_D4_IMAGE` names locally (by default `infracraftbench-f1-d4:single-host-v1`), it builds one from this file. It contains Go 1.27.2 on Debian, plus Python 3 and a few common tools.
 
-The published build-and-node image `f1-d4-image-0fe2f683` was not built from this `Dockerfile`. It is the published toolchain image `toolchain-abd627d7` (`docker.io/congraaa/infracraftbench@sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340`, Ubuntu 24.04, Python 3.12) with Go replaced by 1.27.2: the contents of `/usr/local/go` come from the official go.dev archive `go1.27.2.linux-amd64.tar.gz` (SHA-256 `ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5`). The repository has no recipe file for this step.
+The published build-and-node image `f1-d4-image-0fe2f683` was not built from this `Dockerfile`. It is the published toolchain image `toolchain-abd627d7` (`docker.io/congraaa/infracraftbench:toolchain-abd627d7`, Ubuntu 24.04, Python 3.12) with Go replaced by 1.27.2: the contents of `/usr/local/go` come from the official go.dev archive `go1.27.2.linux-amd64.tar.gz` (SHA-256 `ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5`). The repository has no recipe file for this step.

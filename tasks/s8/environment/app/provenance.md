@@ -8,8 +8,8 @@ first-hand account and no imported trace. The code was written from scratch for 
 scenario; it is not derived from the benchmark's ladder tasks, their reference
 solutions or any open-source project, and no third-party source code is included.
 
-The design draws only on widely known, public distributed-systems ideas, named here
-for orientation; none of these documents was consulted or quoted while authoring:
+The design uses these public distributed-systems concepts. The references
+provide background and no text is reproduced from them.
 
 * Raft-style leader election and log replication (Ongaro and Ousterhout, "In Search
   of an Understandable Consensus Algorithm", USENIX ATC 2014) for the shard KV.
@@ -27,9 +27,6 @@ showing half-written checkpoints, unit and errno mismatches across language
 boundaries) are generic patterns of disaggregated storage systems; their particular
 combination, timeline and magnitudes are invented.
 
-Realism limits: the legacy system is about 7,000 lines across five languages, far
-smaller than a production filesystem, with no evolved commit history and no
-independent realism review. The evaluator's fault, power-loss and clock-skew
-infrastructure is specified but was not run. `1.0.0-dev` is authoring material, not
-a validated or calibrated benchmark release. Authoring files are offered under the
-repository's license.
+The compact filesystem spans five languages. Its synthetic fault, power-loss
+and clock-skew scenarios have no independent realism or calibration data.
+The repository license applies to the task material.

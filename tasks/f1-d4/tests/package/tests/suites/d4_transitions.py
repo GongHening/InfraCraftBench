@@ -8,7 +8,7 @@ import random
 import time
 
 from cbtools import kvp
-from cbtools.grader.context import Inconclusive, InfraError
+from native_grader.context import Inconclusive, InfraError
 from _d4_helpers import Client, initial, response_ok
 from _d4_sessions import SessionFixture
 

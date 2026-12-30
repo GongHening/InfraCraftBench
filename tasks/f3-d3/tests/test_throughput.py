@@ -2,15 +2,10 @@
 from copy import deepcopy
 from pathlib import Path
 import runpy
-import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2] / "tools"))
-try:
-    import f3_throughput as trial
-finally:
-    sys.path.pop(0)
+import throughput as trial
 
 request = runpy.run_path(str(HERE / "grading/plan.py"))["request"]
 SECOND = 10**9

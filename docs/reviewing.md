@@ -8,7 +8,7 @@ This guide is for reviewers of pull requests that add or change a task. The crit
 1. **Read `instruction.md` and the documents in `environment/`.** Do this first, before you know the answer. Write down what you
    would check and compare it with the grader later.
 2. **Look at the automated check.** The [offline workflow](../.github/workflows/offline.yml) runs `bash tools/check-offline` on each
-   pull request. It verifies digests, material consistency, scoring logic and unit tests. It does not build images or grade anything.
+   pull request. It checks task materials and scoring logic and runs unit tests. It does not build images or grade anything.
 3. **Read `tests/`.** Match each required check with a requirement the agent can read. Look for verdicts that trust the
    submission.
 4. **Read `solution/`.** It should solve the problem in general, without knowledge of seeds, requests or fault times.
@@ -21,9 +21,9 @@ This guide is for reviewers of pull requests that add or change a task. The crit
 | Change | Evidence |
 | --- | --- |
 | New task | The reference passes alone and as a submission. Defective variants fail the intended checks |
-| Checks, thresholds, seeds or grader code | A new reference run with an image built from the change, and an explanation of whose results may change |
+| Checks, thresholds, seeds or grader code | A reference run with the changed sources and an explanation of whose results may change |
 | Reference solution | A new reference run |
-| Starter code or task documents | Confirmation that the reference still applies, with recomputed digests |
+| Starter code or task documents | Confirmation that the reference still applies |
 | Host requirements | A run on a host with the stated resources |
 | Documentation only | None. The pull request should say that nothing was graded again |
 
@@ -45,15 +45,14 @@ State in the review how a change affects results that were already published:
 | What changes | Consequence |
 | --- | --- |
 | Task statement, starter code or agent image | Run the agent again, unless only wording changed and the meaning is the same |
-| Checks, seeds, thresholds or grader code | New profile version and grader image. Grade saved submissions again |
-| `tests/rubric.json` of a task | The grader image of that task has to be rebuilt, and its earlier results no longer verify. Grade saved submissions again |
-| `grader/ranking.json` or other host-side ranking code | Summarize saved results again |
+| Checks, seeds, thresholds or grader code | Grade affected submissions again with the changed checkout |
+| `tests/rubric.json` | Regrade when the scoring rules change. Display names and formatting alone do not affect points |
+| `src/infracraftbench/reporting/ranking.json` or other host-side ranking code | Summarize saved results again |
 | Maintainer documentation | None |
 
 ## Before you approve
 
 - [ ] Every required check maps to a documented requirement
 - [ ] You tried to think of a shortcut, and the grader catches it
-- [ ] Digests, profile name, README table and rubric agree
-- [ ] An image registration in `task.toml` that no longer matches the source has been removed or replaced
+- [ ] Profile name, README table and rubric agree
 - [ ] The description says what changed, what was run, and what was not

@@ -8,14 +8,7 @@ kind = "composite"
 
 [verifier]
 profile = "single-host-v3"
-reference_run = "single-host-x2-8c633b7d630a46f38771b71ea3847970"
-reference_duration_sec = 822
-reference_inputs_sha256 = "0b47a3aab5dd84f4930586da3d02f450174530474f6c421a340aa3e637138590"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:1246e2296750c36050a5974fad924400e1f8ce40712ea4ccd9a9b56dc243856c"
-python = "3.10.12"
-commit = "3072ed4531fa5c8205843e6d9696092bd7da1a1d"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -30,3 +23,11 @@ requires = [
     "Docker engine reachable through the local socket /var/run/docker.sock",
     "a host directory for the role state, named by CB_X2_SCRATCH_PARENT (the published release sets /dev/shm)",
 ]
+
+[runtime]
+images = ["toolchain"]
+assets = ["x2-simulator-tools"]
+archives = ["x2-debian"]
+
+[runtime.env]
+CB_X2_SCRATCH_PARENT = "/dev/shm"

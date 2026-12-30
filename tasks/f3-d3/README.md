@@ -1,10 +1,13 @@
 # F3-D3: Multi-node data-parallel training
 
-This task uses [`binary-v3`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task specification](environment/app/task/spec.md) · [Scoring](environment/app/SCORING.md)
 
-From the repository root, run `tools/image/build --worktree F3-D3` to build the local image `infracraftbench-grader:f3-d3`, then run `tasks/f3-d3/tests/test.sh --out NEW_DIR`.
+Before running `./icb grade`, set `CB_F3_D3_SCRATCH` to the absolute path of a dedicated directory owned by the current user. The directory needs at least 40 GiB of free space. The launcher sets the other required runtime, corpus and image variables using the dependencies selected in `task.toml`.
 
-Before running `tests/test.sh`, set `CB_F3_D3_SCRATCH` to the absolute path of a dedicated directory owned by the current user. The directory needs at least 40 GiB of free space. The launcher sets the other required runtime, corpus and image variables from `tests/release.json`.
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3`](../../docs/scoring.md)
+
+Run `./icb grade --task F3-D3 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -19,32 +22,31 @@ The task statement is `instruction.md`. The full requirements are in `task/spec.
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, and the only copy in the repository. Its relative links are relative to `/app`. |
-| `task.toml` | Metadata: profile name, and the requirements for the agent environment and the grading host. |
+| `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment. It is based on the published toolchain image, copies the frozen interpreter, corpus and runtime lock from the asset image, and places the starter code in `/app`. |
 | `environment/app/` | The starter code, 35 files: `codebase/` (stubs for the platform, `idtrain` and `trainctl`, an HTTP client, a sample job, and the 8 immutable files of `workload/`), `task/` (`spec.md`, 11 interface cards and schemas under `interfaces/`, `requirements.json`, `immutable.json`, `inheritance.json`, `topology.json`, `public_tests/check_contract.py`), `README.md`, `SCORING.md`, `deploy.sh`, `selftest.sh`, and the `STATUS.yaml` mentioned in the task statement (every requirement is `not_done`). |
 | `solution/solve.sh`, `solution/app/` | The reference solution. `solution/app/` has 17 files: the 10 modules of `codebase/trainplat/`, `codebase/idtrain.py`, `codebase/trainctl`, `codebase/platform/main.py`, `deploy.sh`, `selftest.sh`, `PLAN.yaml` and `STATUS.yaml`. `solve.sh` overlays them on the starter code. |
-| `tests/test.sh` | Grades one submission with the grader image, or the reference solution when `--submission` is not given. `--image` selects another compatible image; see the [dual scoring rules](../../docs/scoring.md). |
-| `tests/run` | The adapter entry point: verifies the pinned inputs, prepares the submission or the reference solution, compiles the FUSE helper, runs the native grader and writes `result.json`. |
+| `tests/test.sh` | The adapter entry point: verifies the pinned inputs, prepares the submission or the reference solution, compiles the FUSE helper, runs the native grader and writes `result.json`. |
 | `tests/driver` | The driver entry point called by the native grader. It is a single command that runs `multinode.multinode_driver` with `/usr/bin/python3` of the grading environment. |
-| `tests/python/multinode/` | The driver, which starts containers, networks and shared volumes, injects faults and collects raw observations. `multinode_preflight.py` verifies the assets and exercises the kernel and engine features once before grading starts. `tests/run` adds `tests/python` and `shared` to `PYTHONPATH`. |
-| `tests/sharedproxy/` | Go source of the FUSE helper (`main.go`, `go.mod`, `go.sum`). It gives each node its own view of the shared volume that can be revoked separately, and it can make selected file operations pause or return ENOSPC. `tests/run` compiles it for every grading run. |
+| `tests/python/multinode/` | The driver, which starts containers, networks and shared volumes, injects faults and collects raw observations. `multinode_preflight.py` verifies the assets and exercises the kernel and engine features once before grading starts. `tests/test.sh` adds `tests/python` to `PYTHONPATH`. |
+| `tests/sharedproxy/` | Go source of the FUSE helper (`main.go`, `go.mod`, `go.sum`). It gives each node its own view of the shared volume that can be revoked separately, and it can make selected file operations pause or return ENOSPC. `tests/test.sh` compiles it for every grading run. |
 | `tests/grading/` | The native grader, 34 files: `grader.py`, `verify.py` (the verdicts of the 20 checks), `plan.py` (the case plan), `replay.py` (the independent replay), `artifacts.py`, `audit_collector.py`, `checks.json`, `evidence.schema.json`, `README.md`, `DRIVER.md`, plus the grader's own copies of the contracts, `contracts/` (16 files), and of the workload, `oracle_workload/` (8 files). |
 | `tests/host_cpus.py` | Picks default CPU sets from the host's CPU topology when the caller does not specify them. |
 | `tests/result.py` | Turns the native result into `result.json`, one row per check. |
-| `tests/locks/` | `runtime-lock.json` and `corpus-manifest.json`. The runtime lock is a JSON file that records the versions of the frozen interpreter and the three wheels, the digest of the interpreter directory tree, the SHA-256 of the wheels and the digest of the corpus manifest. Grading uses the two files in the asset directory. The adapter compares the runtime lock there with the copy here byte for byte. |
-| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage rules) and the digests of the published images. |
+| `tests/locks/corpus-manifest.json` | The manifest of the grading corpus. |
+| `tests/profile.json` | The profile (seeds, roles, checks, coverage rules). |
 
 The starter code has no build step. The static contract check it ships, `task/public_tests/check_contract.py` (called by the starter code's `selftest.sh`), needs only python3.
 
-The driver verifies the runtime and the corpus through `shared/cbtools/runtime/f3/assets.py`. The build script of corpus-v1, the pinned list of its 455 texts and the per-text provenance record (`corpus-v1.provenance.json`) are in `shared/corpus/`; grading does not read them.
+The driver verifies the runtime and the corpus through `tests/python/multinode/assets.py`. The build script of corpus-v1, the pinned list of its 455 texts and the per-text provenance record (`corpus-v1.provenance.json`) are in `datasets/corpus/`; grading does not read them.
 
 ## Grading
 
 ### Images and assets
 
-- **Grader image**: the image that contains the adapter, the native grader and the supervisor. `tests/test.sh` starts it through `grader/grade`.
-- **Toolchain image**: release tag `toolchain-abd627d7`, environment variable `CB_F3_D3_IMAGE`. The build container and the containers of all five roles start from it. `tests/run` records its image ID in the evidence and does not compare it with a fixed value; when the launcher `shared/grader/launch` is used, the image is pulled by the digest in `tests/release.json`.
-- **Asset image**: release tag `f3-d3-assets-v3.1-20261203-c9c20a34`. It is never run and only holds files under `/infracraftbench-assets/`. The launcher unpacks that directory into a temporary directory next to the output directory, verifies every file against its `manifest.sha256`, and sets four environment variables: `CB_F3_RUNTIME` points to `runtime/`, `CB_F3_D3_CORPUS` to `corpus-v1/`, `CB_F3_D3_GO` to `go/bin/go`, and `GOMODCACHE` to `gomodcache/`. It also sets `GOPROXY=off`.
+- The common grader image supplies system tools. The supervisor and adapter come from the working checkout.
+- **Toolchain image**: release tag `toolchain-abd627d7`, environment variable `CB_F3_D3_IMAGE`. The build container and the containers of all five roles start from it. `tests/test.sh` records its image ID in the evidence. The launcher resolves the `toolchain` binding in [images/catalog.toml](../../images/catalog.toml) and pulls the image only when missing.
+- **Asset image**: package `f3-d3-assets` in [assets/catalog.toml](../../assets/catalog.toml), tag `f3-d3-assets-v3.1-20261203-c9c20a34`. It is never run and only holds files under `/infracraftbench-assets/`. The launcher unpacks that directory into a temporary directory next to the output directory and sets four environment variables: `CB_F3_RUNTIME` points to `runtime/`, `CB_F3_D3_CORPUS` to `corpus-v1/`, `CB_F3_D3_GO` to `go/bin/go`, and `GOMODCACHE` to `gomodcache/`. It also sets `GOPROXY=off`.
 
 `runtime/` holds the frozen interpreter `venv/` (CPython 3.13.16 with torch 2.14.1+cpu, numpy 2.5.5 and safetensors 0.8.0), those three wheels in `wheels/`, and the runtime lock `runtime-lock.json`. The native grader, the independent replay and the training process of every rank all use this interpreter. `venv/` is an interpreter tree that can be moved as a whole to another directory, and `image_digest` in the lock is the digest of this tree, not of a container image. Training processes are not allowed to write bytecode at run time, so `venv/` ships checked-hash bytecode (bytecode that is validated against the source hash on import); the digest in the lock does not cover `__pycache__`. Without this bytecode, every rank would first compile the PyTorch sources at startup, which adds more than ten seconds, and the `gang-late` case would miss the rendezvous deadline.
 
@@ -62,9 +64,9 @@ The native grader and the driver do not run in these containers. They run as roo
 
 ### Procedure
 
-1. `tests/run` first verifies the host and the grading assets (steps 1 to 6). The submission has not been touched at this point: if anything is not satisfied, the run ends with exit code 3, writes no `result.json`, and says what is missing in the last line of output. It first requires the four variables `CB_F3_RUNTIME`, `CB_F3_D3_CORPUS`, `CB_F3_D3_SCRATCH` and `CB_F3_D3_IMAGE` to be set. The scratch directory `CB_F3_D3_SCRATCH` must belong to the caller, must not be a symbolic link, and must have at least 40 GiB of free space. The raw evidence of the run goes into a new subdirectory of it.
+1. `tests/test.sh` first verifies the host and the grading assets (steps 1 to 6). The submission has not been touched at this point: if anything is not satisfied, the run ends with exit code 3, writes no `result.json`, and says what is missing in the last line of output. It first requires the four variables `CB_F3_RUNTIME`, `CB_F3_D3_CORPUS`, `CB_F3_D3_SCRATCH` and `CB_F3_D3_IMAGE` to be set. The scratch directory `CB_F3_D3_SCRATCH` must belong to the caller, must not be a symbolic link, and must have at least 40 GiB of free space. The raw evidence of the run goes into a new subdirectory of it.
 2. It chooses three groups of CPU sets; see the "Host requirements and environment variables" section.
-3. It compares the runtime lock in the asset directory byte for byte with `tests/locks/runtime-lock.json`.
+3. It records the runtime description supplied with the assets in `inputs.sha256`.
 4. Without `--submission`, it copies `environment/app` to `reference/` in the output directory and runs `solution/solve.sh` on the copy to obtain the reference solution.
 5. It records the image ID of the toolchain image, prepares the `/usr` used by the role containers, compiles the FUSE helper and records its SHA-256.
 6. Preflight (`multinode_preflight.py`). It verifies the runtime: the CPU supports x86-64-v3, the digest of the interpreter tree equals `image_digest` in the lock, the three installed wheels match `wheels/` file by file, the digests of the corpus manifest and the corpus files match, the versions reported by the interpreter agree with the lock, and the CPU pools do not overlap. It then starts an empty container with role label `preflight`, attaches a shared volume, and installs and removes each kind of kernel probe, packet capture and iptables rule once.
@@ -73,7 +75,7 @@ The native grader and the driver do not run in these containers. They run as roo
 9. Each loader probe uses its own read-only copy of the workload, with the unmodified `loader_probe.py` placed at the `train.py` entry point. The driver submits the corresponding single-job configuration through `trainctl submit`, and the platform starts the ranks itself. The probe does not call the training-completion interface. Each rank outputs its records for five positions and then waits for the other ranks. Once all of them have arrived, the driver briefly pauses the controller of this probe so that the ranks can exit naturally and collection can finish, which prevents the first normal exit from triggering a restart of the whole group. The grader verifies the actual processes, script digests, exit records and complete standard output of the same launch, and verifies the samples and tensor bytes near the two epoch boundaries for the three combinations of seed 17 with W set to 1, 2 and 4. Any missing item prevents the sharding check from passing; the remaining probes and training cases still continue.
 10. The 13 cases. Three cases run at the same time, each on its own CPU pool. Each case first verifies that all five nodes are ready, then submits the job, injects faults and polls the state until it is terminal. After a job succeeds, the driver waits 10 seconds before observing checkpoint retention. If intermediate files remain, it keeps observing, for at most 60 seconds after the terminal state. It retrieves all states, logs, metrics, events and checkpoint lists (with page sizes 1, 7 and 13 in turn), then kills the controller daemon once and polls the deployment status within 30 seconds. If the command succeeds but still reports not ready, it keeps waiting. After confirming that the deployment is ready and that the new process belongs to the cgroup of the controller node, it retrieves the metrics, events and Prometheus output again and confirms that this restart did not cause a new training attempt. The time limit for observing training and faults is 600 seconds per case, plus 120 seconds per fault. The results are written to `capture.json`.
 11. The grader validates `capture.json` against `evidence.schema.json`, verifies the nonce and the submission digest, and computes independent replays for the (seed, steps, W) combinations of the collected cases and the recovery trial, at most 3 of them (41 steps each for W=1 and 2, 61 steps for W=4). A replay starts W processes, uses a real Gloo process group, and runs on the six cores used for the build; by then all containers of the submission have been removed. The replay does not involve the submission and its result is deterministic, so it is tried once more after a failure or timeout. The grader then evaluates the 20 verdicts of `verify.py`.
-12. `tests/run` copies the native result, the request, the case list and the coverage record into the evidence directory, records leftover containers and networks, and has `tests/result.py` write `result.json`. Exit code 0 means all 20 checks passed, 1 means some check is FAIL, and 2 means no check is FAIL but some check was not observed.
+12. `tests/test.sh` copies the native result, the request, the case list and the coverage record into the evidence directory, records leftover containers and networks, and has `tests/result.py` write `result.json`. Exit code 0 means all 20 checks passed, 1 means some check is FAIL, and 2 means no check is FAIL but some check was not observed.
 
 ### Checks
 
@@ -158,11 +160,11 @@ When the two events fall in the same tick, the driver also checks the kernel's `
 On an idle Linux grading host that meets the native run requirements below, run the following command from the repository root. Use a full checkout or an exported directory with the shared dependencies already assembled, and provide a complete application tree and a fresh output directory. The host needs a working local Docker engine, non-interactive sudo rights, and enough space to keep the raw evidence of both sides.
 
 ```sh
-CB_DOCKER="sudo -n docker" python3 -I -B tools/f3_throughput.py \
-    --task F3-D3 --submission /path/to/app --out /scratch/f3-d3-trial
+CB_DOCKER="sudo -n docker" python3 -I -B tasks/f3-d3/tests/throughput.py \
+    --submission /path/to/app --out /scratch/f3-d3-trial
 ```
 
-The tool prepares the images and assets from the release manifest and reuses the native containers, audit and independent Gloo replay. The reference platform and the submission run one after the other, each executing `single-17-w1`, `single-17-w2` and `single-17-w4` serially on the same 6 physical cores. The controller uses 2 cores, the 4 worker nodes use 1 core each, and 2 more cores are reserved for observation. Do not run any other workload at the same time. Other cases, faults and the loader probes are skipped.
+The tool prepares the images and assets using the same `task.toml` and catalogs as grading and reuses the native containers, audit and independent Gloo replay. The reference platform and the submission run one after the other, each executing `single-17-w1`, `single-17-w2` and `single-17-w4` serially on the same 6 physical cores. The controller uses 2 cores, the 4 worker nodes use 1 core each, and 2 more cores are reserved for observation. Do not run any other workload at the same time. Other cases, faults and the loader probes are skipped.
 
 For each W, the duration is computed separately from the earliest `step_begin` of step 0 until the grader first confirms success. The global batch of 32 is counted once. The W=1 and W=2 runs each have 41 steps, or 1,312 training samples; the W=4 run has 61 steps, or 1,952 samples. The timing includes evaluation, logging, checkpoints, persistence of the final model and the exit of all worker processes. Numerical replay happens outside the timed interval. The independent replay of every rank, the cross-rank durability checks and the existing metric clock calibration are kept. The self-reported throughput of the last 30 steps is not used for the ratio.
 
@@ -172,14 +174,14 @@ The top-level `throughput.json` records, for each W, the raw times, the samples 
 
 - The CPU supports x86-64-v3. The arguments of the kernel probes are written for x86-64 registers.
 - Linux with the cgroup v2 unified hierarchy, tracefs with kprobe and uprobe event support, FUSE (`/dev/fuse`), loop devices and ext4, and iptables with the `conntrack`, `comment` and `string` matches. The kernel must allow kprobes on the three functions `do_sys_openat2`, `unix_stream_connect` and `unix_stream_sendmsg`, and must support `pidfd_open`.
-- Docker Engine in root mode, able to create bridge networks. The driver needs root: it mounts loop devices and FUSE, writes to tracefs, enters the network namespaces of containers and traces processes inside containers. When `tests/run` is not root, it obtains these rights with `sudo -n`. When the grader image is used, all of this happens inside the privileged grader container.
+- Docker Engine in root mode, able to create bridge networks. The driver needs root: it mounts loop devices and FUSE, writes to tracefs, enters the network namespaces of containers and traces processes inside containers. When `tests/test.sh` is not root, it obtains these rights with `sudo -n`. When the grader image is used, all of this happens inside the privileged grader container.
 - The grading environment must have `/usr/bin/python3`, `taskset`, `strace`, `tcpdump`, `readelf`, `ip`, `iptables`, `mkfs.ext4`, `mount` and `findmnt`; the base image of the grader image includes these tools. Go 1.27.2 and the offline module cache come from the asset image.
 - 20 physical cores, using only one hardware thread of each: three case pools of 6 cores each, and 2 cores for the grader.
-- At least 40 GiB free in the scratch directory. The Docker engine must see it under the same path, because the role containers bind the shared volume views in it through the engine. When the grader image is used, `grade` mounts the directories named by variables starting with `CB_` into the grader container under their original paths. The scratch directory may be a newly mounted tmpfs with a size limit.
+- At least 40 GiB free in the scratch directory. The Docker engine must see it under the same path, because the role containers bind the shared volume views in it through the engine. When the grader image is used, `./icb grade` mounts the directories named by variables starting with `CB_` into the grader container under their original paths. The scratch directory may be a newly mounted tmpfs with a size limit.
 - The task files do not record the memory needed for a whole grading run. The memory limit of each role container is 4 GiB, and at most 15 role containers exist at the same time.
 - The `gang-late` case is sensitive to how fast ranks start: the held-back worker node is released only 45 seconds after the job enters RUNNING, and the rank process must start and join before the 60-second rendezvous deadline. Under the grader's system call tracing, this case passes when a rank takes 5 to 6 seconds from start to its first output, and misses the deadline when it takes about 12 seconds.
 
-The `/usr` in the role containers and the five `/etc` files listed above come from the grading environment. The Docker engine resolves the source path of a bind mount on the host where the engine itself runs, so `tests/run` first has the engine start a short-lived container to see whether the `/usr` found by the engine is the grading environment's own `/usr`. If it is the same directory (the adapter runs directly on the host), it is bound directly. If not (the adapter runs in the grader container), `tests/run` copies `/usr` and the five files to `system/` in the scratch directory, strips set-ID bits and extended attributes, has the role containers bind this copy, and deletes it at the end. The copy does not cross filesystems, so directories mounted below `/usr` are not in it. `f3-d3-evidence/role-system.txt` records which of the two was used.
+The `/usr` in the role containers and the five `/etc` files listed above come from the grading environment. The Docker engine resolves the source path of a bind mount on the host where the engine itself runs, so `tests/test.sh` first has the engine start a short-lived container to see whether the `/usr` found by the engine is the grading environment's own `/usr`. If it is the same directory (the adapter runs directly on the host), it is bound directly. If not (the adapter runs in the grader container), `tests/test.sh` copies `/usr` and the five files to `system/` in the scratch directory, strips set-ID bits and extended attributes, has the role containers bind this copy, and deletes it at the end. The copy does not cross filesystems, so directories mounted below `/usr` are not in it. `f3-d3-evidence/role-system.txt` records which of the two was used.
 
 Environment variables read by the adapter:
 
@@ -188,17 +190,17 @@ Environment variables read by the adapter:
 | `CB_F3_RUNTIME` | The runtime directory, containing `venv/`, `wheels/` and `runtime-lock.json`. Must be set. |
 | `CB_F3_D3_CORPUS` | The directory of corpus-v1. Must be set. |
 | `CB_F3_D3_SCRATCH` | The scratch directory. Must be set. |
-| `CB_F3_D3_IMAGE` | The image used by the role containers, referenced by image ID or digest. Must be set. |
-| `CB_F3_D3_GO` | The Go executable; the default is `go` from `PATH`. The FUSE helper is compiled without network access, and Go reads `GOMODCACHE` and `GOPROXY` from the environment; the launcher sets these two variables from `tests/release.json`. |
+| `CB_F3_D3_IMAGE` | The image used by the role containers, selected by the launcher. Must be set. |
+| `CB_F3_D3_GO` | The Go executable; the default is `go` from `PATH`. The FUSE helper is compiled without network access, and Go reads `GOMODCACHE` and `GOPROXY` from the environment; `assets/catalog.toml` maps `GOMODCACHE` to the extracted `gomodcache/` directory and `task.toml` sets `GOPROXY=off`. |
 | `CB_F3_D3_CASE_CPUSETS` | The CPU pools for the cases, separated by semicolons. Each pool has exactly 6 CPUs that belong to 6 different physical cores. The driver gives the first two CPUs of a pool to the controller node and one of the other four to each worker node. Pools must not share physical cores with one another or with the grader's CPUs. |
 | `CB_F3_D3_CPUSET` | The CPU pool used for the build, the deployment probe and the loader probes. |
 | `CB_F3_D3_EVALUATOR_CPUSET` | The CPUs used by the native grader and the driver. |
 | `CB_DOCKER` | The Docker command; the default is `sudo -n docker`. |
 | `CB_SINGLE_HOST_RUN` | The identifier of this run, written to the labels of containers and networks; set by the supervisor. |
 
-When the three CPU variables are not set, `tests/host_cpus.py` chooses from the CPUs available to its process. It groups CPUs into physical cores using the kernel's thread sibling lists, takes the lowest-numbered CPU of each core and sorts by that number. The first 18 cores form the three case pools in order, the first pool is also used for the build and the probes, and the next two cores go to the grader. When fewer than 20 physical cores are available it refuses to choose, and the variables must then be set. `tests/run` writes the three chosen groups of CPUs to `run.log`.
+When the three CPU variables are not set, `tests/host_cpus.py` chooses from the CPUs available to its process. It groups CPUs into physical cores using the kernel's thread sibling lists, takes the lowest-numbered CPU of each core and sorts by that number. The first 18 cores form the three case pools in order, the first pool is also used for the build and the probes, and the next two cores go to the grader. When fewer than 20 physical cores are available it refuses to choose, and the variables must then be set. `tests/test.sh` writes the three chosen groups of CPUs to `run.log`.
 
-`tests/run` clears `CB_F3_D3_CASES`. That variable makes the driver run only some of the cases and is meant for development; cases that did not run are treated as not observed.
+`tests/test.sh` clears `CB_F3_D3_CASES`. That variable makes the driver run only some of the cases and is meant for development; cases that did not run are treated as not observed.
 
 ### Output
 
@@ -210,6 +212,6 @@ The output directory contains `result.json`, the evidence directory `f3-d3-evide
 The driver does not handle termination signals. When a run is interrupted, the supervisor removes the containers and networks that carry the run label. The following may remain on the host and must be cleaned up by hand:
 
 - Filesystems still mounted in this run's subdirectory of the scratch directory: the ext4 volumes, bind mounts and FUSE views in the `storage/` directory of each scenario under `grading/capture/`. Unmount them one by one, deepest first, then delete the subdirectory. When the grader container ends, it unmounts only the mounts under the output directory and the checkout copy, and does not touch the scratch directory.
-- `system/` in the subdirectory, the copy of `/usr` used by the role containers, which belongs to root. `tests/run` deletes it when it ends normally or exits with an error.
+- `system/` in the subdirectory, the copy of `/usr` used by the role containers, which belongs to root. `tests/test.sh` deletes it when it ends normally or exits with an error.
 - Instances in tracefs whose names start with `cbf3_`, and the kprobe and uprobe events in the group of the same name.
 - One iptables rule on the host's `INPUT` chain for the bridge of this run, and the namespace names registered in `ip netns`. The names of the bridge and of these namespaces start with `cf`.

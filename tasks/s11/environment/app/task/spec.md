@@ -206,9 +206,11 @@ latency against the bundled solution on the same host and configuration. Each mu
 against 100 ms and 106 ms falls short.
 
 For each metric take the maximum observed delay across applicable operations, faults, deployments or
-SDKs unless a percentile is specified. An absent measurement is never a zero. The post-fault
-continuation delay is optional if no further output remained to observe. A comparison can omit that
-metric only when both runs lack it. Schedule jitter, workload and fault windows, protocol timeouts
+SDKs unless a percentile is specified. An absent measurement is never a zero. 
+Skip the post-fault continuation delay only when the evaluator verifies that every affected
+reference stream delivered all its content before the fault. If the reference has a measured
+delay, the submission must also have one. A zero delay counts as a measurement.
+Schedule jitter, workload and fault windows, protocol timeouts
 and evaluator watchdogs are separate from the latency targets.
 
 For WL-MIXED measure the streaming trace calls scheduled in [30, 300) seconds, excluding

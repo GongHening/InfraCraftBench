@@ -537,13 +537,15 @@
     }
   ],
   "inputs": [
-    "shared/cbtools",
-    "tasks/f1-d2/tests/run",
-    "tasks/f1-d2/tests/evaluate.py",
-    "tasks/f1-d2/tests/result.py",
-    "tasks/f1-d2/tests/cluster.py",
-    "tasks/f1-d2/tests/native_coverage.py",
-    "shared/f1-suites"
+    "infrastructure/cbtools",
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/internal/kvp",
+    "infrastructure/internal/workload",
+    "infrastructure/loadgen/idload",
+    "infrastructure/loadgen/Dockerfile",
+    "infrastructure/loadgen/Dockerfile.dockerignore",
+    "infrastructure/loadgen/install-paired-idload"
   ],
   "coverage": {
     "seeds": [

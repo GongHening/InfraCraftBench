@@ -9,14 +9,7 @@ depth = 2
 
 [verifier]
 profile = "single-host-v2-paired"
-reference_run = "single-host-f2-d2-4ae0f6105fab4be38aaa3a936e39601b"
-reference_duration_sec = 2832
-reference_inputs_sha256 = "82cdfd2f6f98bca09084934e920db81ccc57a9140b9057c008d52718ad72bc55"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:13030c9c10d04faae9f86e86bd1d5e9424fe7d49decefce5cdad47b02d8e38b8"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "inline"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -29,3 +22,7 @@ cpus = 12                 # four for the node n1, eight for the simulator, the l
 # reaches the simulator's administration socket below the output directory, and the path of a Unix socket
 # is limited to 107 bytes.
 requires = ["x86-64-v3 CPUs", "an output directory whose path has at most 65 bytes"]
+
+[runtime]
+images = ["build", "native-node"]
+assets = ["f2-d2-kit", "f2-vendor"]

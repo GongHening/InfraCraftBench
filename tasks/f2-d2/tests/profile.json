@@ -183,11 +183,8 @@
     }
   ],
   "inputs": [
-    "shared/cbtools",
-    "shared/simaccel",
-    "tasks/f1-d2/tests/native_coverage.py",
-    "tasks/f1-d2/tests/build-kit",
-    "tasks/f1-d2/tests/requirements.txt"
+    "infrastructure/cbtools",
+    "infrastructure/simaccel"
   ],
   "coverage": {
     "seeds": [

@@ -11,14 +11,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import cbtools
 import yaml
 from cbtools import kvp
-from cbtools.grader.context import Inconclusive, TestContext, TestFailure
+from native_grader.context import Inconclusive, TestContext, TestFailure
 
 TESTS = Path(__file__).resolve().parent
-SHARED = Path(cbtools.__file__).resolve().parents[1] / "f1-suites"
-sys.path[:0] = map(str, (SHARED / "common", SHARED / "d3-d4", TESTS / "package/tests/suites"))
+sys.path.insert(0, str(TESTS / "package/tests/suites"))
 import _b_helpers  # noqa: E402
 import b_faults  # noqa: E402
 import b_operations  # noqa: E402

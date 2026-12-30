@@ -265,7 +265,8 @@ class Run(unittest.TestCase):
         lock = self.out / "lock.json"
         lock.write_text(json.dumps({name: "x" for name in ("cpu_isa", "python_version", "torch_version", "numpy_version",
                                                            "safetensors_version")}))
-        return {"runtime": SimpleNamespace(lock=lock), "docker": None, "reference": self.out, "cpus": 30,
+        return {"runtime": SimpleNamespace(lock=lock), "image_id": "sha256:" + "a" * 64,
+                "docker": None, "reference": self.out, "cpus": 30,
                 "request": single_host.make_request(),
                 "declarations": json.loads((single_host.HERE / "evaluator/checks.json").read_text())}
 

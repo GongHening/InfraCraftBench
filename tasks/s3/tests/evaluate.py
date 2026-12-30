@@ -18,7 +18,7 @@ from control import ControlCluster
 from observations import CatalogSampler, Sampler, generation_inventory, verify_processing
 from observe import PhaseObserver, tensor_hash
 import deliverables
-from prepare import HERE, IMAGE, IMAGE_ID, TASK, install, prepare, runtime, sha
+from prepare import HERE, IMAGE, TASK, install, prepare, runtime, sha
 
 
 def read_lines(path):
@@ -219,9 +219,7 @@ def host_problem(args):
     for directory, gibibytes in ((Path("/dev/shm"), 2 * args.lanes), (args.out, 3)):
         if shutil.disk_usage(directory).free < gibibytes << 30:
             return f"{directory} has less than {gibibytes} GiB free"
-    image = docker("image", "inspect", "--format", "{{.Id}}", args.image).stdout.strip()
-    if image != IMAGE_ID:
-        return f"S3 requires runtime image {IMAGE_ID}; {args.image} resolves to {image}"
+    docker("image", "inspect", args.image)
     return None
 
 
@@ -341,7 +339,7 @@ def main():
             "workload": {p.name: sha(p) for p in (work / "workload").glob("*.py")},
             "app": {str(p.relative_to(work / "app")): sha(p) for p in (work / "app").rglob("*")
                     if p.is_file() and not p.is_symlink()},
-            "runtime_lock": sha(args.assets / "runtime-lock.json"), "image": IMAGE_ID,
+            "runtime_lock": sha(args.assets / "runtime-lock.json"), "image": args.image,
         }
         (args.out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     except Exception:

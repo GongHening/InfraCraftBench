@@ -9,22 +9,16 @@ depth = 5
 
 [verifier]
 profile = "single-host-v4"
-reference_run = "single-host-s1-9545108aa10f4c2fb9526e6424226b26"
-reference_duration_sec = 1320
-reference_inputs_sha256 = "53ecfb61db27c5c166a99b09e476237911c7bcd202e477d9964c1f8812ce8f14"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:9f0e1b3b719fcca5eeff4b5034a323164e2301e9cc52c645f6383e9fe1940c34"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
+positive_metrics = ["*_goodput_per_s"]
 
 [environment]
 dockerfile = "environment/Dockerfile"
 cpus = 16                 # instruction.md: "The development host has 16 vCPUs."
 
 [verifier.host]
-cpus = 9                  # on nine different physical cores: tests/run stops when it finds fewer
-memory = "30G"            # tests/run stops when less than 27 GiB is available
+cpus = 9                  # on nine different physical cores: tests/test.sh stops when it finds fewer
+memory = "30G"            # tests/test.sh stops when less than 27 GiB is available
 disk = "4G"               # scratch space of one run, besides the task's images
 requires = [
     "nine physical cores in the grader's CPU affinity; SMT siblings count as one core",
@@ -32,5 +26,10 @@ requires = [
     "the task's containers reachable by address from the host's network namespace, and the gateway address of a Docker bridge network reachable from a container on it",
     "address pools of the Docker engine with room for 18 more bridge networks",
     "net.unix.max_dgram_qlen of at least 512, the value that systemd sets",
-    "a Docker engine with the containerd image store: the adapter compares the image ID of the toolchain image with its manifest digest",
 ]
+
+[runtime]
+images = ["s1-toolchain"]
+
+[runtime.env]
+CB_S1_WORK_ROOT = "/var/tmp/infracraftbench-s1"

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import zlib
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE / "grading"), str(HERE.parents[2] / "shared/simaccel/oracle")]
+sys.path[:0] = [str(HERE), str(HERE / "grading"), str(HERE.parents[2] / "infrastructure/simaccel/oracle")]
 
 import deployment
 import driver

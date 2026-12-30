@@ -17,14 +17,14 @@ import traceback
 import yaml
 
 from acquisition import capture
-from cbtools.grader import results
-from cbtools.grader.f2.paired import result_fields
-from cbtools.grader.context import InfraError, TestFailure
-from cbtools.grader.run import DeployFailed, Grader, LIMITS, log, parse_cpus, run_limit
-from cbtools.runtime.inference import InferenceCluster
+from native_grader import results
+from native_grader.f2.paired import result_fields
+from native_grader.context import InfraError, TestFailure
+from native_grader.run import DeployFailed, Grader, LIMITS, log, parse_cpus, run_limit
+from native_grader.cluster import InferenceCluster
 from cbtools.runtime.namespace import AgentError
-from cbtools.runtime.simaccel import Device
-from cbtools.validation import submission as static
+from native_grader.simaccel import Device
+from native_grader.validation import submission as static
 from simaccel_oracle.canary import canary, to_json
 from simaccel_oracle.paths import cpu_supports_x86_64_v3
 

@@ -1,0 +1,7 @@
+infrastructure/** -text
+datasets/** -text
+images/training/** -text
+tasks/*/tests/native_grader/** -text
+tasks/*/tests/package/tests/suites/** -text
+tasks/f3-d2/tests/training/** -text
+tasks/f3-d3/tests/python/multinode/assets.py -text

@@ -22,7 +22,8 @@
    Safety checks remain in force while liveness preconditions are absent.
 8. Stable groups have exactly 3 voters. D4 membership fixtures may briefly have
    2–4 during a safe transition; sharding placement gates inspect stable states.
-9. The SLO numbers in thresholds.json are the values used for grading. They
-   belong to the small workloads in workload/README.md.
+9. Which thresholds decide the SLO? [SCORING.md](../SCORING.md) defines the same-host
+   comparison. The absolute p99 and PUT/s figures in `thresholds.json` are diagnostic.
+   Workload rates, resource limits and operational deadlines apply independently.
 10. Public smoke tests cover only a small subset. Passing selftest is not a
     substitute for the external grader, and STATUS.yaml is a participant report.

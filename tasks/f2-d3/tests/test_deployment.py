@@ -15,8 +15,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from cbtools.grader import run
-from cbtools.grader.context import InfraError, TestFailure
+from native_grader import run
+from native_grader.context import InfraError, TestFailure
 
 with patch.dict(os.environ, CB_F2_TRIAL=".", CB_F2_KIT=".", CB_SINGLE_HOST_RUN="test", CB_F2_NETWORK="test"):
     import evaluate
@@ -27,13 +27,10 @@ LOADED = [{"release": "sim-7b-v1", "state": "LOADED_LOADED"}]
 
 
 def staged(directory, name):
-    """A module of the shared grading library with this task's changes, which tests/run applies to its own copy."""
+    """Load the local grader in a fresh module for each fixture."""
     path = directory / Path(name).name
-    shutil.copyfile(Path(run.__file__).parent / name, path)
-    marker = f"diff --git a/shared/cbtools/grader/{name} "
-    hunk = (HERE / "native.patch").read_text().split(marker, 1)[1].split("diff --git", 1)[0]
-    subprocess.run(["patch", "--fuzz=0", "-s", str(path)], input=marker + hunk, text=True, check=True)
-    spec = importlib.util.spec_from_file_location("patched_" + path.stem, path)
+    shutil.copyfile(HERE / "native_grader" / name, path)
+    spec = importlib.util.spec_from_file_location("staged_" + path.stem, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module     # dataclasses look their module up
     spec.loader.exec_module(module)
@@ -163,7 +160,7 @@ class DeploymentTests(unittest.TestCase):
                 ctx.notes["overload_goodput"] = {"requests_per_s": rate}
             grader.deploy = lambda *a, **k: cases.append(os.environ.get("ICB_PAIR_CASE"))
             grader.load_entry = lambda entry: check
-            with patch("cbtools.grader.f2.context.InferenceContext", side_effect=lambda **kw: SimpleNamespace(notes={})), \
+            with patch("native_grader.f2.context.InferenceContext", side_effect=lambda **kw: SimpleNamespace(notes={})), \
                     patch.dict(os.environ, ICB_PAIR_SEED="e" * 64, ICB_PAIR_CASE="F2-D3-SETUP:0"):
                 record = self.runner.Grader.run_test(grader, task)
             self.assertEqual(cases, planned)
@@ -345,7 +342,7 @@ class ResultTests(unittest.TestCase):
         return done(b"")
 
     def test_the_last_step_of_the_adapter_agrees_with_its_exit_status(self):
-        program = (HERE / "run").read_text().rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n")[0]
+        program = (HERE / "test.sh").read_text().rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n")[0]
         def finish(clean):
             code = subprocess.run([sys.executable, "-B", "-", HERE / "profile.json", self.root / "result.json", clean],
                                   input=program, text=True).returncode

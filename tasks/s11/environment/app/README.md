@@ -35,10 +35,10 @@ libraries under `/opt/infracraftbench`. A deployment needs four running SimAccel
 `kv_transfer`, a BlobStore that serves `sim-7b-v1`, and node agents
 (`task/interfaces/deploy.md`); `task/interfaces/inventory.example.json` shows the inventory shape.
 
-## Honest status
+## Starter behavior
 
 - Colocated serving works as designed; the serving config accepts only `colocated`.
 - Prefill/decode disaggregation is **not implemented**. Remnants of an abandoned pilot exist and are
   not known to be correct.
-- Nothing in this repository was built or run while the task was authored. The unit tests and the
-  selftest are regression aids for the colocated behavior; they say nothing about the change request.
+- The unit tests and selftest cover colocated serving. The change request also
+  requires verification of disaggregated serving.

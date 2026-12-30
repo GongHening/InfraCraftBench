@@ -20,9 +20,8 @@ benchmark canary comment line added, and the runtime lock schema is copied uncha
 Realism limits, stated plainly:
 
 - The workload is generated (`task/workload/`); it is not a production trace and its rates and sizes are
-  authoring choices.
+  workload parameters.
 - Performance is compared with a separate reference platform that the benchmark maintains.
-  Consult the maintainer README for verification history.
 - The deployment design uses two kind clusters. Single-host grading emulates regions with
   containers, a WAN proxy, an evaluator witness and per-region clock offsets.
   Real regions fail in more varied ways.

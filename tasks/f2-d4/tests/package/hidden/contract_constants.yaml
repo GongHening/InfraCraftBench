@@ -1,22 +1,6 @@
 affinity_idle_s: 30
 affinity_min_hit_pct: 75
 affinity_min_tokens: 1024
-bat_negative_control:
-  note: unlike D3 (16 GiB, +1500 ms) the 24 GiB devices rarely make a request wait
-    for memory, so +1000 ms holds; re-measure with the CPython reference
-  other_points: '1.5 req/s +1500 ms 600 s: ref 1.00, 0.8 a* 1.00, 1.25 a* 0.41 (slowdown
-    check too weak), static 0.00; 1.0 req/s +1500 ms 900 s: 1.25 a* 0.91'
-  point:
-    rate: 2.0
-    ttft_add_ms: 1000
-    window_s: 450
-  ref: 1.0
-  ref_0_8_astar: 1.0
-  ref_1_25_astar:
-  - 0.09
-  - 0.32
-  - 0.04
-  static_batching_round_robin: 0.0
 bat_ttft_add_ms: 1000
 bat_window_s: 24
 c_dev_code: 16.6
@@ -45,20 +29,9 @@ over_high_rate: 21.5
 over_high_s: 12
 over_low_rate: 5.5
 over_low_s: 12
-pfx_dev_bad:
-  affinity_bounded: 0
-  affinity_only: 359
-  least_outstanding: 0
-  round_robin: 1
 pfx_dev_bin_max: 37
 pfx_dev_bins: 100
 pfx_dev_entries: 1788
-pfx_dev_hit:
-  affinity_bounded: 0.52
-  affinity_only: 0.24
-  least_outstanding: '0.40'
-  round_robin: '0.40'
-  unbounded: 0.63
 pfx_dev_n: 921
 pfx_dev_window_s: 300
 pfx_lo_hit_max: 0.44

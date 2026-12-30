@@ -351,8 +351,6 @@ checks are in `interfaces/tenancy.md` Section 2. A node that goes down keeps the
 services are started again by a second `deploy.sh up` with the same inventory (`interfaces/deploy.md` Sections 1 and 8), so a
 node process can learn the tenants from its command line, its environment or a file under `$IDD_DATA_DIR`.
 
-FAQ-30 and FAQ-31 are reserved for a later release.
-
 **FAQ-32 — Which prefixes can be shared, and must the router and the replicas agree?** (REQ-F2-PFX-001)
 Sharing is by token content and position. The KV of a block depends on all tokens before it
 (`interfaces/simaccel.md` Section 1.1), so two requests can share a block only if their prompts are equal from the first
@@ -462,7 +460,7 @@ of device time, during which no stream on that device gets a token; for a respon
 pause of the whole length. Prompts shorter than the long class also matter: a Step that prefills 4096 prompt tokens of one sequence takes
 280.7 ms, already above 250 ms, and the short requests of WL-F2-LONGMIX have prompts of up to 1024 tokens (70.0 ms each),
 so the prefill tokens of every Step count, not only those of long prompts. The grader compares the pooled p99 event gap for all short requests in
-the window with the reference (`spec.md` Section 7). The former absolute gap target is diagnostic.
+the window with the reference (`spec.md` Section 7). The absolute gap threshold is diagnostic.
 The separate 250 ms device-to-client pacing rule remains mandatory. A token gap measures the pause itself, from the arrival at the grader of one token event to the arrival of the next, so a server that writes two or more token events together makes the gap longer. How an engine avoids the pause (chunked prefill, or any other way that keeps a
 long prefill from occupying a whole Step) is yours to choose (Section 11, Design freedom). Long requests are not judged.
 

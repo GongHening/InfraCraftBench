@@ -5,7 +5,7 @@ import random
 import time
 
 from cbtools import kvp
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 from _d4_helpers import (Client, Ledger, admin_change, availability, finish_history, hold_until,
                       history_process, initial, remove_member, seconds, window_stats)
 from _d4_record import CutProbes
@@ -122,10 +122,7 @@ def _run(ctx, plan):
                 hold_until(event["t_mono_ns"] / 1e9 + 12)
                 ctx.fault("node_up", leader)
             elif plan == "leader_freeze":
-                # Request a window below the 10 s maximum. Reserve command overhead so
-                # the verified enclosing interval stays inside the hard limit
-                # (merge edit 2026-10-20, ruling D4-19: hold 9.8 s -> 9.5 s; the measured
-                # envelope of 9.885 s left only 115 ms of margin).
+                # Reserve command overhead within the 10 s leader pause limit.
                 before = time.monotonic()
                 event = ctx.fault("pause", leader)
                 try:
@@ -180,7 +177,7 @@ def _run(ctx, plan):
                 spare = rng.choice([n for n in ctx.node_names() if n not in members and n != target])
                 code, body, _ = admin_change(ctx, "POST", "/members", {"node": spare}, node=leader, timeout=30)
                 if code in (0, 503, 504):
-                    # Merge edit 2026-10-20 (E7): under faults a 504 is as inconclusive as a 503.
+                    # Under faults, both 503 and 504 are inconclusive.
                     raise Inconclusive("partitioned membership change did not complete within observation budget "
                                        f"(answered {code})")
                 ctx.check(code == 200 and spare in body["members"], "partitioned add did not commit")

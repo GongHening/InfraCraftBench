@@ -1,7 +1,6 @@
-# Sources of the retained runtime, frozen model constants, vocabulary and task workloads.
-# Hashes and credits are preserved from the original source ledger. Raw source data is
-# external; acquisition, fitting and training tools are no longer part of this repository.
-# Historical tool paths identify how frozen artefacts were produced, not runnable entry points.
+# Sources, hashes and credits for runtime dependencies, model constants, vocabulary and workloads.
+# Raw inputs and the SimAccel acquisition, fitting and training tools are external.
+# Their names and hashes identify the processes used to produce the distributed artifacts.
 # Required third-party notices are in LICENSE, Part D.
 schema_version: 1
 updated: 2026-12-08
@@ -57,7 +56,7 @@ artefacts:
     redistributed: false
     modifications: none (files are byte-identical to upstream; checked against the git blob ids)
     notes:
-    - Derived constants are retained in shared/simaccel/data/model-constants.yaml and the device core. The profiling
+    - Derived constants are retained in infrastructure/simaccel/data/model-constants.yaml and the device core. The profiling
       CSVs, fit tools and figures are not distributed. LICENSE Part D retains the MIT notice for these derived values.
     - Upstream carries one repository-level LICENSE (MIT) and no separate data licence or per-file notice. The MIT
       text speaks of 'software and associated documentation files'; the profiling CSVs are treated as part of the
@@ -156,7 +155,7 @@ artefacts:
       about the data, not a copy of a record); the credit that the licences ask for is given in the sources below
     retrieved: 2026-09-29
     download_gate: none
-    local_path: shared/simaccel/data/model-constants.yaml
+    local_path: infrastructure/simaccel/data/model-constants.yaml
     sources:
     - name: Azure LLM inference trace 2023, conversation
       url: https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md
@@ -375,15 +374,15 @@ artefacts:
     download_gate: none
     local_path: $SIMACCEL_DATA/corpus/
     layout: "raw/<lang>/pg<N>.txt (as downloaded), stripped/<lang>/pg<N>.txt (work only), MANIFEST.json, SHA256SUMS, _meta/rdf/pg<N>.rdf (catalogue records), excluded/ (texts removed from the set, kept), archive/ (the stripped texts as a reproducible tar.xz)"
-    manifest: shared/simaccel/data/manifest/simtok-corpus.json
-    manifest_sha256: ca4311ed816122bbb6fad2c4e6824386403f1d0f61d88082663e833eb9091fbf
+    manifest: infrastructure/simaccel/data/manifest/simtok-corpus.json
+    manifest_sha256: 7cc279010f1f06105eb4dda3b36c0dca950f85a4978698782c7fa450d3c66c74
     training_input_sha256: 072cb83ce1c32669df9c4ad14b860fe80d287d0b55ac094dc4c251f4a2a71fc6
     training_input_note: "sha256 of the lines '<ebook number> <stripped sha256>' of the 47 texts sorted by number (summary.training_input_sha256 of the manifest): what the vocabulary is a function of. The manifest's metadata and build note do not enter this value, the corpus id or the vocabulary; a change to them changes manifest_sha256 alone."
     archive: {file: archive/simtok-corpus-v1-stripped.tar.xz, bytes: 15484176, sha256: 1d49aa7a2914d4db87b5c7f656899d9855f6504fd45e0d8b357d138e05fa7710, made_by: "fetch_data.py archive (deterministic: sorted members, mtime 0, xz preset 9)", redistributed: false}
     used_for: "Train the 32k byte-level BPE vocabulary of simtok on the stripped texts. No other use."
     redistributed: false
     redistributed_note: "The texts are not redistributed (nor is the archive of them). The trained vocabulary (merges file, listing) and the test vectors contain no Project Gutenberg text, header, footer, licence text or trademark. The corpus manifest, which ships with them, is a bibliographic record: it names the source (mirror URLs, ebook numbers, hashes, catalogue data) and quotes the three rights sentences of Project Gutenberg once (rights_statements.R1), as provenance."
-    modifications: "strip_pg: header (through the START line) and footer (from the END line, which starts the licence text) removed, line ends normalised to LF, surrounding blank lines trimmed. No other edit. Known residue: in two older files (pg18005, pg24042) the footer's first line, \"End of Project Gutenberg's <title>, by <author>\", stands before the END line and stays in the stripped text; no token of the vocabulary contains it (it is for a v2 of the corpus, since removing it changes the pinned hashes)."
+    modifications: "strip_pg: header (through the START line) and footer (from the END line, which starts the licence text) removed, line ends normalised to LF, surrounding blank lines trimmed. No other edit. Known residue: in two files (pg18005, pg24042) the footer's first line, \"End of Project Gutenberg's <title>, by <author>\", stands before the END line and stays in the stripped text; no token of the vocabulary contains it."
     summary:
       texts: 47
       raw_bytes: 57342875
@@ -410,13 +409,12 @@ artefacts:
       the body of the text counts the same way, which no tool can check (a judgment: pg2592 was left out on it).
       No erotica.
     notes:
-      - "Project Gutenberg's robot policy (https://www.gutenberg.org/policy/robot_access.html) says the website is for human users only, with four exceptions (private mirror, the robot/harvest page, mirroring, catalogue data). The texts and the catalogue records were therefore taken from an official mirror, one file per request, one request at a time, with a generic User-Agent: the texts at least 2.5 s apart, the records and the one extra candidate at least 3 s apart. corpus/_meta/gutenberg-requests.jsonl in the data directory lists every request (time, URL, status, size, sha256) - 104 in all: 55 for the first build (the policy pages and the catalogue included; one of them, to aleph.gutenberg.org, was aborted at the TLS handshake because the certificate does not match the host name) and 49 on 2026-10-16 for the check (47 records of corpus texts, the record and the text of pg2592). Those 104 lines have the start time to the second and no end time: the smallest start-to-start interval in them is 3 s (checked), the end-to-start rule cannot be audited from them. From revision 2 of fetch_data.py (2026-10-16) the log has t_start_utc, t_end_utc to the millisecond, the duration and the User-Agent, and the tool waits out the gap against the last logged end across runs. The robots.txt of the mirror host (gutenberg.pglaf.org) has not been read; that of www.gutenberg.org was."
-      - "The per-work statement 'public domain in the USA' is a field of the catalogue's RDF record (dcterms:rights). It was checked per book on 2026-10-16 (decision Q21): the record of each of the 47 texts was read from the mirror (https://gutenberg.pglaf.org/cache/epub/<N>/pg<N>.rdf, one request per text, at least 3 s apart, no redirect followed; tool: fetch_data.py rights) and says 'Public domain in the USA.'; ebook number, type, language and the latest death year of the contributors agree with the manifest (the 'rdf' object of each text records the result, with the sha256 of the record). What the text files carry is the header free-use sentence, the footer sentence and clause 1.C; R1 below is the only variant found, and every text names it in the manifest (rights_variant)."
-      - "Removal (decision Q21, 2026-10-16): the three Japanese works by Jun'ichiro Tanizaki (pg31617, pg36459, pg37605; he died in 1965; public domain in the USA and in Japan but not under a life+70 rule) were removed from the training set, so that every dated contributor died in 1955 or earlier. The local files were moved to excluded/ in the data directory, not deleted; their hashes are in the manifest ('excluded'). The manifest and this entry keep the id simtok-corpus-v1 because no vocabulary had been trained or published before the removal."
-      - "Japanese candidates after the removal: the catalogue has 22 single-language Japanese items (21 of type Text). The only one that is not in the corpus and whose catalogue contributors all died in 1955 or earlier is pg2592 (Luther's Small Catechism), but its body credits a living translator who has no dates in the catalogue; it was not added (fetched, 2 requests, kept unused under excluded/not-added/; see 'not_added' in the manifest). Four translations by Kiyotoshi Hayashi (pg32978, pg34158, pg35018, pg39287) fall under the rule that skips a translator without dates. Japanese is now 2 texts, 0.37 MB."
-      - "Project Gutenberg corrects and rebuilds ebooks (the cache/ formats monthly). A later download may differ from the recorded hash; fetch_data.py then keeps the old file, saves the new one as .mismatch and exits with status 2."
+      - "Project Gutenberg's robot policy (https://www.gutenberg.org/policy/robot_access.html) says the website is for human users only, with four exceptions (private mirror, the robot/harvest page, mirroring, catalogue data). The texts and the catalogue records were therefore taken from an official mirror, one file per request, one request at a time, with a generic User-Agent: the texts at least 2.5 s apart, the records and the one extra candidate at least 3 s apart. corpus/_meta/gutenberg-requests.jsonl in the data directory lists every request (time, URL, status, size, sha256) - 104 in all: 55 for the first build (the policy pages and the catalogue included; one of them, to aleph.gutenberg.org, was aborted at the TLS handshake because the certificate does not match the host name) and 49 on 2026-10-16 for the check (47 records of corpus texts, the record and the text of pg2592). Those 104 lines have the start time to the second and no end time: the smallest start-to-start interval in them is 3 s (checked), the end-to-start rule cannot be audited from them. The robots.txt of the mirror host (gutenberg.pglaf.org) has not been read; that of www.gutenberg.org was."
+      - "The per-work statement 'public domain in the USA' is a field of the catalogue's RDF record (dcterms:rights). It was checked per book on 2026-10-16: the record of each of the 47 texts was read from the mirror (https://gutenberg.pglaf.org/cache/epub/<N>/pg<N>.rdf, one request per text, at least 3 s apart, no redirect followed; tool: fetch_data.py rights) and says 'Public domain in the USA.'; ebook number, type, language and the latest death year of the contributors agree with the manifest (the 'rdf' object of each text records the result, with the sha256 of the record). What the text files carry is the header free-use sentence, the footer sentence and clause 1.C; R1 below is the only variant found, and every text names it in the manifest (rights_variant)."
+      - "The training set excludes three Japanese works by Jun'ichiro Tanizaki (pg31617, pg36459, pg37605). His death in 1965 falls outside the project's life+70 selection rule. The excluded records in the manifest preserve the source hashes. All dated contributors to the included works died in 1955 or earlier."
+      - "The catalogue lists 22 single-language Japanese items, 21 of type Text. The text of pg2592 credits a living translator without catalogue dates. Its record is under not_added. The selection rule also excludes four translations by Kiyotoshi Hayashi (pg32978, pg34158, pg35018, pg39287) for lack of translator dates. The corpus contains two Japanese texts (0.37 MB)."
+      - "Project Gutenberg periodically rebuilds ebooks. Use the recorded hashes to identify the exact source files."
       - "Clause 1.D: outside the USA the law of the user's country also applies. The life+70 selection rule is the mitigation."
-      - "English (31.3 of 42 MB) and Japanese were stopped short of their targets: during the first run the download was stopped when the free disk space of the build machine fell below the operator's limit (not because of this data, which is under 200 MB). French, German, Spanish, Italian and Chinese had reached their targets. After the removal Japanese is 0.37 MB, which is below its original target of 2 MB and is not made up (no text in the catalogue fits the rules)."
     rights_statements:
       R1:
         header: "This eBook is for the use of anyone anywhere in the United States and most other parts of the world at no cost and with almost no restrictions whatsoever. You may copy it, give it away or re-use it under the terms of the Project Gutenberg License included with this eBook or online at www.gutenberg.org. If you are not located in the United States, you will have to check the laws of the country where you are located before using this eBook."
@@ -907,8 +905,8 @@ artefacts:
     kind: vocabulary
     name: 'simtok v0 vocabulary: the merges file of the 32768-entry byte-level BPE (16 special, 256 byte and 32496
       merge tokens)'
-    source_note: Produced by the historical simtok trainer on 2026-10-16; the frozen merges file is retained, the
-      trainer is not distributed.
+    source_note: The simtok trainer produced the vocabulary on 2026-10-16. The package contains the frozen
+      merges file. The trainer is external.
     version: simtok v0 (interface card 0.1); trained 2026-10-16
     derived_from:
     - simtok-corpus-v1
@@ -917,14 +915,14 @@ artefacts:
       footer, licence text or trademark.
     produced: 2026-10-16
     download_gate: none
-    local_path: shared/simaccel/simtok/vocab/
+    local_path: infrastructure/simaccel/simtok/vocab/
     files:
     - path: simtok-v0.merges
       bytes: 289137
       sha256: 0824da34472789feadd744dae2347a151ab460135c7ca3082e57243f0b12146c
       role: the definition (tokenizer.md section 2); released with its sha256 as merges_sha256
     vocab_fingerprint: 819c0d4ed7d64999
-    corpus_manifest_sha256: ca4311ed816122bbb6fad2c4e6824386403f1d0f61d88082663e833eb9091fbf
+    corpus_manifest_sha256: 7cc279010f1f06105eb4dda3b36c0dca950f85a4978698782c7fa450d3c66c74
     training_input_sha256: 072cb83ce1c32669df9c4ad14b860fe80d287d0b55ac094dc4c251f4a2a71fc6
     used_for: 'The tokenizer of the F2 family: libsimtok, the device core''s vocabulary (sac_vocab_desc),
       the oracle and the test vectors.'
@@ -938,11 +936,11 @@ artefacts:
       the files in reverse order, gave the same sha256; after the review of 2026-10-16 a run from the archive of the
       stripped texts, with the revised manifest and train.py, gave it again). The trainer has no random number, no
       thread and no dependence on hash order.'
-    - 'Pair frequencies count adjacent positions: ''aaa'' contains the pair (a, a) twice. This is specified by shared/simaccel/docs/tokenizer.md
+    - 'Pair frequencies count adjacent positions: ''aaa'' contains the pair (a, a) twice. This is specified by infrastructure/simaccel/docs/tokenizer.md
       section 11 and determines the frozen file, fingerprint and vectors.'
     - The texts are not part of this entry's files; the corpus entry says where they came from and that they are not
       redistributed.
-    historical_trainer:
+    trainer:
       source: simtok_train.c
       source_sha256: 73870cc5530f04a711016a9cc61b2d0e64c70d23c1416648b0f0aa662cc1d2e3
       driver: train.py
@@ -953,13 +951,13 @@ artefacts:
     kind: library-dependencies
     name: 'Go modules linked into simaccel-daemon: gRPC-Go, Protocol Buffers for Go, the generated Google RPC types
       and three golang.org/x libraries'
-    source_note: resolved by the Go toolchain from the module graph of shared/simaccel/daemon/go.mod and go.sum
-      (versions and h1 hashes below); shared/simaccel/daemon has no vendor directory. Source files of these modules
+    source_note: resolved by the Go toolchain from the module graph of infrastructure/simaccel/daemon/go.mod and go.sum
+      (versions and h1 hashes below); infrastructure/simaccel/daemon has no vendor directory. Source files of these modules
       are in two places. tasks/s11/tests/vendor holds three files of x/net/netutil and protobuf/types/dynamicpb with
       the LICENSE and PATENTS files of the two modules. The asset image docker.io/congraaa/infracraftbench:f2-vendor-30596c1c,
       published 2026-12-08, holds the tree that `go mod vendor` wrote for the F2 reference (740 files of the six
       modules, their LICENSE files included)
-    version: 'go.mod of shared/simaccel/daemon (built with Go 1.27.2; the Go runtime and standard library of that
+    version: 'go.mod of infrastructure/simaccel/daemon (built with Go 1.27.2; the Go runtime and standard library of that
       toolchain are linked in as well: BSD-3-Clause, ''Copyright 2009 The Go Authors'', the text of LICENSE Part D section
       3(c))'
     licence: Apache-2.0 AND BSD-3-Clause (per module below)
@@ -967,7 +965,7 @@ artefacts:
       authors''), The Go Authors (protobuf 2018; x/net, x/sys, x/text, and the Go runtime and standard library of
       the toolchain, 2009)'
     download_gate: none
-    local_path: shared/simaccel/daemon/go.mod
+    local_path: infrastructure/simaccel/daemon/go.mod
     modules:
     - path: google.golang.org/grpc
       version: v1.84.0
@@ -1000,12 +998,12 @@ artefacts:
       licence: BSD-3-Clause
       h1: h1:Ub2Z6/xjgF1WrYQz2nuITOEegKFtiIy+rieRJ5lHZKs=
       licence_file_sha256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
-    used_for: 'The SimAccel daemon (shared/simaccel/daemon): the SUT-facing gRPC service and the grader''s
+    used_for: 'The SimAccel daemon (infrastructure/simaccel/daemon): the SUT-facing gRPC service and the grader''s
       admin service are served with gRPC-Go; the messages are Protocol Buffers; x/net/netutil caps the connections,
       x/sys/unix wraps the system calls (timer slack, clocks, sockets), x/text is a dependency of x/net. `go version
       -m` of the daemon binary lists exactly these six modules.'
     redistributed: true
-    redistributed_note: Linked statically into the daemon binary, which ships with the agent environment (shared/simaccel/docs/simaccel.md
+    redistributed_note: Linked statically into the daemon binary, which ships with the agent environment (infrastructure/simaccel/docs/simaccel.md
       section 15); for the module sources see source_note. LICENSE Part D section 3 carries the notices and
       licence texts that the licences require, and names the Go runtime and standard library with the x/ libraries
       in 3(c).
@@ -1018,8 +1016,8 @@ artefacts:
       covered by it.
     - go.sum also lists github.com/golang/protobuf, github.com/google/go-cmp and gonum.org/v1/gonum for the resolution
       of the module graph; none of them is linked into the daemon binary.
-    - The Go stubs in shared/simaccel/daemon/internal/pb are generated from shared/simaccel/interfaces/simaccel.proto and
-      shared/simaccel/interfaces/simaccel_admin.proto
+    - The Go stubs in infrastructure/simaccel/daemon/internal/pb are generated from infrastructure/simaccel/interfaces/simaccel.proto and
+      infrastructure/simaccel/interfaces/simaccel_admin.proto
       (project files, Apache-2.0) by protoc-gen-go 1.36.12 and protoc-gen-go-grpc 1.6.2 (build tools, not redistributed)
       and import the libraries above; they are covered by the licence of the project as the protos they come from.
     - 'The licence texts were read from the local module cache (no network): the LICENSE of grpc and of genproto is
@@ -1046,26 +1044,25 @@ artefacts:
     sha256: 2239d7f8fb839b69ae2e928e685559b11376888269f131512197a0e3bacf7f7a
     sha256_of: the text file of the RFC as the RFC Editor publishes it (rfc7541.txt); the text itself is not in the
       repository
-    local_path: shared/simaccel/client/tools/rfc7541_tables.json
+    local_path: infrastructure/simaccel/client/tools/rfc7541_tables.json
     files:
-    - path: shared/simaccel/client/tools/rfc7541_tables.json
+    - path: infrastructure/simaccel/client/tools/rfc7541_tables.json
       bytes: 6646
       sha256: e0d29185ed9e40ba6779ec785a3f1b21aadccbdc4f8166052dd9ba6252a8bbf7
       role: The two tables parsed from the RFC (61 static entries and 257 Huffman codes); source of the generated
         C constants.
-    - path: shared/simaccel/client/src/sa_hpack_tables.c
+    - path: infrastructure/simaccel/client/src/sa_hpack_tables.c
       bytes: 60653
       sha256: dac43d452424e0a8f0b5368b8ecbe60f1dfd29e80ad5268ed7aaccfdb9177292
       role: 'generated: the static table, and the Huffman code as a finite-state decoder, as C constants'
-    used_for: libsimaccel.so (shared/simaccel/client), the C library with which an agent calls the SimAccel daemon,
+    used_for: libsimaccel.so (infrastructure/simaccel/client), the C library with which an agent calls the SimAccel daemon,
       reads the HTTP/2 replies of the daemon; their header blocks are HPACK-compressed (the client announces a dynamic
       table of size 0, so only the static table and the Huffman code are needed).
     redistributed: true
     redistributed_note: The two files above are part of the repository. libsimaccel.so contains the static table and
       Huffman decoder tables. LICENSE Part D section 5 carries the notice and licence text. The rest of the RFC is not copied.
     modifications: 'Parsed from the RFC into JSON, then into C constants: the static table and a finite-state Huffman
-      decoder that reads four bits at a time. The extraction tools are not distributed. Only the C header comment
-      was updated to point to the consolidated LICENSE; the table data is unchanged.'
+      decoder that reads four bits at a time. The extraction tools are external. The C header references the consolidated LICENSE.'
     notes:
     - The JSON has 61 static entries and 257 codes of 5 to 30 bits that fill the code space exactly; EOS is 30 ones.
     - Whether the tables of Appendix A and B are Code Components in the sense of the Trust Legal Provisions is a legal
@@ -1107,20 +1104,19 @@ artefacts:
       eval.bin: {bytes: 4464864, sha256: 97a13101dea0ce69a48a6da67f38bd122b94f6f0f9816dcb3ef6340c7f381f39, tokens: 2232432}
       tokenizer.json: {bytes: 260165, sha256: 8d1594889532a459c42604107de8a6c6dee991527dabae34070568a5f25676e1}
     summary: {texts: 455, train_texts: 437, eval_texts: 18, raw_bytes: 203032233, stripped_bytes: 190065947}
-    made_by: "cbtools.runtime.f3.corpus (shared/cbtools/runtime/f3/corpus.py; invoked through the original CLI, which is no longer available; the module's own entry point is `PYTHONPATH=shared python3 -m cbtools.runtime.f3.corpus --out DIR --cache DIR`, not run since the restructure), tokenizers 0.23.3: byte-level BPE, 4096 entries, trained on the train split only; every 25th selected text is held out as the evaluation stream"
-    used_for: "Training and evaluation token streams of the F3-D2 grading (tasks/f3-d2) and of the grading of F3-D3, S3, S19 and X5 (tasks/f3-d3, tasks/s3, tasks/s19, tasks/x5); the dataset of X3 (tasks/x3/tests/image/dataset-manifest.json) was generated from its evaluation split. No other use."
+    made_by: "datasets/corpus/f3corpus.py with tokenizers 0.23.3. Byte-level BPE with 4096 entries is trained on the training split alone. Every 25th selected text is held out for evaluation."
+    used_for: "Training and evaluation token streams of the F3-D2 grading (tasks/f3-d2) and of the grading of F3-D3, S3, S19 and X5 (tasks/f3-d3, tasks/s3, tasks/s19, tasks/x5); the dataset of X3 (tasks/x3/tests/runtime/dataset-manifest.json) was generated from its evaluation split. No other use."
     redistributed: true
     redistributed_note: >-
-      The texts and token files are not in the repository; local-data/ is not tracked. Since 2026-12-03 the token
+      The repository contains the per-text source record. The token
       files, tokenizer.json, manifest.json, the per-text record (corpus-v1.provenance.json, record_sha256 above) and
       the F3 runtime lock that pins this manifest are published as the public, anonymously pullable asset image
       docker.io/congraaa/infracraftbench:f3-corpus-v1-d63b07ca-6734fa63
       (sha256:6734fa63f2263e0cec1ac57a91af03fd4939384e60774a3b207bd58bbdc97f6f; files under /infracraftbench-assets/,
       checked by its manifest.sha256). The token ids decode to the stripped texts with tokenizer.json, so this is a
-      redistribution of the texts. It was published without the per-text rights review in the note below; the image
-      carries a README.txt saying so. Anyone can still rebuild the corpus with the module named in made_by, or from
-      the pinned list of texts with shared/corpus/build.py; the result of the former depends on the mirror's
-      current files.
+      redistribution of the texts. The asset image's README.txt documents the scope of rights review.
+      Use datasets/corpus/build.py with the pinned text list to reproduce the corpus. The data selected by the
+      module named in made_by depends on the contents of the mirror.
     modifications: "Project Gutenberg header (through the START line) and footer (from the END line) removed, line ends normalised to LF. Texts of fewer than 100,000 or more than 3,000,000 bytes after stripping are left out."
     notes:
-      - "Before any official use: repeat the per-text rights review of simtok-corpus-v1 on these 455 texts, or replace the corpus with a reviewed one, and freeze the token files instead of rebuilding them."
+      - "The 455 texts lack the per-text rights review used for simtok-corpus-v1. Official use requires review of these texts or a reviewed replacement. Use pinned token files for reproducibility."

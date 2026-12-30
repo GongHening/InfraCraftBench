@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-DRIVER = runpy.run_path(str(Path(__file__).with_name("run")))
+DRIVER = runpy.run_path(str(Path(__file__).with_name("driver.py")))
 relay = DRIVER["relay"]
 
 

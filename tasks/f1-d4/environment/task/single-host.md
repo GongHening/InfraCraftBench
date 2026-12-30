@@ -1,6 +1,6 @@
 # KV-3 on one Linux host
 
-The KVP wire format, deployment entry points, five node identities, voting and spare roles, quorum semantics, and API contracts are inherited from the p000 task. Sections 3 and 7 of `spec.md` define the paired speed requirements. Former absolute speed targets are diagnostic. The node address and each node-specific data and temporary mount come from inventory. Node endpoints are stable during a deployment. Each fresh deployment receives a distinct block of addresses on the private bridge.
+The KVP wire format, deployment entry points, five node identities, voting and spare roles, quorum semantics, and API contracts are inherited from the p000 task. Sections 3 and 7 of `spec.md` define the paired speed requirements. Absolute speed targets are diagnostic. The node address and each node-specific data and temporary mount come from inventory. Node endpoints are stable during a deployment. Each fresh deployment receives a distinct block of addresses on the private bridge.
 
 The evaluator models abrupt power loss, torn writes, bounded corruption and failed flushes in a FUSE volume per node. The virtual volume applies its normal durability rules over an isolated memory-backed filesystem. Storage latency is imposed on virtual volume requests. Process stops and freezes, network cuts, asymmetric routing faults, packet loss, delay and reordering, and bounded clock offsets target the task's own containers. Network and process clocks used by the verifier stay on the host.
 

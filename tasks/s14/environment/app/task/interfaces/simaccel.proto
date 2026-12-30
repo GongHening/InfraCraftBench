@@ -1199,8 +1199,7 @@ message StepResponse {
 
 // Request for statistics. No fields: the accounting per request tag is not part of this interface.
 message GetStatsRequest {
-  // Was `repeated string request_tag = 1` in the release candidate; removed with the per-tag
-  // accounting (the grader keeps that, see GetStats).
+  // The grader owns accounting by request tag. This interface reports device totals.
   reserved 1;
   reserved "request_tag";
 }
@@ -1211,7 +1210,7 @@ message GetStatsResponse {
   Status status = 1;
   // Device-wide counters and gauges.
   DeviceStats device = 2;
-  // Was `repeated TagStats tag = 3`; removed with the per-tag accounting.
+  // Per-tag statistics are private to the grader.
   reserved 3;
   reserved "tag";
 }
@@ -1239,9 +1238,8 @@ message DeviceStats {
   // Counters since the daemon started (steps that completed; a step that ended in an error
   // contributes nothing). Completed Steps.
   uint64 steps_total = 8;
-  // Fields 9 to 14 were the cumulative token and time counters (prefill_tokens_total, decode_tokens_total,
-  // tokens_produced_total, device_ns_total, device_ns_spec, device_ns_sys); removed because a client that
-  // serializes its requests could read the usage of one request as the difference of two readings.
+  // Reserve cumulative token and timing fields. Differences between consecutive readings
+  // could reveal per-request usage for a client that serializes its requests.
   reserved 9 to 14;
   reserved "prefill_tokens_total", "decode_tokens_total", "tokens_produced_total", "device_ns_total",
     "device_ns_spec", "device_ns_sys";

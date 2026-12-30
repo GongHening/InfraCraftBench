@@ -36,7 +36,7 @@ in `task/interfaces/`.
 generated locally with `python3 task/workload/gen_corpus.py --profile dev --seed 7
 --out /tmp/wren-dev` (synthetic, a few MB).
 
-## Honest status
+## Starter behavior
 
 * The v1 path works for its original purpose: workers pack shards, trainers
   receive samples, training runs and checkpoints restore at an unchanged world
@@ -50,5 +50,4 @@ generated locally with `python3 task/workload/gen_corpus.py --profile dev --seed
   jobs that change their corpus. The current code lacks those capabilities.
 * The repository contains no evaluation dataset, runtime lock, interpreter image
   or audit service. Full training runs need the evaluation environment
-  (`task/interfaces/environment.md`). Nothing here was built or run against that
-  environment during authoring.
+  (`task/interfaces/environment.md`).

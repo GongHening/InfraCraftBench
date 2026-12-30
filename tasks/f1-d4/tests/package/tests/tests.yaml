@@ -538,8 +538,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-001 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-001
     recalibrate: false
@@ -559,8 +557,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-002 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-002
     recalibrate: false
@@ -580,8 +576,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-003
     recalibrate: false
@@ -601,8 +595,6 @@
   reset: none
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-004 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-004
     recalibrate: false
@@ -622,8 +614,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-005 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-005
     recalibrate: false
@@ -642,8 +632,6 @@
   reset: none
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-006 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-006
     recalibrate: false
@@ -663,8 +651,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-007 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-007
     recalibrate: false
@@ -684,8 +670,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-008 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-008
     recalibrate: false
@@ -706,8 +690,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-009 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-009
     recalibrate: false
@@ -726,8 +708,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-LEAF-010 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-LEAF-010
     recalibrate: false
@@ -749,8 +729,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-001 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-001
     recalibrate: false
@@ -773,8 +751,6 @@
   reset: none
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-002 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-002
     recalibrate: false
@@ -796,8 +772,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-003
     recalibrate: false
@@ -818,8 +792,6 @@
   reset: none
   seeds: 1
   timeout_s: 100
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-004 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-004
     recalibrate: false
@@ -842,8 +814,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-005 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-005
     recalibrate: false
@@ -865,8 +835,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-006 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-006
     recalibrate: false
@@ -889,8 +857,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-007 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-007
     recalibrate: false
@@ -915,8 +881,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-008 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-008
     recalibrate: false
@@ -940,8 +904,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-009 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-009
     recalibrate: false
@@ -964,8 +926,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-010 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-010
     recalibrate: false
@@ -989,8 +949,6 @@
   reset: none
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-011 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-011
     recalibrate: false
@@ -1010,8 +968,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-012 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-012
     recalibrate: false
@@ -1031,8 +987,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-013 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-013
     recalibrate: false
@@ -1053,8 +1007,6 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  author_family: OpenAI
-  origin: F1-D2-B-COMP-014 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-COMP-014
     recalibrate: false
@@ -1076,8 +1028,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-E2E-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-E2E-003
     recalibrate: false
@@ -1096,8 +1046,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-001 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-FLT-001
     recalibrate: true
@@ -1117,8 +1065,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-002 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-FLT-002
     recalibrate: true
@@ -1141,8 +1087,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-FLT-003
     recalibrate: true
@@ -1164,8 +1108,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1400
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-004 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-FLT-004
     recalibrate: true
@@ -1185,8 +1127,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1100
-  author_family: OpenAI
-  origin: F1-D2-B-FLT-005 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-FLT-005
     recalibrate: true
@@ -1208,8 +1148,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1600
-  author_family: OpenAI
-  origin: F1-D2-B-SLO-001 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-SLO-001
     recalibrate: true
@@ -1229,8 +1167,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1800
-  author_family: OpenAI
-  origin: F1-D2-B-SLO-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-SLO-003
     recalibrate: true
@@ -1251,8 +1187,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-001 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-OPS-001
     recalibrate: false
@@ -1274,8 +1208,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 90
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-002 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-OPS-002
     recalibrate: false
@@ -1295,8 +1227,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1300
-  author_family: OpenAI
-  origin: F1-D2-B-OPS-003 (bxtests-F1-D2-1)
   inherit:
     from: F1-D3-B-OPS-003
     recalibrate: false
@@ -1438,8 +1368,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D3-B-LEAF-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-LEAF-011
     recalibrate: false
@@ -1461,8 +1389,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D3-B-LEAF-002 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-LEAF-012
     recalibrate: false
@@ -1486,8 +1412,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D3-B-COMP-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-COMP-015
     recalibrate: false
@@ -1509,8 +1433,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 480
-  author_family: OpenAI
-  origin: F1-D3-B-COMP-002 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-COMP-016
     recalibrate: false
@@ -1531,8 +1453,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D3-B-COMP-003 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-COMP-017
     recalibrate: false
@@ -1553,8 +1473,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D3-B-COMP-004 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-COMP-018
     recalibrate: false
@@ -1577,8 +1495,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D3-B-E2E-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-E2E-004
     recalibrate: false
@@ -1601,8 +1517,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 330
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-006
     recalibrate: true
@@ -1625,8 +1539,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-002 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-007
     recalibrate: true
@@ -1648,8 +1560,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-003 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-008
     recalibrate: true
@@ -1672,8 +1582,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-004 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-009
     recalibrate: true
@@ -1693,8 +1601,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-005 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-010
     recalibrate: true
@@ -1718,8 +1624,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-006 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-011
     recalibrate: true
@@ -1741,8 +1645,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-007 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-012
     recalibrate: true
@@ -1763,8 +1665,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 360
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-008 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-013
     recalibrate: true
@@ -1788,8 +1688,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-009 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-014
     recalibrate: true
@@ -1809,8 +1707,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-010 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-015
     recalibrate: true
@@ -1831,8 +1727,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 240
-  author_family: OpenAI
-  origin: F1-D3-B-FLT-011 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-FLT-016
     recalibrate: true
@@ -1852,8 +1746,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 360
-  author_family: OpenAI
-  origin: F1-D3-B-SLO-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-SLO-004
     recalibrate: true
@@ -1873,8 +1765,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1500
-  author_family: OpenAI
-  origin: F1-D3-B-SLO-003 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-SLO-006
     recalibrate: true
@@ -1896,8 +1786,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  author_family: OpenAI
-  origin: F1-D3-B-OPS-001 (bxtests-F1-D3-1)
   inherit:
     from: F1-D3-B-OPS-004
     recalibrate: false
@@ -1925,8 +1813,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D4-SUB-001 (btests-F1-D4-1)
 - id: F1-D4-SUB-002
   entry: d4_sub:leader_stops
   suite: sub
@@ -1944,8 +1830,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D4-SUB-002 (btests-F1-D4-1)
 - id: F1-D4-SUB-003
   entry: d4_sub:transfer_and_membership
   suite: sub
@@ -1969,8 +1853,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 480
-  author_family: OpenAI
-  origin: F1-D4-SUB-003 (btests-F1-D4-1)
 - id: F1-D4-SUB-004
   entry: d4_sub:admin_errors
   suite: sub
@@ -1986,8 +1868,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D4-SUB-004 (btests-F1-D4-1)
 - id: F1-D4-SUB-005
   entry: _d4_sessions:validation
   suite: sub
@@ -2005,8 +1885,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  author_family: OpenAI
-  origin: F1-D4-SUB-005 (btests-F1-D4-1)
 - id: F1-D4-SUB-006
   entry: _d4_sessions:retention
   suite: sub
@@ -2023,8 +1901,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 480
-  author_family: OpenAI
-  origin: F1-D4-SUB-006 (btests-F1-D4-1)
 - id: F1-D4-SUB-007
   entry: d4_sub:configured_members
   suite: sub
@@ -2043,8 +1919,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  author_family: OpenAI
-  origin: F1-D4-SUB-007 (btests-F1-D4-1)
 - id: F1-D4-E2E-005
   entry: d4_e2e:long_sessions
   suite: e2e
@@ -2063,8 +1937,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-E2E-001 (btests-F1-D4-1)
 - id: F1-D4-FLT-015
   entry: d4_faults:isolate_leader
   suite: flt
@@ -2088,8 +1960,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-001 (btests-F1-D4-1)
 - id: F1-D4-FLT-017
   entry: d4_faults:three_singletons
   suite: flt
@@ -2111,8 +1981,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-003 (btests-F1-D4-1)
 - id: F1-D4-FLT-019
   entry: d4_faults:flap
   suite: flt
@@ -2136,8 +2004,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-005 (btests-F1-D4-1)
 - id: F1-D4-FLT-021
   entry: d4_faults:leader_freeze
   suite: flt
@@ -2161,8 +2027,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-007 (btests-F1-D4-1)
 - id: F1-D4-FLT-026
   entry: d4_faults:membership_partition
   suite: flt
@@ -2187,8 +2051,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-012 (btests-F1-D4-1)
 - id: F1-D4-FLT-027
   entry: d4_faults:partition_slow_disk
   suite: flt
@@ -2211,8 +2073,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-013 (btests-F1-D4-1)
 - id: F1-D4-FLT-028
   entry: d4_faults:restart_loss_delay
   suite: flt
@@ -2234,8 +2094,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-014 (btests-F1-D4-1)
 - id: F1-D4-FLT-029
   entry: d4_faults:majority_durability
   suite: flt
@@ -2261,8 +2119,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-015 (btests-F1-D4-1)
 - id: F1-D4-FLT-031
   entry: d4_faults:one_way_leader
   suite: flt
@@ -2286,8 +2142,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-017 (btests-F1-D4-1)
 - id: F1-D4-FLT-032
   entry: d4_faults:clock_partition
   suite: flt
@@ -2311,8 +2165,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-FLT-018 (btests-F1-D4-1)
 - id: F1-D4-OPS-006
   entry: d4_ops:add_remove
   suite: ops
@@ -2336,8 +2188,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1500
-  author_family: OpenAI
-  origin: F1-D4-OPS-001 (btests-F1-D4-1)
 - id: F1-D4-OPS-007
   entry: d4_ops:replace_down
   suite: ops
@@ -2361,8 +2211,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1500
-  author_family: OpenAI
-  origin: F1-D4-OPS-002 (btests-F1-D4-1)
 - id: F1-D4-OPS-008
   entry: d4_ops:rolling_restart
   suite: ops
@@ -2384,8 +2232,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  author_family: OpenAI
-  origin: F1-D4-OPS-003 (btests-F1-D4-1)
 - id: F1-D4-OPS-009
   entry: d4_ops:snapshot_catchup_and_space
   suite: ops
@@ -2409,8 +2255,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1500
-  author_family: OpenAI
-  origin: F1-D4-OPS-004 (btests-F1-D4-1)
 - id: F1-D4-SLO-005
   entry: d4_slo:leader_latency
   suite: slo
@@ -2426,8 +2270,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 2000
-  author_family: OpenAI
-  origin: F1-D4-SLO-001 (btests-F1-D4-1)
 - id: F1-D4-FLT-033
   entry: d4_transitions:rejected_write
   suite: flt

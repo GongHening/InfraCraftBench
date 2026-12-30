@@ -616,10 +616,12 @@
     }
   ],
   "inputs": [
-    "shared/cbtools",
-    "shared/f1-tools",
-    "shared/canary.hidden.yaml",
-    "shared/f1-suites"
+    "infrastructure/cbtools",
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/internal",
+    "infrastructure/fault-injection",
+    "infrastructure/loadgen"
   ],
   "coverage": {
     "seeds": [

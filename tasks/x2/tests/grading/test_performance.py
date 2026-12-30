@@ -121,7 +121,7 @@ class Measurements(unittest.TestCase):
             anchor = (1 + len(case.ops))*NS
             return anchor, [fn(anchor + int(offset*NS)) for offset, fn in jobs]
 
-        runner = runpy.run_path(str(ROOT / "run"))
+        runner = runpy.run_path(str(ROOT / "driver.py"))
         with TemporaryDirectory() as temp, patch.object(load, "run_open_loop", dispatch), \
                 patch.object(load, "seed_question", return_value="q"), \
                 patch.object(load.workload, "query", return_value={"query": "q"}), \
@@ -150,7 +150,7 @@ class Measurements(unittest.TestCase):
             self.assertEqual([r["status"] for r in grade.rows], ["PASS", "FAIL", "PASS"])
 
     def test_missing_metric_does_not_change_observed_functional_result(self):
-        runner = runpy.run_path(str(ROOT / "run"))
+        runner = runpy.run_path(str(ROOT / "driver.py"))
         check = "X2-SLO-002"
         profile = dict(runner["PROFILE"], checks=[{"id": check, "gate": True}])
         with TemporaryDirectory() as temp:

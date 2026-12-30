@@ -40,7 +40,7 @@ them. Paths that begin with
 
 `runtime_lock` is `{"format":"x5-runtime-v1","training":<f3-runtime-v1 lock>,"simaccel_lib_sha256",
 "simtok_lib_sha256","simaccel_tree_sha256"}`; the training lock's `dataset_manifest_sha256` binds the corpus.
-`simaccel_tree` is the frozen `shared/simaccel` tree (oracle package, simtok module and vocabulary);
+`simaccel_tree` is the frozen `infrastructure/simaccel` tree (oracle package, simtok module and vocabulary);
 its digest is `common.tree_digest`. `salt_file` holds the run's 16-byte private SimAccel salt, used by every daemon
 of the run and by the grader's oracle. Record in `environment` the SHA-256 of the runtime lock file, dataset
 manifest, both libraries, the tree digest and the salt file, as observed on the hosts that ran the case, and
@@ -114,7 +114,7 @@ witness, fault controller, collectors), with at most 50 ms uncertainty; never pl
   members:{name:{key, version_id, sha256, bytes, artifact}}}` with the member bytes fetched from that region.
   `state_polls`: `GET /api/v1/jobs/{id}` of both regions every 5 s `{region, http_id}`.
 * `devices` `{uid, region, worker}` and `device_sequences`: every sequence of every daemon from the admin event log
-  (`shared/simaccel/interfaces/simaccel_admin.proto`): `{tag, device, region, release, adapter, seq_id, opened_ns,
+  (`infrastructure/simaccel/interfaces/simaccel_admin.proto`): `{tag, device, region, release, adapter, seq_id, opened_ns,
   closed_ns, tokens:[{token, end_ns}], raw}`.
 * `pods` (normalized Pod snapshots every 60 s and after every fault: `region, name, namespace, node,
   host_network, host_pid, host_ipc, privileged, containers:[{name, cpu_limit, memory_limit, restarts}],

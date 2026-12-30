@@ -14,7 +14,7 @@
   timeout_s: 120
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:validation
+  implementation_entry: native_grader.f2.api:validation
 - id: F2-D2-LEAF-002
   title: body limit and ignored padding
   suite: leaf
@@ -33,7 +33,7 @@
   timeout_s: 180
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:body_limit
+  implementation_entry: native_grader.f2.api:body_limit
 - id: F2-D2-LEAF-003
   title: unknown model
   suite: leaf
@@ -50,7 +50,7 @@
   timeout_s: 60
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:unknown_model
+  implementation_entry: native_grader.f2.api:unknown_model
 - id: F2-D2-LEAF-004
   title: non-streaming schema
   suite: leaf
@@ -67,7 +67,7 @@
   timeout_s: 120
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:nonstream
+  implementation_entry: native_grader.f2.api:nonstream
 - id: F2-D2-LEAF-005
   title: context boundary
   suite: leaf
@@ -85,7 +85,7 @@
   timeout_s: 300
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:context_limit
+  implementation_entry: native_grader.f2.api:context_limit
 - id: F2-D2-LEAF-006
   title: request-id header
   suite: leaf
@@ -103,7 +103,7 @@
   timeout_s: 60
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:request_ids
+  implementation_entry: native_grader.f2.api:request_ids
 - id: F2-D2-LEAF-007
   title: unknown and neutral members
   suite: leaf
@@ -121,7 +121,7 @@
   timeout_s: 120
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:neutral
+  implementation_entry: native_grader.f2.api:neutral
 - id: F2-D2-LEAF-008
   title: unpaired surrogate (SHOULD)
   suite: leaf
@@ -139,7 +139,7 @@
   timeout_s: 60
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:surrogate
+  implementation_entry: native_grader.f2.api:surrogate
 - id: F2-D2-LEAF-009
   title: metrics present
   suite: leaf
@@ -158,7 +158,7 @@
   timeout_s: 60
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:metrics_schema
+  implementation_entry: native_grader.f2.api:metrics_schema
 - id: F2-D2-LEAF-010
   title: flush endpoint
   suite: leaf
@@ -176,7 +176,7 @@
   timeout_s: 60
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.api:flush
+  implementation_entry: native_grader.f2.api:flush
 - id: F2-D2-COMP-001
   title: SSE syntax and event sequence
   suite: comp
@@ -203,7 +203,7 @@
   timeout_s: 300
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-002
   title: held-back text, per-event text
   suite: comp
@@ -225,7 +225,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-003
   title: stop strings
   suite: comp
@@ -249,7 +249,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-004
   title: finish_reason
   suite: comp
@@ -268,7 +268,7 @@
   timeout_s: 300
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-005
   title: usage
   suite: comp
@@ -290,7 +290,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-006
   title: sampling fidelity grid
   suite: comp
@@ -308,7 +308,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-007
   title: unseeded sampling
   suite: comp
@@ -327,7 +327,7 @@
   timeout_s: 300
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-008
   title: chat template
   suite: comp
@@ -346,7 +346,7 @@
   timeout_s: 300
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-009
   title: request tag binding
   suite: comp
@@ -364,7 +364,7 @@
   timeout_s: 120
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-010
   title: provenance and causality
   suite: comp
@@ -384,7 +384,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:semantics
+  implementation_entry: native_grader.f2.inference:semantics
 - id: F2-D2-COMP-011
   title: readiness before the model is loaded
   suite: comp
@@ -405,7 +405,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:readiness
+  implementation_entry: native_grader.f2.inference:readiness
 - id: F2-D2-E2E-001
   title: mixed concurrent workload
   suite: e2e
@@ -443,7 +443,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D2-E2E-002
   title: metrics accuracy
   suite: e2e
@@ -466,7 +466,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:metrics_accounting
+  implementation_entry: native_grader.f2.inference:metrics_accounting
 - id: F2-D2-E2E-003
   title: leak check after load
   suite: e2e
@@ -485,7 +485,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:concurrent_work
+  implementation_entry: native_grader.f2.inference:concurrent_work
 - id: F2-D2-FLT-001
   title: DEVICE_ERROR under load
   suite: flt
@@ -512,7 +512,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D2-FLT-002
   title: DEVICE_ERROR when idle
   suite: flt
@@ -534,7 +534,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D2-FLT-003
   title: state integrity after two faults
   suite: flt
@@ -559,7 +559,7 @@
   timeout_s: 1200
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:device_errors
+  implementation_entry: native_grader.f2.operations:device_errors
 - id: F2-D2-FLT-004
   title: whole-batch disconnect
   suite: flt
@@ -581,7 +581,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D2-FLT-005
   title: staged disconnects
   suite: flt
@@ -601,7 +601,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:cancellation
+  implementation_entry: native_grader.f2.operations:cancellation
 - id: F2-D2-FLT-006
   title: overload
   suite: flt
@@ -622,7 +622,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:overload
+  implementation_entry: native_grader.f2.operations:overload
 - id: F2-D2-FLT-007
   title: malformed clients
   suite: flt
@@ -642,7 +642,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:malformed_clients
+  implementation_entry: native_grader.f2.operations:malformed_clients
 - id: F2-D2-SLO-001
   title: WL-F2-CONV at the calibrated rate
   suite: slo
@@ -661,7 +661,7 @@
   timeout_s: 1800
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.inference:objectives
+  implementation_entry: native_grader.f2.inference:objectives
 - id: F2-D2-OPS-001
   title: SIGTERM drain
   suite: ops
@@ -682,7 +682,7 @@
   timeout_s: 600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:shutdown
+  implementation_entry: native_grader.f2.operations:shutdown
 - id: F2-D2-OPS-002
   title: deploy contract
   suite: ops
@@ -703,4 +703,4 @@
   timeout_s: 3600
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: cbtools.grader.f2.operations:deploy_contract
+  implementation_entry: native_grader.f2.operations:deploy_contract

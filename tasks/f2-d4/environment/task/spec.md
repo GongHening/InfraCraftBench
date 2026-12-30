@@ -1,10 +1,10 @@
 # INF-3: an OpenAI-compatible inference cluster with prefix caching, cache-aware routing and API-key tenants          <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 
-Task F2-D4 · variant p000 · spec version 1.0.0-dev
+Task F2-D4 · variant p000
 
-**Grading revision · binary-v3 / paired-v2.** For TTFT, TPOT and short-stream event gaps,
-the paired speed rule in Section 7 supersedes the absolute performance targets in
-`task/reqs.yaml`. The original time budgets still normalize latency by request length.
+**Grading · binary-v3 / paired-v2.** For TTFT, TPOT and short-stream event gaps,
+use the same-host comparison in Section 7. The per-request time budgets
+normalize latency by request length.
 The workloads, response deadlines and 250 ms device-to-client pacing rule remain mandatory.
 
 ## 1. Background
@@ -58,7 +58,7 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   through the node agent, and any process that such a process starts. "The device" is a SimAccel device of the deployment (Section 5); the reading rule
   below says which devices a requirement means.
 - Every requirement has an ID (`REQ-…`). Report on each ID in `task/reqs.yaml` in your `STATUS.yaml`
-  (Section 10). Use this revision of the specification for the performance objectives.
+  (Section 10). See Section 7 for the performance objectives.
 - A chat completion response has to complete within 120000 ms and any other response within 5000 ms,
   unless a requirement, an interface card or Section 5 states another bound; a response that comes later counts
   as a failure. Each of these bounds runs from the moment the grader has completely sent the request.
@@ -353,7 +353,7 @@ with a complete reference run (R) on the same host. The pair uses matching arriv
 inputs, sampling conditions and expected output lengths. First verify the required work,
 response contents, device origin, deadlines and applicable pacing rules. For every
 speed statistic below, `95 × C ≤ 100 × R` MUST hold for the check to earn its points.
-The original absolute targets and the fraction of “good” requests are diagnostic.
+Absolute budgets and the fraction of “good” requests are diagnostic.
 
 For request *i* of an SLO run, with *m_i* its prompt_tokens and *n_i* the oracle's completion_tokens:
 
@@ -423,10 +423,10 @@ rate of one run.
 **Token gap.** REQ-F2-CHK-001 does not use the TTFT and TPOT bounds above. It takes the token gaps
 (Section 3) of all short requests scheduled in the measurement window together. After verifying that long and short streams
 overlapped, compare the nearest-rank p99 of the pooled gaps by the paired speed rule.
-The former 250 ms gap target is diagnostic. The gaps of a long request are not judged, nor are those
+The 250 ms gap threshold is diagnostic. The gaps of a long request are not judged, nor are those
 of a request that is neither short nor long. A Step that prefills 7680 prompt tokens of one sequence takes
 577.2 ms
-of device time, more than the former gap target. A Step that prefills 1024 tokens at the end of such a prompt, at
+of device time. A Step that prefills 1024 tokens at the end of such a prompt, at
 position 6656, takes
 100.9 ms
 (`interfaces/simaccel.md` Section 4).

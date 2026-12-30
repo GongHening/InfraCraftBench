@@ -9,14 +9,7 @@ depth = 5
 
 [verifier]
 profile = "single-host-v4"
-reference_run = "single-host-s9-f5683a3f97ae4452b63b9aa9bf8b9854"
-reference_duration_sec = 1632
-reference_inputs_sha256 = "2f82dbdff6a84ba89f1139f4afb95e64d7860dda2d707eadeecf1b142d486c94"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:b6f8f4e9f85276d80074f01afa78a958b9fbe18b8124478c01f4ebf8bed99664"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -31,5 +24,8 @@ requires = [
     "a CPU affinity of the grading program that spans more than one physical core: the highest-numbered CPU and its hardware threads are kept for calibration, all containers of the task share the others",
     "reserve the host during grading for comparable timings. Before/after calibration drift is diagnostic",
     "a block of 26 adjacent /28 subnets inside 198.18.0.0/15 that no Docker network of the host uses",
-    "network access to proxy.golang.org while grading: the adapter compiles the fault volume tool idfs from shared/f1-tools",
+    "network access to proxy.golang.org while grading: the adapter compiles the fault volume tool idfs from infrastructure/fault-injection/idfs",
 ]
+
+[runtime]
+images = ["build"]

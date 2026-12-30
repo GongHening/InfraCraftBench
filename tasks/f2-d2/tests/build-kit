@@ -1,10 +1,42 @@
 #!/usr/bin/env bash
-# Build the grading kit of F2-D2 in a container on a grading host.
+# Build the private F2-D2 simulator, Python libraries and conversation trace.
 #   build-kit CHECKOUT NEW_KIT TRACES
-# TRACES is a directory with AzureLLMInferenceTrace_conv.csv, the trace that trace-pins.json pins.
-# The builder is the one of F1-D2. Given a trace directory it builds the F2 kit: the tools of the F1 kit
-# (F2 grading uses the node agent idnode), the Python libraries, the simulator daemon and its control
-# program, the oracle libraries, the simulator runtime (shared libraries and model store) and the trace.
 set -euo pipefail
 repo=$(realpath "${1:?checkout path}")
-exec "$repo/tasks/f1-d2/tests/build-kit" "$repo" "${2:?new kit path}" "${3:?pinned trace directory}"
+kit=$(realpath -m "${2:?new kit path}")
+traces=$(realpath "${3:?trace directory required}")
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+mkdir "$kit"
+mkdir -p "$kit/work/infrastructure" "$kit/bin" "$kit/python" "$kit/oracle"
+cp -a "$repo/infrastructure/"{cbtools,simaccel,Makefile,go.mod,go.sum} "$kit/work/infrastructure/"
+mkdir -p "$kit/work/infrastructure/internal" "$kit/work/infrastructure/fault-injection"
+cp -a "$repo/infrastructure/internal/clockskew" "$kit/work/infrastructure/internal/"
+cp -a "$repo/infrastructure/fault-injection/idnode" "$kit/work/infrastructure/fault-injection/"
+cp "$here/"{requirements.txt,trace-pins.json} "$kit/work/"
+read -r -a engine <<< "${CB_DOCKER:-docker}"
+"${engine[@]}" run --rm --init --cpus 8 --memory 8g --pids-limit 1024 \
+    --label "org.infracraftbench.run=${CB_SINGLE_HOST_RUN:-trusted-kit-$(basename "$kit")-$$}" \
+    --label org.infracraftbench.role=runtime-builder --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-modules \
+    -v "$kit:/kit" -v "$traces:/traces:ro" -w /kit/work/infrastructure "${CB_BUILD_IMAGE:-infracraftbench-build:dev}" bash -euc '
+        python3 -m pip install --disable-pip-version-check --target /kit/python -r ../requirements.txt
+        export PYTHONPATH=/kit/python:/kit/work/infrastructure CB_REPO_ROOT=/kit/work
+        python3 -m cbtools runtime --build --out /kit/runtime
+        mkdir -p /kit/runtime/traces
+        cp /traces/AzureLLMInferenceTrace_conv.csv /kit/runtime/traces/
+        cp ../trace-pins.json /kit/runtime/traces/manifest.json
+        install -m 755 simaccel/daemon/bin/{simaccel-daemon,simaccel-control} /kit/bin/
+        install -m 644 simaccel/oracle/build/lib*.so /kit/oracle/
+        install -m 755 build/bin/idnode /kit/bin/
+    ' > "$kit/build.log" 2>&1
+python3 - "$kit/runtime/traces" <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+files = json.loads((root / "manifest.json").read_text())["files"]
+if any(hashlib.sha256((root / name).read_bytes()).hexdigest() != digest
+       for name, digest in files.items()):
+    raise SystemExit("F2 conversation trace differs from its pinned digest")
+PYTHON

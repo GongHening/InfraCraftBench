@@ -257,8 +257,8 @@
     }
   ],
   "inputs": [
-    "shared/simaccel",
-    "shared/grader/cb_sandbox.py"
+    "infrastructure/simaccel",
+    "src/infracraftbench/runner/cb_sandbox.py"
   ],
   "coverage": {
     "seeds": [

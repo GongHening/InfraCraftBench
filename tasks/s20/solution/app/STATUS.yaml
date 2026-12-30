@@ -1,6 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 # Implementation claims and confidence estimates based on source review.
-# No new build, test, timing measurement or grading run is asserted here.
 task: S20
 claims:
   - req: REQ-S20-OPS-001

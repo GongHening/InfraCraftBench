@@ -1,8 +1,11 @@
 # S9: Bramble, model weight distribution and thundering herd control
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task specification](environment/app/task/spec.md) · [Scoring](environment/app/SCORING.md)
 
-From the repository root, run `tools/image/build --worktree S9` to build the local image `infracraftbench-grader:s9`, then run `tasks/s9/tests/test.sh --out NEW_DIR`.
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+
+Run `./icb grade --task S9 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -17,37 +20,36 @@ The deliverables are source code that builds offline and deploys according to th
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent, the only copy in the repository. Relative links in it (such as `task/spec.md`) are relative to `/app`. |
-| `task.toml` | Metadata: profile name, environment, and the requirements for the grading host. |
+| `task.toml` | Grading profile, environment, host requirements and the `build` dependency. |
 | `environment/Dockerfile` | The agent's working image: the toolchain image used to build and run submissions during grading, plus the starter code tree under `/app`. |
 | `environment/app/` | The starter code tree, that is, what the agent sees at `/app`: `cmd/` and `internal/` (the origin and the controller, in Go), `daemon/` (the node daemon, in Rust), `loader/bramble_loader/` and `native/` (the Python loader library and the C helper library), `scripts/` (configuration rendering and a local development cluster), `tools/bramblectl.py` (the operations command line), `tests/` (public regression tests and unit tests of the loader library), `task/` (change request, requirement table, interface cards, topology, fault plans and workloads), and `STATUS.yaml` (the initial declaration with all 33 requirements set to `not_done`, which the task statement asks the agent to rewrite). |
 | `solution/solve.sh` | Puts the reference solution onto the starter code tree. |
 | `solution/app/` | The 18 files that the reference solution changes relative to the starter code tree: 11 replace existing files (`STATUS.yaml`, `build.sh`, `deploy.sh`, 4 files of the loader library, 2 files of the C helper library, 2 tests), and 7 are new (5 Python files under `bramble/`, `loader/bramble_loader/manifest.py` and `tests/test_peer_selection.py`). The reference solution reimplements the origin, the controller and the node daemon in Python: its `build.sh` packs `bramble/` and the loader library into one Python zip application, installed as `bin/brambled`, `bin/bramble-origin` and `bin/bramble-controller`, and recompiles the C helper library. The Go and Rust sources of the starter code tree remain in the assembled tree, but the reference solution's `build.sh` no longer compiles them. |
-| `tests/test.sh` | Grades one submission according to the [binary scoring rules](../../docs/scoring.md); without `--submission` it grades the reference solution. |
-| `tests/run` | The entry point of the grader, called the adapter below. It calls the following programs in turn. |
+| `tests/test.sh` | The entry point of the grader, called the adapter below. It calls the following programs in turn. |
 | `tests/preflight.py` | Checks the host requirements before the submission is touched. |
 | `tests/stage.py` | Copies the submission to the build directory and computes the source digest. |
+| `tests/local_run.py` | Starts the evaluator and submission containers for the local plans with loopback networking only. |
 | `tests/local_eval.py` | Runs the local plans of the native grader in the evaluator container. |
-| `tests/build-idfs` | Compiles the fault volume tool `idfs` from `shared/f1-tools`. |
+| `tests/build-idfs` | Compiles the fault volume tool `idfs` from `infrastructure`. |
 | `tests/trials.py`, `tests/roles.py`, `tests/observe.py`, `tests/cache.py` | The 5 topology trials: trial procedure and faults (`trials.py`); networks, role containers and cache mounts (`roles.py`); observation of the release directories and the loader containers (`observe.py`); the `idfs` volume used for power loss (`cache.py`). |
 | `tests/finish.py` | Verifies the evidence of every trial and reduces it to the conclusions of all checks. |
 | `tests/performance.json`, `tests/grading/performance.py` | Declare the required check and the direction of comparison of each duration, and collect the durations of each run. |
 | `tests/profile.json` | The profile, that is, a fixed set of seeds, role names, checks (including whether each is required) and coverage requirements; the source profile is named `single-host-v4`. |
-| `tests/release.json` | The published images this task uses (by digest). |
 | `tests/grading/` | The native grader, that is, the grading source code that comes with the task. `scenarios.py` holds the local plans; `cluster.py` holds the local deployment, the client of the engine host, and the directory watcher; `large_file.py` serves a sparse file larger than 2^31 bytes through a stand-in daemon; `proxies.py` holds the grader's own proxies, webhook collector and fault injection; `oracle.py` independently implements the generation of release content, manifests and Merkle roots; `local_checks.py` and `topology_checks.py` are the criteria; `engine_host.py` is the engine host program that imports the loader library under test; `common.py` holds the constants and the rules for reducing conclusions; `evidence.py` gives the adapter constants such as node names, plan names and the origin limits, and functions that count bytes by bin; `checks.json` is the check catalog. `grader.py` is the main program of the native grader. The adapter calls only a few of its functions, such as the one that computes the source digest, and does not run its command-line entry point. That entry point reads an evidence bundle collected on several machines from `--topology-evidence`, which `load` and `validate` in `evidence.py` and `evidence.schema.json` verify against release content of 4,294,968,709 bytes and 1,025 chunks. The `capture.json` of a single-host trial uses another format and is verified by `finish.py`. `requirements.json` (identical to the requirement table in the starter code tree) and `evidence.schema.json` are read only by this entry point. |
 
 ## Grading
 
 ### Entry point and images
 
-`tests/test.sh --out NEW_DIR [--submission DIR]` calls `grader/grade --task S9`, which starts the local grader image by default. The supervisor in the grader image runs the adapter. The adapter starts the containers of this task through the host's Docker engine and observes them from outside.
+`./icb grade --task S9 --out NEW_DIR` starts the shared grader. The supervisor in the grader image runs the adapter. The adapter starts the containers of this task through the host's Docker engine and observes them from outside.
 
 Without `--submission`, the bundled reference solution is graded. The adapter copies `environment/app` into the output directory, runs `solution/solve.sh` on this copy, and hands it to `stage.py` as the submission.
 
-All containers of this task use the same toolchain image (`toolchain-1f02c236` in `tests/release.json`). The launcher pulls it by digest and then applies the local tag `infracraftbench-build:dev` given by `tags` in `release.json`. By default `run`, `build-idfs` and `roles.py` find the image by this tag; the environment variable `CB_S9_IMAGE` can name another equivalent image. The adapter writes the details of the image actually used to `image.json` in the output directory.
+All containers use the `build` image selected in `task.toml`. The launcher creates the local alias `infracraftbench-build:dev` from `toolchain-1f02c236` if missing, as specified in [images/catalog.toml](../../images/catalog.toml). `test.sh`, `build-idfs` and `roles.py` use that alias by default. `CB_S9_IMAGE` can select an equivalent image. The adapter writes its details to `image.json` in the output directory.
 
 ### Steps and containers
 
-The role name of a container is written in the label `org.infracraftbench.role`. The adapter first checks the host: the toolchain image, passwordless sudo, `/dev/fuse`, free memory and disk space, the CPU split and free subnets. It also compiles the fault volume tool (role `preflight`, retried on failure, at most 3 times). `build-idfs` compiles `idfs` from `shared/f1-tools` in the toolchain image and writes it to `tools/idfs` in the output directory. `idfs` is a FUSE file system: data without an fsync stays only in its own cache and can be discarded on command, which simulates power loss. The compilation downloads Go modules from `proxy.golang.org`, and their contents are verified by `go.sum`. If any item is not satisfied, grading does not start: the adapter exits with code 3, the last line of output states the reason, and no score is produced.
+The role name of a container is written in the label `org.infracraftbench.role`. The adapter first checks the host: the toolchain image, passwordless sudo, `/dev/fuse`, free memory and disk space, the CPU split and free subnets. It also compiles the fault volume tool (role `preflight`, retried on failure, at most 3 times). `build-idfs` compiles `idfs` from `infrastructure` in the toolchain image and writes it to `tools/idfs` in the output directory. `idfs` is a FUSE file system: data without an fsync stays only in its own cache and can be discarded on command, which simulates power loss. The compilation downloads Go modules from `proxy.golang.org`, and their contents are verified by `go.sum`. If any item is not satisfied, grading does not start: the adapter exits with code 3, the last line of output states the reason, and no score is produced.
 
 After the host checks pass, the adapter performs the following steps in order:
 
@@ -161,7 +163,7 @@ In `CRS-001`, the moment a release directory was seen is the moment the observer
 - The 7 checks of the topology trials: `finish.py` first verifies the evidence of every trial. The signature and the source digest must be correct; the 26 roles must each have a different container, network, network namespace and cache mount, with resource limits as specified; and all role containers must be on CPUs other than the reserved cores. Each check then verifies only the observations and faults it depends on. For example, `CRS-001` and `ROL-001` require that all six kills of `crash` fall within the specified byte windows and that the power loss really discarded unpersisted data. When an observation a check depends on is missing, it is INCONCLUSIVE; when the submission interrupted the trial (a component exited, memory ran out, startup timed out, or no terminal state was reached), the checks that cannot reach a conclusion are FAIL. Calibration records and cleanup status are for diagnosis only.
 - Every topology check requires all applicable plans to pass.
 - When all 29 required checks pass, the whole run is PASS; when any required check is FAIL, the whole run is FAIL; otherwise it is INCONCLUSIVE. The exit codes are 0, 1 and 2 respectively. `result.json` is written in all three cases, and the score is always computed from the checks that passed.
-- `coverage` in `profile.json` requires the `capture.json` of every trial to contain the response and terminal times of the rollout, the activation samples, completion records and ingress traffic of the 24 nodes, 48 loader library reads, and the request records of the origin proxy and the node-to-node proxies. From these, the common supervisor (`shared/grader/supervisor`) confirms that the 5 "plan:seed" cases were really executed, and it uses the container labels to verify the 28 declared roles: the 26 topology roles plus `local-evaluator` and `local-participant`.
+- `coverage` in `profile.json` requires the `capture.json` of every trial to contain the response and terminal times of the rollout, the activation samples, completion records and ingress traffic of the 24 nodes, 48 loader library reads, and the request records of the origin proxy and the node-to-node proxies. From these, the common supervisor (`src/infracraftbench/runner`) confirms that the 5 "plan:seed" cases were really executed, and it uses the container labels to verify the 28 declared roles: the 26 topology roles plus `local-evaluator` and `local-participant`.
 
 If the submission's local `S9-EGR-001` has already failed while other checks still lack evidence, `tests/grading/verified_egress.py` regenerates r2 from this run's key and re-verifies the proxy records of the corresponding plan. It adds up only HTTP 200 chunk transfers that start and end between the acceptance of the rollout and its terminal state, belong to the pinned root and had no fault injected, including the response bytes actually forwarded for partial responses, and it cross-checks them against the byte counts the proxy recorded for each write. If these bytes alone exceed 1.5 times the release size, the adapter attaches `verified_failure` and the evidence path to the native INCONCLUSIVE result, so that the supervisor can verify the failure independently. Unverified checks do not score. The reference run does not use this mechanism.
 
@@ -198,7 +200,7 @@ The fixed seed is 91019, written in `tests/profile.json`, `tests/grading/common.
 ### Host requirements
 
 - x86-64 Linux and a Docker engine; the published images are linux/amd64.
-- The grader uses `sudo -n` to execute `mount`, `umount`, `chown`, `kill` and `readlink`, and also to run `idfs` as root. The grader in the grader image has passwordless sudo, and `grader/grade` starts the grader container in privileged mode.
+- The grader uses `sudo -n` to execute `mount`, `umount`, `chown`, `kill` and `readlink`, and also to run `idfs` as root. The grader in the grader image has passwordless sudo, and `./icb grade` starts the grader container in privileged mode.
 - The host must have `/dev/fuse`.
 - At least 30 GiB of available memory and 10 GiB of output space, checked before grading starts. The caches of the 24 nodes are 1 GiB tmpfs mounts, so they occupy memory.
 - The grader reserves the highest-numbered CPU in its own CPU affinity set, together with the hardware threads of the same core, for calibration. All containers of this task share the remaining CPUs, so the affinity set must span at least two physical cores. The repository does not record how many CPUs are needed to pass grading.
@@ -208,7 +210,7 @@ The fixed seed is 91019, written in `tests/profile.json`, `tests/grading/common.
 
 ## Planted defects
 
-The starter code tree deliberately contains 13 defects and 1 set of legacy traces unrelated to grading. Locations are relative to `environment/app/`; "Category" is the type of integration problem the task authors assigned to each defect; the prefix `S9-` is omitted from the checks.
+The starter code tree deliberately contains 13 defects and 1 set of legacy traces unrelated to grading. Locations are relative to `environment/app/`. “Category” identifies the type of integration problem. The prefix `S9-` is omitted from the checks.
 
 | No. | Location | Defect | Category | Checks that find it |
 | --- | --- | --- | --- | --- |

@@ -18,7 +18,6 @@ All functional gates must pass. On each timed operation, reach at least
 The evaluator skips the resumed-request delay only when the reference had
 already published the required revision at every restart readiness probe.
 When the reference reports a value, the submission must report one too.
-This rule supersedes the corresponding exception in `SCORING.md`.
 
 This is a legacy codebase, not a solution skeleton. You may restructure it,
 replace components or change implementation languages, provided the public

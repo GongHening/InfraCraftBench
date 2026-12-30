@@ -22,7 +22,7 @@ import random
 import threading
 import time
 
-from cbtools.grader.context import Inconclusive
+from native_grader.context import Inconclusive
 from _d4_helpers import Client, fresh_cid, hold_until, response_ok, write_json
 from _d4_record import History
 

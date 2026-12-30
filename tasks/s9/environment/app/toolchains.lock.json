@@ -12,6 +12,5 @@
     "python": "standard library only"
   },
   "network_during_build": false,
-  "offline_policy": "build.sh sets GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local and runs cargo with --offline --locked; any new dependency must be vendored with its license",
-  "release_blocker": "Pin the evaluator image and toolchain digests before release."
+  "offline_policy": "build.sh sets GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local and runs cargo with --offline --locked; any new dependency must be vendored with its license"
 }

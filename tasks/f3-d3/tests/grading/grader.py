@@ -111,8 +111,8 @@ def main():
     parser.add_argument("--throughput-trial", action="store_true", help="isolated single cases, no grading result")
     args = parser.parse_args()
     if args.throughput_trial:
-        sys.path.insert(0, str(HERE.parents[3] / "grader"))
-        import f3_throughput as trial
+        sys.path.insert(0, str(HERE.parent))
+        import throughput as trial
     # Keep the venv launcher symlink while making it independent of replay's cwd.
     args.python = Path(os.path.abspath(args.python))
     args.submission, args.out = args.submission.resolve(), args.out.resolve()

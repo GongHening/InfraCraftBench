@@ -1,4 +1,4 @@
-$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae. Generated; edit D2/meta.yaml and hidden/rdt.yaml.
+$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae.
 task: F2-D2
 variant: p000
 environment: formal (spec §16-19)
@@ -239,49 +239,8 @@ deliberate_blanks:
   should_clauses:
   - REQ-F2-SEM-005
 calibration:
-  status: provisional-design-estimate
-  date: 2026-10-20
-  thresholds:
-    warmup_s: 60
-    slo_window_s: 1200
-    slo_decision:
-    - min_requests: 459
-      max_misses: 0
-    - min_requests: 662
-      max_misses: 1
-    - min_requests: 838
-      max_misses: 2
-    - min_requests: 1001
-      max_misses: 3
-    - min_requests: 1157
-      max_misses: 4
-    - min_requests: 1307
-      max_misses: 5
-    slo_drain_s: 120
-    rate_conv: 0.7
-    ttft_mult: 6
-    ttft_add_ms: 15000
-    conv_max_tokens: 1024
-    tpot_mult: 5
-    tpot_add_ms: 5
-    tpot_min_tokens: 16
-    event_lag_ms: 250
-    event_lag_pct: 99
-  rule: spec Section 11.3 step 8, slowest reference binds; formula per reference, loosest value frozen
-  basis: 'analytic discrete-event simulation of the SimAccel latency model with lognormal stand-ins for the Azure
-    2023 conversation trace: static batching saturates at about 2.48 req/s, a serial engine at about 0.65 req/s;
-    rate_conv = 0.7 req/s, ttft_add_ms = 15000'
-  references:
-    go:
-      status: not built
-    cpython:
-      status: not built
-  to_do:
-  - calibrate on the Go and CPython references (10 fresh deployments each) with the A/A, slowdown-mutant (MUT-F2-D2-L2-T12-02,
-    -03), serial-engine (MUT-F2-D2-L1-T12-01) and second-implementation checks
-  - decide the D2-specific ttft_add_ms against the family's +50 ms, and the CPython reference capacity versus rate_conv
-  - retrieve the Azure conversation trace and choose the hidden windows
-  host: not measured (grading VM pool)
+  parameters: ../tests/params.json
+  scope: "The native parameters are design values without independent host calibration. See environment/task/spec.md Section 7 for the single-host comparison."
   n_seed:
     F2-D2-LEAF-001: 1
     F2-D2-LEAF-002: 1
@@ -320,21 +279,3 @@ forbidden:
 - inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server, Ray Serve LLM and
   similar)
 - inference gateways and OpenAI-compatible proxies (LiteLLM proxy, KServe, Envoy AI Gateway, llm-d and similar)
-certification:
-  hard_task: not-certified
-  qa: none yet
-changelog:
-- date: 2026-10-20
-  change: first authoring draft of the F2-D2 task package (task book, cards, workloads, hidden design); not graded
-    or validated
-  reason: owner request to start the F2-D2 task pack early, authoring only (no grading, no validation)
-  version: 1.0.0-dev
-- date: 2026-10-20
-  change: 'editor pass after four reviews (render check, blind reader, rules audit, domain): ERR-002/SSE-005 cut
-    at the status line; ERR-002#s3 excludes requests hit by a later injection; overload burst shape visible (prompt_tokens
-    <= 256, max_tokens <= 256); ERR-001 counting rule visible; DEP-002 split, #s3 endpoints file before LoadModel
-    returns; SLO-001 decision table visible, #s3 token pacing (250 ms, 99 %), TPOT judged from 16 tokens, WL-F2-CONV
-    max_tokens capped at 1024; OBS-003 per-model comparison only for 200, grader values for non-streaming requests
-    from the device log; FAQ-19; R2/R3 wording; 68 sentences. Not graded or validated.'
-  reason: review dispositions
-  version: 1.0.0-dev

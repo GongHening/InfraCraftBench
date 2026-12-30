@@ -128,7 +128,7 @@ restart budget, Gloo configuration, memory limits and metric accuracy still appl
 
 | ID | Level | Requirement |
 |---|---|---|
-| REQ-S19-MEM-001 | MUST | Job field activation_recompute true enables stage-level activation recomputation; WL-S19-LONG (L=1024, M=8, 3 steps) completes with worker-node cgroup memory.peak at most 1610612736 bytes (1.5 GiB, provisional) on every stage node, zero OOM kills under the 2 GiB node limit, and the reference trajectory. |
+| REQ-S19-MEM-001 | MUST | Job field activation_recompute true enables stage-level activation recomputation; WL-S19-LONG (L=1024, M=8, 3 steps) completes with worker-node cgroup memory.peak at most 1610612736 bytes (1.5 GiB) on every stage node, zero OOM kills under the 2 GiB node limit, and the reference trajectory. |
 
 ### 4.4 Cross-stage checkpoints
 
@@ -177,7 +177,7 @@ restart budget, Gloo configuration, memory limits and metric accuracy still appl
 | REQ-S19-OBS-003 | MUST | Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 5 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason. |
 | REQ-S19-OBS-004 | SHOULD | worker_failed and hang_detected events carry details.wait_for with one entry per stage (stage, phase, peer, progress_age_ms) taken at detection time. |
 
-### 4.9 Throughput (provisional)
+### 4.9 Throughput
 
 | ID | Level | Requirement |
 |---|---|---|

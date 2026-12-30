@@ -1,7 +1,7 @@
 # Tasks
 
 InfraCraftBench has 25 tasks in three domains and three formats. This page helps you choose tasks and shows how a task is
-built. The task table with the current grader images is in the [main README](../README.md#tasks).
+built. The task table with links to each configuration is in the [main README](../README.md#tasks).
 
 ## Domains
 
@@ -57,38 +57,36 @@ The *depth* in `task.toml` rates difficulty from 2 to 6. Composite tasks have no
 
 ## Host requirements
 
-Host figures are for grading and come from `[verifier.host]` in `task.toml`. A dash means that this table has no such key, not that the need
-is zero. For several tasks the CPU figure means physical cores, as comments and `requires` in `task.toml` explain. "Reference
-run" is the duration of the registered run of the reference solution. A paired grading run takes longer, because the submission
-and the reference both run.
+The grading requirements come from `[verifier.host]` in each `task.toml`. A dash indicates an unspecified value.
+Some tasks require physical cores. See the comments and `requires` for the exact CPU requirements.
 
-| Task | Depth | Host CPUs | Host memory | Host disk | Reference run |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| F1-D2 | 2 | 12 | – | – | 44 min |
-| F1-D3 | 3 | 12 | – | – | 78 min |
-| F1-D4 | 4 | 18 | – | – | 52 min |
-| F1-D5 | 5 | – | – | 10 GB | 42 min |
-| F2-D2 | 2 | 12 | – | – | 47 min |
-| F2-D3 | 3 | 8 | – | – | 50 min |
-| F2-D4 | 4 | 14 | 16 GB | 5 GB | 79 min |
-| F3-D2 | 2 | 20 | – | 35 GB | 10 min |
-| F3-D3 | 3 | 20 | – | 40 GB | 19 min |
-| S1 | 5 | 9 | 30 GB | 4 GB | 22 min |
-| S2 | 6 | 40 | 150 GB | 30 GB | 33 min |
-| S3 | 5 | 15 | – | 3 GB | 30 min |
-| S5 | 6 | – | – | 6 GB | 23 min |
-| S8 | 6 | 23 | – | 48 GB | 41 min |
-| S9 | 5 | – | 30 GB | 10 GB | 27 min |
-| S11 | 6 | 20 | – | – | 43 min |
-| S12 | 5 | 16 | – | – | 27 min |
-| S13 | 5 | 8 | – | – | 32 min |
-| S14 | 5 | 12 | 12 GB | 5 GB | 12 min |
-| S18 | 6 | 14 | – | – | 40 min |
-| S19 | 6 | 30 | – | – | 45 min |
-| S20 | 5 | 10 | – | 30 GB | 42 min |
-| X2 | – | 4 | – | 8 GB | 14 min |
-| X3 | – | 16 | 36 GB | 40 GB | 38 min |
-| X5 | – | 36 | – | 80 GB | 20 min |
+| Task | Depth | Host CPUs | Host memory | Host disk |
+| --- | ---: | ---: | ---: | ---: |
+| F1-D2 | 2 | 12 | – | – |
+| F1-D3 | 3 | 12 | – | – |
+| F1-D4 | 4 | 18 | – | – |
+| F1-D5 | 5 | – | – | 10 GB |
+| F2-D2 | 2 | 12 | – | – |
+| F2-D3 | 3 | 8 | – | – |
+| F2-D4 | 4 | 14 | 16 GB | 5 GB |
+| F3-D2 | 2 | 20 | – | 35 GB |
+| F3-D3 | 3 | 20 | – | 40 GB |
+| S1 | 5 | 9 | 30 GB | 4 GB |
+| S2 | 6 | 40 | 150 GB | 30 GB |
+| S3 | 5 | 15 | – | 3 GB |
+| S5 | 6 | – | – | 6 GB |
+| S8 | 6 | 23 | – | 48 GB |
+| S9 | 5 | – | 30 GB | 10 GB |
+| S11 | 6 | 20 | – | – |
+| S12 | 5 | 16 | – | – |
+| S13 | 5 | 8 | – | – |
+| S14 | 5 | 12 | 12 GB | 5 GB |
+| S18 | 6 | 14 | – | – |
+| S19 | 6 | 30 | – | – |
+| S20 | 5 | 10 | – | 30 GB |
+| X2 | – | 4 | – | 8 GB |
+| X3 | – | 16 | 36 GB | 40 GB |
+| X5 | – | 36 | – | 80 GB |
 
 Read the whole `[verifier.host]` table before you grade a task for the first time. `kernel` sets a minimum kernel version for some
 tasks. `requires` lists other needs, such as FUSE, cgroup v2, free subnets, physical cores, a tmpfs, or free space that the columns
@@ -96,36 +94,49 @@ above do not show (12 GiB for S11 and 16 GiB for S12, for example).
 
 ## Anatomy of a task
 
-The layout follows [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1):
+All tasks use the same public and private boundaries. S14 illustrates the [task directory](../tasks/s14/).
 
 ```text
-tasks/s14/
-├── instruction.md      task statement, the only prompt the agent needs
-├── task.toml           metadata, grading profile, grader image, host requirements
-├── environment/        build context of the agent image
-│   ├── Dockerfile
-│   └── app/            starter code and task documents (task/ in some ladder tasks)
+tasks/<id>/
+├── README.md                   Maintainer notes
+├── task.toml                   Metadata, profile, scoring mode, host and runtime
+├── instruction.md              Agent prompt
+├── environment/
+│   ├── Dockerfile              Agent image
+│   └── app/ or task/           Starter tree or public specification
 ├── solution/
-│   ├── solve.sh        puts the reference solution in place
-│   └── app/            files the reference adds or changes
-├── tests/
-│   ├── test.sh         entry point for grading
-│   ├── run             the task's adapter, called by the supervisor
-│   ├── profile.json    checks, seeds, roles and coverage rules
-│   ├── rubric.json     capability groups and their points
-│   ├── performance.json  metrics of the same-host comparison (not in F3)
-│   └── release.json    digests of the runtime images
-└── README.md           maintainer notes: grading details, planted defects, reference solution
+│   ├── solve.sh                Apply the reference solution
+│   ├── app/                    Reference files
+│   └── deleted.txt             Optional deletions from the starter
+└── tests/
+    ├── test.sh                 Executable adapter invoked by the supervisor
+    ├── profile.json            Seeds, roles, coverage, checks and external inputs
+    ├── rubric.json             Groups and binary point values
+    ├── performance.json        Where the task measures performance
+    ├── runtime/                Task-specific image or tool recipes when needed
+    └── ...                     Drivers, evaluators, workloads and fixtures
 ```
 
-Only `instruction.md` and `environment/` are for the agent.
+Give the agent only `instruction.md` and the environment built from `environment/`. Six ladder tasks start
+from documents under `/task` and work in `/workspace`. F2 supplies Go modules in `vendor/`. The other 19 start from code under `/app`.
+The adapter may be a shell program or delegate to a Python driver. Its private interface is
+`tests/test.sh --repo CHECKOUT --out DIR [--submission DIR]`. Use `./icb grade --task ID --out DIR`
+to run the supervisor, obtain a verified result and preserve paired comparisons.
 
-Inside the environment, the documents under `task/` usually include `spec.md` (the full specification), a list of requirements with
-IDs, and `interfaces/` (the contracts for ports, files, APIs and deployment that the grader relies on). Every task also asks for a
-`STATUS.yaml` with the agent's own assessment of each requirement. The claims never earn points, but in many tasks a missing or malformed file fails
-a required check.
+Each task contains its complete verifier, including checks inherited from earlier ladder levels. A task can be
+graded with the runner and its declared dependencies even when no other task directory is present. The
+[staging rules](../src/infracraftbench/runner/sources.py) reject paths into `tasks/` in `profile.json` inputs.
 
-Task IDs are lower case in directory names (`tasks/f1-d2`) and upper case everywhere else (`F1-D2`).
+- `[verifier].performance` in `task.toml` selects `inline`, `separate` or `none`. Optional `positive_metrics`
+  lists metric names or suffix patterns for which a zero observation is invalid.
+- A task with `custom_comparison = true` supplies `tests/comparison.py`. Both live scoring and replay load it
+  from the checkout. [F1-D5](../tasks/f1-d5/tests/comparison.py) applies a joint rule to paired windows.
+- `tests/profile.json` lists the external source files and directories used at grading time. Keep workload
+  preparation, test selection, verdicts, diagnostics and their fixtures inside the task.
 
-These tasks are not packaged for the Harbor CLI. Their `test.sh` starts a grader on the host's Docker engine, because a run
-needs several containers, networks and fault injection.
+Each `[runtime]` table selects names from the [image](../images/catalog.toml) and [asset](../assets/catalog.toml)
+catalogs. A task can declare a missing interpreter symlink in `[runtime.missing_links]`. The launcher restores
+it only in a private copy of the package, leaving caller overrides alone. Task IDs are uppercase in reports and lowercase in paths. The two F3 tasks have no performance policy. Their throughput trials remain independent diagnostics.
+
+This layout requires the InfraCraftBench supervisor and a
+local Docker engine. Running the task directory through the Harbor CLI alone cannot reproduce the supervisor's observations.

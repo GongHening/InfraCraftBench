@@ -1,2 +1,0 @@
-# Unified diff context adds a space in front of the original Go tabs.
-paired-idload.patch whitespace=-space-before-tab

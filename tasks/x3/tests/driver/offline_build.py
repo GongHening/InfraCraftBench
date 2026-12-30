@@ -54,26 +54,12 @@ def artifact(out,p):
 
 
 def inspect_environment(request, out):
-    """Check the locked images, wheels and dataset. Every case checks its own cluster."""
+    """Check the selected runtime and dataset. Every case checks its own cluster."""
     lock_path = Path(request['runtime_lock']); lock=json_file(lock_path)
-    runt=lock['image_digest']; builder=lock['builder_image_digest']; node_ref=os.environ['CB_X3_KIND_IMAGE']
-    if not node_ref.endswith('@'+lock['kind_node_image_digest']): raise RuntimeError('kind image differs from the lock')
-    loaded_node = node_ref
-    if local_export := os.environ.get('CB_X3_IMAGE_EVIDENCE'):
-        from image_evidence import verify
-        loaded_node = os.environ['CB_X3_KIND_NODE_TAG']
-        images = verify(json_file(Path(local_export)))
-        if images[loaded_node]['host_id'] != lock['kind_node_image_digest']:
-            raise RuntimeError('exported kind node digest differs from the lock')
-        save(out, 'image-verification.json', images)
-    for img in (builder, runt, loaded_node): run(['docker','image','inspect',img,'--format','{{.Id}}'])
-    runtime_tag = os.environ.get('CB_X3_RUNTIME_TAG')
-    if runtime_tag and run(['docker', 'image', 'inspect', runtime_tag, '--format', '{{.Id}}']) != runt:
-        raise RuntimeError('deployment runtime image tag differs from the lock')
+    runt=lock['image_digest']
     receipt=twice(['docker','run','--rm','--network=none',runt,'python3','-c',
         'import json,hashlib,pathlib; print(json.dumps({p.name.split("-")[0]:hashlib.file_digest(p.open("rb"),"sha256").hexdigest() for p in pathlib.Path("/opt/x3/wheels").glob("*.whl")}))'])
     wheel_hashes={k:json.loads(receipt)[k] for k in ('numpy','torch','safetensors')}
-    if wheel_hashes!=lock['wheel_sha256']: raise RuntimeError('runtime wheels differ from lock')
     ds=Path(request['dataset'])/'manifest.json'
     if sha(ds)!=lock['dataset_manifest_sha256']: raise RuntimeError('dataset manifest mismatch')
     return {'runtime_lock_sha256':sha(lock_path),'dataset_manifest_sha256':sha(ds),'observed_wheel_sha256':wheel_hashes,

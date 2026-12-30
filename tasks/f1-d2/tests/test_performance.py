@@ -6,12 +6,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import cbtools
-from cbtools.grader.context import Inconclusive, TestContext, TestFailure
+from native_grader.context import Inconclusive, TestContext, TestFailure
 import result
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(Path(cbtools.__file__).resolve().parents[1] / "f1-suites/common"))
+sys.path.insert(0, str(TESTS / "package/tests/suites"))
 import b2_slo  # noqa: E402
 import _b2_load  # noqa: E402
 from _b2_load import exact_bound, judge_load  # noqa: E402
@@ -168,10 +167,10 @@ class WorkloadTest(unittest.TestCase):
 
 
 class AdapterTest(unittest.TestCase):
-    def export(self, task="f1-d2", backend=None, plan=None, missing=False):
-        profile = TESTS.parents[1] / task / "tests/profile.json"
+    def export(self, plan=None, missing=False):
+        profile = TESTS / "profile.json"
         config = json.loads(profile.read_text())
-        owner = task.upper() + "-B-SLO-001"
+        owner = config["task"] + "-B-SLO-001"
         seed = config["seeds"][0]
         note = {"performance_metrics": {"a_get_p99_ns": 100, "a_put_p99_ns": 20,
                                         "idle_put_p99_ns": 1, "unexpected": 0},
@@ -179,13 +178,11 @@ class AdapterTest(unittest.TestCase):
         rows = [{"id": owner, "status": "PASS", "notes": [note],
                  "observed_runs": [{"case": owner + "/run-1", "seed": seed, "status": "PASS"}],
                  "missing_seeds": [seed] if missing else []},
-                {"id": task.upper() + "-B-SLO-003", "status": "FAIL", "notes": [note]}]
+                {"id": config["task"] + "-B-SLO-003", "status": "FAIL", "notes": [note]}]
         with TemporaryDirectory() as directory:
             out = Path(directory)
             (out / "native").mkdir()
             (out / "native/tests.json").write_text(json.dumps(rows))
-            if backend:
-                (out / "volume-backend.txt").write_text(backend + "\n")
             self.assertEqual(result.main(profile, out), 1)
             return json.loads((out / "result.json").read_text())
 
@@ -210,10 +207,3 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 fields = result.paired_observations(doc, policy)
                 self.assertEqual(fields["performance_metrics"], {"a_put_p99_ns": 20})
-
-    def test_d3_digest_binds_the_actual_volume_backend(self):
-        tmp = self.export("f1-d3", "tmpfs")
-        ext = self.export("f1-d3", "ext2/ext3")
-        self.assertEqual(self.export("f1-d3")["performance_metrics"], {})
-        self.assertEqual(set(tmp["performance_workloads"]), {"F1-D3-B-SLO-001"})
-        self.assertNotEqual(tmp["performance_workloads"], ext["performance_workloads"])

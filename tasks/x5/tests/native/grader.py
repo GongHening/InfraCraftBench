@@ -36,9 +36,9 @@ CAPABILITIES = {"two-region-kind", "offline-image-build", "wan-proxy-faults", "w
 FACILITY_NAMES = ("driver", "runtime_lock", "dataset", "simaccel_lib", "simtok_lib", "salt_file", "simaccel_tree")
 LOCAL_DEPENDENT = {"X5-SDK-001", "X5-SDK-002", "X5-SDK-003", "X5-SDK-004", "X5-SDK-005", "X5-OPS-001", "X5-OPS-004"}
 DRIVER_TIMEOUT_S = 72 * 3600
-LIMITATIONS = ["Thresholds are provisional, uncalibrated development values.",
+LIMITATIONS = ["The two-region thresholds lack independent calibration.",
                "The trusted two-region driver, witness, WAN proxy and collectors are external and not part of this package.",
-               "No reference platform has been run; runtime acceptance of this grader is pending."]
+               "This standalone report does not certify a reference run or the grading environment."]
 
 
 class Rows:

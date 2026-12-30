@@ -9,11 +9,10 @@ part of the contract.
 
 ## Single-host profile
 
-The active single-host profile uses the same functional contracts as the six-node development
-design in the spec. It starts the build artifacts directly and uses deterministic device
+The single-host grader enforces the functional contracts in §4 of the specification. It starts the build artifacts directly and uses deterministic device
 evidence for TIM-001 through TIM-003. It checks cold isolation, full private reuse through
 pressure, and shared residency. The workloads in §5.1–5.8 of the spec, including the statistical
-AUC experiments, describe the development design only. The build outputs, launch commands, tenant
+AUC experiments, are for local six-node experiments only. The build outputs, launch commands, tenant
 count and configuration are specified in
 [the single-host interface](task/interfaces/deploy.md#8-single-host-grading-interface).
 DEP-001 checks service readiness after direct launch, API and SDK regressions, the
@@ -45,7 +44,7 @@ generic SimAccel card. Every token must still come from the device for its reque
 
 ## Results
 
-- The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups
+- The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups
   allocate 80 points to functional checks, split equally within each group. Checks with performance
   measurements share the remaining 20 points equally, with one performance item per check.
   Performance points require all functional checks to pass. Each performance item passes when all

@@ -1,8 +1,9 @@
 # S3: Juniper, checkpoint pauses in a distributed training platform
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S3` to build the local image `infracraftbench-grader:s3`, then run `tasks/s3/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S3 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -17,13 +18,12 @@ The grading profile is `juniper-single-host-v5`. The value `juniper-single-host-
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement given to the agent. Relative paths in it start from `/app`. |
-| `task.toml` | Task metadata: name of the grading profile, and grading host requirements. |
+| `task.toml` | Grading profile, host requirements and runtime dependencies. |
 | `environment/Dockerfile` | The image the agent works in: the toolchain image plus the starter code under `/app`. |
 | `environment/app/` | The starter code, that is, everything the agent sees in `/app`. `codebase/` is the platform code that may be changed: `controller/` is the Go controller and `io/` is the C++ I/O service, alongside `idtrain.py`, `io_client.py`, `node.py`, the command line `trainctl`, and `tests/`. `codebase/workload/` is the immutable training workload. `task/` is the immutable contract: `spec.md`, `requirements.json`, the interface descriptions under `interfaces/`, the public fault plan `faults/plans.json`, the node topology `topology.json`, and `immutable.json`, which lists the SHA-256 of the immutable files. `STATUS.yaml` is the initial declaration file mentioned in the task statement, with one entry per requirement, all in state `not_done`. |
 | `solution/solve.sh` | Places the reference solution on top of the starter code. |
 | `solution/app/` | The 8 files that the reference solution changes or adds relative to the starter code. The changed files are `STATUS.yaml`, `deploy.sh`, `codebase/controller/main.go`, `codebase/idtrain.py` and `codebase/node.py`. The added files are `codebase/juniper_io.py` (the I/O node service, written in Python), `codebase/juniper_store.py` (transactional storage over the local and BlobStore tiers) and `codebase/checkpoint-transport.md` (a description of the transport protocol). |
-| `tests/test.sh` | Grades one submission under the [dual scoring rules](../../docs/scoring.md), or the reference solution when `--submission` is not given. |
-| `tests/run`, `tests/evaluate.py` | The grader's entry point and main procedure: prepare, build, run the cases by seed, start the verdict container. |
+| `tests/test.sh`, `tests/evaluate.py` | The grader's entry point and main procedure: prepare, build, run the cases by seed, start the verdict container. |
 | `tests/prepare.py` | Verifies the offline assets, assembles the code under test, and changes the training workload and the reference solution to the grading scale. |
 | `tests/cluster.py`, `tests/control.py` | The six node containers, private network, audit receiver and packet capture of one case; `control.py` is how the comparison cases are started. |
 | `tests/observe.py`, `tests/phase.py`, `tests/observations.py`, `tests/blobstore.py`, `tests/wire.py` | Phase observation and fault injection, the phase callbacks on the side of the code under test, memory and storage sampling, BlobStore, and statistics over the packet capture file. |
@@ -36,12 +36,10 @@ The grading profile is `juniper-single-host-v5`. The value `juniper-single-host-
 | `tests/test_performance.py` | Re-verifies duration collection, event order, missing evidence and other positive and negative examples from synthetic events. |
 | `tests/test_checkpoint.py` | Uses a local BlobStore to verify the reservations of the four ranks, that publication happens only after the last shard is written, and that old publication requests are terminated at a switch. It can be run in this directory with `python3 -B tests/test_checkpoint.py`. |
 | `tests/plan.py`, `tests/compact_plan.py` | The 54 cases at the original scale, and the rules that convert them to the grading scale. |
-| `tests/oracle_workload/` | The grader's training workload, byte-for-byte identical to `environment/app/codebase/workload/`. `prepare.py` copies the four-rank numerical replay program from `tasks/f3-d3/tests/grading/replay.py` and adjusts the evaluation interval in the copy. |
+| `tests/oracle_workload/` | The grader's training workload, byte-for-byte identical to `environment/app/codebase/workload/`. `prepare.py` stages the local four-rank verifier `tests/replay.py`. It evaluates every 50 steps for runs of 220 or 600 steps and every 10 steps otherwise. |
 | `tests/baseline_idtrain.py`, `tests/comparison_idtrain.py` | Two `idtrain` implementations for comparison: a baseline that writes no checkpoints, and a control that writes both storage tiers synchronously. |
 | `tests/score.py` | Computes the 17 checks and the verdict from the collected records. |
 | `tests/profile.json` | The grading profile: name, seeds, roles, checks and the identifier of every case. |
-| `tests/release.json` | The digests of the images used by this task. |
-| `tests/runtime-lock.json` | The lock of the training runtime: the versions of Python, torch, numpy and safetensors, the SHA-256 of the three wheels, and the SHA-256 of the corpus manifest. |
 | `tests/checks.json` | A prose description of the 17 checks, with step numbers written at the original scale of the task statement, and the requirements each one maps to. No program reads it. What is actually verified at the grading scale is in the table of checks below. |
 | `tests/performance.json` | The 9 performance metrics with their checks and comparison directions. |
 
@@ -51,26 +49,26 @@ The starter code is built with `deploy.sh build` and needs Go, a C++ compiler, P
 
 ### Entry point and images
 
-`tests/test.sh --out NEW_DIR [--submission DIR]` calls `grader/grade`, which starts the local grader image by default. The grader image includes Python, sudo, the Docker client and tcpdump, so the host needs only a Docker engine and bash. The launcher in the image pulls and verifies the two images below according to `tests/release.json`, then runs `tests/run`.
+`./icb grade --task S3 --out NEW_DIR` starts the shared grader, which supplies Python, sudo, the Docker client and tcpdump. The launcher prepares the two dependencies selected in `task.toml` before the supervisor runs `tests/test.sh`.
 
-- Toolchain image `toolchain-abd627d7`. The submission is built in this image, and the six node containers, the numerical replay containers and the verdict container also start from it. The grader refers to it by the local tag given by `IMAGE` in `tests/prepare.py`, and the launcher binds this tag according to `tags` in `tests/release.json`. `evaluate.py` verifies that the image ID of the tag equals `IMAGE_ID` in `prepare.py`, and exits with status 3 if it does not.
-- Asset image `s3-assets-v1-20261203-94320ef2`. The launcher unpacks it into a temporary directory and points the environment variable `CB_S3_ASSETS` to that directory. Without this variable, `tests/run` exits with status 3.
+- Toolchain image `toolchain-abd627d7`. The submission is built in this image, and the six node containers, the numerical replay containers and the verdict container also start from it. The `toolchain` entry in [images/catalog.toml](../../images/catalog.toml) defines the local alias used by `IMAGE` in `tests/prepare.py`.
+- Asset image `s3-assets-v1-20261203-94320ef2`. The launcher resolves `s3-assets` in [assets/catalog.toml](../../assets/catalog.toml), unpacks it into a temporary directory and points the environment variable `CB_S3_ASSETS` to that directory. Without this variable, `tests/test.sh` exits with status 3.
 
 The asset directory contains the following. `runtime()` in `prepare.py` verifies every entry before use.
 
 | Entry | Contents and how they are verified |
 | --- | --- |
-| `cpython-3.13.16-linux-x86_64-gnu/` | The CPython used for training and replay. The SHA-256 of `bin/python3.13` is pinned in `PYTHON_SHA` in `prepare.py`. |
-| `wheels/` | The wheels of torch 2.14.1+cpu, numpy 2.5.5 and safetensors 0.8.0. Their SHA-256 is compared with `wheel_sha256` in `tests/runtime-lock.json`. |
+| `cpython-*-linux-x86_64-gnu/` | CPython used for training and replay. |
+| `wheels/` | The torch, numpy and safetensors wheels for the selected runtime. |
 | `extra/` | The pure Python packages torch depends on: filelock 4.2.4, fsspec 2026.9.0, jinja2 3.1.6, MarkupSafe 3.0.3, mpmath 1.3.0, networkx 3.7, sympy 1.14.0, typing-extensions 4.16.0. |
 | `corpus-v1/` | The training corpus: manifest, token files for training and evaluation, tokenizer. The SHA-256 of the manifest is compared with `dataset_manifest_sha256` in the lock file, and every file is then compared with the manifest. |
-| `runtime-lock.json` | Must be byte-for-byte identical to `tests/runtime-lock.json`. |
+| `runtime-lock.json` | Describes the training environment and identifies the corpus used by the replay. |
 
 The interpreter in the assets has no dependencies installed. On first use, the grader unpacks the wheels into the interpreter's `site-packages` and then copies `extra/`, without network access. The grader runs as root, and after installing it changes the owner of these files to the owner of the interpreter directory, so the account that unpacked the assets can delete them.
 
 ### Procedure
 
-When `tests/run` is not root, it re-executes `evaluate.py` as root through `sudo -n`. Root is needed because the grader reads `/proc` entries and cgroups of processes in the node containers, sends signals through pidfds, and captures packets on the Docker bridge.
+When `tests/test.sh` is not root, it re-executes `evaluate.py` as root through `sudo -n`. Root is needed because the grader reads `/proc` entries and cgroups of processes in the node containers, sends signals through pidfds, and captures packets on the Docker bridge.
 
 1. Preflight. `evaluate.py` verifies the host requirements, images and assets, and copies `environment/app`, the training workload and the replay program to `work/` in the output directory. This step does not touch the submission. If a requirement is not met, it exits with status 3, writes no `result.json`, and gives the reason in the last line of output.
 2. Assembly. Without `--submission`, `install()` runs `solution/solve.sh` to obtain the reference solution; with it, the submitted directory is overlaid on `work/app`. `codebase/workload` in the submission is never used: the training processes run the copy that the grader makes from `environment/app/codebase/workload` and changes to the grading scale, which is mounted at `/opt/idd/train` in the node containers.
@@ -80,7 +78,7 @@ When `tests/run` is not root, it re-executes `evaluate.py` as root through `sudo
 
 If creating the network and node containers fails (no code under test has run at that point), or if a comparison case, a numerical replay or the verdict container fails, the grader does it once more. Cases of the platform under test are not redone.
 
-`tests/run` passes its remaining arguments to `evaluate.py` unchanged. `--lanes N` sets the number of seeds that run at the same time; the default is 3. `--development-case ID` runs only the specified case, without a verdict and without writing `result.json`, and is for debugging only. `--image NAME` refers to the toolchain image by another local name; its image ID must still equal `IMAGE_ID`.
+When invoking `tests/test.sh` directly, pass `--lanes N` to set the number of concurrent seeds (default 3) or `--development-case ID` for a single debugging case without a verdict or `result.json`. The adapter’s `--image NAME` selects a local toolchain image. The `--image` option of `./icb grade` selects the shared grader.
 
 ### Grading scale
 
@@ -194,13 +192,12 @@ A test that does not pass never earns points, and this includes build failures, 
 - Privileged containers allowed: the grader container runs privileged and uses the host's PID, network and cgroup namespaces.
 - `/dev/shm` is a tmpfs with 2 GiB free for each seed that runs at the same time, 6 GiB in total by default. The nodes' `/data`, the shared volume, the BlobStore data and the Unix sockets used for observation are all under `/dev/shm/infracraft-s3-*`. When a case ends, each node's `/data` and the BlobStore log are copied to the output directory, and this staging directory is then deleted. If grading is interrupted, these directories remain and must be deleted by hand.
 - At least 3 GiB free on the filesystem that holds the output directory.
-- Docker uses the containerd image store: the grader compares the image ID of the toolchain image with its manifest digest, and the two are equal only with this kind of store.
 
 There is no recorded figure for the memory requirement. The memory limits of the node containers add up to 36 GiB per seed; this is a limit, not actual usage.
 
 ## Planted defects
 
-The starter code has 9 registered defects and 1 unrelated distraction. The list was registered when the task was written. Paths are relative to `environment/app/codebase/`.
+The starter code contains 9 planted defects and 1 unrelated distraction. Paths are relative to `environment/app/codebase/`.
 
 | ID | Location | Defect | Checks |
 | --- | --- | --- | --- |
@@ -219,4 +216,4 @@ The starter code has 9 registered defects and 1 unrelated distraction. The list 
 
 - After changing the interfaces, statement or plan in `task/`, update the SHA-256 values in `environment/app/task/immutable.json` by relative path. `tests/oracle_workload/`, used by the numerical replay, and `codebase/workload/` of the starter code must stay byte-for-byte identical.
 - The public plan `task/faults/plans.json` agrees with the original-scale cases in `tests/plan.py`. The reduced cases are still written to `tests/profile.json` under these identifiers. Changing a check also requires updating `task/requirements.json`, `STATUS.yaml`, `tests/checks.json` and the verdict entry point.
-- `inputs` in `tests/profile.json` includes the replay program of F3-D3. During grading, `provenance.json` stores the per-file digests of the reference solution's overlay files and of the code under test.
+- The source inventory includes `tests/replay.py` with the rest of this task. During grading, `provenance.json` stores the per-file digests of the reference solution's overlay files and of the code under test.

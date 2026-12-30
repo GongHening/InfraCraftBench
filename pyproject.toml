@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infracraftbench"
+version = "1.0.0"
+description = "Single-host infrastructure benchmark runner and scoring tools"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["tomli>=1.2; python_version < '3.11'"]
+
+[project.scripts]
+icb = "infracraftbench.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"infracraftbench.reporting" = ["ranking.json"]
+"infracraftbench.runner" = ["*.sh"]

@@ -9,14 +9,8 @@ depth = 3
 
 [verifier]
 profile = "single-host-v3-paired"
-reference_run = "single-host-f1-d3-1ca3150c45fe4c65b7b1cbfe428a5003"
-reference_duration_sec = 4703
-reference_inputs_sha256 = "87579beb0c424858b0c3dbb31bd0dbf6cdad41e2324ab847538584dd266e038b"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:bc75410e9427043d7ee69d21552b55a5abb91c6ce151a82b2456e919500d076e"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "inline"
+positive_metrics = ["w_put_ops_s"]
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -24,7 +18,11 @@ cpus = 16                 # instruction.md: vCPUs available to the agent's workl
 memory = "58G"            # instruction.md: 58 GiB
 
 [verifier.host]
-cpus = 12                 # four for the node n1, eight for load generators and checkers (tasks/f1-d2/tests/evaluate.py)
+cpus = 12                 # four for the node n1, eight for load generators and checkers (tests/evaluate.py)
 # The virtual volume keeps its files in a new directory below /dev/shm, or below the directory that
 # CB_F1_D3_VOLUME_ROOT names; the file system there has to be tmpfs or ext4.
 requires = ["rootful Docker engine", "FUSE (/dev/fuse)", "tmpfs at /dev/shm, or CB_F1_D3_VOLUME_ROOT on tmpfs or ext4"]
+
+[runtime]
+images = ["build", "native-node"]
+assets = ["f1-kit", "idload"]

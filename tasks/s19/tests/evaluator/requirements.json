@@ -128,7 +128,7 @@
   {
     "id": "REQ-S19-MEM-001",
     "level": "MUST",
-    "text": "Job field activation_recompute true enables stage-level activation recomputation; WL-S19-LONG (L=1024, M=8, 3 steps) completes with worker-node cgroup memory.peak at most 1610612736 bytes (1.5 GiB, provisional) on every stage node, zero OOM kills under the 2 GiB node limit, and the reference trajectory.",
+    "text": "Job field activation_recompute true enables stage-level activation recomputation; WL-S19-LONG (L=1024, M=8, 3 steps) completes with worker-node cgroup memory.peak at most 1610612736 bytes (1.5 GiB) on every stage node, zero OOM kills under the 2 GiB node limit, and the reference trajectory.",
     "checks": [
       "S19-NUM-004",
       "S19-MEM-001"
@@ -431,7 +431,7 @@
     "checks": [
       "S19-PRF-001"
     ],
-    "section": "4.9 Throughput (provisional)",
+    "section": "4.9 Throughput",
     "interfaces": [
       "metrics.md",
       "pipeline.md"
@@ -444,7 +444,7 @@
     "checks": [
       "S19-PRF-002"
     ],
-    "section": "4.9 Throughput (provisional)",
+    "section": "4.9 Throughput",
     "interfaces": [
       "metrics.md"
     ]

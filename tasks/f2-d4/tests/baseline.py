@@ -4,7 +4,7 @@ import sys
 import time
 import uuid
 
-from cbtools.grader.context import InfraError
+from native_grader.context import InfraError
 
 
 def measure(ctx):

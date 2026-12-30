@@ -13,11 +13,11 @@ import threading
 import time
 
 from cbtools.runtime.containers import APP_MOUNT, NODE_IMAGE, SERVICE_UID
-from cbtools.runtime.inference import InferenceCluster
-from cbtools.runtime.simaccel import SIM
+from native_grader.cluster import InferenceCluster
+from native_grader.simaccel import SIM
 from cbtools.runtime.namespace import AgentError, cpus_spec
 from cbtools.runtime.containers import sh
-from cbtools.grader.context import InfraError, TestFailure
+from native_grader.context import InfraError, TestFailure
 
 ENGINE = shlex.split(os.environ.get("CB_DOCKER", "docker"))
 LABEL = "org.infracraftbench.run"

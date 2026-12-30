@@ -211,16 +211,8 @@ REQ-F2-SEM-005:
 REQ-F2-SLO-001:
   level: MUST
   sentences:
-    s1: "Under workload WL-F2-CONV at 0.7 requests per second, at least 99% of the\
-      \ requests scheduled in a 1200 s measurement window that starts after a 60 s\
-      \ warm-up MUST be good as Section 7 of spec.md defines it (TTFT at most 6 \xD7\
-      \ base_TTFT + 15000 ms, TPOT at most 5 \xD7 base_TPOT + 5 ms, measured client-side\
-      \ by the grader from the scheduled send time), judged with the decision table\
-      \ of Section 7 of spec.md."
-    s2: Every request of such a run, warm-up included, MUST succeed with a response
-      that matches the oracle within 120 s of the time at which the last request of
-      the run was scheduled to be sent; a single request that does not fails the requirement
-      whatever the fraction of good requests.
+    s1: "Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic for requests scheduled in a 1200 s measurement window that starts after a 60 s warm-up MUST meet the paired speed rule in Section 7."
+    s2: "Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent. One missing, late or incorrect response fails this requirement."
     s3: At least 99% of the token events of such a run, and at least 99% of the token
       events of every streaming request that is the only chat completion request in
       flight, MUST arrive at the grader at most 250 ms after the device produced their

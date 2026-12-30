@@ -14,7 +14,7 @@ requirement; a metric is only checked against the device records it claims to co
 
 ## How results are decided
 
-- The `binary-v2` rubric gives every scored item a PASS or FAIL result. The capability groups
+- The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups
   allocate 80 points to functional checks, split equally within each group. Checks with performance
   measurements share the remaining 20 points equally, with one performance item per check.
   Performance points require all functional checks to pass. Each performance item passes when all
@@ -51,6 +51,10 @@ configuration. Each required latency in `task/spec.md` Section 4.9 must satisfy
 `0.95 × submission_ms ≤ reference_ms`. Scripted fault durations, minimum coverage, protocol behavior
 and event ordering still apply. The five plans of `task/spec.md` Section 6 each use one deployment.
 A response that has not ended 600 s after its request counts as failed.
+
+Skip the post-fault continuation delay only when the evaluator verifies that every affected
+reference stream delivered all its content before the fault. If the reference has a measured
+delay, the submission must also have one. A zero delay counts as a measurement.
 
 ## What earns no credit
 

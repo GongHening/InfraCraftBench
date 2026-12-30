@@ -7,7 +7,7 @@ out=$(realpath -m "$2")
 read -r -a docker <<< "${CB_DOCKER:-sudo -n docker}"
 image=${CB_S12_IMAGE:?set CB_S12_IMAGE to the image that builds the runtime}
 mkdir -p "$out"
-runtime="$repo/shared/simaccel"
+runtime="$repo/infrastructure/simaccel"
 if [[ -n ${CB_S12_GO_ROOT:-} ]]; then
     go_mount=(--mount "type=bind,src=$(realpath "$CB_S12_GO_ROOT"),dst=/toolchain/go,readonly")
     go_env=(-e 'PATH=/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin')
@@ -37,6 +37,4 @@ fi
         cp client/build/libsimaccel.so core/build/libsimaccel_core.so simtok/build/libsimtok.so /out/lib
         cp simtok/vocab/simtok-v0.merges /out/share
         cp daemon/bin/{simaccel-daemon,simaccel-control} /out/bin
-        cd /out
-        sha256sum bin/* lib/* share/* > SHA256SUMS
     '

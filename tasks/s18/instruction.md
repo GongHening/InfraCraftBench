@@ -63,7 +63,6 @@ correctness only. See `SCORING.md` and `task/interfaces/measurements.md`.
 The evaluator skips the separate writer recovery time only when it verifies
 that the reference used no separate writer process on any seed.
 When the reference reports a value, the submission must report one too.
-This rule supersedes the corresponding exception in `SCORING.md`.
 
 The single-host profile uses 24 steps, `memory_log2_rows=12` and two warmup
 steps. Use the runtime lock supplied at grading time. The runtime recipe pins

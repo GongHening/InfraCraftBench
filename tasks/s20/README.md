@@ -1,21 +1,22 @@
 # S20: Wren, an exactly-once, deterministic streaming data pipeline
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S20` to build the local image `infracraftbench-grader:s20`, then run `tasks/s20/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S20 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
 Wren is a training data service written for this task. The workers, written in Rust (`wren-worker`), normalize and tokenize the raw documents of several source corpora and pack them into fixed-length samples. The coordinator, written in Go (`wren-coord`), assigns data shards to the workers. The Python loader `wrenloader` in each training process draws samples from the sources, mixed by weight, and falls back to an in-process Python tokenizer when no worker is available (called the fallback below). The starter code handles the everyday path. However, after a restart of the training processes, a change in their number, a data node failure or a coordinator restart, it repeats or skips samples, the mixture proportions drift, the sample order is not reproducible, the fallback's tokenization differs from the worker's, and one slow data node stalls a training step for tens of seconds. The agent must modify the code according to change request WREN-CR-31 in `task/spec.md` and the interface cards under `task/interfaces/`, satisfy all 29 MUST requirements in `task/requirements.json` (3 further SHOULD requirements are only diagnostic), and preserve the behavior of the existing operations interfaces.
 
-The grading profile of this task is `single-host-v3`. The new scenario requires a second, read-only corpus to be published during training while the old version remains available for queries and replay. Newly added documents may displace documents of another source as the copy that deduplication keeps, so the content of a sample with a given number can change with the plan. Each source finishes its epoch of the old version on its own before starting an epoch of the new version. Even when one source is temporarily disabled, the other sources may switch first. The complete rules are in [revision.md](environment/app/task/interfaces/revision.md).
+The grading profile of this task is `single-host-v3`. The corpus update scenario requires a second, read-only corpus to be published during training while the old version remains available for queries and replay. Newly added documents may displace documents of another source as the copy that deduplication keeps, so the content of a sample with a given number can change with the plan. Each source finishes its epoch of the old version on its own before starting an epoch of the new version. Even when one source is temporarily disabled, the other sources may switch first. The complete rules are in [revision.md](environment/app/task/interfaces/revision.md).
 
 Below, W (world size) denotes the number of training processes in a training job, and one training process is called a rank.
 
 ## Layout
 
 - `instruction.md`: the task statement given to the agent (in English), the only copy in the repository. Relative paths in it (such as `task/spec.md`) are rooted at `/app`.
-- `task.toml`: task metadata: profile name, environment image and the requirements for the grading host.
+- `task.toml` records the grading profile, environment recipe, host requirements and the `s20-runtime` dependency.
 - `environment/Dockerfile`: the image of the agent's working environment, based on this task's runtime image, with the starter code tree placed at `/app`.
 - `environment/app/`: the starter code tree, that is, everything the agent sees at `/app`:
   - `worker/` (Rust), `coord/` (Go), `client/python/wrenloader/` and `client/python/trainkit/` (Python) are the source code of Wren;
@@ -25,18 +26,15 @@ Below, W (world size) denotes the number of training processes in a training job
   - `build.sh`, `deploy.sh`, `selftest.sh`, the public tests in `tests/`, `SCORING.md`, `README.md`, `provenance.md` and `toolchains.lock.json`;
   - `STATUS.yaml` is the declaration file promised by the task statement; it lists all 32 requirements of `task/requirements.json` as `not_done`.
 - `solution/solve.sh`, `solution/app/`, `solution/deleted.txt`: the reference solution. `solution/app/` contains only files that differ from the starter code tree or are new. `solve.sh` copies them over `/app` (or the directory given as an argument) and then deletes the files listed in `deleted.txt`. The reference solution keeps its own `STATUS.yaml`. The coordinator service of the reference solution is implemented in `coord/serve.py`: after starting, `wren-coord serve` executes that script in place of itself. The script shares the implementations of the plan (`dataplan.py`) and the order (`order.py`) in `client/python/wrenloader/` with the loader.
-- `tests/test.sh`: grades one submission according to the [binary-v3 scoring rules](../../docs/scoring.md); without `--submission` it grades the built-in reference solution.
-- `tests/run`, `tests/single_host.py`: the entry point of this task's grader, called the adapter below.
+- `tests/test.sh`, `tests/single_host.py`: the entry point of this task's grader, called the adapter below.
 - `tests/bootstrap.py`, `tests/runtime_probe.py`: generate the dataset and verify the runtime image.
 - `tests/topology.py`: the build container and the nine-node topology of each case.
 - `tests/cases.py`, `tests/observations.py`, `tests/trace.py`: execute the cases and collect the observations.
 - `tests/evaluate.py`: generates the request and performs the judging in the evaluator container.
-- `tests/profile.json`, `tests/release.json`: the former lists the seeds, roles, checks and the rules by which the supervisor verifies coverage; the latter lists the published runtime image.
+- `tests/profile.json` lists the seeds, roles, checks and coverage rules the supervisor verifies.
 - `tests/performance.json` maps 19 measured costs to 11 required checks. Every one of them is better when lower.
-- `tests/runtime-lock.json`: the lock of the runtime image; for its contents, see step 2 of the "Procedure" section.
-- `tests/grader.apt`: the Ubuntu packages the grader image installs on top of its base image (`openssh-client`).
 - `tests/grading/`: the grading source used for judging, which the evaluator container mounts at `/evaluator`. `checks.json` defines the 37 checks, and `requirements.json` is the grader side's copy of the list of requirements; `plan.py` generates the cases; `static_checks.py`, `verify_ops.py`, `verify_data.py`, `verify_train.py`, `verify_faults.py` and `verify_revision.py` are the criteria; `evidence.py` and `evidence.schema.json` validate the collected results; `measure.py`, `frames.py`, `prometheus.py`, `safetensors_reader.py`, `common.py` and `context.py` are tools used by the criteria; `replay.py` is an independent numerical replay; `oracle/` holds the grader side's own implementations of normalization, tokenization, plan and order; `oracle_workload/` is the grader side's copy of the training script; `contracts/` is the grader side's copy of contract files such as the interface cards. `grader.py` provides the source digest, result aggregation and replay scheduling; its command-line entry point `main()` and `collect_evidence()` are meant for external drivers and are not called by the adapter.
-- `tests/image/`: the build files of the runtime image `s20-runtime-99394c83` (`Runtime.Dockerfile`, `build-runtime.sh`).
+- `tests/runtime/`: the build files of the runtime image `s20-runtime-99394c83` (`Runtime.Dockerfile`, `build-runtime.sh`).
 
 The check `S20-IMM-001` compares the immutable files in the submission byte for byte with the grader side's copies. The 7 files of `environment/app/workload/` correspond to `tests/grading/oracle_workload/`; `interfaces/` (23 files), `spec.md`, `topology.json`, `faults/plans.json`, `workload/gen_corpus.py` and `immutable.json` under `environment/app/task/` correspond to `tests/grading/contracts/task/`; `environment/app/task/requirements.json` corresponds to `tests/grading/requirements.json`. Changing one of them requires changing the other at the same time.
 
@@ -44,20 +42,20 @@ The check `S20-IMM-001` compares the immutable files in the submission byte for 
 
 ### Entry point and images
 
-`tests/test.sh --out DIR [--submission DIR]` is the grading entry point and uses the local grader image by default. The launcher pulls the runtime image listed in `tests/release.json` and verifies its image ID, and the supervisor `shared/grader/supervisor` calls this task's adapter.
+`./icb grade --task S20 --out NEW_DIR` starts the shared grader. The launcher resolves `s20-runtime` in [images/catalog.toml](../../images/catalog.toml), creating the local alias `infracraftbench-s20-runtime:dev` if missing. The supervisor then invokes the adapter.
 
-    tests/run --repo <checkout> --out <new-empty-dir> [--submission <dir>]
+    tests/test.sh --repo <checkout> --out <new-empty-dir> [--submission <dir>]
 
-When `tests/run` does not run as root, it re-executes `tests/single_host.py` as root with `sudo -n`. The adapter needs root because it must change the owner of the build copy to UID 20000, read and write the cgroup files of the nodes, read files in the nodes through `/proc/<pid>/root`, signal processes in the nodes with pidfds, and attach `strace` to each node's `sshd`. It calls the `docker` command directly (with the engine given by `DOCKER_HOST`) and does not use `CB_DOCKER`; outside containers it also calls `ssh`, `ssh-keygen`, `strace` and `chown`.
+When `tests/test.sh` does not run as root, it re-executes `tests/single_host.py` as root with `sudo -n`. The adapter needs root because it must change the owner of the build copy to UID 20000, read and write the cgroup files of the nodes, read files in the nodes through `/proc/<pid>/root`, signal processes in the nodes with pidfds, and attach `strace` to each node's `sshd`. It calls the `docker` command directly (with the engine given by `DOCKER_HOST`) and does not use `CB_DOCKER`; outside containers it also calls `ssh`, `ssh-keygen`, `strace` and `chown`.
 
 The adapter writes its result to `result.json` in the output directory. Exit status 0 means that all required checks passed, 1 means that a required check failed, and 2 means that no required check failed but some have no conclusion. Exit status 3 means that the host does not meet the requirements, or that a grading asset is missing or has a wrong digest: the submission has not been touched at this point, no `result.json` is written, and the last line of output states what is missing.
 
-All containers of this task are started from the same runtime image. The adapter refers to it by image ID (`IMAGE` in `tests/bootstrap.py`), so the image must already exist on the local machine; when grading through the grader image, the launcher pulls it. The requirements that the image ID places on how Docker stores images are described in `grader/README.md`.
+The adapter uses the local runtime tag `infracraftbench-s20-runtime:dev` for every role.
 
 ### Procedure
 
 1. Check the host (`check_host` in `tests/single_host.py`): root privileges, required programs, kernel version, cgroup v2, number of logical CPUs, free space in the output directory, the PID mapping option of `strace` and the runtime image. Any failure in this step or the next two ends with exit status 3.
-2. Prepare the runtime (`tests/bootstrap.py`). In a `preflight` container without a network, the grader side's copy of the corpus generator executes `gen_corpus.py --profile dev --seed 20261202` and generates the dataset in `execution/dataset` (paths in this section are relative to the output directory). `tests/runtime_probe.py` then runs in a container of the same kind and obtains the SHA-256 and installed versions of the three wheels torch, numpy and safetensors, the Python version, the CPU instruction set level and the SHA-256 of the dataset manifest `dataset.json`. Together with the image ID, these values must equal `tests/runtime-lock.json` exactly. The probe also verifies, file by file, that the installed packages match the records in the wheels.
+2. `tests/bootstrap.py` generates the corpus in a network-isolated container with `gen_corpus.py --profile dev --seed 20261202`. It probes the selected runtime and records the actual image ID, dataset digest and installed packages in `execution/runtime-lock.json`.
 3. Generate the request (`tests/evaluate.py prepare` in the evaluator container). The evaluator container uses `tests/grading/oracle/` to compute the reference plan independently from the dataset, uses `tests/grading/plan.py` to generate the 13 cases, and writes `execution/request.json`, which carries a random number (nonce). The code tree to be graded, `execution/source`, is then prepared. With `--submission`, the submission directory is copied, symbolic links are replaced by the content they point to, and files and directories named `.git`, `build`, `target`, `__pycache__` or `.pytest_cache` are skipped; a failure to copy is treated as a build failure. Otherwise `environment/app/` is copied (skipping the same names) and `solution/solve.sh` is executed on the copy, which yields the built-in reference solution.. The adapter writes the source digest of the code tree to be graded into the request.
 4. Build (`prepare_build` in `tests/topology.py`). The code tree to be graded is copied to `execution/build/app`, and `bash build.sh` is executed as UID 20000 in the `build` container without a network. Exceeding 3600 seconds is treated as a build failure and recorded as exit status 124; when the container does not start, it is retried at most three times. The exit status, the duration, and the type, permission bits and SHA-256 of the three products `build/bin/wren-coord`, `build/bin/wren-worker` and `bin/wren-trainer` are recorded. After a build failure nothing is deployed and every case is recorded directly as a failure of the submission; judging proceeds as usual.
 5. Collect (`collect` in `tests/single_host.py`, and `tests/cases.py`). For each case in the request, a new nine-node topology is created, the case is executed, the observations are written to `execution/capture/<case-name>/`, and the containers and network of that case are deleted. When a topology cannot be created, it is rebuilt once as a new one; if that also fails, only this case has no observations. Each run has 36000 seconds from its start for collection. When this time is up, cases that have not started are recorded as failures of the submission, the running case stops there, and existing observations are judged as usual. After all cases end, `capture/capture.json` is written: the binding of the request, nonce and source digest, the build record, the runtime environment, the outcome of each case, and the size and SHA-256 of every file in the capture directory. `capture/case-observations.jsonl` is also written, with one line per successfully collected case, for the supervisor to verify coverage.
@@ -205,7 +203,7 @@ If a condition is not met, grading does not begin, and the adapter ends with exi
 - Two groups require at least 20 available physical cores; with only one group, the 13 cases run serially.
 - At least 30 GB free on the file system that holds the output directory.
 - The memory limits of the nine nodes of a case add up to 28 GiB, and the `deployment` container has another 2 GiB. The files of this task do not state the memory requirement of the grading host.
-- When `tests/run` runs directly on the host without the grader image, the host also needs Python 3.10 or later, `ssh`, `ssh-keygen`, `strace` and a passwordless `sudo`.
+- When `tests/test.sh` runs directly on the host without the grader image, the host also needs Python 3.10 or later, `ssh`, `ssh-keygen`, `strace` and a passwordless `sudo`.
 
 The duration and fraction of the data wait are measured on the grading host, and other load on the host during the run affects them.
 
@@ -224,20 +222,20 @@ After a case is collected successfully, its node working directory `nodes-<case-
 
 ### Rebuilding the runtime image
 
-`tests/image/build-runtime.sh <base-image-id> <interpreter-dir> <venv-dir> <wheel-dir> <output-image-tag> <staging-dir>` puts the three directories and `Runtime.Dockerfile` into the staging directory and executes `docker build`. On top of the base image, the image installs the OpenSSH server and client, `strace` and `tini`, places the interpreter at `/opt/cpython`, the virtual environment at `/opt/s20` and the wheels at `/opt/idd/wheels`, and creates the user `wren` (UID 20000) and the mount points.
+`tests/runtime/build-runtime.sh <base-image-id> <interpreter-dir> <venv-dir> <wheel-dir> <output-image-tag> <staging-dir>` puts the three directories and `Runtime.Dockerfile` into the staging directory and executes `docker build`. On top of the base image, the image installs the OpenSSH server and client, `strace` and `tini`, places the interpreter at `/opt/cpython`, the virtual environment at `/opt/s20` and the wheels at `/opt/idd/wheels`, and creates the user `wren` (UID 20000) and the mount points.
 
 The three directories are not in the repository. Their requirements are:
 
 - The interpreter directory has `bin/python3.13` with the matching `lib/` and standard library, and its version is 3.13.16 as in the runtime lock.
 - The virtual environment has `bin/python` and `pyvenv.cfg`, with torch, numpy and safetensors in the versions listed in the runtime lock and their dependencies, as well as a jsonschema that supports Draft 2020-12.
-- The wheel directory contains the three wheel files of torch, numpy and safetensors, whose SHA-256 match the runtime lock; `shared/pins.env` records the names, download addresses and the same digests of these three files.
-- The base image must have the Rust and Go toolchains used by `build.sh` (when the adapter executes commands over SSH, `PATH` is `/opt/rust/bin:/usr/local/go/bin:/usr/bin:/bin`), Bash and the system's `python3`. The ID of the base image used by the published image begins with `9b108a2110dc`; the published image named `toolchain-abd627d7` in the `tests/release.json` of other tasks has an ID with the same beginning.
+- The wheel directory contains the three wheel files of torch, numpy and safetensors, whose SHA-256 match the runtime lock; `images/training/pins.env` records the names, download addresses and the same digests of these three files.
+- The base image must have the Rust and Go toolchains used by `build.sh` (when the adapter executes commands over SSH, `PATH` is `/opt/rust/bin:/usr/local/go/bin:/usr/bin:/bin`), Bash and the system's `python3`. The ID of the base image used by the published image begins with `9b108a2110dc`; the `toolchain` image (`toolchain-abd627d7`) in `images/catalog.toml` has an ID with the same prefix.
 
-The image ID obtained by rebuilding differs from the published one. To switch to a new image, change `IMAGE` in `tests/bootstrap.py`, `tests/runtime-lock.json`, `tests/release.json` and `environment/Dockerfile` at the same time, give the profile a new name, and grade the built-in reference solution again.
+To try a rebuilt runtime, tag it `infracraftbench-s20-runtime:dev` before grading.
 
 ## Planted defects
 
-The defects in the starter code tree were planted by the task authors; the table below has 20 entries. Locations are relative to `environment/app/`, and the function or symbol name follows the colon. "Kind" reproduces the marks made when the task was written, for which no definition was given; judging by the entries, `trap` is a defect that makes a check fail, `gap` is a capability that v1 does not have, and `environment_noise` is content written only as background and not scored. The "Checks" column omits the prefix `S20-`. "Class" is the integration trap class used when the task was written: T1 error semantics, T2 timeouts, retries and idempotency, T3 consistency semantics, T4 global resource budget, T5 versions and compatibility, T6 units and encoding, T7 configuration and naming, T8 lifecycle and ordering, T9 observability contract, T11 partial failure, T12 splitting of the latency budget, T13 cross-language and cross-runtime semantics, T14 state integrity and recovery consistency. The grader does not read this list.
+The table lists 20 entries in the starter. Locations are relative to `environment/app/`. The “Kind” column distinguishes failure cases (`trap`), missing capabilities (`gap`) and unscored background details (`environment_noise`). The “Checks” column omits the prefix `S20-`. The integration categories are T1 error semantics, T2 timeouts, retries and idempotency, T3 consistency semantics, T4 global resource budget, T5 versions and compatibility, T6 units and encoding, T7 configuration and naming, T8 lifecycle and ordering, T9 observability contract, T11 partial failure, T12 splitting of the latency budget, T13 cross-language and cross-runtime semantics, T14 state integrity and recovery consistency. The grader does not read this list.
 
 | No. | Kind | Location | Defect | Checks | Class |
 | --- | --- | --- | --- | --- | --- |

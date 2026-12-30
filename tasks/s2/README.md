@@ -1,8 +1,9 @@
 # S2: Cinder, retries that outlast the traffic burst
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S2` to build the local image `infracraftbench-grader:s2`, then run `tasks/s2/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S2 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 This is the maintainer documentation. The agent receives the task statement in [instruction.md](instruction.md), and the starter code tree is `environment/app`.
 
@@ -15,30 +16,28 @@ Cinder is an inference service. It consists of a gateway written in Go, a contin
 | Path | Contents |
 | --- | --- |
 | `instruction.md` | The task statement, the only copy in the repository |
-| `task.toml` | Metadata: profile name, and requirements for the environment and the grading host |
+| `task.toml` | Profile name, environment and grading host requirements, and runtime dependencies |
 | `environment/Dockerfile` | The image of the agent's working environment: the toolchain image, plus the directory of the asset image that is mounted at `/opt/infracraftbench` during grading, plus the starter code tree. The starter tree's `build.sh` uses cargo, rustc, cc, ar, go, node, tsc and python3, and also reads the SimAccel client library, the tokenizer library and the vocabulary under `/opt/infracraftbench`. The grader checks the runtime files against `tests/native-runtime-inputs.sha256` when it starts. |
 | `environment/app` | The starter code tree, which the agent sees at `/app`. `task/codebase` is the service and SDK source that may be modified; `task/spec.md`, `task/requirements.json`, `task/interfaces`, `task/faults` and `task/workload` are the specification, the interface descriptions and the public workload fixtures; `build.sh`, `deploy.sh` and `selftest.sh` are the build, deployment and self-test entry points; `STATUS.yaml` is the declaration table for the agent to rewrite |
 | `solution/solve.sh`, `solution/app`, `solution/deleted.txt` | The reference solution: `solve.sh` overlays the 10 files of `solution/app` onto the starter code tree. They include a `STATUS.yaml` with static declarations; `deleted.txt` is empty. The grader checks only the format of `STATUS.yaml`; the declared conclusions do not affect the verdicts |
-| `tests/test.sh` | The [grading entry point](../../docs/scoring.md), which uses the local grader image |
-| `tests/run`, `execute`, `acquire`, `normalize.py` | The adapter, that is, the programs that organize the whole grading run on one host: the entry point, the main procedure executed as root, a single acquisition, and result normalization |
+| `tests/test.sh`, `execute`, `acquire`, `normalize.py` | The adapter, that is, the programs that organize the whole grading run on one host: the entry point, the main procedure executed as root, a single acquisition, and result normalization |
 | `tests/status_yaml.py` | Checks the submitted `STATUS.yaml`: exactly one well-formed declaration for each requirement |
 | `tests/cpu_layout.py` | The rules that assign the CPUs available to the grading process to the individual roles |
 | `tests/sidecar_launcher.py`, `tests/bin/docker` | The launcher that puts the submission's processes into separate containers; the Docker wrapper that labels containers and registers launch records |
-| `tests/profile.json`, `tests/release.json` | The profile (seeds, roles, checks, coverage rules); the digests of the published images |
-| `tests/grader.apt`, `tests/native-runtime-inputs.sha256` | The extra system packages the grader image must install; the digests of eight binary and vocabulary files in the asset directory |
+| `tests/profile.json` | Seeds, roles, checks and coverage rules |
 | `tests/grading` | The native grader: `grader.py` (build, SDK checks, summary), `sdk_checks.py`, `evidence.py` and `evidence.schema.json` (signature verification and completeness of the evidence), `predicates.py` (the individual verdicts), `seal_evidence.py` (signing), `checks.json` (the mapping from checks to requirements), `driver/` (the acquisition driver), and `oracle/` (the grader side's own copies of the workload generator, the fault plan and the requirements table; the copies in the submission are not read) |
-| `tests/image/node-sdk` | The recipes for the node image and the SDK image |
-| `tests/image/native-daemon-overlay` | The four source files in which the SimAccel daemon with audit records differs from `shared/simaccel/daemon` |
+| `tests/runtime/node-sdk` | The recipes for the node image and the SDK image |
+| `tests/runtime/native-daemon-overlay` | The four source files in which the SimAccel daemon with audit records differs from `infrastructure/simaccel/daemon` |
 
 ## Grading
 
-`tests/execute` stages `tests/grading/` into the tool directory of the current grading run and copies `shared/simaccel/interfaces/simaccel_admin.proto` into its `oracle/`. Acquisition, signing and grading use the same staged directory and verify the oracle digest bound into the raw evidence.
+`tests/execute` stages `tests/grading/` into the tool directory of the current grading run and copies `infrastructure/simaccel/interfaces/simaccel_admin.proto` into its `oracle/`. Acquisition, signing and grading use the same staged directory and verify the oracle digest bound into the raw evidence.
 
 ### Entry point and procedure
 
-`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade` to start the grader image. The launcher in the image, `shared/grader/launch`, pulls this task's images and unpacks the assets. The supervisor (`shared/grader/supervisor`, which starts the adapter and checks its results against the Docker engine's records) then runs `tests/run`. Without `--submission`, the built-in reference solution is graded: `run` copies `environment/app` to `reference` under the output directory and executes `solution/solve.sh`. The remaining steps are the same for every submission:
+`./icb grade --task S2 --out NEW_DIR` starts the shared grader. The launcher prepares the images and assets. The supervisor runs `tests/test.sh` and checks its results against Docker’s records. Without `--submission`, `test.sh` copies `environment/app` to `reference` under the output directory and executes `solution/solve.sh`. Both paths then follow the same steps.
 
-1. `execute` runs as root. It first confirms that no other container is running on the host, that the IDs of the three images, the digests of the asset files and the digests of the files in `tests/grading` match the records, and that the CPU instruction set, the required tools, the available memory and the free space in two locations are sufficient. If any condition is not met, it exits with code 3 before starting any container, the last line of output states the reason, and grading does not begin.
+1. `execute` runs as root and checks that the host is idle and has the required CPU features, tools, memory and disk space. An unsuitable host exits with code 3 before grading.
 2. `status_yaml.py` checks the format of `STATUS.yaml`. The submission is then built offline in the toolchain image (`deploy.sh build`, no network, read-only root file system, 1200-second time limit).
 3. `acquire` performs one acquisition, with a fixed seed, of the combined slowdown and billing-restart fault. In each acquisition, `driver/incident.py` deploys a complete system, applies the 600-second incident workload, and then runs ten subtrials on the same deployment. It then runs the submission's own `selftest.sh`, `deploy.sh status` and `deploy.sh down`, and writes one raw evidence file, `topology-raw.json`. The time limit for one acquisition is 3600 seconds. An acquisition that is interrupted before the first call is issued is repeated once.
 4. `driver/topology.py` gathers the observations of all parts and writes the parts that were not observed, with the reasons, into `gaps` in the evidence. `seal_evidence.py` verifies the plan, the seed and the oracle digest, and signs this evidence directly with an HMAC. The key and the evidence are mounted only into the evaluator container.
@@ -144,20 +143,20 @@ The ledger check uses the SQLite file copied while the billing node is paused. T
 
 ### Assets and images
 
-`tests/release.json` lists four published images: the toolchain image `toolchain-abd627d7` (used for the offline build and the evaluator container), the node image `s2-node-d932b48b`, the SDK image `s2-sdk-142de332` and the asset image `s2-assets-v1-20261204-655f641f`. The image IDs of the first three are written in `tests/execute`, `tests/acquire` and `tests/sidecar_launcher.py` and are verified one by one before the run. The launcher `shared/grader/launch` pulls the images by digest, unpacks the asset image into a temporary directory next to the output directory, and points the environment variable `CB_S2_ASSETS` at it.
+`task.toml` selects `toolchain`, `s2-node` and `s2-sdk` from [images/catalog.toml](../../images/catalog.toml), which provides the tags and local aliases. The launcher resolves `s2-assets` through [assets/catalog.toml](../../assets/catalog.toml) and sets `CB_S2_ASSETS` to the unpacked directory.
 
 The versions in the toolchain image are Go 1.25.14, Rust 1.100.1, GCC 13.3.0, Node.js 22.23.5, TypeScript 5.9.3 and Python 3.12.3; the node image and the SDK image have Node.js 24.21.0 and Python 3.12.3. The acquisition driver probes the latter two images at the start of each acquisition and requires Python between 3.11 and 3.14 and Node.js between 22 and 24.
 
 The asset directory has four parts:
 
-- `facility-repo/`: a frozen copy of a repository with its own directory layout. The acquisition driver imports four modules of the cbtools package from its `src` directory (BlobStore, SimAccel control, YAML reading, path lookup). Through the environment variable `CB_REPO_ROOT` it reads the prebuilt SimAccel in its F2 directory (oracle, tokenizer, control tool) and the F2 platform parameter file `family/params/p000.yaml`. From this parameter file the driver takes the weight file sizes of the two versions of sim-7b and the block size of the device. In other words, these modules and parameters used in grading come from the asset image, not from this repository's `shared` directory.
+- `facility-repo/`: a frozen copy of a repository with its own directory layout. The acquisition driver imports four modules of the cbtools package from its `src` directory (BlobStore, SimAccel control, YAML reading, path lookup). Through the environment variable `CB_REPO_ROOT` it reads the prebuilt SimAccel in its F2 directory (oracle, tokenizer, control tool) and the F2 platform parameter file `family/params/p000.yaml`. From this parameter file the driver takes the weight file sizes of the two versions of sim-7b and the block size of the device. The asset image supplies these modules and parameters.
 - `simaccel/`: the entry to the SimAccel directory mentioned above, from which the driver takes the oracle library, the tokenizer library, the vocabulary and the tokenizer's Python module.
 - `resume-pilot-v2/runtime/`: the node agent idnode, and the `shared/` directory mounted at `/opt/infracraftbench` in the containers (the SimAccel client library, the tokenizer library and the vocabulary).
-- `native-audit-v2/simaccel-daemon`: the SimAccel daemon with audit records. It records the times of device resets and the error codes of failed calls, so that the grader side can verify device sequences. Its source is `shared/simaccel/daemon` plus the four files of `tests/image/native-daemon-overlay`.
+- `native-audit-v2/simaccel-daemon`: the SimAccel daemon with audit records. It records the times of device resets and the error codes of failed calls, so that the grader side can verify device sequences. Its source is `infrastructure/simaccel/daemon` plus the four files of `tests/runtime/native-daemon-overlay`.
 
-The host-side programs need Python 3.10 with PyYAML and jsonschema, iptables, nsenter, GNU time and the Docker client. The grader image contains all of them; time is installed through `tests/grader.apt`.
+The host-side programs need Python 3.10 with PyYAML and jsonschema, iptables, nsenter, GNU time and the Docker client. The grader image contains all of them; time is installed through the common Dockerfile.
 
-Environment variables: when grading through `tests/test.sh`, the launcher sets `CB_S2_ASSETS` to the unpacked asset directory and overrides any value given by the caller; when running `tests/run` directly, it must be provided. `CB_S2_SCRATCH` is the scratch directory and defaults to `/dev/shm`. `CB_DOCKER` is the Docker command; the engine must be reached through a local Unix socket.
+Environment variables: when grading through `./icb grade`, the launcher sets `CB_S2_ASSETS` to the unpacked asset directory unless the caller supplied a local directory; when running `tests/test.sh` directly, it must be provided. `CB_S2_SCRATCH` is the scratch directory and defaults to `/dev/shm`. `CB_DOCKER` is the Docker command; the engine must be reached through a local Unix socket.
 
 The adapter creates two directories in the scratch directory: `s2.XXXXXXXX` holds the node data, weights and device logs of the current acquisition, and `s2-vault.XXXXXXXX` holds the signed evidence and the key. Both belong to root and are deleted when the adapter exits. They may remain when grading is terminated forcibly (for example, when the process receives SIGKILL). When the scratch directory is `/dev/shm` they occupy memory, so the next S2 grading run may fail the scratch space check or run out of memory. After confirming that no S2 grading is running on the host, delete them manually: `sudo rm -rf /dev/shm/s2.* /dev/shm/s2-vault.*` (when `CB_S2_SCRATCH` points elsewhere, delete the directories of the same names there).
 
@@ -167,13 +166,12 @@ The adapter creates two directories in the scratch directory: `s2.XXXXXXXX` hold
 - The CPUs available to the grading process must include 20 physical cores, and when the cores are sorted by their lowest CPU number, each of the last three must have two hardware threads. `tests/cpu_layout.py` assigns them in this order: the first 12 cores go to the six node containers, the next 5 cores each go to one SimAccel daemon, and the last 3 cores and their second threads go to the load clients, HTTP capture, the fault observer, the acquisition driver, and the build, signing and grading steps, which do not run at the same time as acquisition. If this condition is not met, grading does not begin.
 - No other container may run on the host during grading (except the grader image's own container).
 - The grader needs root: it enters the network namespaces of the node containers to set iptables rules, and it adjusts process priorities.
-- The file system that holds the output directory must have 30 GB free when `execute` checks it. When grading through `tests/test.sh`, the launcher has already unpacked the asset image next to the output directory before this check, and the entry script of the grader image has also copied the checkout there. The free space before grading must therefore be 30 GB plus the size of both; the unpacked size of the asset image is not recorded in the repository. The scratch directory must have at least 28 GB free.
+- The file system that holds the output directory must have 30 GB free when `execute` checks it. When grading through `./icb grade`, the launcher has already unpacked the asset image next to the output directory before this check, and the entry script of the grader image has also copied the checkout there. The free space before grading must therefore be 30 GB plus the size of both; the unpacked size of the asset image is not recorded in the repository. The scratch directory must have at least 28 GB free.
 - Memory: at least 150 GB must be available before the run begins, which includes the evaluator container and scratch data in the in-memory file system.
-- On the historical matching host, the combined acquisition takes about 27 minutes. Prorated from old receipts, signing one run takes about 2 minutes, the SDK matrix about 2 minutes, and independent verification and grading about 9 minutes, with additional time for the build and cleanup. One round is expected to take about 41 minutes, and the submission and the reference together about 82 minutes, to be confirmed by a complete run of the new version.
 
 ## Planted defects
 
-The starter code tree is a trimmed baseline newly written for this task. The table below lists every defect the authors deliberately left in it. The grader does not read this list. "Class" is the name from the classification of integration defects used when the task was designed.
+The table lists the planted defects in the starter. “Class” identifies the type of integration problem. The grader does not read this table.
 
 | Defect | Location (under `task/codebase`) | Description | Class | Checks that detect it |
 | --- | --- | --- | --- | --- |

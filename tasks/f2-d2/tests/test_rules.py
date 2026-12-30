@@ -1,4 +1,4 @@
-"""Offline tests of result.py and of the check rules in verifier-rules.patch; no container is started."""
+"""Offline tests of result.py and of the check rules in native_grader/; no container is started."""
 import argparse
 from collections import deque
 import importlib.util
@@ -19,18 +19,12 @@ HERE = Path(__file__).resolve().parent
 TEMPORARY = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(TEMPORARY.cleanup)
 STAGE = Path(TEMPORARY.name)
-SOURCE = next(Path(p) for p in sys.path if (Path(p) / "cbtools/grader/run.py").is_file())
-(STAGE / "shared").mkdir()
-shutil.copytree(SOURCE / "cbtools", STAGE / "shared/cbtools")
-(STAGE / "shared/simaccel").symlink_to(SOURCE / "simaccel")
-subprocess.run(["patch", "--batch", "--fuzz=0", "--silent", "-d", STAGE, "-p1",
-                "-i", HERE / "verifier-rules.patch"], check=True)
-sys.path[:0] = [str(STAGE / "shared"), str(HERE)]
+sys.path.insert(0, str(HERE))
 
-from cbtools.grader import promparse, run as grading  # noqa: E402
-from cbtools.grader.context import Inconclusive, InfraError, TestFailure  # noqa: E402
-from cbtools.grader.f2 import api, inference, operations, paired, registry, wire, workloads  # noqa: E402
-from cbtools.grader.f2.context import InferenceContext  # noqa: E402
+from native_grader import promparse, run as grading  # noqa: E402
+from native_grader.context import Inconclusive, InfraError, TestFailure  # noqa: E402
+from native_grader.f2 import api, inference, operations, paired, registry, wire, workloads  # noqa: E402
+from native_grader.f2.context import InferenceContext  # noqa: E402
 import result  # noqa: E402
 
 PARAMS = json.loads((HERE / "package/tests/params.json").read_text())

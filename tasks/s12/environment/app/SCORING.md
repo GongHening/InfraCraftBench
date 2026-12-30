@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
-# Public evaluation contract (development)
+# Public evaluation contract
 
-The `binary-v2` rubric gives every scored item a PASS or FAIL result.
+The `binary-v3` rubric gives every scored item a PASS or FAIL result.
 The capability groups allocate 80 points to functional checks, split equally
 within each group. Checks with performance measurements share the remaining 20
 points equally, with one performance item per check. Performance points require
@@ -33,13 +33,21 @@ symbolic links, dangling or not, sockets, or device files; such a tree scores 0.
 * **Matched performance.** The reference is judged for correctness only. When comparing a submission,
   use the same machine, configuration and seed. Higher success and resident-hit fractions are
   better. Lower durations, token gaps, load frequency, worst adapter gap ratio and slow-device share
-  are better. Each metric comes from the authored trial. For each lower-is-better metric
+  are better. Each metric comes from the specified trial. For each lower-is-better metric
   require `submission * 0.95 <= reference`. For higher-is-better require
   `submission >= 0.95 * reference`. For example, with a 100 ms reference, 105 ms qualifies and
   106 ms falls short.
-* **Evidence.** Volume-warm p95, the adapter gap ratio and post-Reset delay use eligible populations
-  only. Omit a conditional comparison only when both sides lack eligible observations. Missing
-  measurements never become zero or change the reference's correctness result. Dispatch lag is
+* **Evidence.** The evaluator may omit a comparison only with evidence from the reference run.
+  A reference measurement requires a submission measurement. Zero counts as a measurement.
+  Missing measurements never become zero or change the reference's correctness result.
+
+  * Volume-warm TTFT p95 requires at least 30 eligible requests. A smaller reference population
+    qualifies for an exemption only with complete snapshot coverage.
+  * The adapter gap ratio is exempt when no reference adapter has at least 20 eligible streams
+    with token gaps in the steady window.
+  * Post-Reset delay is exempt when all affected reference streams delivered every token before Reset.
+
+  Dispatch lag is
   reported separately. An unanswered request or a missing observation costs only the checks that need it.
   Protocol minimum waits, order, fault overlap, accounting and resource limits remain mandatory.
 * **Deployment.** S12-REG-001 also covers `deploy.sh status`, lasting readiness and `deploy.sh down`
@@ -50,5 +58,5 @@ symbolic links, dangling or not, sockets, or device files; such a tree scores 0.
 * **`STATUS.yaml`.** S12-BLD-001 requires the file with exactly one claim per requirement.
 * **No credit for** what `STATUS.yaml` claims, your own metrics or logs, code comments, or behaviour that
   only appears with development seeds or example keys.
-* A development PASS does not establish release eligibility. Runtime validation and matched-host
-  performance measurements remain separate steps.
+* Local checks cover individual behaviors. The supervisor determines the score from the complete
+  trial and the applicable same-host comparisons.

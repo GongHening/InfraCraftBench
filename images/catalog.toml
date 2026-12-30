@@ -1,0 +1,78 @@
+# Registry defaults for task containers. Aliases are used only for runtime.images.
+[registry]
+repository = "docker.io/congraaa/infracraftbench"
+platform = "linux/amd64"
+
+[images.build]
+tag = "toolchain-1f02c236"
+aliases = ["infracraftbench-build:dev"]
+
+[images.f1-d4]
+tag = "f1-d4-image-0fe2f683"
+
+[images.f1-d5-node]
+tag = "f1-d5-node-837a3821"
+
+[images.f3-d2-evaluator]
+tag = "f3-d2-grader-13d743b8"
+
+[images.f3-runtime]
+tag = "f3-d2-runtime-1c125780"
+
+[images.native-node]
+tag = "native-node-b7920a9e"
+aliases = ["infracraftbench-node:dev"]
+
+[images.s1-toolchain]
+tag = "s1-toolchain-ff59d88f"
+aliases = ["cb-s1-rocks:dev"]
+
+[images.s11-node]
+tag = "s11-node-3bb75021"
+
+[images.s13-runtime]
+tag = "s13-runtime-5f08305d"
+
+[images.s14-runtime]
+tag = "s14-runtime-78f13b6f"
+aliases = ["infracraftbench-s14-runtime:single-host-v1-native"]
+
+[images.s18-runtime]
+tag = "s18-v1-runtime-cea5e1ac"
+aliases = ["infracraftbench-s18-runtime:single-host-v1"]
+
+[images.s19-runtime]
+tag = "s19-runtime-31bacd4a"
+aliases = ["infracraftbench-s19-runtime:dev"]
+
+[images.s2-node]
+tag = "s2-node-d932b48b"
+aliases = ["infracraftbench-s2-node:dev"]
+
+[images.s2-sdk]
+tag = "s2-sdk-142de332"
+aliases = ["infracraftbench-s2-sdk:dev"]
+
+[images.s20-runtime]
+tag = "s20-runtime-99394c83"
+aliases = ["infracraftbench-s20-runtime:dev"]
+
+[images.toolchain]
+tag = "toolchain-abd627d7"
+aliases = ["infracraftbench-toolchain:dev"]
+
+[images.x3-builder]
+tag = "x3-builder-cdfcba6f"
+aliases = ["x3-builder:dev2"]
+
+[images.x3-kind-node]
+tag = "x3-kind-node-976ea815"
+aliases = ["cbx3-node:v1.30.4"]
+
+[images.x3-observer]
+tag = "x3-bpf-9f2041c4"
+aliases = ["cbx3-bpf:trixie"]
+
+[images.x3-runtime]
+tag = "x3-runtime-e40471b1"
+aliases = ["x3-runtime:dev"]

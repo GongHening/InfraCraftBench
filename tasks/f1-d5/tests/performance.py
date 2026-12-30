@@ -240,7 +240,7 @@ def snapshot_witness(snapshots, windows, events, shard_id):
 
 
 def summarize(scenario, runs):
-    """Keep old per-window speed predicates for diagnostics only."""
+    """Record the per-window absolute speed predicates as diagnostics."""
     minimum = 40 if scenario == "W" else 0
     limit = LATENCY.get(scenario)
     classes = ("SCAN",) if scenario == "E" else ("PUT",) if scenario in ("W", "snapshot") else ("GET", "PUT")
@@ -267,7 +267,7 @@ def summarize(scenario, runs):
         legacy = sum(s["pass"] for s in summaries) >= 2
     else:
         require(not any(s["errors"] for s in summaries), "non-OK workload response")
-        # Only the first 4 s window existed under the old absolute rule.
+        # The single-window diagnostic uses the first 4 s window.
         legacy = summaries[0]["pass"]
     report = {"windows": summaries, "legacy_pass": legacy, "legacy_min_ops_s": minimum,
               "legacy_limit_ms": limit}

@@ -8,7 +8,7 @@ import sys
 
 repo, built, out = map(Path, sys.argv[1:4])
 image, label = sys.argv[4:]
-sys.path.insert(0, str(repo / "shared/grader"))
+sys.path.insert(0, str(repo / "src/infracraftbench/runner"))
 from cb_sandbox import participant
 
 driver = Path(__file__).resolve().parent

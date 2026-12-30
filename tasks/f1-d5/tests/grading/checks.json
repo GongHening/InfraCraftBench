@@ -512,7 +512,7 @@
     ],
     "gate": true,
     "description": "slo 001",
-    "procedure": "Replay the named workload descriptors with 8 clients and 32 preloaded keys after a 1 s warm-up over a 4 s window; raw scheduled arrivals/completions include errors and late operations. W has three windows; volume allocation is sampled independently.",
+    "procedure": "Replay the named workloads with 8 clients and 32 preloaded keys. After a 1 s warm-up, measure 4 s windows for A (2), B (13), A5 (1), idle connections (2), snapshots (2) and W (3). Record errors and late operations along with scheduled arrivals and completions. Sample volume allocation independently.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17

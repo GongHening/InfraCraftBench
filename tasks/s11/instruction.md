@@ -12,7 +12,6 @@ Pass all required correctness checks. Every graded check runs once with one fixe
 result is the result of that run. For each measured latency in Section 4.9, achieve at least 95% of
 the bundled solution's performance on the same host and configuration
 (`0.95 × submission time ≤ reference time`).
-For this version, the following rule supersedes the optional comparison rule in Section 4.9.
 The evaluator skips the post-fault continuation delay only if it verifies that every affected
 reference stream delivered all its content before the fault. When the reference has a measured
 delay, the submission must also have one. A delay of zero counts as a measurement.

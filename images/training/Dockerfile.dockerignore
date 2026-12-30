@@ -1,0 +1,9 @@
+**
+!images/training/pins.env
+!images/training/fetch.sh
+!images/training/runtime-requirements.txt
+!images/training/write-lock.py
+!images/training/f3assets.py
+!datasets/corpus/**
+**/__pycache__/
+**/*.pyc

@@ -15,9 +15,9 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from cbtools.grader.context import InfraError, TestFailure
-from cbtools.grader.f2 import registry
-from cbtools.grader.promparse import parse
+from native_grader.context import InfraError, TestFailure
+from native_grader.f2 import registry
+from native_grader.promparse import parse
 import scenarios
 from test_deployment import staged
 

@@ -168,7 +168,7 @@ def collect(request):
         raise RuntimeError('request plan differs from the evaluator plan')
     cases = selected_cases(plan, os.environ.get('CB_X3_CASES'))
     cpus = os.environ.get('CB_X3_BUILD_CPUS')
-    node_tag = os.environ.get('CB_X3_KIND_NODE_TAG', os.environ['CB_X3_KIND_IMAGE'])
+    node_tag = os.environ['CB_X3_KIND_IMAGE']
     nodes = [{'name': 'control-plane', 'role': 'control-plane'},
              *({'name': worker['name'], 'role': worker['role']} for worker in topology['workers'])]
     environment = inspect_environment(request, root) | {'driver_version': 'x3-kind-v1', 'nodes': nodes}

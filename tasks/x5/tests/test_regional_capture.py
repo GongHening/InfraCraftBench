@@ -158,14 +158,15 @@ class BuildTrialTests(unittest.TestCase):
     def test_no_cache_and_unique_tags_with_both_images_offline(self):
         import platform_build_trial as trial
 
-        with tempfile.TemporaryDirectory() as root, patch.object(regional.Driver, "preflight"), \
+        with tempfile.TemporaryDirectory() as root, patch.object(
+                regional.Driver, "preflight", lambda driver: setattr(driver, "base_id", "local-build")), \
                 patch.object(regional.Driver, "docker", return_value=SimpleNamespace(stdout='["base"]')) as docker:
             source = Path(root) / "source"
             source.mkdir()
             for role in ("reference", "candidate"):
                 value = trial.measure(Path(root) / role, source)
                 self.assertEqual(value["cache_policy"], "no-cache")
-                self.assertEqual(value["base_id"], regional.DEFAULT_BASE_ID)
+                self.assertEqual(value["base_id"], "local-build")
             builds = [call.args for call in docker.call_args_list if call.args[0] == "build"]
             self.assertEqual(len(builds), 2)
             for args in builds:
@@ -229,9 +230,11 @@ class TrafficTests(unittest.TestCase):
             driver = regional.Driver.__new__(regional.Driver)
             driver.bootstrap, driver.out, driver.submission, driver.label = False, path, path, "owner"
             driver.image, driver.base, driver.docker = "test", "base", Mock()
+            driver.base_id = "selected-local-id"
             with patch.object(regional.time, "monotonic_ns", side_effect=[NS, 3*NS]):
                 self.assertIsNone(driver.build())
             self.assertEqual(driver.platform_build["elapsed_s"], 2)
+            self.assertEqual(driver.platform_build["base_id"], driver.base_id)
             self.assertNotIn("--no-cache", driver.docker.call_args.args)
             driver.docker.side_effect = OSError("build failed")
             self.assertIsNotNone(driver.build(no_cache=True))

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
-DRIVER = runpy.run_path(str(HERE/"run"))
+DRIVER = runpy.run_path(str(HERE/"driver.py"))
 RUN = DRIVER["run_trials"].__globals__
 PROFILE, behavior, relay, scenario = (DRIVER[name] for name in ("PROFILE", "behavior", "relay", "scenario"))
 import runtime  # noqa: E402  (run puts evaluator/ on the path)
@@ -45,7 +45,7 @@ class DriverTests(unittest.TestCase):
             done.update({name:dict.fromkeys(DRIVER["CODES"], good) for name in names})
         stubs = {"reserved_cores":Mock(return_value=([], set())), "check_host":Mock(), "build_evaluator":Mock(),
                  "probe_host":Mock(), "docker":Mock(), "run_trials":trials, "run_regression":Mock(return_value=good),
-                 "run_sdk":Mock(return_value=good), "image_id":Mock(), **stubs}
+                 "run_sdk":Mock(return_value=good), "image_id":Mock(return_value="local-toolchain"), **stubs}
         argv = ["run", "--repo", ".", "--out", str(out), "--submission", str(tree(tempfile.mkdtemp(dir=self.folder)))]
         with patch.dict(RUN, stubs), patch.object(sys, "argv", argv), patch("builtins.print"), \
              patch.object(DRIVER["signal"], "signal"), patch.dict(os.environ, {"CB_S1_WORK_ROOT":str(self.folder/"work")}):

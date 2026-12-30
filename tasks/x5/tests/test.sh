@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
-# Grade a submission or the bundled reference with the pinned image by default.
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../../../grader/grade" --task X5 "$@"
+set -euo pipefail
+umask 077
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -B "$(dirname "$0")/regional.py" "$@"

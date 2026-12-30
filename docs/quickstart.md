@@ -12,12 +12,11 @@ Grade the reference solution before you grade an agent. If the reference does no
 
 ```bash
 export CB_DOCKER='sudo -n docker'      # or CB_DOCKER=docker if your account needs no sudo
-image=$(awk -F'"' '/^image[[:space:]]*=/ {print $2; exit}' tasks/s14/task.toml)
-tasks/s14/tests/test.sh --image "$image" --pull-only
-tasks/s14/tests/test.sh --image "$image" --out /var/tmp/cb/s14-reference
+./icb grade --task S14 --pull-only
+./icb grade --task S14 --out /var/tmp/cb/s14-reference
 ```
 
-The registered reference run of S14 took about 12 minutes. Exit code 0 and `"status": "PASS"` in
+Exit code 0 and `"status": "PASS"` in
 `/var/tmp/cb/s14-reference/result.json` mean that the host is ready. `partial_score` is `null` here, because a reference run is
 not a submission.
 
@@ -29,7 +28,7 @@ The agent works in the image built from `environment/`. Use that directory alone
 material can reach the image:
 
 ```bash
-$CB_DOCKER build -t icb-agent-s14 tasks/s14/environment
+./icb build environment S14 icb-agent-s14
 $CB_DOCKER run -d --name icb-s14 icb-agent-s14 sleep infinity
 ```
 
@@ -63,7 +62,7 @@ the host in both directions, while a submission elsewhere is mounted read-only.
 ## 5. Grade it
 
 ```bash
-tasks/s14/tests/test.sh --image "$image" --submission /srv/cb-inputs/my-s14 --out /var/tmp/cb/results/s14
+./icb grade --task S14 --submission /srv/cb-inputs/my-s14 --out /var/tmp/cb/results/s14
 ```
 
 | Exit code | Meaning |
@@ -83,7 +82,7 @@ for test in result["tests"]:
     if test["status"] == "FAIL":
         print("FAIL", test["id"], test["weight"])
 PY
-grader/summarize --ranking weighted-v2 /var/tmp/cb/results/*
+./icb summarize --ranking weighted-v2 /var/tmp/cb/results/*
 ```
 
 `score` is the share of the task's 100 points that the submission earned. `summarize` checks the receipts, recomputes the

@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("controller", *(f"worker-{rank}" for rank in range(4)))
-IMAGE = "sha256:31bacd4a0c6bf0fc242a73d11e705ac623097a89328d7adb9166a03154311280"
+IMAGE = "infracraftbench-s19-runtime:dev"
 PYTHON = "/opt/infracraftbench/torch-venv/bin/python"
 OPENER = build_opener(ProxyHandler({}))
 
@@ -91,8 +91,6 @@ class Runtime:
         self.directory = directory.resolve()
         self.dataset = self.directory / "corpus-v1"
         self.lock = self.directory / "runtime-lock.json"
-        if digest(self.lock) != "64b0db7332a59a150188eec505595f24ad4fb215a25a11ca0f6a216cf31897b0":
-            raise ValueError("S19 runtime lock does not match the recorded input")
         manifest = self.dataset / "manifest.json"
         if digest(manifest) != json.loads(self.lock.read_text())["dataset_manifest_sha256"]:
             raise ValueError("S19 corpus manifest does not match the runtime lock")

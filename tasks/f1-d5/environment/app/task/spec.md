@@ -119,10 +119,11 @@ so the following file conventions are part of the contract:
 
 ## Workload and scoring
 
-[thresholds.json](thresholds.json) lists the workload rates, limits and deadlines,
-and [workload](workload/README.md) contains the exact arrival, dataset and window
-definitions. A uses 40 ops/s and 25 ms p99; B 40 and 15 ms; A5 100 and 35 ms. Each
-window lasts 4 s after a 1 s warm-up. The inventories used for grading are listed
+[thresholds.json](thresholds.json) gives workload rates, timing parameters and operational deadlines.
+The `p99_*_ms` and `w_min_ops` values are diagnostic. For F1-D5-SLO-001 the grader compares
+latency and throughput with the reference on the same host under [paired-v2](../SCORING.md).
+The [workload definitions](workload/README.md) specify arrivals, datasets and fixed four-second windows.
+The inventories used for grading are listed
 in [deploy.md](interfaces/deploy.md).
 
 Every graded check runs once with one fixed seed, and its result is the result of

@@ -19,7 +19,7 @@ from stateful import check_tokens, same_version
 from world import workload
 
 
-BUILDER = "sha256:abd627d722bb634367fedd8967dc5621675d9ffa9fec4b1edfd05fc126f97340"
+BUILDER = "infracraftbench-toolchain:dev"
 
 
 def seed_question(work, tenant="alpha"):

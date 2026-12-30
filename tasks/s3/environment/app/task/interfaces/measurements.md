@@ -1,5 +1,5 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
-# S3 measurement ruling: matched-step-baseline-v1
+# S3 measurements · matched-step-baseline-v1
 
 The native evaluator checks correctness and reports measurements for each run.
 The supervisor grades the bundled solution on functional results alone. It

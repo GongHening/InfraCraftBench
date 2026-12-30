@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S9 (Bramble) development evaluator. Run only inside a disposable evaluator sandbox.
+"""S9 (Bramble) standalone evaluator. Run only inside a disposable evaluator sandbox.
 
   python3 grader.py --submission DIR --out DIR [--topology-evidence FILE --evidence-key-file FILE]
 

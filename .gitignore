@@ -8,6 +8,7 @@ __pycache__/
 *.egg-info/
 .idd-build/
 /build/
+/infrastructure/build/
 /dist/
 /local-data/
 *.test

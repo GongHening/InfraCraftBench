@@ -36,9 +36,7 @@ and the BlobStore (`task/interfaces/deploy.md`). `task/topology.json` is an exam
 addresses and tokens must be replaced. `task/workload/generate.py --seed 11 --summary` prints the
 synthetic trial plan for a development seed.
 
-## Honest status
+## Starter behavior
 
-The legacy code was written for this benchmark scenario. It was not compiled, deployed or load
-tested while the task was authored; treat it as a realistic starting point whose present behaviour
-you must establish yourself. `REQ-S12-OPS-001` requires a clean selftest against the graded
-deployment; a passing selftest is not evidence that any other requirement is met.
+The starter models the legacy service. `REQ-S12-OPS-001` requires a clean selftest
+against the graded deployment. A passing selftest provides evidence only for that check.

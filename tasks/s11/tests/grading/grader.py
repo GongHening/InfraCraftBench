@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S11 development evaluator. Run it only inside the evaluator's sandbox.
+"""S11 standalone evaluator. Run it only inside the evaluator's sandbox.
 
 python3 grader.py --submission DIR --out DIR [--topology-evidence DIR --evidence-key-file FILE]
 
@@ -250,6 +250,9 @@ def topology_phase(rec, checks, args, source_hash, infra):
             try:
                 base = evidence.load_file(args.topology_evidence, bases[seed], "baseline")
                 require_seed(base["seed"] == seed, "baseline seed mismatch")
+                if manifest["collector_version"] == "single-host-v1":
+                    require_seed(base["source_sha256"] == manifest["baseline_sha256"],
+                                 "baseline source differs from the signed comparator source")
                 evidence.validate_baseline(base)
                 baseline = predicates.BaselineView(base)
             except Missing as exc:
@@ -327,7 +330,7 @@ def performance_metrics(rows, declarations=None):
     """Worst observation across the applicable plans or SDKs, then median over all configured seeds."""
     if declarations is None:
         manifest = ROOT / "performance.json"
-        if not manifest.is_file():  # Unstaged native development evaluator.
+        if not manifest.is_file():  # Unstaged native standalone evaluator.
             manifest = ROOT.parent / "performance.json"
         declarations = json.loads(manifest.read_text())
     by_id = {row["id"]: row for row in rows if row["gate"]}
@@ -421,7 +424,7 @@ def main() -> int:
               "stage": stage, "elapsed_s": round(time.monotonic() - started, 3), "checks": rows,
               "requirements": req_rows, "infrastructure": plain(infra),
               "performance_metrics": performance_metrics(rows),
-              "release_blockers": ["standalone development evaluator"]}
+              "release_blockers": ["Standalone results omit supervisor grading and same-host comparison."]}
     (out / "result.json").write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
     gates = [r for r in rows if r["gate"]]
     print(json.dumps({"task": TASK, "status": status, "gates": {s: sum(r["status"] == s for r in gates)

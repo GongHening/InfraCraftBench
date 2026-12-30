@@ -10,13 +10,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import cbtools
 from cbtools import kvp
-from cbtools.grader.context import TestContext, TestFailure
+from native_grader.context import TestContext, TestFailure
 
 TESTS = Path(__file__).resolve().parent
-SHARED = Path(cbtools.__file__).resolve().parents[1] / "f1-suites/common"
-sys.path[:0] = map(str, (SHARED, TESTS / "package/tests/suites"))
+sys.path.insert(0, str(TESTS / "package/tests/suites"))
 import d2_checks  # noqa: E402
 
 SCHEMA = kvp.Schema.load(TESTS / "package/tests/kvp.json")

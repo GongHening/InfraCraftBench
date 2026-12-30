@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import evaluate
-from native import context, wire
-from native.grade import Grader
+from native_grader.f2 import context, wire
+from native_grader.grade import Grader
 
 
 class DeliveryTests(unittest.TestCase):
@@ -116,7 +116,7 @@ class SeedTests(unittest.TestCase):
         grader.load_entry = Mock(return_value=Mock(side_effect=[context.Inconclusive('missing'), None, None]))
         def fixture(**kwargs):
             return SimpleNamespace(notes={'case_seed': kwargs['seed']})
-        with patch('cbtools.grader.f2.context.InferenceContext', fixture):
+        with patch('native_grader.f2.context.InferenceContext', fixture):
             row = grader.run_test({'id': 'F2-D4-FLT-003', 'entry': 'test', 'method': 'tokens', 'seeds': 3})
         self.assertEqual(row['status'], 'INCONCLUSIVE')
         self.assertEqual(row['passes'], 2)

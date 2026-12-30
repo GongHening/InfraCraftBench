@@ -7,7 +7,7 @@ import runpy
 import tempfile
 import unittest
 
-DRIVER = runpy.run_path(str(Path(__file__).with_name("run")))
+DRIVER = runpy.run_path(str(Path(__file__).with_name("driver.py")))
 score, scenario = DRIVER["score"], DRIVER["scenario"]
 from runtime import CONTROLS, CREDENTIALS, DATA, EVENT  # noqa: E402  (run puts evaluator/ on the path)
 

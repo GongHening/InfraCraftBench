@@ -1,8 +1,9 @@
 # S13: Halyard, version skew during rolling model upgrades
 
-This task uses [`binary-v3` and `paired-v2`](../../docs/scoring.md). The grading profile is declared in [task.toml](task.toml).
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
 
-From the repository root, run `tools/image/build --worktree S13` to build the local image `infracraftbench-grader:s13`, then run `tasks/s13/tests/test.sh --out NEW_DIR`.
+Run `./icb grade --task S13 --out NEW_DIR` from the repository root to grade the reference.
+Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
 ## Task
 
@@ -13,35 +14,34 @@ The grading profile of this task is `single-host-v4`: two plans, three seeds and
 ## Layout
 
 - `instruction.md`: the task statement given to the agent (in English), the only copy in the repository. The relative paths in it (`task/spec.md` and so on) are rooted at `/app`.
-- `task.toml`: task metadata: profile name, environment image and grading host requirements.
+- `task.toml` records the grading profile, environment recipe, host requirements and `s13-runtime` binding.
 - `environment/Dockerfile`: the image recipe of the working environment. It is based on the toolchain image, copies the two client libraries and the vocabulary of the runtime, and places the starter code in `/app`.
 - `environment/app/`: the starter code tree, that is, everything the agent sees in `/app`: the Halyard sources (`router/`, `engine/`, `billing/`, `controller/`, `deploy/`, `sdk/`), the specification, interface cards, topology, fault plans and public workload generator under `task/`, `build.sh`, `deploy.sh`, `selftest.sh`, the public tests `tests/`, `SCORING.md` and `STATUS.yaml`. `STATUS.yaml` is the claims file promised by the task statement; it lists all 37 requirements of `task/requirements.json` as `not_done`.
 - `solution/solve.sh`, `solution/app/`: the reference solution. `solution/app/` contains only the files that differ from the starter code tree or are new, including its own `STATUS.yaml`; `solve.sh` copies them over `/app` (or the directory given as an argument).
-- `tests/test.sh`: uses the local grader image to grade one submission under the [grading rules](../../docs/scoring.md); without `--submission` it grades the bundled reference solution.
-- `tests/run`: the entry point of this task's grader, called the adapter below.
-- `tests/profile.json`, `tests/release.json`: the former lists the seeds, checks, roles, inputs outside the task directory and the original reference metadata; the latter lists the published runtime image.
+- `tests/test.sh` starts `tests/driver.py`, the adapter that manages the grading run.
+- `tests/profile.json` lists the seeds, checks, roles and inputs outside the task directory.
 - The other Python files under `tests/` are placed by the adapter in the individual containers and run there: `trial.py` (collection of one trial), `score.py` and `local_score.py` (offline checks and the final verdict), `capture.py` (the ingress proxy and the SDK load adaptation), `device_capture.py` (decodes the device audit logs), `node.py` (the node agent), `deployment.py` (calls the submission's `deploy.sh` and `selftest.sh`), `pre_deploy.py` (verifies the device configuration and reads the counters before deployment), `assets.py` (generates the salt and the weight files) and `blob.py` (the weight storage service).
-- `tests/grading/`: the grading sources used for the verdicts. `checks.json` defines the 31 checks, `requirements.json` is the grader side's copy of the requirement list, `predicates.py` and `replay.py` hold the evidence-based criteria, `evidence.py` and `evidence.schema.json` authenticate the evidence and validate its structure, `sdk_checks.py` and `billing_checks.py` are the offline checks, `simtok_ref.py` is the grader side's own implementation of tokenization and templates, `grader.py` and `common.py` provide shared parts such as the source digest and the aggregation of results, and `seal_evidence.py` is a command-line tool that signs a raw collection result (the adapter signs in `score.py` itself and does not call it). `contracts/` holds the grader side's copies of the release catalog and the fault plans, and `oracle/` holds the workload generator `workload.py`. During grading, the adapter copies `shared/simaccel/interfaces/simaccel_admin.proto` into `oracle/` of the staged copy and then mounts the grader read-only at `/trust/grading`.
+- `tests/grading/`: the grading sources used for the verdicts. `checks.json` defines the 31 checks, `requirements.json` is the grader side's copy of the requirement list, `predicates.py` and `replay.py` hold the evidence-based criteria, `evidence.py` and `evidence.schema.json` authenticate the evidence and validate its structure, `sdk_checks.py` and `billing_checks.py` are the offline checks, `simtok_ref.py` is the grader side's own implementation of tokenization and templates, `grader.py` and `common.py` provide shared parts such as the source digest and the aggregation of results, and `seal_evidence.py` is a command-line tool that signs a raw collection result (the adapter signs in `score.py` itself and does not call it). `contracts/` holds the grader side's copies of the release catalog and the fault plans, and `oracle/` holds the workload generator `workload.py`. During grading, the adapter copies `infrastructure/simaccel/interfaces/simaccel_admin.proto` into `oracle/` of the staged copy and then mounts the grader read-only at `/trust/grading`.
 - `tests/performance.json` lists the required check and the direction of comparison for every measured metric. `tests/test_performance.py` uses synthetic observations to check the aggregation of metrics and the removal of invalid values, slow but correct recovery and unloading, insufficient coverage, and violations such as an in-flight call that changes version, residency records that do not match, and a reload after an unload.
 - `tests/test_durable_replay.py` uses synthetic evidence to cover the normal, missing-evidence and violation branches of the criteria for replay across rollouts, including an old process, a reload, wrong traffic splitting, recomputation, a rewritten response, a wrong bill and metrics that are not counted.
 - `tests/test_driver.py` checks every exit path of the adapter and the collectors: an unsuitable host, a failed deployment, the failure of a single trial, an SDK load process that crashes or does not respond, and so on.
 - `tests/test_requirements.py` gives each criterion, new and old, one observation that satisfies the requirement and one that violates it, and verifies that a missing observation affects only the checks that depend on it.
 - `tests/test_participant.py` verifies that process services are started with the system Python and that the other container parameters equal the defaults of the shared launcher.
-- `tests/image/`: the build files (`Dockerfile`, `bootstrap.sh`) of the runtime image `s13-runtime-5f08305d`. Its Go version is 1.27.2, which must lie within the range declared in `environment/app/toolchains.lock.json`.
+- `tests/runtime/`: the build files (`Dockerfile`, `bootstrap.sh`) of the runtime image `s13-runtime-5f08305d`. Its Go version is 1.27.2, which must lie within the range declared in `environment/app/toolchains.lock.json`.
 
-The `reference` section of `tests/profile.json` records the original reference version. The grader records the source actually used in each run in `build-receipt.json`.
+During local build checks, `tests/score.py` writes the source digest, build exit code and artifact digests to `local/build-receipt.json`.
 
 ## Grading
 
 ### Entry point and images
 
-`tests/test.sh --out DIR [--submission DIR]` calls `grader/grade`, which starts the local grader image by default. Inside the grader image, the following run in order: the launcher `shared/grader/launch` (which pulls the runtime image according to `tests/release.json`, verifies the image ID and passes the image to the adapter in the environment variable `CB_S13_IMAGE`), the supervisor `shared/grader/supervisor`, and the adapter:
+`./icb grade --task S13 --out NEW_DIR` starts the shared grader. The launcher resolves the `s13-runtime` binding in `task.toml` through [images/catalog.toml](../../images/catalog.toml), unless `CB_S13_IMAGE` already names an image. The supervisor then invokes the adapter.
 
-    tests/run --repo <checkout> --out <new-empty-dir> [--submission <dir>]
+    tests/test.sh --repo <checkout> --out <new-empty-dir> [--submission <dir>]
 
 The adapter writes its own three-state result to `result.json` in the output directory. Exit status 0 means that all required checks passed, 1 that a required check failed, 2 that no required check failed but some required check is inconclusive, and 3 that the host does not meet the requirements and grading did not start (`result.json` is not written, and the last line of output states the reason). The supervisor verifies this result, moves it to `.bench/native-result.json`, and then writes the final `result.json` with `tests` and `score`. A final exit status of 0 means that all scored items passed, and 1 that a scored item failed. When the adapter exits with 2, the submission still gets a score, and the inconclusive checks earn no points. The relationship between the two levels of verdict is described in "Verdict rules".
 
-All containers of this task use the same runtime image. It is the image in which the submitted code is built and run, and it also carries the grader side's SimAccel daemon, the oracle and a Python 3.12 environment. When the image named by `CB_S13_IMAGE` is not on the host, the adapter builds one on the spot from `tests/image/` and `shared/simaccel`. This needs network access to download the toolchain. The base image is given by `CB_S13_BASE_IMAGE` (by default the local tag `infracraftbench-build:dev`) and must contain Bash, make, C and Go toolchains, pip for Python, Node.js 22 and npm. Grading through the grader image does not take this path.
+All containers of this task use the same runtime image. It is the image in which the submitted code is built and run, and it also carries the grader side's SimAccel daemon, the oracle and a Python 3.12 environment. When the image named by `CB_S13_IMAGE` is not on the host, the adapter builds one on the spot from `tests/runtime/` and `infrastructure/simaccel`. This needs network access to download the toolchain. The base image is given by `CB_S13_BASE_IMAGE` (by default the local tag `infracraftbench-build:dev`) and must contain Bash, make, C and Go toolchains, pip for Python, Node.js 22 and npm. Grading through the grader image does not take this path.
 
 ### Containers and roles
 
@@ -139,7 +139,7 @@ The offline checks run in the `score` container, which has only the loopback net
 
 ### Seeds and plans
 
-The seeds are 130021, 130027 and 130043, and the two plans are `canary-rollback` and `full-rollout-slow`, which makes six trials. The seeds are written in `SEEDS` in `tests/grading/common.py` and `tests/run`, in `seeds` in `tests/profile.json`, and in every check in `tests/grading/checks.json`; the four places must stay consistent.
+The seeds are 130021, 130027 and 130043, and the two plans are `canary-rollback` and `full-rollout-slow`, which makes six trials. The seeds are written in `SEEDS` in `tests/grading/common.py` and `tests/driver.py`, in `seeds` in `tests/profile.json`, and in every check in `tests/grading/checks.json`; the four places must stay consistent.
 
 ### Verdict rules
 
@@ -158,7 +158,7 @@ The reference solution is judged only on the functionality and coverage describe
 - A higher hit rate is better. The minimum over the trials is taken, and the requirement is `submission_value >= 0.95 × reference_value`.
 - Lower durations and a lower highest share of the slow replica are better. The maximum over the trials is taken, and the requirement is `submission_value × 0.95 <= reference_value`.
 - Durations are in milliseconds, and hit rates and shares are ratios from 0 to 1. The deployment, the engine rejoining, the router restart and the two unloads are measured separately. The hit rate after the rollback and the time to the 150th completion are compared separately.
-- Diagnostic checks, load generator jitter and historical durations of whole runs take no part in the performance comparison. The alias switch boundary, the split tolerance, the replay validity period and the fault coverage laid down in the protocol must still be met.
+- Diagnostic checks, load generator jitter and total run time take no part in the performance comparison. The alias switch boundary, the split tolerance, the replay validity period and the fault coverage laid down in the protocol must still be met.
 
 Run `python3 -m unittest discover -s tests -p 'test_*.py'` in this task's directory to recheck the synthetic samples. When recovery is delayed but the new process and the residency records are correct, the functional check passes and the duration is kept. An old process that poses as recovered, a reload after an unload, and an in-flight call that changes version still fail. Missing samples never produce a complete performance value.
 
@@ -172,7 +172,7 @@ Run `python3 -m unittest discover -s tests -p 'test_*.py'` in this task's direct
 
 ## Planted defects
 
-The defects in the starter code tree were planted by the task author, and the table below contains all 31 entries of the original defect list. Locations are relative to `environment/app/`, with the function or symbol name after the colon. The "Requirements" column omits the prefix `REQ-S13-`, and the "Checks" column omits the prefix `S13-`. The "Kind" column keeps the `defect` and `trap` marks of the original list, which does not define the two words. "Category" is the category of integration pitfall used when the task was written: T1 error semantics; T2 timeouts, retries and idempotency; T3 consistency semantics; T4 global resource budgets; T5 versions and compatibility; T6 units and encoding; T7 configuration and naming; T8 lifecycle and ordering; T9 observability contract; T10 security and isolation; T11 partial failure; T12 division of the latency budget; T13 semantics across languages and runtimes; T14 state integrity and recovery consistency. The grader does not read this list.
+The table lists 31 planted defects and integration traps in the starter. Locations are relative to `environment/app/`, with the function or symbol name after the colon. The "Requirements" column omits the prefix `REQ-S13-`, and the "Checks" column omits the prefix `S13-`. “Kind” identifies a `defect` or `trap`. The categories are T1 error semantics; T2 timeouts, retries and idempotency; T3 consistency semantics; T4 global resource budgets; T5 versions and compatibility; T6 units and encoding; T7 configuration and naming; T8 lifecycle and ordering; T9 observability contract; T10 security and isolation; T11 partial failure; T12 division of the latency budget; T13 semantics across languages and runtimes; T14 state integrity and recovery consistency. The grader does not read this list.
 
 | ID | Kind | Location | Description | Requirements | Checks | Category |
 | --- | --- | --- | --- | --- | --- | --- |

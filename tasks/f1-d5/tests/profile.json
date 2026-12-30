@@ -129,7 +129,10 @@
     }
   ],
   "inputs": [
-    "shared/f1-tools"
+    "infrastructure/go.mod",
+    "infrastructure/go.sum",
+    "infrastructure/internal/clockskew",
+    "infrastructure/fault-injection"
   ],
   "supports_submission": true,
   "coverage": {

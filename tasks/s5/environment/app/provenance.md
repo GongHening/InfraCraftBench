@@ -18,8 +18,6 @@ Public, general engineering facts used as background (no text or code copied):
   correlated repair traffic after node loss, rack-unaware placement — are widely discussed failure
   modes of such migrations.
 
-Realism limits: the legacy system is a compact (about 7,000 lines) synthetic code base rather than a
-15–30k line evolved history; its defects were planted deliberately; the graded topology is fifteen
-containers on one host. Performance comparisons use a same-host reference run.
-Repository `docs/spec.md` (scenario-task rules) and `docs/intent.md` (candidate scenario
-"migrating triple replication to erasure coding online") are the local design sources.
+The starter is a compact synthetic system with deliberately planted defects.
+Single-host grading runs fifteen containers and measures performance against
+the reference on the same host.

@@ -16,9 +16,9 @@ import sys
 import threading
 import time
 
-from cbtools.runtime.f3 import driver as native
-from cbtools.runtime.f3.observe import DETERMINISM, Waitable, Workers, environment, still_running
-from cbtools.runtime.f3.sandbox import Assets, LAUNCHER, PROBE, Sandbox, Shared, Volume, WORKER
+from training import driver as native
+from training.observe import DETERMINISM, Waitable, Workers, environment, still_running
+from training.sandbox import Assets, LAUNCHER, PROBE, Sandbox, Shared, Volume, WORKER
 
 RUNTIME = "/opt/infracraftbench/f3rt"
 LABEL = "org.infracraftbench.run=" + os.environ["CB_SINGLE_HOST_RUN"]

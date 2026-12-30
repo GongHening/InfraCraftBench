@@ -14,7 +14,6 @@ finish while the old streams keep their KV, release, positions and billing ident
 Every MUST of `task/requirements.json` is a gate. Keep the existing API working. On performance
 metrics reach 95% of the reference performance under matching conditions as defined in `SCORING.md`.
 
-For this version, the following rules supersede the conditional comparison rule in `SCORING.md`.
 The evaluator skips a metric only when it verifies the corresponding condition on the reference run.
 
 * Volume-warm TTFT p95 requires at least 30 eligible requests. A smaller observed population

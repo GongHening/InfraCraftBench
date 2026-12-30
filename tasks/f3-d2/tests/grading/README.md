@@ -65,12 +65,12 @@ FAIL and the checks that needed a deployment are INCONCLUSIVE.
 Required evaluator packages are the frozen torch/numpy/safetensors distribution,
 PyYAML, and jsonschema; the driver additionally requires Linux process/cgroup and
 fault-volume privileges. The grader process itself must use the frozen interpreter.
-The dataset and runtime lock come from the pinned runtime image. No model reduction
+The dataset and runtime lock come from the selected runtime image. No model reduction
 or fabricated corpus is an acceptable fallback.
 
 The single-host profile drives the suite with `tests/container_observer.py`, a Docker
-observer built on `shared/cbtools/runtime/f3/`; `tasks/f3-d2/README.md` describes both.
-Used by itself, `shared/cbtools/runtime/f3/` is a host-local development driver: its
+observer built on `tasks/f3-d2/tests/training/`; `tasks/f3-d2/README.md` describes both.
+Used by itself, `tasks/f3-d2/tests/training/` is a host-local development driver: its
 path namespace is PRoot and it runs as the evaluator's user, so it is not the isolated
 driver DRIVER.md asks for. The audit client shares a process with the participant's
 `idtrain`, so the observer also records process, file-operation and deserialization
@@ -79,5 +79,5 @@ evidence that does not pass through that client.
 The `--python` launcher, which runs the replay, is made absolute without resolving its
 executable symlink. A replay that fails or exceeds 1800 s is started once more.
 
-The adapter `tests/run` checks the runtime with `tests/verify_runtime.py` before
+The adapter `tests/test.sh` checks the runtime with `tests/verify_runtime.py` before
 it touches a submission.

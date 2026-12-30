@@ -9,14 +9,7 @@ depth = 5
 
 [verifier]
 profile = "juniper-single-host-v5"
-reference_run = "single-host-s3-afdee93eb65b466d92c3260a22edc6e8"
-reference_duration_sec = 1774
-reference_inputs_sha256 = "d5a4a9a440456befe309e150cc0e7b575653a1647e2e18ae5dd431d1a1b635f3"
-
-[grader]
-image = "docker.io/congraaa/infracraftbench@sha256:4ad92ff906a25a99191654cb9e1d5094a242c3a7db4f201e87907692ed6de618"
-python = "3.10.12"
-commit = "afed74c20b6bb50f442aeb9abdce00724d847e8c"
+performance = "separate"
 
 [environment]
 dockerfile = "environment/Dockerfile"
@@ -31,5 +24,8 @@ requires = [
     "x86-64-v3 CPUs",
     "15 physical cores in the CPU affinity of the grading program; hardware threads of one core count once",
     "tmpfs at /dev/shm with 6G free: 2G for each of the three seeds that run at the same time",
-    "a Docker engine with the containerd image store: the adapter compares the ID of the toolchain image with its manifest digest",
 ]
+
+[runtime]
+images = ["toolchain"]
+assets = ["s3-assets"]
