@@ -26,13 +26,18 @@ def digest(path):
     return value.hexdigest()
 
 
-def identity(pid):
-    path = Path("/proc") / str(pid)
-    raw = (path / "stat").read_text()
+def task_stat(path):
+    """Start time and scheduler state of one process or thread, independent of its command name."""
+    raw = (path / "stat").read_text(errors="replace")
     fields = raw[raw.rfind(")") + 2:].split()
-    if fields[0] == "Z":
+    return int(fields[19]), fields[0]
+
+
+def identity(pid, *, include_zombie=False):
+    ticks, state = task_stat(Path("/proc") / str(pid))
+    if state == "Z" and not include_zombie:
         raise ProcessLookupError(pid)
-    return int(fields[19])
+    return ticks
 
 
 def _map_env(pid):
@@ -165,10 +170,14 @@ class RankedAudit:
                         if row["node"] != node.name or "end_ns" in row:
                             continue
                         try:
-                            if pid in pids and identity(pid) == ticks:
+                            # The cgroup listing can predate registration by the audit socket.
+                            # Its omission of a PID is not evidence that the process has exited.
+                            if identity(pid) == ticks:
                                 continue
-                        except OSError:
+                        except (FileNotFoundError, ProcessLookupError):
                             pass
+                        except OSError:
+                            continue  # Retry an unavailable observation on the next poll.
                         row["end_ns"] = time.monotonic_ns()
                         self.process_log.write(json.dumps({"event": "observed_exit", "pid": pid, "ticks": ticks,
                                                            "at_ns": row["end_ns"]}) + "\n")

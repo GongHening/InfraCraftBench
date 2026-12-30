@@ -81,6 +81,12 @@ bool save_node_file(const fs::path& path, const std::string& body) {
 Store::Store(const std::string& data_dir) : root_(data_dir + "/tdc") {
   fs::create_directories(root_);
   if (!sync_dir(data_dir)) throw std::system_error(errno, std::generic_category(), data_dir);
+  // A crash leaves the files behind that were not published yet.
+  std::vector<fs::path> unpublished;
+  for (const auto& entry : fs::recursive_directory_iterator(root_))
+    if (entry.path().filename().string().find(".tdc.tmp-") != std::string::npos) unpublished.push_back(entry.path());
+  std::error_code ignored;
+  for (const auto& path : unpublished) fs::remove(path, ignored);
 }
 
 std::string Store::replica_path(uint64_t object_id, uint32_t index) const {

@@ -6,8 +6,8 @@ import unittest
 from types import SimpleNamespace
 
 from evidence import DEVICES, WORKLOAD, Missing, View, Violation
-from predicates import _position_count, _recovery_pins, _availability, on_demand, slot_preemption
 from performance import measurements
+from predicates import _position_count, _recovery_pins, availability, on_demand, slot_preemption
 
 
 def encoded(value):
@@ -100,9 +100,9 @@ class PreemptionTest(unittest.TestCase):
             names = {(c["tenant"], c["adapter_ref"]) for c in residents}
             self.assertEqual(len(names), 32)
             self.assertEqual(len(urgent), 4)
-            self.assertTrue(all(c["body"]["max_tokens"] == 1024 and c["full_length"] for c in residents))
+            self.assertTrue(all(c["body"]["max_tokens"] == 1024 and c["full_length"] == 1 for c in residents))
             self.assertTrue(all((c["tenant"], c["adapter_ref"]) in names and c["body"]["max_tokens"] == 4
-                                for c in urgent))
+                                and c["full_length"] == 2 for c in urgent))
             tenants = [o["tenant"] for o in plan["admin"] if o.get("case") == "hold-v1"]
             self.assertEqual(len(tenants), 4)
             self.assertLessEqual(max(tenants.count(t) for t in tenants), 2)
@@ -227,23 +227,26 @@ class PreemptionTest(unittest.TestCase):
         rows["S12-EVI-002"][23] = ("PASS", {"pressure_success": float("nan")})
         self.assertEqual(measurements(rows, seeds), {})
 
-    def test_zipf_requires_actual_service_without_a_rate_floor(self):
-        zipf = [{"id": f"zipf-{i}", "adapter_ref": "guide"} for i in range(2)]
+    def test_zipf_availability(self):
+        zipf = [{"id": f"zipf-{i}", "adapter_ref": "guide" if i else None} for i in range(101)]
         storm = [{"id": f"storm-{i}"} for i in range(64)]
-        refused = {call["id"] for call in zipf}
+        refused = {f"zipf-{i}" for i in range(1, 6)}
         view = SimpleNamespace(
             phase=lambda phase: zipf if phase == "zipf" else [],
             case=lambda case: storm if case == "storm-cold" else [],
             success=lambda call: call["id"] not in refused,
             definite_capacity=lambda call: call["id"] in refused,
             hasty_refusal=lambda call, wait: False,
-            final=lambda call: SimpleNamespace(status=503),
+            final=lambda call: SimpleNamespace(status=503, error_code="adapter_capacity"),
         )
-        with self.assertRaisesRegex(Violation, "no adapter request served during Zipf"):
-            on_demand(view)
-        refused.remove("zipf-0")
-        self.assertEqual(on_demand(view)["zipf_success"], 0.5)
-        zipf.clear()
+        self.assertEqual(on_demand(view)["zipf_success"], 0.95)
+        for identifier, message in (("zipf-6", "only 94.0% of the zipf adapter requests"),
+                                    ("zipf-0", "zipf base-model requests failed"), ("storm-0", "storm cold requests failed")):
+            refused.add(identifier)
+            with self.subTest(identifier), self.assertRaisesRegex(Violation, message):
+                on_demand(view)
+            refused.remove(identifier)
+        del zipf[1:]
         with self.assertRaisesRegex(Missing, "no samples"):
             on_demand(view)
 
@@ -266,13 +269,15 @@ class PreemptionTest(unittest.TestCase):
         row.update(status=503, body_b64=encoded(b'{"error":{"code":"adapter_capacity"}}'),
                    response_headers={"x-juniper-definite": "true", "retry-after": "1"})
         with self.assertRaisesRegex(Violation, "before a slot wait of 10000 ms"):
-            _availability(view, [call], "slow")
+            availability(view, [call], "slow-phase")
         row["ended_ms"] = row["sent_ms"] + 10000
-        self.assertEqual(_availability(view, [call], "slow"), 0)
+        self.assertEqual(availability(view, [call], "slow-phase"), 0)
+        with self.assertRaisesRegex(Violation, "only 0.0% of the slow-phase requests"):
+            availability(view, [call], "slow-phase", 0.9)
         row["status"] = 404
         view._responses.clear()
-        with self.assertRaisesRegex(Violation, "invalid"):
-            _availability(view, [call], "slow")
+        with self.assertRaisesRegex(Violation, "slow-phase request tag-0-2 ended with 404/adapter_capacity"):
+            availability(view, [call], "slow-phase", 0.9)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ func envOr(key, fallback string) string {
 func main() {
 	listen := flag.String("listen", ":7400", "public API address")
 	stateDir := flag.String("state-dir", "/data/heron/controller", "durable controller state")
-	topoPath := flag.String("topology", envOr("HERON_TOPOLOGY_FILE", "/run/heron/topology.json"), "topology file")
+	topoPath := flag.String("topology", envOr("HERON_TOPOLOGY_FILE", "/etc/heron-topology.json"), "topology file")
 	masterPort := flag.Int("master-port", 29500, "Gloo rendezvous port on the stage-0 node")
 	flag.Parse()
 

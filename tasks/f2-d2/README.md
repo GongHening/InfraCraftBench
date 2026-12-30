@@ -9,7 +9,7 @@ Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.m
 
 The agent implements the inference service INF-1. Internal company teams access it through a subset of the OpenAI Chat Completions interface, and it must support both streaming and non-streaming requests. This version serves a single model, `sim-7b-v1`, on one accelerator. The accelerator is simulated and is called SimAccel: a device daemon, run by the grader, that holds the model weights and the KV cache, executes prefill and decode in batches, and samples each token deterministically from the sequence contents. A separate reference program (called the oracle in the task documents) can compute the exact output due for any request.
 
-The service's output must match the oracle token for token, and its usage counts must be exact. Many requests share one device, and new requests are rejected once the number of in-flight requests exceeds the limit. Device memory must not leak after device faults or client disconnects. The service must also provide health checks, readiness checks, Prometheus metrics, graceful shutdown and scripted deployment.
+The service's output must match the oracle token for token, and its usage counts must be exact. Many requests share one device, and new requests are rejected while the in-flight limit is reached. Requests in flight must survive a device fault and streams must resume with their next token. A client that leaves, or that stops reading its response, does not disturb the others, and its place and its device memory become free again. The service must also provide health checks, readiness checks, Prometheus metrics, graceful shutdown and scripted deployment.
 
 The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 28 requirements (27 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`. The agent delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
 
@@ -28,19 +28,23 @@ This task is level 2 of the F2 inference ladder; the next level is F2-D3. The ta
 | `tests/evaluate.py` | Calls the native grader inside the evaluator container and records the observations of each check through `tests/native_coverage.py`. |
 | `tests/profile.json` | The profile (roles, seeds, checks, coverage rules). |
 | `tests/result.py` | After the evaluator container ends, writes the native grader's ledger out as `result.json` and determines the adapter's exit code. |
-| `tests/test_rules.py` | Offline unit tests of the criteria in `result.py`, `evaluate.py` and `native/`; they start no containers. |
+| `tests/test_rules.py` | Offline unit tests of the criteria in `result.py`, `evaluate.py` and `native_grader/`; they start no containers. |
 | `tests/trace-pins.json` | The SHA-256 of `AzureLLMInferenceTrace_conv.csv`, the conversation trace file used in grading. |
 | `tests/native_grader/` | Local executor, cluster, submission checks and inference checks under `f2/`. |
-| `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, thresholds, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (thresholds) and `environment/manifest.yaml`. The grader does not read the other 4 files; they are kept unchanged with the grading package (see "Checks"). |
+| `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, thresholds, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (thresholds) and `environment/manifest.yaml`. The other four files record how the checks map to requirements and constraints. |
 | `tests/build-kit` | The build script for the grading kit. It does not run during grading. |
+
+## Reference solution
+
+The HTTP handlers in `solution/app/internal/api/` track admission until a response finishes or its client disconnects. The engine in `solution/app/internal/engine/` keeps each request's prompt, sampled tokens and pending stream text across a device fault. After a reset it discards the old block tables and puts interrupted requests back at the head of the queue. It rebuilds the KV cache from the saved tokens using `STEP_FLAG_NO_SAMPLE` for intermediate chunks. The last chunk samples the next token, so the stream can continue without repeating text or charging for duplicate samples.
 
 ## Grading
 
 ### Same-host performance comparison
 
-`F2-D2-SLO-001` first verifies that every response of the whole run is correct, comes from the device, finishes on time and meets the anti-buffering requirement. For each request in the measurement window, the time to first token (TTFT) and the time per output token (TPOT) are normalized by length, and the larger of the two is taken. If the output has fewer than 16 tokens, only TTFT is used. The original sample-size table determines the joint tolerance count K, and for the submission and the reference alike the (K+1)-th largest value is taken. The two kinds of latency share one allowance, so a single quantity is actually compared. Every comparison requires submission value × 0.95 ≤ reference value.
+`F2-D2-SLO-001` first verifies that every response of the whole run is correct, comes from the device, finishes on time and meets the anti-buffering requirement. For each request in the measurement window, the time to first token (TTFT) and the time per output token (TPOT) are divided by a budget that depends on the lengths of the prompt and the output, and the larger of the two ratios is taken. If the output has fewer than 16 tokens, only TTFT is used. The number of requests in the window determines how many of them, K, are left out (`slo_decision` in `tests/package/tests/params.json`), and for the submission and the reference alike the (K+1)-th largest ratio is taken. The two kinds of latency share one allowance, so a single quantity is compared. The comparison requires submission value × 0.95 ≤ reference value.
 
-The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO item is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items according to the [metric list](tests/performance.json). A failure in another, independent check does not remove an item's eligibility. Each ID counts once at its assigned weight, and the hard requirements and the corresponding same-host comparison must all pass. Absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
+The supervisor verifies the hard requirements and the evidence by check ID. If SLO-001 meets its hard requirements, the supervisor runs the complete reference implementation once, after the submission and on the same host, and compares the two values according to the [metric list](tests/performance.json). A failure in another check does not change this. The check earns its points only if its hard requirements and the comparison both pass. Whether at most K ratios are above 1 is recorded for diagnosis only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
 
 ### How to run
 
@@ -92,43 +96,62 @@ Every container carries the labels `org.infracraftbench.run=<run-id>` and `org.i
 | `n1` | Node image | The node where the service under test runs. The node agent `idnode` runs as root with only the five capabilities SETUID, SETGID, KILL, SYS_PTRACE and DAC_OVERRIDE; the services it starts run as UID 1000. The container is pinned to 4 CPUs, with a memory limit of 8 GiB and a process limit of 1024. Only `/data` (a 256 MiB tmpfs), `/tmp` (a 1 GiB tmpfs) and `/var/log/idd` are writable. The built submission is mounted read-only at `/opt/app`, the device's socket directory read-only at `/run/idd`, the model repository read-only at `/models`, and the shared components read-only at `/opt/infracraftbench`. |
 | `deployer` | Node image | Runs `deploy.sh up`, `status` and `down` as UID 1000. It is on the same network as `n1` and can see the built submission and the deployment directory (it reads the inventory `inventory.json` and writes `endpoints.json`); `/tmp` is a 64 MiB tmpfs. |
 
-Each deployment creates a new set of `device`, `n1` and `deployer`. All 34 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run.
+Each deployment creates a new set of `device`, `n1` and `deployer`. All 36 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run.
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`. It has 34 checks, of which 33 are required. The one that is not required is `F2-D2-LEAF-008`, which corresponds to the SHOULD requirement. By the `suite` field:
+The check plan is `tests/package/tests/tests.yaml`. It has 36 checks, of which 35 are required. The one that is not required is `F2-D2-LEAF-008`, which corresponds to the SHOULD requirement. By the `suite` field:
 
 | suite | Checks | Contents |
 | --- | ---: | --- |
 | leaf | 10 | Interface behavior of single requests: request validation, the request body limit, unknown models, the format of non-streaming responses, the context-length boundary, the request ID header, unknown members, unpaired surrogates (LEAF-008), whether the metrics are complete, and the flush endpoint. |
 | comp | 11 | Output semantics: the SSE event sequence, text held back because of an incomplete character or a possible stop string, stop strings, `finish_reason`, usage, sampling that matches the oracle, sampling without a seed, the chat template, the correspondence between request labels and device records, the origin, order and arrival delay of tokens (COMP-010), and the readiness state, 503s and endpoint file before the model finishes loading (COMP-011). |
-| e2e | 3 | A mixed concurrent workload, metric values that agree with the device records, and no device memory leak after the workload. |
-| flt | 7 | The device fault DEVICE_ERROR under load and while idle, the state after two consecutive faults, disconnecting a whole batch, disconnecting at different stages, overload, and misbehaving clients. Each check also verifies that no service exited or restarted in the meantime. |
-| slo | 1 | The latency targets when the conversation trace is replayed at the calibrated rate (workload WL-F2-CONV), and the token arrival delay over the whole replay (SLO-001). |
-| ops | 2 | Draining requests before exit on SIGTERM, and the deployment contract (`down`, `status`, redeployment, `selftest.sh` and `STATUS.yaml`). |
+| e2e | 3 | Workload WL-F2-MIX with 32 clients (E2E-001); metrics that agree with the responses and the device records, also about requests that were refused or given up (E2E-002); flushes during the load and directly after its last response (E2E-003). |
+| flt | 9 | The device fault DEVICE_ERROR, clients that leave, overload, and clients that misbehave (see "Fault and overload checks"). |
+| slo | 1 | The latency comparison for a replay of the conversation trace at 0.7 requests per second (workload WL-F2-CONV), and the token arrival delay over the whole replay (SLO-001). |
+| ops | 2 | Draining 16 requests before exit on SIGTERM, and the deployment contract (`down`, `status`, redeployment, `selftest.sh` and `STATUS.yaml`). |
 
-The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (10 checks), `inference.py` (15 checks) and `operations.py` (9 checks) under `tests/native_grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemon's event log and counters, and the expected output that the oracle computes from this deployment's salt.
+The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (10 checks), `inference.py` (15 checks) and `operations.py` (11 checks) under `tests/native_grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemon's event log and counters, and the expected output that the oracle computes from this deployment's salt.
 
-The rules below are implemented in this task's `tests/native_grader/f2/`.
+The inference checks and their helpers live in this task's `tests/native_grader/f2/`. The executor is `tests/native_grader/run.py`.
 
-- `api.py`: a request with `top_p` of 0 should be accepted; the context limit comes from `models.yaml`; LEAF-006 covers valid and invalid values when the request ID header is sent only once; LEAF-008 requires that requests containing unpaired surrogates be accepted; LEAF-001 checks rules that depend on another member, and the precedence when two rules are violated at once; LEAF-005 covers the boundary without `max_tokens`; LEAF-009 first verifies the metrics before the first request, then uses the oracle to pick a request with at least two tokens.
-- `inference.py`: covers several groups of cases picked by the oracle for level 2 (streaming output that holds back an incomplete UTF-8 character, a stop string spanning two tokens, two stop strings completed at the same time, output that ends with EOS, seeds above 2^53); E2E-002 compares the two histogram metrics, time to first token and inter-token interval, with measured values, verifies the request count by status code and model, and verifies two gauges; COMP-001 covers the various ways to write `stream_options`, and COMP-006 covers requests without `temperature`; COMP-010 and SLO-001 judge the arrival delay of token events; COMP-011 redeploys once and verifies the endpoint file, the readiness endpoint and the 503s while the model is loading.
-- `operations.py`: covers two scenarios, "disconnect before the first event" and "fault injected during prefill"; the overload check fills the in-flight limit first, then sends the excess requests, and requires them to be rejected within 100 milliseconds; the shutdown check's time limit is now 60 seconds, SIGTERM is sent only after all requests have been sent, and one new request is sent 500 milliseconds later; the device fault checks distinguish requests already in flight before the fault from requests sent after it; the misbehaving clients include incomplete request headers and bodies, random bytes and truncated JSON; the deployment contract check now redeploys after two consecutive `down` calls, and verifies the result of the first deployment and the two deliverables.
-- `context.py`: passes the request label to the request functions in `wire.py`, and validates the flush endpoint's response against `FlushResult`; records the arrival delay of each token event; responses outside the SLO replay must complete within 120 seconds.
+- `api.py`: a request with `top_p` of 0 is accepted; the context limit comes from `models.yaml`; LEAF-001 covers rules that depend on another member, and the precedence when two rules are violated at once; LEAF-005 covers the boundary without `max_tokens`; LEAF-006 sends the request ID header once, with valid and invalid values; LEAF-008 requires that requests containing unpaired surrogates are served; LEAF-009 verifies the metrics before the first request, then uses the oracle to pick a request with at least two tokens.
+- `inference.py`: cases picked with the help of the oracle (streaming output that holds back an incomplete UTF-8 character, a stop string spanning two tokens, two stop strings completed at the same time, output that ends with EOS, seeds above 2^53, generations that run to `max_tokens`, stop strings that hold text back and never complete); COMP-001 covers the various ways to write `stream_options`, and COMP-006 covers requests without `temperature`; COMP-010 and SLO-001 judge the arrival delay of token events; COMP-011 redeploys once and verifies the endpoint file, the readiness endpoint and the 503s while the model is loading; E2E-002, FLT-022 and FLT-023 reconcile the metrics of a quiescent window with the responses and with the device's account of produced tokens, and E2E-002 also compares the means of the two latency histograms with measured values; E2E-003 flushes every 2 seconds under load.
+- `operations.py`: the fault and overload checks below; OPS-001 sends SIGTERM as soon as the server has 16 requests of up to 1280 tokens, and one new request 500 milliseconds later; OPS-002 verifies the result of the first deployment and the two deliverables, and redeploys after two consecutive `down` calls.
+- `context.py`: passes the request label to the request functions in `wire.py`; validates the flush endpoint's response against `FlushResult`; records the arrival delay of each token event; accepts a second production of a token only after a DEVICE_ERROR; responses outside the SLO replay must complete within 120 seconds.
 - `wire.py`: records the moment the request body has been fully sent and provides a corresponding callback; validates streaming chunks against `ChatCompletionChunk`.
-- `workloads.py`: parses the trace file's timestamps at their original precision.
-- `registry.py`: after each flt check at level 2, verifies that the node agent recorded no service exit or restart.
+- `workloads.py`: parses the trace file's timestamps at their original precision; hands the SLO window to the comparison in `paired.py`.
+- `registry.py`: after each flt check, verifies that the node agent recorded no service exit or restart.
 - `run.py`: continues with the checks after the first deployment fails; records premature ready reports; continues with the next check after one times out or exceeds the memory limit.
+- `device.py`: reads the produced tokens of many requests with one look at the device's log, and lists the device's account of every request label.
 
-Several other fields in the check plan point to content defined elsewhere. `reqs` has the form `REQ-F2-API-001#s1`, where `#s1` means sentence 1 of that requirement; the older sentence-by-sentence record is in `tests/package/hidden/reqs.sentences.yaml` and `tests/package/hidden/requirements.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes; the constraints are listed in `tests/package/hidden/meta.yaml`. The native grader computes the pass rate of each kind of constraint from `traps` and writes it to `native/result.json`.
+Several other fields in the check plan point to content defined elsewhere. `reqs` has the form `REQ-F2-API-001#s1`, where `#s1` means sentence 1 of that requirement; the record of the sentences and of what each check observes for them is in `tests/package/hidden/reqs.sentences.yaml` and `tests/package/hidden/requirements.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes; the constraints are listed in `tests/package/hidden/meta.yaml`. The native grader computes the pass rate of each kind of constraint from `traps` and writes it to `native/result.json`.
 
-`reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` let maintainers look up where the requirements, constraints and thresholds came from.
+`reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` let maintainers look up where the requirements, constraints and thresholds came from. `tests/test_rules.py` compares them with the task documents and the check plan.
+
+### Fault and overload checks
+
+The grader checks HTTP responses against the device’s token log, open sequences and allocated blocks. It uses the node agent’s event log to check that no service exited or restarted. All of them except FLT-006 end with a flush, after which the device must be empty.
+
+| Check | Stimulus | What must hold |
+| --- | --- | --- |
+| FLT-001 | DEVICE_ERROR in the prefill of a request with 6000 prompt tokens, the only one | The request succeeds with the oracle's output. |
+| FLT-002 | DEVICE_ERROR on the idle device; 8 streams follow at once | Each stream succeeds or ends with an error before its first token event. The service is back within 15 seconds. |
+| FLT-003 | DEVICE_ERROR while 8 streams of 2048 tokens fill most of the device; a second one 60 seconds later on the idle device | All 8 streams go on and match the oracle. Requests from 30 seconds after a fault succeed. |
+| FLT-004 | All 8 clients of a batch leave at the second event | From 1000 ms after a client has left, its request has no open sequence and gets no token. |
+| FLT-005 | A client leaves in the middle of a prefill of 7800 tokens, 8 more leave at events 2 to 9, 4 streams stay | As FLT-004, and the 4 streams match the oracle. |
+| FLT-006 | 256 requests, streaming or not; 8 more after one second | The 256 succeed. While the wave is still in flight, excess requests must receive 503 within 100 ms. Rejected requests produce no tokens. |
+| FLT-007 | 4 clients that never read their stream of 1984 tokens, two of which leave after 8 seconds, and 64 that send incomplete, random or invalid requests, next to 8 clients with WL-F2-MIX for 25 seconds | The 8 clients get the oracle's output, truncated JSON gets 400, and nothing remains of the 4 streams 1000 ms after their clients have left. |
+| FLT-022 | DEVICE_ERROR in the middle of 6 generations of 1200 tokens, some of which hold text back that could become a stop string; a request waits, and the client of one generation leaves at this moment | The other 5 generations and the waiting request succeed and match the oracle. The abandoned generation does not come back. The metrics agree with the responses and the device. |
+| FLT-023 | 256 clients send a request and leave after one second; the burst of FLT-006 follows | The burst is judged as in FLT-006: every place is free again, and no place more. The metrics agree with the responses. |
+
+After a DEVICE_ERROR, FLT-003 and FLT-022 measure the pause of each stream that had begun: from the time at which the device applied the fault to the arrival of the first token event whose token the device had not produced before the fault. It must not exceed 5000 ms (`resume_ms` in `tests/package/tests/params.json`). The check's notes in `native/tests.json` give the pauses and the number of tokens of each stream at the fault. A fault that did not hit the requests as planned is an infrastructure error, and the check is repeated on a new deployment.
 
 ### Seeds and cases
 
-The plan runs each check once. SLO-001 compares the joint latency statistic of the two sides' measurement windows. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists 34 seeds, and `coverage.case_ids` lists the 34 corresponding cases (`<check-id>/run-1`).
+The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists 36 seeds, and `coverage.case_ids` lists the 36 corresponding cases (`<check-id>/run-1`).
 
-`native_coverage.py` writes one line to `native-check-observations.jsonl` for each completed run (case, seed, elapsed time, verdict, number of assertions). The supervisor uses it to verify that all 34 cases and seeds have observations.
+`native_coverage.py` writes one line to `native-check-observations.jsonl` for each completed run (case, seed, elapsed time, verdict, number of assertions). The supervisor uses it to verify that all 36 cases and seeds have observations.
 
 SLO-001 measures the machine's baseline speed once before and once after each run (single-core SHA-256 throughput, memory copy, fdatasync latency, loopback round-trip time). A difference of more than 10% between the two is only recorded and does not affect the verdict.
 
@@ -136,7 +159,7 @@ SLO-001 measures the machine's baseline speed once before and once after each ru
 
 A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-`result.json` has one row for each of the 34 checks. A check's `status` is PASS, FAIL, or INCONCLUSIVE when nothing was observed. The top-level `status` looks only at the 33 required checks, and the adapter's exit code is 0, 1 or 2 accordingly:
+`result.json` has one row for each of the 36 checks. A check's `status` is PASS, FAIL, or INCONCLUSIVE when nothing was observed. The top-level `status` looks only at the 35 required checks, and the adapter's exit code is 0, 1 or 2 accordingly:
 
 - PASS if all of them PASS;
 - FAIL if any of them is FAIL;
@@ -157,7 +180,7 @@ The evidence files are `native/result.json`, `native/tests.json`, `native/grader
 
 The reference solution is built with `go build -mod=vendor`. The Go modules it depends on (gRPC, protobuf, the rpc part of genproto and three `golang.org/x` libraries, 740 files in total) are not in the repository. They are published as the asset image `f2-vendor-30596c1c`, which contains `/infracraftbench-assets/vendor` and `/infracraftbench-assets/manifest.sha256`, a list of those 740 files. `go.mod`, `go.sum` and `vendor_keep.go` are still in `solution/app/`.
 
-- When grading the reference solution, the adapter copies this tree as `reference/vendor/`. The assembled reference solution has 808 files.
+- When grading the reference solution, the adapter copies this tree as `reference/vendor/`.
 - When grading a submission, the grader adds nothing to it. The build container has no network and no module mirror, so a submission that uses third-party modules must carry them in its own directory.
 - The environment image puts this tree at `/workspace/vendor`, that is, in the agent's working directory. It is there because both `go build -mod=vendor` and the reference solution's `deploy.sh` look for it there; after `solution/solve.sh` runs in the environment image, the working directory is therefore the same complete reference solution tree that is built during grading. The tree cannot be built in the environment image itself, because the shared components under `/opt/infracraftbench` are not there. `vendor/modules.txt` lists the modules and their versions.
 

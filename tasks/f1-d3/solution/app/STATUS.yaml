@@ -96,6 +96,11 @@ claims:
   p_pass: 0.95
   evidence:
   - selftest:sem.Scan.cursor_other_connection
+- req: REQ-F1-SEM-013
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:sem.Scan.entries_beside_a_writer
 - req: REQ-F1-SEM-005
   status: done
   p_pass: 0.95
@@ -106,14 +111,28 @@ claims:
   p_pass: 0.95
   evidence:
   - selftest:sem.Ttl.cleared_by_put
+- req: REQ-F1-SEM-012
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:sem.Ttl.one_instant_for_all_operations
 - req: REQ-F1-RES-001
   status: done
   p_pass: 0.95
   evidence:
   - selftest:res.Capacity.no_space_and_recovery
+- req: REQ-F1-RES-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:res.Capacity.concurrent_puts_fill_it_exactly
 - req: REQ-F1-RES-002
   status: done
   p_pass: 0.95
+  evidence: []
+- req: REQ-F1-RES-004
+  status: done
+  p_pass: 0.9
   evidence: []
 - req: REQ-F1-RES-003
   status: done
@@ -131,6 +150,11 @@ claims:
   status: done
   p_pass: 0.95
   evidence: []
+- req: REQ-F1-ROB-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - selftest:rob.Expiry.many_keys_at_once
 - req: REQ-F1-SLO-001
   status: done
   p_pass: 0.95
@@ -142,6 +166,10 @@ claims:
 - req: REQ-F1-OPS-001
   status: done
   p_pass: 0.95
+  evidence: []
+- req: REQ-F1-OPS-002
+  status: done
+  p_pass: 0.9
   evidence: []
 - req: REQ-F1-OBS-001
   status: done
@@ -186,6 +214,14 @@ claims:
   status: done
   p_pass: 0.95
   evidence: []
+- req: REQ-F1-DUR-007
+  status: done
+  p_pass: 0.9
+  evidence: []
+- req: REQ-F1-DUR-008
+  status: done
+  p_pass: 0.9
+  evidence: []
 - req: REQ-F1-REC-001
   status: done
   p_pass: 0.95
@@ -202,6 +238,10 @@ claims:
   status: done
   p_pass: 0.95
   evidence: []
+- req: REQ-F1-REC-005
+  status: done
+  p_pass: 0.9
+  evidence: []
 - req: REQ-F1-SNP-001
   status: done
   p_pass: 0.95
@@ -217,6 +257,19 @@ claims:
 - req: REQ-F1-SNP-004
   status: done
   p_pass: 0.95
+  evidence:
+  - selftest:snp.Snapshot.counted_and_indexed
+- req: REQ-F1-SNP-005
+  status: done
+  p_pass: 0.9
+  evidence: []
+- req: REQ-F1-SNP-006
+  status: done
+  p_pass: 0.9
+  evidence: []
+- req: REQ-F1-SNP-007
+  status: done
+  p_pass: 0.9
   evidence: []
 - req: REQ-F1-SEM-006
   status: done

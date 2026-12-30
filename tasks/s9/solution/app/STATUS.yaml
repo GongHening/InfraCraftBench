@@ -8,27 +8,27 @@ claims:
   - req: REQ-S9-MAN-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["bramble/origin.py"]
   - req: REQ-S9-MAN-003
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py", "selftest.sh"]
   - req: REQ-S9-PUB-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-PUB-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-LDR-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_loader_unit.py", "selftest.sh"]
   - req: REQ-S9-LDR-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_loader_unit.py", "tests/test_cache.py"]
   - req: REQ-S9-LDR-003
     status: done
     p_pass: 0.9
@@ -36,31 +36,39 @@ claims:
   - req: REQ-S9-EVC-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-EVC-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
+  - req: REQ-S9-EVC-003
+    status: done
+    p_pass: 0.9
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-P2P-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["bramble/node.py"]
   - req: REQ-S9-P2P-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py"]
+  - req: REQ-S9-REU-001
+    status: done
+    p_pass: 0.9
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-EGR-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_peer_selection.py"]
   - req: REQ-S9-EGR-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["bramble/origin.py"]
   - req: REQ-S9-HRD-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_peer_selection.py"]
   - req: REQ-S9-ROL-001
     status: done
     p_pass: 0.9
@@ -68,51 +76,63 @@ claims:
   - req: REQ-S9-RTY-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py"]
   - req: REQ-S9-RTY-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py", "tests/test_peer_selection.py"]
   - req: REQ-S9-INT-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py", "tests/test_cache.py"]
   - req: REQ-S9-RES-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-RES-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-CAN-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py", "selftest.sh"]
   - req: REQ-S9-RBK-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py", "tests/test_cache.py"]
   - req: REQ-S9-RBK-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py", "tests/test_transfer.py"]
   - req: REQ-S9-CON-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py"]
+  - req: REQ-S9-CTL-001
+    status: done
+    p_pass: 0.9
+    evidence: ["tests/test_controller.py"]
+  - req: REQ-S9-CTL-002
+    status: done
+    p_pass: 0.9
+    evidence: ["tests/test_controller.py"]
   - req: REQ-S9-ALS-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_cache.py"]
   - req: REQ-S9-OBS-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py", "bramble/node.py"]
   - req: REQ-S9-EVT-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py"]
+  - req: REQ-S9-EVT-003
+    status: done
+    p_pass: 0.9
+    evidence: ["tests/test_controller.py"]
   - req: REQ-S9-REG-001
     status: done
     p_pass: 0.9
@@ -120,16 +140,16 @@ claims:
   - req: REQ-S9-OPS-001
     status: done
     p_pass: 0.9
-    evidence: ["build.sh, deploy.sh, stop.sh, selftest.sh"]
+    evidence: ["build.sh", "deploy.sh", "stop.sh", "selftest.sh"]
   - req: REQ-S9-SLW-001
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_peer_selection.py"]
   - req: REQ-S9-EVT-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_controller.py"]
   - req: REQ-S9-OBS-002
     status: done
     p_pass: 0.9
-    evidence: ["selftest.sh"]
+    evidence: ["tests/test_transfer.py"]

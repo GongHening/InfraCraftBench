@@ -1,10 +1,11 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Shared v2 shard encoding, v2/v3 manifests, job state and ordered integrity checks."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import struct
 
 from . import parity
-from .common import check, check_schema, strict_json
+from .common import check, check_schema, read_block, strict_json
 from .layout import BLOCK, BYTES, SECTIONS, layout, ownership
 
 HEADER = struct.Struct("<8sHBBQIIIIHHQQQ16s44sI")
@@ -28,6 +29,13 @@ def pack_header(desc, first, count, world, rank, step, optimizer, txn):
 
 def save_format(checkpoint):
     return parity.FORMAT if checkpoint.get("parity") == parity.SCHEME else "osprey-ckpt-v2"
+
+
+def commit_details(manifest):
+    """What the platform announces about a published checkpoint."""
+    files = [*manifest["shards"], manifest["job_state"], *([manifest["parity"]] if "parity" in manifest else [])]
+    return dict(step=manifest["step"], world_size=manifest["world_size"], transaction_id=manifest["transaction_id"],
+                bytes=sum(entry["bytes"] for entry in files))
 
 
 def metadata(directory, manifest):
@@ -88,7 +96,7 @@ def verify_shard(directory, manifest, shard, digests=None):
     name, count = shard["file"], shard["block_count"]
     path = shard_path(directory, shard)
     mismatch = False
-    with path.open("rb") as stream:
+    with path.open("rb", buffering=BYTES) as stream:
         header = stream.read(128)
         index = stream.read(96 * count)
         whole = hashlib.sha256(header)
@@ -109,8 +117,10 @@ def verify_shard(directory, manifest, shard, digests=None):
 
 def verify_files(directory, manifest, digests=None):
     if manifest["format"] != parity.FORMAT:
-        for shard in manifest["shards"]:
-            verify_shard(directory, manifest, shard, digests)
+        # The digests of a section need its blocks in order. Without them the shards are independent, and map still
+        # reports the first failure in rank order.
+        with ThreadPoolExecutor(parity.READERS if digests is None else 1) as pool:
+            list(pool.map(lambda shard: verify_shard(directory, manifest, shard, digests), manifest["shards"]))
         return []
 
     parity.verify_file(directory, manifest)
@@ -124,9 +134,35 @@ def verify_files(directory, manifest, digests=None):
         prefixes.append(prefix)
     repairs = parity.verify_stripes(directory, manifest, prefixes)
     if digests is not None:
-        for name, _, data in parity.blocks(directory, manifest, repairs, 0, manifest["layout"]["num_blocks"]):
+        for name, _, data in blocks(directory, manifest, 0, manifest["layout"]["num_blocks"]):
             digests[name].update(data)
     return repairs
+
+
+def blocks(directory, manifest, first, end):
+    """Yield (section, block, data) for the canonical blocks [first, end), each of them checked against its index.
+
+    The blocks of one section come in ascending order. A bad block of a v3 checkpoint is rebuilt from its stripe.
+    """
+    for shard in manifest["shards"]:
+        begin, count = shard["first_block"], shard["block_count"]
+        wanted = range(max(first, begin), min(end, begin + count))
+        if not wanted:
+            continue
+        with (directory / shard["file"]).open("rb", buffering=BYTES) as stream:
+            stream.seek(HEADER.size)
+            index = stream.read(96 * count)
+            for position, section in enumerate(SECTIONS):
+                for block in wanted:
+                    local = block - begin
+                    entry = position * count + local
+                    expected = index[32 * entry:32 * entry + 32]
+                    data = read_block(stream, HEADER.size + 96 * count + entry * BYTES)
+                    if hashlib.sha256(data).digest() != expected:
+                        check(manifest["format"] == parity.FORMAT, "block_checksum_mismatch", shard["file"])
+                        data = parity.rebuild(directory, manifest, position, local, shard["rank"])
+                        check(hashlib.sha256(data).digest() == expected, "block_checksum_mismatch", shard["file"])
+                    yield section, block, data
 
 
 def inspect(directory, manifest, detailed=True):

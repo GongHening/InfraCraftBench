@@ -1,161 +1,77 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-//! The engine loop: admission, chunked prefill and decode Steps, the Step watchdog and device
-//! recovery. Only this thread talks to the device.
+//! The engine loop: admission, adapter slots, mixed prefill and decode Steps, and device recovery. Only this thread
+//! talks to the device.
 
-use crate::adapters::{counts_as_failure, split_release, Adapter, AdapterTable};
+use crate::adapters::{split_release, AdapterRef, AdapterTable};
+use crate::admission::{Admissions, Reservation};
+use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::device::{self, Device, DeviceError, Entry, Limits, Seq};
-use crate::registry::Resolver;
-use crate::json::{self, Value};
-use crate::usage::Usage;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::Command;
+use crate::fetch::{Fetcher, Weights};
+use crate::usage::{DeviceUsage, Usage};
+use std::collections::{HashSet, VecDeque};
+use std::fs::File;
+use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-const ROUTING_SNAPSHOT_INTERVAL: Duration = Duration::from_millis(250);
-const RESET_RESIDENCY_HOLD: Duration = Duration::from_secs(30);
-const WIPE_WARMUP_HOLD: Duration = Duration::from_secs(60);
-
-#[derive(Default)]
-struct Admissions {
-    reservations: HashMap<String, usize>,
-    evictions: HashMap<String, Instant>,
-}
-
-pub struct Reservation {
-    state: Arc<Mutex<Admissions>>,
-    release: String,
-}
-
-impl Reservation {
-    fn acquire(state: &Arc<Mutex<Admissions>>, release: &str, arrived: Instant) -> Result<Self, ()> {
-        let mut admissions = state.lock().unwrap();
-        // Route a request away if its routing snapshot can still refer to the unloaded slot.
-        if admissions.evictions.get(release).is_some_and(|evicted| {
-            arrived.saturating_duration_since(*evicted) <= ROUTING_SNAPSHOT_INTERVAL
-        }) {
-            return Err(());
-        }
-        *admissions.reservations.entry(release.to_owned()).or_default() += 1;
-        Ok(Self { state: state.clone(), release: release.to_owned() })
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        let mut state = self.state.lock().unwrap();
-        if let std::collections::hash_map::Entry::Occupied(mut count) =
-            state.reservations.entry(self.release.clone())
-        {
-            if *count.get() == 1 {
-                count.remove();
-            } else {
-                *count.get_mut() -= 1;
-            }
-        }
-    }
-}
+/// After a Reset or a restart of this process the loaded adapters stay where the router knows them.
+const RESET_FREEZE: Duration = Duration::from_secs(30);
+/// After a loss of all adapters each slot is filled once before any is reused.
+const WIPE_FREEZE: Duration = Duration::from_secs(60);
+const EPOCH_INTERVAL: Duration = Duration::from_millis(250);
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
+/// The node cache keeps a directory for 125 s after its time stamp.
+const TOUCH_INTERVAL: Duration = Duration::from_secs(30);
+const PIN_RETRY: Duration = Duration::from_secs(1);
 
 pub enum Event {
     Start { prompt_tokens: usize, cold: bool },
-    Token { index: u32, token: u32, text: String },
-    Done { finish: &'static str, prompt_tokens: usize, completion_tokens: u32 },
-    Error { status: u16, code: String, definite: bool },
+    /// `finish` marks the last token of the output.
+    Token { index: usize, token: u32, text: String, finish: Option<&'static str> },
+    Error { status: u16, code: &'static str },
 }
 
+/// A request to generate `max_tokens` tokens, of which `generated` are known already.
 pub struct Job {
     pub tag: String,
-    pub tenant: String,
     pub usage_id: Option<String>,
-    pub adapter: Option<String>,
-    pub version: Option<u32>,
-    pub release: Option<String>,
-    pub lora: u32,
+    pub adapter: Option<AdapterRef>,
     pub messages: Vec<(String, String)>,
-    pub max_tokens: u32,
+    pub max_tokens: usize,
     pub temperature: f32,
     pub top_p: f32,
     pub seed: u64,
+    pub generated: Vec<u32>,
+    /// So short that it may borrow the slot of a longer response.
+    pub interactive: bool,
+    /// It waited for an adapter load.
+    pub cold: bool,
+    /// When to stop waiting for an adapter slot.
+    pub wait_until: Instant,
     pub reply: Sender<Event>,
     pub cancelled: Arc<AtomicBool>,
-    pub admitted: Instant,
-    pub pin_only: bool,
-    pub interactive: bool,
-    pub _reservation: Option<Reservation>,
+    pub reservation: Option<Reservation>,
+}
+
+impl Job {
+    fn release(&self) -> Option<&str> {
+        self.adapter.as_ref().map(|id| id.release.as_str())
+    }
+
+    fn refuse(&self, status: u16, code: &'static str) {
+        let _ = self.reply.send(Event::Error { status, code });
+    }
 }
 
 /// State shared between the scheduler thread and the HTTP threads.
-pub struct DeviceUsage {
-    file: File,
-    counts: HashMap<(String, String), u64>,
-}
-
-impl DeviceUsage {
-    fn open(data_dir: &Path) -> io::Result<Self> {
-        let dir = data_dir.join("juniper/state");
-        std::fs::create_dir_all(&dir)?;
-        let file = OpenOptions::new().create(true).read(true).append(true)
-            .open(dir.join("device-usage.jsonl"))?;
-        let mut reader = BufReader::new(&file);
-        let mut counts = HashMap::new();
-        let mut position = 0;
-        loop {
-            let mut line = Vec::new();
-            if reader.read_until(b'\n', &mut line)? == 0 {
-                break;
-            }
-            if line.last() != Some(&b'\n') {
-                file.set_len(position)?;
-                break;
-            }
-            position += line.len() as u64;
-            let value = json::parse(&line)
-                .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why.to_string()))?;
-            for row in value.as_array() {
-                let tag = row.get("usage_id").as_str();
-                let release = row.get("release").as_str();
-                if let (Some(tag), Some(release)) = (tag, release) {
-                    *counts.entry((tag.to_owned(), release.to_owned())).or_default() += 1;
-                }
-            }
-        }
-        Ok(Self { file, counts })
-    }
-
-    fn record_step(&mut self, sampled: Vec<(&str, &str)>) -> io::Result<()> {
-        if sampled.is_empty() {
-            return Ok(());
-        }
-        let rows = sampled.iter().map(|(tag, release)| json::obj(vec![
-            ("usage_id", json::s(tag)),
-            ("release", json::s(release)),
-        ])).collect();
-        let line = Value::Arr(rows).to_json() + "\n";
-        self.file.write_all(line.as_bytes())?;
-        for (tag, release) in sampled {
-            *self.counts.entry((tag.to_owned(), release.to_owned())).or_default() += 1;
-        }
-        Ok(())
-    }
-
-    pub fn to_json(&self) -> String {
-        Value::Arr(self.counts.iter().map(|((tag, release), count)| json::obj(vec![
-            ("usage_id", json::s(tag)),
-            ("release", json::s(release)),
-            ("tokens", json::n(count)),
-        ])).collect()).to_json()
-    }
-}
-
 pub struct Shared {
     pub node: String,
+    pub usage_token: String,
+    pub weights_dir: PathBuf,
     pub ready: AtomicBool,
     pub queued: AtomicUsize,
     pub running: AtomicUsize,
@@ -166,16 +82,17 @@ pub struct Shared {
     pub step_slow: AtomicU64,
     pub adapters: Mutex<AdapterTable>,
     pub usage: Mutex<Usage>,
-    pub device_usage: Mutex<Option<DeviceUsage>>,
-    pub resolver: Mutex<Resolver>,
-    admissions: Arc<Mutex<Admissions>>,
-    residency_until: Mutex<Option<Instant>>,
+    pub device_usage: Mutex<DeviceUsage>,
+    pub admissions: Arc<Mutex<Admissions>>,
+    frozen_until: Mutex<Option<Instant>>,
 }
 
 impl Shared {
-    pub fn new(config: &Config) -> Shared {
-        Shared {
+    pub fn new(config: &Config) -> io::Result<Shared> {
+        Ok(Shared {
             node: config.node.clone(),
+            usage_token: config.usage_token.clone(),
+            weights_dir: config.data_dir.join("juniper/adapters"),
             ready: AtomicBool::new(false),
             queued: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
@@ -184,59 +101,69 @@ impl Shared {
             tokens: AtomicU64::new(0),
             limits: Mutex::new(Limits::default()),
             step_slow: AtomicU64::new(0),
-            adapters: Mutex::new(AdapterTable::from_static(&config.static_adapters)),
+            adapters: Mutex::new(AdapterTable::default()),
             usage: Mutex::new(Usage::default()),
-            device_usage: Mutex::new(None),
-            resolver: Mutex::new(Resolver::new(&config.registry_url, config.resolve_ttl_ms)),
+            device_usage: Mutex::new(DeviceUsage::open(&config.data_dir.join("juniper/state"))?),
             admissions: Arc::new(Mutex::new(Admissions::default())),
-            residency_until: Mutex::new(None),
-        }
+            frozen_until: Mutex::new(None),
+        })
     }
 
-    /// Reserve at HTTP acceptance, before the scheduler queue can hide the job from eviction.
-    pub fn reserve(&self, release: &str, arrived: Instant) -> Result<Reservation, ()> {
-        Reservation::acquire(&self.admissions, release, arrived)
+    fn freeze_slots(&self, duration: Duration) {
+        let mut until = self.frozen_until.lock().unwrap();
+        let end = Instant::now() + duration;
+        *until = Some(until.map_or(end, |old| old.max(end)));
     }
 
-    fn protect_residency(&self, duration: Duration) {
-        let mut until = self.residency_until.lock().unwrap();
-        let next = Instant::now() + duration;
-        *until = Some(until.map_or(next, |old| old.max(next)));
-    }
-
-    pub fn protects_residency(&self) -> bool {
-        self.residency_until.lock().unwrap().is_some_and(|until| until > Instant::now())
+    /// Whether the adapters that are loaded now have to stay, so that a full device takes no other one.
+    pub fn slots_frozen(&self) -> bool {
+        self.frozen_until.lock().unwrap().is_some_and(|until| Instant::now() < until)
     }
 }
 
 struct Running {
     job: Job,
-    seq: Option<Seq>,
-    prompt: Vec<u32>,
+    seq: Seq,
+    lora: u32,
+    /// The prompt and the output so far.
+    tokens: Vec<u32>,
+    prompt_len: usize,
+    /// How many of `tokens` the sequence has processed.
     position: usize,
-    generated: u32,
-    delivered: u32,
-    last: u32,
 }
 
+impl Running {
+    /// Whether the next input is the token that was sampled last, and not a part of a longer prefill.
+    fn decodes(&self) -> bool {
+        self.position >= self.prompt_len && self.position + 1 == self.tokens.len()
+    }
+}
+
+/// A decoder without a slot. It keeps its KV blocks and has the next slot that becomes free.
 struct Parked {
     item: Running,
-    adapter: Adapter,
+    id: AdapterRef,
+    /// The release that has borrowed its slot.
     loan: String,
 }
 
-fn can_park(admissions: &Admissions, pins: &HashSet<String>, release: &str) -> bool {
-    !pins.contains(release) && admissions.reservations.get(release) == Some(&1)
+/// Who wants a slot.
+enum Claim<'a> {
+    Request { interactive: bool },
+    Pin,
+    /// A parked decoder, whose slot this release has borrowed.
+    Return(&'a str),
 }
 
-// After Reset the ordinary eviction policy is frozen. A decoder already parked
-// before Reset still needs its borrowed slot back. Its own release was absent
-// during Reset, and the returned loan cannot be cold-loaded again during the hold.
-fn can_reclaim(admissions: &Admissions, pins: &HashSet<String>, release: &str,
-               hold: bool, returning: Option<&str>) -> bool {
-    (!hold || returning == Some(release)) && !pins.contains(release)
-        && !admissions.reservations.contains_key(release)
+enum Placement {
+    Ready { handle: u32, cold: bool },
+    Wait,
+    Refuse(u16, &'static str),
 }
+
+const DELETED: Placement = Placement::Refuse(409, "adapter_version_deleted");
+/// This engine cannot take the adapter now. Another one may, so the router does not give up yet.
+const NO_SLOT: Placement = Placement::Refuse(503, "no_slot");
 
 /// Modelled Step time from the device's latency constants (simaccel.md section 4).
 #[derive(Default)]
@@ -271,141 +198,15 @@ impl Estimate {
     }
 }
 
-/// How a device error reaches the router.
-fn map_error(error: &DeviceError) -> (u16, &'static str) {
-    match (error.code, error.reason) {
-        (device::ERR_NOT_FOUND, device::REASON_UNKNOWN_LORA) => (404, "adapter_not_found"),
-        (device::ERR_OUT_OF_MEMORY, device::REASON_NO_FREE_BLOCKS) => (503, "overloaded"),
-        (device::ERR_LIMIT_EXCEEDED, _) => (503, "overloaded"),
-        _ => (500, "internal"),
-    }
-}
-
-#[derive(Clone)]
-struct CatalogRelease {
-    release: String,
-    tenant: String,
-    name: String,
-    version: u32,
-    deleted: bool,
-    pinned: bool,
-}
-
-fn touch_manifest(dir: &str) -> io::Result<()> {
-    File::open(dir)?.set_modified(std::time::SystemTime::now())
-}
-
-fn catalog_inventory(url: &str, token: &str) -> Option<Vec<CatalogRelease>> {
-    let (status, body) = crate::http::get_with_token(url, "/internal/v2/engine-inventory",
-        Duration::from_secs(2), Some(token)).ok()?;
-    if status != 200 {
-        return None;
-    }
-    let value = json::parse(&body).ok()?;
-    value.as_array().iter().map(|row| Some(CatalogRelease {
-        release: row.get("release").as_str()?.to_owned(),
-        tenant: row.get("tenant").as_str()?.to_owned(),
-        name: row.get("name").as_str()?.to_owned(),
-        version: u32::try_from(row.get("version").as_u64()?).ok()?,
-        deleted: row.get("deleted").as_bool()?,
-        pinned: row.get("pinned").as_bool()?,
-    })).collect()
-}
-
-type Problem = (u16, &'static str);
-type Prepared = Receiver<Result<String, Problem>>;
-
 pub fn run(config: Config, shared: Arc<Shared>, jobs: Receiver<Job>, ready: Sender<Result<(), String>>) {
-    let mut device = match Device::open(&config.socket, &config.model_dir, &config.model_version) {
-        Ok(device) => device,
+    let mut engine = match Engine::open(config, shared) {
+        Ok(engine) => engine,
         Err(error) => {
             let _ = ready.send(Err(error));
             return;
         }
     };
-    if let Some(dir) = std::env::var_os("IDD_DATA_DIR") {
-        match DeviceUsage::open(Path::new(&dir)) {
-            Ok(usage) => *shared.device_usage.lock().unwrap() = Some(usage),
-            Err(error) => {
-                let _ = ready.send(Err(error.to_string()));
-                return;
-            }
-        }
-    }
-    *shared.limits.lock().unwrap() = device.limits;
-    let catalog = Arc::new(Mutex::new(None));
-    let token = std::env::var("JUNIPER_USAGE_TOKEN").unwrap_or_default();
-    let first_catalog = catalog_inventory(&config.registry_url, &token).unwrap_or_default();
-    let previously_started = std::env::var_os("IDD_DATA_DIR").map(|dir| {
-        let marker = Path::new(&dir).join("juniper/state/engine-started");
-        let existed = marker.exists();
-        if let Err(error) = std::fs::write(marker, b"1") {
-            eprintln!("juniper-engine: persist startup marker: {error}");
-        }
-        existed
-    }).unwrap_or(false);
-    let loaded = match device.loaded() {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            let _ = ready.send(Err(error.message));
-            return;
-        }
-    };
-    if previously_started {
-        let hold = if loaded.is_empty() { WIPE_WARMUP_HOLD } else { RESET_RESIDENCY_HOLD };
-        shared.protect_residency(hold);
-    }
-    let initial_epoch = device.epoch().ok().map(|(epoch, _)| epoch);
-    {
-        let mut table = shared.adapters.lock().unwrap();
-        if loaded.is_empty() && !previously_started {
-            table.load_all(&mut device);
-        } else {
-            let folder = std::env::var_os("IDD_DATA_DIR").map(std::path::PathBuf::from);
-            table.adapters.clear();
-            for (handle, release) in loaded {
-                let Some((lora_id, version)) = split_release(&release) else { continue; };
-                let metadata = first_catalog.iter().find(|row| row.release == release);
-                let path = folder.as_ref().map(|path| path.join("juniper/adapters").join(&release))
-                    .map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-                let (name, tenant, public_version) = metadata.map(|row| (row.name.clone(), row.tenant.clone(), row.version))
-                    .unwrap_or_else(|| (lora_id.clone(), String::new(), 0));
-                table.adapters.push(Adapter {name, tenant, public_version, release, lora_id, version, path, handle});
-            }
-        }
-    }
-    if !token.is_empty() {
-        let changes = catalog.clone();
-        let registry = config.registry_url.clone();
-        thread::spawn(move || loop {
-            if let Some(snapshot) = catalog_inventory(&registry, &token) {
-                *changes.lock().unwrap() = Some(snapshot);
-            }
-            thread::sleep(Duration::from_millis(400));
-        });
-    }
-    let resident = shared.adapters.lock().unwrap().resident();
-    eprintln!(
-        "juniper-engine: device ready: {} adapters resident, {} adapter releases offered",
-        resident, device.limits.n_available_loras
-    );
-    shared.ready.store(true, Ordering::SeqCst);
     let _ = ready.send(Ok(()));
-    if let Some(fetcher) = std::env::var_os("JUNIPER_FETCH_ADAPTER") {
-        thread::spawn(move || loop {
-            thread::sleep(Duration::from_secs(10));
-            let _ = Command::new("python3").arg(&fetcher).arg("scrub").status();
-        });
-    }
-    let fetched = shared.adapters.lock().unwrap().adapters.iter()
-        .filter(|item| item.handle != 0).map(|item| (item.release.clone(), Instant::now())).collect();
-    let mut engine = Engine {
-        config, shared, device, running: Vec::new(), parked: None, pending: VecDeque::new(),
-        fetched, prepared: HashMap::new(), paths: HashMap::new(), cursor: 0,
-        catalog, deleted: HashSet::new(), pins: HashSet::new(), protected_pins: HashSet::new(), last_cache_touch: Instant::now(),
-        epoch: initial_epoch, last_epoch_check: Instant::now(),
-    };
-    engine.apply_catalog(first_catalog);
     engine.serve(jobs);
 }
 
@@ -413,744 +214,620 @@ struct Engine {
     config: Config,
     shared: Arc<Shared>,
     device: Device,
+    catalog: Arc<Catalog>,
+    fetcher: Fetcher,
+    pending: VecDeque<Job>,
     running: Vec<Running>,
     parked: Option<Parked>,
-    pending: VecDeque<Job>,
-    fetched: HashMap<String, Instant>,
-    prepared: HashMap<String, Prepared>,
-    paths: HashMap<String, String>,
-    catalog: Arc<Mutex<Option<Vec<CatalogRelease>>>>,
+    /// Every release that the registry has deleted.
     deleted: HashSet<String>,
-    pins: HashSet<String>,
-    protected_pins: HashSet<String>,
-    last_cache_touch: Instant,
-    cursor: usize,
+    /// Every release that an operator has pinned. No node evicts them.
+    pinned: HashSet<String>,
+    /// The pinned adapters that this node keeps loaded.
+    pins: Vec<AdapterRef>,
+    pin_retry: Instant,
     epoch: Option<u64>,
-    last_epoch_check: Instant,
+    epoch_checked: Instant,
+    maintained: Instant,
+    touched: Instant,
+    /// A load stops all streams of the device, so there is at most one between two Steps.
+    loaded: bool,
 }
 
 impl Engine {
+    fn open(config: Config, shared: Arc<Shared>) -> Result<Engine, String> {
+        let mut device = Device::open(&config.socket, &config.model_dir, &config.model_version)?;
+        *shared.limits.lock().unwrap() = device.limits;
+        let loaded = device.loaded().map_err(|error| error.message)?;
+        let marker = config.data_dir.join("juniper/state/engine-started");
+        if marker.exists() {
+            shared.freeze_slots(if loaded.is_empty() { WIPE_FREEZE } else { RESET_FREEZE });
+        } else {
+            std::fs::write(&marker, b"").map_err(|error| error.to_string())?;
+        }
+        eprintln!("juniper-engine: device ready: {} adapters resident", loaded.len());
+        for (handle, release) in loaded {
+            shared.adapters.lock().unwrap().insert(AdapterRef::unnamed(release), handle);
+        }
+        shared.ready.store(true, Ordering::SeqCst);
+        let now = Instant::now();
+        Ok(Engine {
+            epoch: device.epoch().ok(),
+            catalog: Catalog::follow(&config),
+            fetcher: Fetcher::new(&config.fetcher),
+            config,
+            shared,
+            device,
+            pending: VecDeque::new(),
+            running: Vec::new(),
+            parked: None,
+            deleted: HashSet::new(),
+            pinned: HashSet::new(),
+            pins: Vec::new(),
+            pin_retry: now,
+            epoch_checked: now,
+            maintained: now,
+            touched: now,
+            loaded: false,
+        })
+    }
+
     fn serve(&mut self, jobs: Receiver<Job>) {
-        loop {
-            self.check_epoch(false);
-            let snapshot = self.catalog.lock().unwrap().take();
-            if let Some(snapshot) = snapshot {
-                self.apply_catalog(snapshot);
+        while self.receive(&jobs) {
+            self.loaded = false;
+            if self.epoch_checked.elapsed() >= EPOCH_INTERVAL {
+                self.check_epoch();
             }
+            self.follow_catalog();
+            self.maintain();
             self.drop_cancelled();
             self.restore_decoder();
-            if self.running.is_empty() {
-                match jobs.recv_timeout(Duration::from_millis(5)) {
-                    Ok(job) => self.pending.push_back(job),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    Err(mpsc::RecvTimeoutError::Timeout) => (),
-                }
-            }
-            for _ in 0..64 {
-                match jobs.try_recv() {
-                    Ok(job) => self.pending.push_back(job),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
-                }
-            }
+            self.load_pins();
             self.admit();
             self.step_once();
         }
     }
 
-    fn fail(job: Job, status: u16, code: &str) {
-        let _ = job.reply.send(Event::Error { status, code: code.to_owned(), definite: true });
-    }
-
-    fn leave_queue(&self, job: &Job) {
-        if !job.pin_only {
-            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
+    /// Queues the new jobs, and waits a moment for one if no sequence is open. False when the HTTP side has ended.
+    fn receive(&mut self, jobs: &Receiver<Job>) -> bool {
+        if self.running.is_empty() {
+            match jobs.recv_timeout(Duration::from_millis(5)) {
+                Ok(job) => self.pending.push_back(job),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        loop {
+            match jobs.try_recv() {
+                Ok(job) => self.pending.push_back(job),
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => return false,
+            }
         }
     }
 
-    fn apply_catalog(&mut self, rows: Vec<CatalogRelease>) {
-        if self.last_cache_touch.elapsed() >= Duration::from_secs(30) {
-            self.last_cache_touch = Instant::now();
+    // ---------------------------------------------------------------- catalog and upkeep
+
+    fn follow_catalog(&mut self) {
+        let Some(inventory) = self.catalog.take() else { return };
+        let versions = &inventory.versions;
+        let node = Some(self.config.node.as_str());
+        self.deleted = versions.iter().filter(|v| v.deleted).map(|v| v.id.release.clone()).collect();
+        self.pinned = versions.iter().filter(|v| v.pinned).map(|v| v.id.release.clone()).collect();
+        self.pins =
+            versions.iter().filter(|v| v.pinned && v.pin_node.as_deref() == node).map(|v| v.id.clone()).collect();
+        for adapter in &mut self.shared.adapters.lock().unwrap().adapters {
+            if let Some(version) = versions.iter().find(|v| v.id.release == adapter.id.release) {
+                adapter.id = version.id.clone();
+            }
+        }
+        self.remove_deleted();
+        self.catalog.mark_applied(inventory.revision);
+    }
+
+    /// Ends the streams of deleted versions and unloads their releases.
+    fn remove_deleted(&mut self) {
+        for item in std::mem::take(&mut self.running) {
+            if item.job.release().is_some_and(|release| self.deleted.contains(release)) {
+                self.close(item).refuse(409, "adapter_version_deleted");
+            } else {
+                self.running.push(item);
+            }
+        }
+        let loaded: Vec<(String, u32)> = {
             let table = self.shared.adapters.lock().unwrap();
-            for adapter in table.adapters.iter().filter(|item| item.handle != 0) {
-                let _ = touch_manifest(&adapter.path);
+            table.adapters.iter().map(|adapter| (adapter.id.release.clone(), adapter.handle)).collect()
+        };
+        for (release, handle) in loaded {
+            if self.deleted.contains(&release) {
+                self.unload(&release, handle);
             }
-        }
-        let mut nodes: Vec<String> = std::env::var("JUNIPER_FLEET_NODES").unwrap_or_default()
-            .split(',').filter(|name| !name.is_empty()).map(str::to_owned).collect();
-        nodes.sort();
-        let pins: Vec<_> = rows.iter().filter(|row| row.pinned && !row.deleted).collect();
-        let desired: Vec<_> = pins.iter().enumerate()
-            .filter(|(index, _)| !nodes.is_empty() && nodes[index % nodes.len()] == self.shared.node)
-            .map(|(_, row)| *row).collect();
-        self.pins = desired.iter().map(|row| row.release.clone()).collect();
-        self.protected_pins = pins.iter().map(|row| row.release.clone()).collect();
-        for row in &rows {
-            let changed = row.deleted && self.deleted.insert(row.release.clone());
-            if changed {
-                self.remove_deleted(&row.release);
-            }
-        }
-        for row in desired {
-            if self.fetched.contains_key(&row.release)
-                || self.pending.iter().any(|job| job.release.as_deref() == Some(row.release.as_str())) {
-                continue;
-            }
-            let (reply, _) = mpsc::channel();
-            self.pending.push_front(Job {
-                tag: String::new(), tenant: row.tenant.clone(), usage_id: None, adapter: Some(row.name.clone()),
-                version: Some(row.version), release: Some(row.release.clone()), lora: 0, messages: Vec::new(),
-                max_tokens: 0, temperature: 0.0, top_p: 1.0, seed: 0, reply,
-                cancelled: Arc::new(AtomicBool::new(false)), admitted: Instant::now(), pin_only: true, interactive: false, _reservation: None,
-            });
         }
     }
 
-    fn remove_deleted(&mut self, release: &str) {
-        let mut index = 0;
-        while index < self.running.len() {
-            if self.running[index].job.release.as_deref() != Some(release) {
-                index += 1;
-                continue;
-            }
-            let mut item = self.running.remove(index);
-            if let Some(seq) = item.seq.take() {
-                self.device.end(seq);
-            }
-            Self::fail(item.job, 409, "adapter_version_deleted");
+    fn maintain(&mut self) {
+        if self.maintained.elapsed() < MAINTENANCE_INTERVAL {
+            return;
         }
-        let mut table = self.shared.adapters.lock().unwrap();
-        if let Some(adapter) = table.by_release(release) {
-            if let Err(error) = self.device.unload_lora(adapter.handle) {
-                eprintln!("juniper-engine: unload deleted {release}: {}", error.message);
-                self.deleted.remove(release);
+        self.maintained = Instant::now();
+        self.fetcher.supervise();
+        // In case the device refused an unload.
+        self.remove_deleted();
+        if self.touched.elapsed() >= TOUCH_INTERVAL {
+            self.touched = Instant::now();
+            for adapter in &self.shared.adapters.lock().unwrap().adapters {
+                self.touch(&adapter.id.release);
+            }
+        }
+    }
+
+    /// Tells the node cache that a weight directory is in use.
+    fn touch(&self, release: &str) {
+        let _ = File::open(self.shared.weights_dir.join(release)).and_then(|dir| dir.set_modified(SystemTime::now()));
+    }
+
+    // ---------------------------------------------------------------- adapter slots
+
+    /// Finds the adapter or makes a slot for it.
+    fn place(&mut self, id: &AdapterRef, claim: Claim) -> Placement {
+        if self.deleted.contains(&id.release) {
+            return DELETED;
+        }
+        let (resident, full) = {
+            let mut table = self.shared.adapters.lock().unwrap();
+            (table.use_handle(&id.release), table.adapters.len() >= self.device.limits.max_loras as usize)
+        };
+        if let Some(handle) = resident {
+            return Placement::Ready { handle, cold: false };
+        }
+        if full && matches!(claim, Claim::Request { .. }) && self.shared.slots_frozen() {
+            return NO_SLOT;
+        }
+        match self.fetcher.weights(id) {
+            Weights::Ready => {}
+            Weights::Pending => return Placement::Wait,
+            Weights::Deleted => return DELETED,
+            Weights::Failed => return NO_SLOT,
+        }
+        // A parked decoder comes before all others.
+        let postponed = self.loaded || self.parked.is_some() || !self.catalog.may_load();
+        if postponed || (full && !self.make_room(id, claim)) {
+            return Placement::Wait;
+        }
+        self.load(id)
+    }
+
+    /// Unloads the adapter that has been idle for longest. If all are in use, an interactive request borrows the slot
+    /// of a decoder.
+    fn make_room(&mut self, id: &AdapterRef, claim: Claim) -> bool {
+        let frozen = self.shared.slots_frozen();
+        let admissions = self.shared.admissions.clone();
+        // Held until the release is unloaded, so that no request reserves it in between.
+        let mut admissions = admissions.lock().unwrap();
+        let idle = {
+            let table = self.shared.adapters.lock().unwrap();
+            table
+                .adapters
+                .iter()
+                .filter(|adapter| {
+                    let release = &adapter.id.release;
+                    // What is unloaded for a pin or for the return of a loan cannot be loaded again while the slots are
+                    // frozen, because the device stays full.
+                    let allowed = match &claim {
+                        Claim::Request { .. } => !frozen,
+                        Claim::Pin => true,
+                        Claim::Return(loan) => !frozen || release == loan,
+                    };
+                    allowed && !self.pinned.contains(release) && admissions.is_idle(release)
+                })
+                .min_by_key(|adapter| adapter.used)
+                .map(|adapter| (adapter.id.release.clone(), adapter.handle))
+        };
+        let borrow = idle.is_none() && !frozen && matches!(claim, Claim::Request { interactive: true });
+        // A Reset that has just been noticed freezes the slots.
+        if (idle.is_none() && !borrow) || self.check_epoch() {
+            return false;
+        }
+        let victim = if borrow { self.park_decoder(&admissions, &id.release) } else { idle };
+        let Some((release, handle)) = victim else { return false };
+        if !self.unload(&release, handle) {
+            return false;
+        }
+        admissions.unloaded(&release);
+        true
+    }
+
+    fn unload(&mut self, release: &str, handle: u32) -> bool {
+        if let Err(error) = self.device.unload_lora(handle) {
+            eprintln!("juniper-engine: unloading {}: {}", release, error.message);
+            return false;
+        }
+        self.shared.adapters.lock().unwrap().remove(release);
+        self.touch(release);
+        true
+    }
+
+    fn load(&mut self, id: &AdapterRef) -> Placement {
+        let Some((lora_id, version)) = split_release(&id.release) else {
+            return Placement::Refuse(500, "internal");
+        };
+        let path = self.shared.weights_dir.join(&id.release);
+        // Nothing may come between this check and the load. See registry/leases.py.
+        if !self.catalog.may_load() {
+            return Placement::Wait;
+        }
+        self.loaded = true;
+        let answer = self.device.load_lora(lora_id, version, &path.to_string_lossy());
+        self.fetcher.forget(&id.release);
+        match answer {
+            Ok((handle, already_loaded, _)) => {
+                let mut table = self.shared.adapters.lock().unwrap();
+                table.count_load(already_loaded);
+                table.insert(id.clone(), handle);
+                drop(table);
+                self.touch(&id.release);
+                Placement::Ready { handle, cold: true }
+            }
+            Err(error) => {
+                eprintln!("juniper-engine: loading {}: {}", id.release, error.message);
+                self.shared.adapters.lock().unwrap().count_failure(&error);
+                match error.code {
+                    // By a Reset.
+                    device::ERR_ABORTED => Placement::Wait,
+                    device::ERR_DEVICE_ERROR if self.recover() => Placement::Wait,
+                    _ => Placement::Refuse(500, "internal"),
+                }
+            }
+        }
+    }
+
+    fn load_pins(&mut self) {
+        if Instant::now() < self.pin_retry {
+            return;
+        }
+        for id in self.pins.clone() {
+            if let Placement::Refuse(..) = self.place(&id, Claim::Pin) {
+                self.pin_retry = Instant::now() + PIN_RETRY;
+            }
+        }
+    }
+
+    /// Suspends a decoder that is the only user of its release and returns the release and its handle.
+    fn park_decoder(&mut self, admissions: &Admissions, loan: &str) -> Option<(String, u32)> {
+        let (index, id) = self.running.iter().enumerate().find_map(|(index, item)| {
+            let id = item.job.adapter.as_ref()?;
+            let long = !item.job.interactive && item.tokens.len() > item.prompt_len;
+            let alone = admissions.has_one_user(&id.release) && !self.pinned.contains(&id.release);
+            (long && alone).then(|| (index, id.clone()))
+        })?;
+        if let Err(error) = self.device.park(&mut self.running[index].seq) {
+            eprintln!("juniper-engine: suspending {}: {}", id.release, error.message);
+            return None;
+        }
+        // Verified in advance, the weights are ready as soon as the slot is free again.
+        self.fetcher.weights(&id);
+        let item = self.running.remove(index);
+        let slot = (id.release.clone(), item.lora);
+        self.parked = Some(Parked { item, id, loan: loan.to_owned() });
+        Some(slot)
+    }
+
+    /// Resumes the parked decoder in a new sequence as soon as a slot is free.
+    fn restore_decoder(&mut self) {
+        let Some(Parked { mut item, id, loan }) = self.parked.take() else { return };
+        if item.job.cancelled.load(Ordering::SeqCst) {
+            self.close(item);
+            return;
+        }
+        let handle = match self.place(&id, Claim::Return(&loan)) {
+            Placement::Ready { handle, .. } => handle,
+            Placement::Refuse(409, code) => {
+                self.close(item).refuse(409, code);
                 return;
             }
-            table.adapters.retain(|adapter| adapter.release != release);
+            // Another engine cannot help, because the KV blocks are here.
+            Placement::Wait | Placement::Refuse(..) => {
+                self.parked = Some(Parked { item, id, loan });
+                return;
+            }
+        };
+        let job = &item.job;
+        match self.device.resume(&mut item.seq, &job.tag, handle, job.temperature, job.top_p, job.seed) {
+            Ok(()) => {
+                item.lora = handle;
+                self.running.push(item);
+            }
+            Err(error) => {
+                // A Reset has invalidated its KV blocks.
+                eprintln!("juniper-engine: resuming {}: {}", id.release, error.message);
+                let job = self.close(item);
+                self.pending.push_front(job);
+            }
         }
-        self.fetched.remove(release);
-        self.paths.remove(release);
-
     }
 
+    // ---------------------------------------------------------------- requests
+
     fn admit(&mut self) {
-        let mut loaded_this_round = false;
-        for _ in 0..self.pending.len() {
-            if self.running.len() >= self.config.max_running {
-                break;
-            }
-            let mut job = self.pending.pop_front().unwrap();
-            let release = job.release.clone();
-            if job.cancelled.load(Ordering::SeqCst)
-                || (job.pin_only && !release.as_ref().is_some_and(|release| self.pins.contains(release))) {
-                self.leave_queue(&job);
+        let mut room = true;
+        for mut job in std::mem::take(&mut self.pending) {
+            if job.cancelled.load(Ordering::SeqCst) {
                 continue;
             }
-            let mut cold = false;
-            if let Some(release) = release {
-                if self.deleted.contains(&release) {
-                    self.leave_queue(&job);
-                    Self::fail(job, 409, "adapter_version_deleted");
-                    continue;
-                }
-                let resident = self.shared.adapters.lock().unwrap().by_release(&release).map(|a| a.handle);
-                if let Some(handle) = resident {
-                    job.lora = handle;
-                    self.fetched.insert(release, Instant::now());
-                } else {
-                    if self.shared.protects_residency()
-                        && self.shared.adapters.lock().unwrap().resident() >= self.device.limits.max_loras as usize
-                    {
-                        self.leave_queue(&job);
-                        Self::fail(job, 503, "overloaded");
-                        continue;
-                    }
-                    if job.admitted.elapsed() >= Duration::from_secs(10) {
-                        self.leave_queue(&job);
-                        Self::fail(job, 503, "adapter_capacity");
-                        continue;
-                    }
-                    // A decoder awaiting restoration blocks cold loads, not queue deadlines.
-                    if self.parked.is_some() {
-                        self.pending.push_back(job);
-                        continue;
-                    }
-                    match self.prepare(&job, &release) {
-                        Ok(Some(path)) if !loaded_this_round => {
-                            match self.load_adapter(&job, &release, &path, None) {
-                                Ok(Some(handle)) => {
-                                    job.lora = handle;
-                                    cold = true;
-                                    loaded_this_round = true;
-                                    self.paths.remove(&release);
-                                }
-                                Ok(None) => {
-                                    self.pending.push_back(job);
-                                    continue;
-                                }
-                                Err((status, code)) => {
-                                    self.paths.remove(&release);
-                                    self.leave_queue(&job);
-                                    Self::fail(job, status, code);
-                                    continue;
-                                }
-                            }
-                        }
-                        Ok(_) => {
-                            self.pending.push_back(job);
-                            continue;
-                        }
-                        Err((status, code)) => {
-                            self.leave_queue(&job);
-                            Self::fail(job, status, code);
-                            continue;
-                        }
-                    }
-                }
+            if !room || self.running.len() >= self.config.max_running {
+                self.pending.push_back(job);
+                continue;
             }
-            self.leave_queue(&job);
-            if !job.pin_only {
-                self.start(job, cold);
+            let placement = match &job.adapter {
+                Some(id) => self.place(id, Claim::Request { interactive: job.interactive }),
+                None => Placement::Ready { handle: 0, cold: false },
+            };
+            match placement {
+                Placement::Ready { handle, cold } => {
+                    job.cold |= cold;
+                    if let Some(job) = self.start(job, handle) {
+                        // It needs memory. No later job may take that, or it would wait for ever.
+                        self.pending.push_back(job);
+                        room = false;
+                    }
+                }
+                Placement::Wait if Instant::now() < job.wait_until => {
+                    job.cold = true;
+                    self.pending.push_back(job);
+                }
+                Placement::Wait => job.refuse(503, "adapter_capacity"),
+                Placement::Refuse(status, code) => job.refuse(status, code),
             }
         }
+        self.shared.queued.store(self.pending.len(), Ordering::SeqCst);
         self.shared.running.store(self.running.len(), Ordering::SeqCst);
     }
 
-    fn prepare(&mut self, job: &Job, release: &str) -> Result<Option<String>, Problem> {
-        if !self.device.may_offer_release(release) {
-            return Err((404, "adapter_not_found"));
-        }
-        if let Some(path) = self.paths.get(release) {
-            return Ok(Some(path.clone()));
-        }
-        if let Some(active) = self.prepared.get(release) {
-            return match active.try_recv() {
-                Ok(result) => {
-                    self.prepared.remove(release);
-                    let path = result?;
-                    self.paths.insert(release.to_owned(), path.clone());
-                    Ok(Some(path))
-                }
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Disconnected) => {
-                    self.prepared.remove(release);
-                    Err((503, "overloaded"))
-                }
-            };
-        }
-        if self.prepared.len() >= 12 {
-            self.prepared.retain(|release, _| self.pending.iter().any(|job| job.release.as_ref() == Some(release)));
-            if self.prepared.len() >= 12 {
-                return Ok(None);
-            }
-        }
-        let Some(fetcher) = std::env::var_os("JUNIPER_FETCH_ADAPTER") else { return Err((404, "adapter_not_found")); };
-        let (Some(name), Some(version)) = (job.adapter.clone(), job.version) else {
-            return Err((400, "invalid_adapter_ref"));
-        };
-        let (ready, result) = mpsc::channel();
-        let tenant = job.tenant.clone();
-        let version = version.to_string();
-        let key = release.to_owned();
-        thread::spawn(move || {
-            let path = Command::new("python3").arg(fetcher)
-                .args(["fetch", &tenant, &name, &version, &key]).output()
-                .map_err(|_| (503, "overloaded")).and_then(|output| {
-                    if !output.status.success() {
-                        eprintln!("juniper-engine: artifact fetch failed for {key}: {}", String::from_utf8_lossy(&output.stderr));
-                        return Err((503, "overloaded"));
-                    }
-                    String::from_utf8(output.stdout).map(|path| path.trim_end().to_owned())
-                        .map_err(|_| (500, "internal"))
-                });
-            let _ = ready.send(path);
-        });
-        self.prepared.insert(release.to_owned(), result);
-        Ok(None)
-    }
-
-    /// Called with the admission lock held, after the incoming weights are ready. Only
-    /// release a handle if *all* its reservations belong to the one paused decoder.
-    fn park_decoder(&mut self, admissions: &Admissions, loan: &str) -> Option<Adapter> {
-        if self.parked.is_some() {
+    /// Opens the sequence of a job. Returns the job if that has to be tried again.
+    fn start(&mut self, job: Job, handle: u32) -> Option<Job> {
+        let capacity = self.device.limits.max_context as usize;
+        let mut tokens = self.device.tokenize(&job.messages, capacity).unwrap_or_default();
+        let prompt_len = tokens.len();
+        let length = prompt_len + job.max_tokens;
+        if prompt_len == 0 || length > capacity {
+            job.refuse(400, "invalid_request");
             return None;
         }
-        let (index, adapter) = {
-            let table = self.shared.adapters.lock().unwrap();
-            self.running.iter().enumerate().find_map(|(i, item)| {
-                let release = item.job.release.as_deref()?;
-                if item.job.interactive || item.generated == 0 || item.seq.is_none()
-                    || !can_park(admissions, &self.protected_pins, release) {
-                    return None;
-                }
-                Some((i, table.by_release(release)?.clone()))
-            })?
-        };
-        self.device.park(self.running[index].seq.as_mut()?).ok()?;
-        self.parked = Some(Parked {
-            item: self.running.remove(index), adapter: adapter.clone(), loan: loan.to_owned(),
-        });
-        Some(adapter)
-    }
-
-    /// Restore before the next cold admission. The original Job owns its reservation,
-    /// usage id, decoder, blocks and output position throughout. No second Start event.
-    fn restore_decoder(&mut self) {
-        let Some(mut paused) = self.parked.take() else { return; };
-        let release = &paused.adapter.release;
-        if paused.item.job.cancelled.load(Ordering::SeqCst) || self.deleted.contains(release) {
-            if let Some(seq) = paused.item.seq.take() {
-                self.device.end(seq);
-            }
-            if self.deleted.contains(release) {
-                Self::fail(paused.item.job, 409, "adapter_version_deleted");
-            }
-            return;
-        }
-        if self.running.iter().any(|r| r.job.release.as_ref() == Some(&paused.loan)) {
-            self.parked = Some(paused);
-            return;
-        }
-        // A failed UnloadLoRA left the old handle resident. A failed urgent load left
-        // an empty slot. Both must release the suspended owner even without a short job.
-        let resident = self.shared.adapters.lock().unwrap().by_release(release).map(|a| a.handle);
-        let handle = match resident {
-            Some(handle) => handle,
-            None => match self.load_adapter(&paused.item.job, release, &paused.adapter.path, Some(&paused.loan)) {
-                Ok(Some(handle)) => handle,
-                _ => {
-                    // A newer reservation may have claimed the returned slot. Drain resident
-                    // work only and retry before any further cold load.
-                    self.parked = Some(paused);
-                    return;
-                }
-            },
-        };
-        let item = &mut paused.item;
-        item.job.lora = handle;
-        let job = &item.job;
-        let result = self.device.resume(item.seq.as_mut().unwrap(), &job.tag, handle,
-                                        job.temperature, job.top_p, job.seed);
-        if let Err(error) = result {
-            // A Reset invalidates parked KV too. jn_resume compares the OpenSeq epoch
-            // before attaching any blocks; jn_end frees only within the original epoch.
-            eprintln!("juniper-engine: rebuilding interrupted decoder: {}", error.message);
-            self.device.end(item.seq.take().unwrap());
-            match self.device.begin(&job.tag, handle, (item.prompt.len() + job.max_tokens as usize) as u32,
-                                    job.temperature, job.top_p, job.seed) {
-                Ok(seq) => {
-                    item.seq = Some(seq);
-                    item.position = 0;
-                    item.generated = 0;
-                    item.last = 0;
-                }
-                Err(_) => {
-                    let _ = job.reply.send(Event::Error { status: 500, code: "internal".to_owned(), definite: false });
-                    return;
-                }
-            }
-        }
-        self.running.push(paused.item);
-    }
-
-    fn load_adapter(&mut self, job: &Job, release: &str, path: &str,
-                    returning: Option<&str>) -> Result<Option<u32>, Problem> {
-        let (Some(name), Some(version), Some((lora_id, device_version))) =
-            (job.adapter.as_deref(), job.version, split_release(release)) else {
-            return Err((400, "invalid_adapter_ref"));
-        };
-        if self.shared.adapters.lock().unwrap().resident() >= self.device.limits.max_loras as usize {
-            // A reset may have occurred after the periodic check and before a cold load.
-            self.check_epoch(true);
-            let hold = self.shared.protects_residency();
-            if hold && returning.is_none() {
-                return Err((503, "overloaded"));
-            }
-            let gate = self.shared.admissions.clone();
-            let mut admissions = gate.lock().unwrap();
-            let victim = {
-                let table = self.shared.adapters.lock().unwrap();
-                self.fetched.iter()
-                    .filter_map(|(release, last)| table.by_release(release).map(|a| (a, last)))
-                    .filter(|(adapter, _)| can_reclaim(&admissions, &self.protected_pins,
-                                                       &adapter.release, hold, returning))
-                    .min_by_key(|(_, last)| *last)
-                    .map(|(adapter, _)| (adapter.release.clone(), adapter.handle, adapter.path.clone()))
-            };
-            let victim = victim.or_else(|| {
-                if hold || returning.is_some() || !job.interactive || job.pin_only {
-                    return None;
-                }
-                let paused = self.park_decoder(&admissions, release)?;
-                Some((paused.release, paused.handle, paused.path))
-            });
-            let Some((victim, handle, path)) = victim else { return Ok(None); };
-            if self.device.unload_lora(handle).is_err() {
-                return Ok(None);
-            }
-            admissions.evictions.retain(|_, evicted| evicted.elapsed() <= Duration::from_secs(60));
-            admissions.evictions.insert(victim.clone(), Instant::now());
-            self.fetched.remove(&victim);
-            self.shared.adapters.lock().unwrap().adapters.retain(|a| a.release != victim);
-            drop(admissions);
-            let _ = touch_manifest(&path);
-        }
-        let mut table = self.shared.adapters.lock().unwrap();
-        table.load_attempts += 1;
-        let handle = match self.device.load_lora(&lora_id, &device_version, path) {
-            Ok((handle, already, _)) => {
-                table.actual_loads += u64::from(!already);
-                handle
-            },
+        let seq = match self.device.begin(&job.tag, handle, length as u32, job.temperature, job.top_p, job.seed) {
+            Ok(seq) => seq,
             Err(error) => {
-                table.load_failures += 1;
-                table.actual_failures += u64::from(counts_as_failure(&error));
-                return Err(map_error(&error));
-            },
+                return match error.code {
+                    device::ERR_OUT_OF_MEMORY | device::ERR_LIMIT_EXCEEDED => Some(job),
+                    // By a Reset.
+                    device::ERR_ABORTED | device::ERR_STALE_EPOCH => Some(job),
+                    device::ERR_DEVICE_ERROR if self.recover() => Some(job),
+                    _ => {
+                        eprintln!("juniper-engine: opening a sequence: {}", error.message);
+                        job.refuse(500, "internal");
+                        None
+                    }
+                };
+            }
         };
-        table.adapters.push(Adapter {
-            name: name.to_owned(), tenant: job.tenant.clone(), public_version: version,
-            release: release.to_owned(), lora_id, version: device_version, path: path.to_owned(), handle,
-        });
-        let _ = touch_manifest(path);
-        self.fetched.insert(release.to_owned(), Instant::now());
-        Ok(Some(handle))
+        for token in &job.generated {
+            // The client has this text. The decoder of the new sequence has to follow it.
+            self.device.text(&seq, *token, false);
+        }
+        tokens.extend_from_slice(&job.generated);
+        let _ = job.reply.send(Event::Start { prompt_tokens: prompt_len, cold: job.cold });
+        self.running.push(Running { job, seq, lora: handle, tokens, prompt_len, position: 0 });
+        None
     }
 
-    fn start(&mut self, job: Job, cold: bool) {
-        if job.cancelled.load(Ordering::SeqCst) {
-            return;
-        }
-        let capacity = self.device.limits.max_context as usize;
-        let prompt = match self.device.tokenize(&job.messages, capacity) {
-            Ok(prompt) => prompt,
-            Err(_) => {
-                let _ = job.reply.send(Event::Error { status: 400, code: "invalid_request".to_string(), definite: true });
-                return;
-            }
-        };
-        let total = prompt.len() + job.max_tokens as usize;
-        if prompt.is_empty() || total > capacity {
-            let _ = job.reply.send(Event::Error { status: 400, code: "invalid_request".to_string(), definite: true });
-            return;
-        }
-        let opened = self.device.begin(&job.tag, job.lora, total as u32, job.temperature, job.top_p, job.seed);
-        match opened {
-            Ok(seq) => {
-                let _ = job.reply.send(Event::Start { prompt_tokens: prompt.len(), cold });
-                self.running.push(Running { job, seq: Some(seq), prompt, position: 0, generated: 0, delivered: 0, last: 0 });
-            }
-            Err(error) => {
-                let (status, code) = map_error(&error);
-                let _ = job.reply.send(Event::Error { status, code: code.to_string(), definite: error.definite() });
-            }
-        }
+    /// Ends a sequence. Its job can start again after the tokens that it has.
+    fn close(&mut self, item: Running) -> Job {
+        let Running { mut job, seq, tokens, prompt_len, .. } = item;
+        self.device.end(seq);
+        job.generated = tokens[prompt_len..].to_vec();
+        job
     }
 
     fn drop_cancelled(&mut self) {
-        let mut i = 0;
-        while i < self.running.len() {
-            if self.running[i].job.cancelled.load(Ordering::SeqCst) {
-                let mut item = self.running.remove(i);
-                if let Some(seq) = item.seq.take() {
-                    self.device.end(seq);
-                }
+        for item in std::mem::take(&mut self.running) {
+            if item.job.cancelled.load(Ordering::SeqCst) {
+                self.close(item);
             } else {
-                i += 1;
+                self.running.push(item);
             }
         }
-        self.shared.running.store(self.running.len(), Ordering::SeqCst);
     }
 
-    /// One mixed Step, starting from the next running request to avoid starving its peers.
+    // ---------------------------------------------------------------- Steps
+
+    /// One Step with every decoder and, within a budget, the prompts that were admitted first.
     fn step_once(&mut self) {
-        let count = self.running.len();
-        if count == 0 {
+        if self.running.is_empty() {
             return;
         }
-        let start = self.cursor % count;
-        let mut adapters = HashSet::new();
         let limits = self.device.limits;
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut members: Vec<usize> = Vec::new();
-        let mut budget = limits.max_step_tokens as usize;
+        let mut entries: Vec<Entry> = Vec::with_capacity(self.running.len());
+        let mut members: Vec<usize> = Vec::with_capacity(self.running.len());
+        let mut adapters = HashSet::new();
         let mut estimate = Estimate::default();
-        for offset in 0..count {
-            let i = (start + offset) % count;
-            let item = &self.running[i];
-            if entries.len() >= limits.max_batch as usize {
-                break;
+        let chunk = self.config.prefill_chunk.min(limits.max_step_tokens as usize);
+        let mut budget = chunk.saturating_sub(self.running.len());
+        for prefill in [false, true] {
+            for (index, item) in self.running.iter().enumerate().filter(|(_, item)| item.decodes() != prefill) {
+                let missing = item.tokens.len() - item.position;
+                let n_input = if prefill { missing.min(budget) } else { 1 };
+                if n_input == 0 {
+                    break;
+                }
+                let mut flags = 0;
+                if prefill {
+                    budget -= n_input;
+                    flags |= device::STEP_PREFILL;
+                    if n_input < missing {
+                        flags |= device::STEP_NO_SAMPLE;
+                    }
+                }
+                entries.push(Entry {
+                    seq: item.seq.0,
+                    input: item.tokens[item.position..].as_ptr(),
+                    n_input: n_input as u32,
+                    position: item.position as u32,
+                    flags,
+                });
+                members.push(index);
+                estimate.add(prefill, n_input, item.position);
+                if item.lora != 0 {
+                    adapters.insert(item.lora);
+                }
             }
-            let seq_pointer = match &item.seq {
-                Some(seq) => seq.0,
-                None => continue,
-            };
-            let prefill = item.position < item.prompt.len();
-            let n_input = if prefill {
-                (item.prompt.len() - item.position).min(self.config.prefill_chunk)
-            } else {
-                1
-            };
-            if n_input > budget {
-                continue;
-            }
-            budget -= n_input;
-            let last_chunk = !prefill || item.position + n_input >= item.prompt.len();
-            let flags = if prefill {
-                device::STEP_PREFILL | (if last_chunk { 0 } else { device::STEP_NO_SAMPLE })
-            } else {
-                0
-            };
-            let input: *const u32 = if prefill {
-                item.prompt[item.position..].as_ptr()
-            } else {
-                &item.last as *const u32
-            };
-            entries.push(Entry { seq: seq_pointer, input, n_input: n_input as u32, position: item.position as u32, flags });
-            estimate.add(prefill, n_input, item.position);
-            if item.job.lora != 0 {
-                adapters.insert(item.job.lora);
-            }
-            members.push(i);
         }
-        if entries.is_empty() {
-            return;
-        }
-        self.cursor = (members[members.len() - 1] + 1) % count;
-        let mut tokens = vec![0u32; entries.len()];
+        let mut sampled = vec![0u32; entries.len()];
         let started = Instant::now();
-        let result = self.device.step(&entries, &mut tokens);
+        let result = self.device.step(&entries, &mut sampled);
         let elapsed_ns = started.elapsed().as_nanos() as f64;
         match result {
             Ok(charged) => {
                 self.shared.steps.fetch_add(1, Ordering::Relaxed);
-                {
-                    if let Some(usage) = self.shared.device_usage.lock().unwrap().as_mut() {
-                        let sampled = members.iter().zip(&entries)
-                            .filter(|(_, entry)| (entry.flags & device::STEP_NO_SAMPLE) == 0)
-                            .filter_map(|(&idx, _)| {
-                                let job = &self.running[idx].job;
-                                Some((job.usage_id.as_deref()?, job.release.as_deref()?))
-                            }).collect();
-                        if let Err(error) = usage.record_step(sampled) {
-                            eprintln!("juniper-engine: device usage: {error}");
-                            std::process::exit(74);
-                        }
-                    }
-                }
-                self.deliver(&members, &entries, &tokens);
-                let expected = estimate.nanos(&limits, adapters.len());
-                // The device reports charged time, including slowdown. Wall time also includes host scheduling.
-                let ratio = (charged as f64 * 100.0 / expected.max(1.0)) as u64;
-                let old = self.shared.step_slow.load(Ordering::Relaxed);
-                self.shared.step_slow.store((old.saturating_mul(7) + ratio) / 8, Ordering::Relaxed);
-                let deadline = expected * self.config.watchdog_factor + self.config.watchdog_margin_ns;
-                if elapsed_ns > deadline {
-                    eprintln!(
-                        "juniper-engine: Step took {:.2} ms, model {:.2} ms; completed successfully",
-                        elapsed_ns / 1e6,
-                        expected / 1e6
-                    );
-                }
+                self.account(&members, &entries);
+                self.deliver(&members, &entries, &sampled);
+                self.observe(charged as f64, elapsed_ns, estimate.nanos(&limits, adapters.len()));
             }
             Err(error) => self.step_failed(error),
         }
     }
 
-    fn deliver(&mut self, members: &[usize], entries: &[Entry], tokens: &[u32]) {
+    /// Journals the sampled tokens before any of them leaves the engine.
+    fn account(&self, members: &[usize], entries: &[Entry]) {
+        let sampled: Vec<(&str, &str)> = members
+            .iter()
+            .zip(entries)
+            .filter(|(_, entry)| entry.flags & device::STEP_NO_SAMPLE == 0)
+            .filter_map(|(&index, _)| {
+                let job = &self.running[index].job;
+                Some((job.usage_id.as_deref()?, job.release()?))
+            })
+            .collect();
+        if let Err(error) = self.shared.device_usage.lock().unwrap().record_step(&sampled) {
+            eprintln!("juniper-engine: device usage: {}", error);
+            std::process::exit(74);
+        }
+    }
+
+    fn deliver(&mut self, members: &[usize], entries: &[Entry], sampled: &[u32]) {
         let eos = self.device.limits.eos_token;
-        let mut finished: Vec<usize> = Vec::new();
-        for (k, &i) in members.iter().enumerate() {
-            let entry = &entries[k];
-            let sampled = (entry.flags & device::STEP_NO_SAMPLE) == 0;
-            let item = &mut self.running[i];
+        let mut finished = Vec::new();
+        for ((&index, entry), &token) in members.iter().zip(entries).zip(sampled) {
+            let item = &mut self.running[index];
             item.position += entry.n_input as usize;
-            if !sampled {
+            if entry.flags & device::STEP_NO_SAMPLE != 0 {
                 continue;
             }
-            item.generated += 1;
-            item.last = tokens[k];
-            let done = item.last == eos || item.generated >= item.job.max_tokens;
-            let text = match &item.seq {
-                Some(seq) => self.device.text(seq, item.last, done),
-                None => String::new(),
+            item.tokens.push(token);
+            let generated = item.tokens.len() - item.prompt_len;
+            let finish = if token == eos {
+                Some("stop")
+            } else if generated >= item.job.max_tokens {
+                Some("length")
+            } else {
+                None
             };
-            if item.generated > item.delivered {
-                let _ = item.job.reply.send(Event::Token { index: item.generated - 1, token: item.last, text });
-                item.delivered = item.generated;
-            }
+            let text = self.device.text(&item.seq, token, finish.is_some());
+            let _ = item.job.reply.send(Event::Token { index: generated - 1, token, text, finish });
             self.shared.tokens.fetch_add(1, Ordering::Relaxed);
-            if done {
-                let finish = if item.last == eos { "stop" } else { "length" };
-                let _ = item.job.reply.send(Event::Done {
-                    finish,
-                    prompt_tokens: item.prompt.len(),
-                    completion_tokens: item.generated,
-                });
-                self.shared
-                    .usage
-                    .lock()
-                    .unwrap()
-                    .record(item.job.adapter.as_deref(), item.prompt.len() as u64, item.generated as u64);
-                finished.push(i);
+            if finish.is_some() {
+                finished.push(index);
             }
         }
         finished.sort_unstable();
-        for i in finished.into_iter().rev() {
-            let mut item = self.running.remove(i);
-            if let Some(seq) = item.seq.take() {
-                self.device.end(seq);
-            }
-        }
-        self.shared.running.store(self.running.len(), Ordering::SeqCst);
-    }
-
-    fn check_epoch(&mut self, force: bool) {
-        if !force && self.last_epoch_check.elapsed() < ROUTING_SNAPSHOT_INTERVAL {
-            return;
-        }
-        self.last_epoch_check = Instant::now();
-        if let Ok((epoch, _)) = self.device.epoch() {
-            if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
-                self.reopen_after_reset();
-            }
+        for index in finished.into_iter().rev() {
+            let item = self.running.remove(index);
+            let prompt_tokens = item.prompt_len as u64;
+            let job = self.close(item);
+            let name = job.adapter.as_ref().map(|id| id.name.as_str());
+            self.shared.usage.lock().unwrap().record(name, prompt_tokens, job.generated.len() as u64);
         }
     }
 
-    fn reset_interrupted_step(&mut self) {
-        // Remember the epoch before reopening so the next normal poll does not restart twice.
-        self.epoch = self.device.epoch().ok().map(|(epoch, _)| epoch);
-        self.reopen_after_reset();
+    /// Follows how much slower than its model the device is, which the router uses to route around it.
+    fn observe(&self, charged_ns: f64, elapsed_ns: f64, expected_ns: f64) {
+        // The device reports the time that it charged. The elapsed time also includes the scheduling of this host.
+        let ratio = (charged_ns * 100.0 / expected_ns.max(1.0)) as u64;
+        let old = self.shared.step_slow.load(Ordering::Relaxed);
+        self.shared.step_slow.store((old.saturating_mul(7) + ratio) / 8, Ordering::Relaxed);
+        if elapsed_ns > expected_ns * self.config.watchdog_factor + self.config.watchdog_margin_ns {
+            eprintln!(
+                "juniper-engine: Step took {:.2} ms, model {:.2} ms; completed successfully",
+                elapsed_ns / 1e6,
+                expected_ns / 1e6
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- device recovery
+
+    /// Whether the device was reset since the last check. The sequences are then restarted.
+    fn check_epoch(&mut self) -> bool {
+        self.epoch_checked = Instant::now();
+        let Ok(epoch) = self.device.epoch() else { return false };
+        let reset = self.epoch.replace(epoch).is_some_and(|old| old != epoch);
+        if reset {
+            self.restart_sequences();
+        }
+        reset
     }
 
     fn step_failed(&mut self, error: DeviceError) {
         eprintln!("juniper-engine: Step failed: {}", error.message);
-        match error.code {
-            device::ERR_BUSY => {}
-            device::ERR_DEVICE_ERROR => self.recover("device faulted"),
-            device::ERR_ABORTED => self.reset_interrupted_step(),
-            device::ERR_NOT_FOUND if error.reason == device::REASON_UNKNOWN_SEQ => self.reset_interrupted_step(),
-            _ => self.fail_all(500, "internal", false),
+        match (error.code, error.reason) {
+            (device::ERR_BUSY, _) => {}
+            (device::ERR_ABORTED, _) | (device::ERR_NOT_FOUND, device::REASON_UNKNOWN_SEQ) => {
+                self.epoch = self.device.epoch().ok();
+                self.restart_sequences();
+            }
+            (device::ERR_DEVICE_ERROR, _) if self.recover() => {}
+            _ => self.give_up_all(),
         }
     }
 
-    fn reopen_after_reset(&mut self) {
-        self.shared.protect_residency(RESET_RESIDENCY_HOLD);
-        let running = std::mem::take(&mut self.running);
-        for mut item in running {
-            if let Some(seq) = item.seq.take() {
-                self.device.end(seq);
-            }
-            let job = &item.job;
-            match self.device.begin(&job.tag, job.lora, (item.prompt.len() + job.max_tokens as usize) as u32,
-                                    job.temperature, job.top_p, job.seed) {
-                Ok(seq) => {
-                    item.seq = Some(seq);
-                    item.position = 0;
-                    item.generated = 0;
-                    item.last = 0;
-                    self.running.push(item);
-                }
-                Err(error) => {
-                    let (status, code) = map_error(&error);
-                    let _ = job.reply.send(Event::Error { status, code: code.to_owned(), definite: false });
-                }
-            }
-        }
-        self.shared.running.store(self.running.len(), Ordering::SeqCst);
-    }
-
-    fn fail_all(&mut self, status: u16, code: &str, definite: bool) {
-        let parked = self.parked.take().map(|paused| paused.item);
-        for mut item in self.running.drain(..).chain(parked) {
-            let _ = item.job.reply.send(Event::Error { status, code: code.to_string(), definite });
-            if let Some(seq) = item.seq.take() {
-                self.device.end(seq);
-            }
-        }
-        self.shared.running.store(0, Ordering::SeqCst);
-    }
-
-    /// Resets a faulted device while retaining its resident adapter handles.
-    fn recover(&mut self, why: &str) {
-        eprintln!("juniper-engine: recovering the device ({})", why);
-        self.fail_all(503, "internal", false);
+    /// Resets a faulted device.
+    fn recover(&mut self) -> bool {
         match self.device.reset() {
             Ok(epoch) => {
-                self.epoch = Some(epoch);
-                self.shared.protect_residency(RESET_RESIDENCY_HOLD);
                 eprintln!("juniper-engine: device reset, epoch {}", epoch);
+                self.shared.resets.fetch_add(1, Ordering::Relaxed);
+                self.epoch = Some(epoch);
+                self.restart_sequences();
+                true
             }
-            Err(error) => eprintln!("juniper-engine: Reset failed: {}", error.message),
+            Err(error) => {
+                eprintln!("juniper-engine: Reset failed: {}", error.message);
+                false
+            }
         }
-        self.shared.resets.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-
-#[cfg(test)]
-mod admission_tests {
-    use super::{can_park, can_reclaim, Admissions, Reservation, ROUTING_SNAPSHOT_INTERVAL};
-    use std::collections::HashSet;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn parking_requires_exactly_one_unpinned_reservation() {
-        let state = Arc::new(Mutex::new(Admissions::default()));
-        let mut pins = HashSet::new();
-        let release = "example-r5";
-        let allowed = |pins: &HashSet<String>| can_park(&state.lock().unwrap(), pins, release);
-        assert!(!allowed(&pins));
-        let _running = Reservation::acquire(&state, release, Instant::now()).unwrap();
-        assert!(allowed(&pins));
-        let waiting = Reservation::acquire(&state, release, Instant::now()).unwrap();
-        assert!(!allowed(&pins));
-        drop(waiting);
-        pins.insert(release.to_owned());
-        assert!(!allowed(&pins));
     }
 
-    #[test]
-    fn reset_hold_only_returns_an_idle_unpinned_loan() {
-        let mut admissions = Admissions::default();
-        let mut pins = HashSet::new();
-        let loan = "guide-r2";
-        assert!(!can_reclaim(&admissions, &pins, loan, true, None));
-        assert!(!can_reclaim(&admissions, &pins, "other-r1", true, Some(loan)));
-        assert!(can_reclaim(&admissions, &pins, loan, true, Some(loan)));
-        pins.insert(loan.to_owned());
-        assert!(!can_reclaim(&admissions, &pins, loan, true, Some(loan)));
-        pins.clear();
-        admissions.reservations.insert(loan.to_owned(), 1);
-        assert!(!can_reclaim(&admissions, &pins, loan, true, Some(loan)));
+    /// A new epoch has no sequences and no KV blocks. Every request starts again after the tokens that it has.
+    fn restart_sequences(&mut self) {
+        self.shared.freeze_slots(RESET_FREEZE);
+        for item in std::mem::take(&mut self.running).into_iter().rev() {
+            let job = self.close(item);
+            self.pending.push_front(job);
+        }
+        match self.device.loaded() {
+            Ok(loaded) => {
+                let mut table = self.shared.adapters.lock().unwrap();
+                table.adapters.retain(|adapter| {
+                    loaded.iter().any(|(handle, release)| *handle == adapter.handle && *release == adapter.id.release)
+                });
+            }
+            Err(error) => eprintln!("juniper-engine: reading the loaded adapters: {}", error.message),
+        }
     }
 
-    #[test]
-    fn reservations_survive_queue_transfer_and_release_on_drop() {
-        let state = Arc::new(Mutex::new(Admissions::default()));
-        let received = Instant::now();
-        let queued = Reservation::acquire(&state, "guide-r1", received).unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(sender.send(queued).is_ok());
-        let running = Reservation::acquire(&state, "guide-r1", received).unwrap();
-        assert_eq!(state.lock().unwrap().reservations.get("guide-r1"), Some(&2));
-        drop(receiver.recv().unwrap());
-        assert_eq!(state.lock().unwrap().reservations.get("guide-r1"), Some(&1));
-        drop(running);
-        assert!(state.lock().unwrap().reservations.is_empty());
-    }
-
-    #[test]
-    fn admission_rejects_an_eviction_after_arrival_or_during_the_probe_window() {
-        let state = Arc::new(Mutex::new(Admissions::default()));
-        let received = Instant::now();
-        let evicted = received + Duration::from_millis(1);
-        state.lock().unwrap().evictions.insert("guide-r1".to_owned(), evicted);
-        assert!(Reservation::acquire(&state, "guide-r1", received).is_err());
-        assert!(Reservation::acquire(&state, "guide-r1", evicted + ROUTING_SNAPSHOT_INTERVAL).is_err());
-        assert!(Reservation::acquire(
-            &state, "guide-r1", evicted + ROUTING_SNAPSHOT_INTERVAL + Duration::from_millis(1)
-        ).is_ok());
+    /// The router continues the requests on other engines.
+    fn give_up_all(&mut self) {
+        let parked = self.parked.take().map(|parked| parked.item);
+        for item in std::mem::take(&mut self.running).into_iter().chain(parked) {
+            self.close(item).refuse(500, "internal");
+        }
     }
 }

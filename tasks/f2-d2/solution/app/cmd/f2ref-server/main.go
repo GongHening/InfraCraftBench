@@ -154,7 +154,7 @@ func parseOptions(args []string, out io.Writer) (*options, error) {
 	fs.StringVar(&o.modelID, "model-id", "", "the served model, as the request names it (family-version)")
 	fs.StringVar(&o.modelPath, "model-path", "", "the weights directory of the model")
 	fs.StringVar(&o.vocab, "vocab", "", "simtok-v0.merges (default: ../share/ of the executable, else "+defaultVocab+")")
-	fs.IntVar(&o.prefillChunk, "prefill-chunk", 2048, "prompt tokens of one request in one Step")
+	fs.IntVar(&o.prefillChunk, "prefill-chunk", 2048, "the most prefill tokens in one Step, all requests together")
 	fs.IntVar(&o.reserveCap, "reserve-cap", 0, "the most KV blocks kept in reserve (0: a quarter of the device's blocks)")
 	fs.DurationVar(&o.formWindow, "form-window", 5*time.Millisecond, "how long a batch waits for more requests when the engine wakes up idle")
 	if err := fs.Parse(args); err != nil {

@@ -196,6 +196,7 @@ class Proxy:
     def __init__(self, topology, obs, gateway):
         self.t, self.obs = topology, obs
         self.impairments = None
+        self.slow_path = None  # the fault that holds every sample response of its workers
         self.inject_previous = obs.spec["kind"] == "revision"
         self.replaced = set()
         self.replacement_lock = threading.Lock()
@@ -289,6 +290,14 @@ class Proxy:
                         return None
                     time.sleep(.01)
 
+            def abandoned(self, node, source, dest):
+                """Whether the trainer has closed its socket before its response is sent. It then receives nothing."""
+                events = select.poll()
+                events.register(self.connection, select.POLLRDHUP)
+                flags = dict(events.poll(0)).get(self.connection.fileno(), 0)
+                return bool(flags & (select.POLLRDHUP | select.POLLHUP | select.POLLERR)
+                            and not proxy.t.socket_inodes(node, source, dest))
+
             def do_GET(self):
                 start = time.monotonic_ns()
                 node = next((name for name, ip in proxy.t.ips.items() if ip == self.client_address[0]), None)
@@ -321,7 +330,7 @@ class Proxy:
                     sids = query_sids(self.path)
                 except Exception:
                     sids = []
-                option = proxy.impairments
+                option, slow = proxy.impairments, proxy.slow_path
                 selected = None
                 if option:
                     key = f"{proxy.obs.spec['seed']}:{node}:{worker}:{self.path}".encode()
@@ -346,9 +355,18 @@ class Proxy:
                             impairment = "previous_plan"
                             headers, body = stale
                         wire_plan = headers.get("x-wren-plan")
+                    hold = 0
                     if selected == "delay":
-                        time.sleep(option["delay_s"])
-                        impairment = "delay"
+                        hold, impairment = option["delay_s"], "delay"
+                    elif slow and worker in slow["nodes"]:
+                        hold, impairment = slow["hold_s"], "slow_path"
+                    if hold:
+                        time.sleep(hold)
+                    if self.abandoned(node, source, dest):
+                        if impairment == "previous_plan":
+                            with proxy.replacement_lock:
+                                proxy.replaced.discard(node)  # The trainer still has to meet the old response.
+                        return
                     if status == 0:
                         self.send_error(502)
                         return

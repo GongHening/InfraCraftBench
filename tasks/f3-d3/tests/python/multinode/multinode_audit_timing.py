@@ -17,12 +17,13 @@ from .multinode_trace import TraceInstance
 class AuditSendTrace(TraceInstance):
     worker_buffer_kb = 2048
 
-    def __init__(self, nodes, output, *, trace_writes=False, socket_path="/run/idd/audit.sock"):
+    def __init__(self, nodes, output, *, trace_writes=False, trace_launches=False, socket_path="/run/idd/audit.sock"):
         super().__init__(sys.executable, output)
         if not re.fullmatch(r"/[\w/.-]+", socket_path):
             raise ValueError("the audit observer needs a literal Unix socket path")
         self.socket_path = socket_path
         self.trace_writes = trace_writes
+        self.trace_launches, self.launch_events = trace_launches, []
         if trace_writes:
             self.worker_buffer_kb = 4096
         self.write_events = defaultdict(list)
@@ -44,6 +45,13 @@ class AuditSendTrace(TraceInstance):
                 ("kprobe_events", "output_write", "p", "ksys_write", " fd=%di:u32 count=%dx:u64"),
                 ("kprobe_events", "output_return", "r128", "ksys_write", " accepted=$retval:s64"),
             ])
+        if self.trace_launches:
+            # x86-64 syscall stubs receive pt_regs. argv is in saved RSI
+            # (execve) or RDX (execveat). Read only the two public words.
+            for syscall, offset in (("execve", 104), ("execveat", 96)):
+                probes.append(("kprobe_events", "rank_" + syscall, "p", "__x64_sys_" + syscall,
+                               f" interpreter=+0(+u0(+{offset}(%di))):ustring"
+                               f" script=+0(+u8(+{offset}(%di))):ustring"))
         return probes
 
     def _worker_threads(self):
@@ -64,13 +72,16 @@ class AuditSendTrace(TraceInstance):
             raise RuntimeError("no worker processes available for audit tracing")
         return seeds
 
-    def _install_worker_filter(self):
+    def _install_worker_filter(self, *, adding=False):
         # A service thread can exit between listing /proc and installing the
-        # filter. No job has been submitted and tracing is still off. Replace
-        # the entire filter on retry, never omit an unverified live thread.
+        # filter. No rank runs yet: at first tracing is still off, later it
+        # goes on and the new threads are added. Install all of them again on
+        # retry, never omit an unverified live thread.
         filter_path = self.instance / "set_event_pid"
         fork_path = self.instance / "options/event-fork"
         fork_path.write_text("1")
+        # The kernel clears the filter when it is opened for truncation, and cannot seek to its end.
+        flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if adding else os.O_TRUNC)
         for attempt in range(20):
             if attempt:
                 time.sleep(.025)
@@ -78,7 +89,8 @@ class AuditSendTrace(TraceInstance):
                 seeds = self._worker_threads()
             except (FileNotFoundError, ProcessLookupError):
                 continue
-            filter_path.write_text(" ".join(map(str, sorted(seeds))) + "\n")
+            with os.fdopen(os.open(filter_path, flags, 0o600), "wb", buffering=0) as sink:
+                sink.write((" ".join(map(str, sorted(seeds))) + "\n").encode())
             enabled = fork_path.read_text().strip() == "1"
             installed = {int(value) for value in filter_path.read_text().split()}
             try:
@@ -91,6 +103,13 @@ class AuditSendTrace(TraceInstance):
                 raise RuntimeError("kernel rejected the owned worker trace filter")
             return seeds, installed, enabled
         raise RuntimeError("worker threads did not stabilize before audit tracing")
+
+    def extend(self):
+        """Follow the agents of worker nodes that were started again. Their ranks inherit the filter."""
+        seeds, installed, enabled = self._install_worker_filter(adding=True)
+        receipt = {"seed_threads": seeds, "installed": sorted(installed), "event_fork": enabled}
+        with self.output.with_name("audit-filter-extensions.jsonl").open("a") as sink:
+            sink.write(json.dumps({"at_ns": time.monotonic_ns(), **receipt}) + "\n")
 
     def configure(self):
         if not self.cpus:
@@ -111,7 +130,14 @@ class AuditSendTrace(TraceInstance):
             (enter / "filter").write_text("fd == 1 || fd == 2")
             (enter / "enable").write_text("1")
             self.clean.callback((enter / "enable").write_text, "0")
-        for event_path in ("task/task_newtask", "sched/sched_process_exit"):
+        events = ["task/task_newtask", "sched/sched_process_exit"]
+        if self.trace_launches:
+            for name in ("rank_execve", "rank_execveat"):
+                predicate = self.instance / "events" / self.group / name / "filter"
+                predicate.write_text('interpreter == "/opt/infracraftbench/torch-venv/bin/python" && '
+                                     'script == "/opt/idd/train/train.py"')
+            events.append("sched/sched_process_exec")
+        for event_path in events:
             switch = self.instance / "events" / event_path / "enable"
             switch.write_text("1")
             self.clean.callback(switch.write_text, "0")
@@ -124,6 +150,8 @@ class AuditSendTrace(TraceInstance):
         sockets, entries, spans = {}, {}, defaultdict(list)
         (self.instance / "tracing_on").write_text("0")
         for line, event, pid, at_ns, fields in self.read():
+            if self.trace_launches and event in ("rank_execve", "rank_execveat", "sched_process_exec", "sched_process_exit"):
+                self.launch_events.append((line, event, pid, at_ns, fields))
             if event in ("task_newtask", "sched_process_exit"):
                 self.tasks.append((line, event, pid, at_ns, fields))
                 if self.trace_writes and event == "sched_process_exit" and pid in pids:
@@ -164,6 +192,25 @@ class AuditSendTrace(TraceInstance):
     def rebase(self, rows, output, trace_file):
         spans_by_pid = self.sends({row["pid"] for row in rows})
         return bind_audit_sends(rows, spans_by_pid, output, trace_file)
+
+
+def launch_execs(events, trace_file):
+    """Pair a training command with a successful exec, including an exec by a non-leader thread."""
+    pending, observed = {}, []
+    for line, event, pid, at_ns, fields in events:
+        if event == "sched_process_exit":
+            pending.pop(pid, None)
+        elif event in ("rank_execve", "rank_execveat"):
+            pending[pid] = line, at_ns
+        elif event == "sched_process_exec":
+            match = re.search(r" pid=(\d+) old_pid=(\d+)$", fields.strip())
+            if not match or int(match[1]) != pid:
+                raise RuntimeError("cannot identify an exec in the worker trace")
+            call = pending.pop(int(match[2]), None)
+            if call is not None:
+                observed.append({"pid": pid, "called_ns": call[1], "exec_ns": at_ns,
+                                 "trace_ref": {"file": trace_file, "call_line": call[0], "exec_line": line}})
+    return observed
 
 
 def bind_audit_sends(rows, spans_by_pid, output, trace_file):

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common import NS, REGIONS, Incomplete, Violation, coverage, decimal, need, other, require, rows, sha_file
+from common import NS, REGIONS, Violation, coverage, decimal, other, require, rows, sha_file
 
 HERE = Path(__file__).resolve().parent
 MEMBERS = ("model.safetensors", "optim.safetensors", "extra.json", "manifest.json")

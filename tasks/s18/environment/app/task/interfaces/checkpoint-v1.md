@@ -78,4 +78,6 @@ missing or inconsistent with the mapping below).
   otherwise the job fails with an `import_rejected` event.
 
 The imported job continues with step `step + 1` at its own world size and from
-then on writes osprey-ckpt-v2.
+then on writes osprey-ckpt-v2. The import remains its starting point until it has
+a committed checkpoint of its own: an attempt that starts earlier, for example
+after a rank failure, imports DIR again.

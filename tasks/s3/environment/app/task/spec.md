@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Juniper: checkpoint pauses and incomplete recovery state
 
-This is a synthetic incident-driven change request, version 1.1.0-dev. The legacy
+This is a synthetic incident-driven change request. The legacy
 platform runs four CPU PyTorch/Gloo workers. At a checkpoint boundary its worker
 step clocks stall while whole state is saved. An interrupted save can leave a
 directory that later appears in the recovery catalog. The qualitative incident
@@ -43,10 +43,15 @@ PUT acknowledgement at different storage boundaries. One leaves an old
 server-side request alive after the I/O process exits. The other completes
 installation before the crash, even though no client saw a successful reply.
 Resolve both outcomes from durable evidence as specified in
-`interfaces/checkpoint.md`. The public plan is `faults/plans.json`; no fake observations
-or expected result files are provided. Faults are one-shot evaluator actions,
-never workload-visible flags. Paired no-checkpoint runs execute the identical
-model, samples, padding and evaluation schedule. A synchronous mixed-fault
+`interfaces/checkpoint.md`. Three more cases per seed follow the sections on
+readers, damaged copies and the end of a job in that file. In one, readers outside
+the platform hold generations while the quota is short and after the job has ended.
+In the next, two files of the newest generation go bad in different tiers before a
+worker dies. In the last, the job is cancelled while the store still holds an
+upload of the killed I/O process. The public plan is `faults/plans.json`; no
+fake observations or expected result files are provided. Faults are one-shot
+evaluator actions, never workload-visible flags. Paired no-checkpoint runs execute
+the identical model, samples, padding and evaluation schedule. A synchronous mixed-fault
 control is included for diagnostics. The relative performance comparison uses
 the bundled solution under identical conditions. Follow the 95% rule and metric
 definitions in `interfaces/measurements.md`.

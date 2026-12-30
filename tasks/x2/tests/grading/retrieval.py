@@ -33,8 +33,7 @@ class Context:
     def universe(self, tenant, model):
         key = (tenant, model)
         if key not in self._universes:
-            self._universes[key] = Universe(self.embedder, model, self.world.tenant_versions(tenant),
-                                            allow_python=tenant != "scale")
+            self._universes[key] = Universe(self.embedder, model, self.world.tenant_versions(tenant))
         return self._universes[key]
 
     def analysis(self, x):

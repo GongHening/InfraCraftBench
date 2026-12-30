@@ -1,10 +1,12 @@
 """Checks for file durability, sessions, garbage collection, publication,
-chunk placement, fsck and capacity accounting."""
+chunk placement, damaged replicas, fsck and capacity accounting."""
 from collections import Counter
+import itertools
 import json
 import os
 from pathlib import Path
 import random
+import select
 import threading
 import time
 
@@ -13,10 +15,11 @@ import history
 import metrics as prom
 import reconcile
 import workload
-from common import RECLAIM_WATCHDOG_S, schema_error, MiB, Incomplete, Violation, need, require
+from common import CHUNK, RECLAIM_WATCHDOG_S, schema_error, MiB, Incomplete, Violation, need, require
+from content import BLOCK
 from harness import READY_WATCHDOG_S, run
-from helpers import (expect_err, live_files, ok, retry_publication, v2, verify_handle, verify_path, walk_tree,
-                     write_tokened)
+from helpers import (confirm_stopped, expect_err, live_files, ok, parallel, retry_publication, v2, verify_handle,
+                     verify_path, verify_version, walk_tree, write_tokened)
 
 HERE = Path(__file__).resolve().parent
 QUIET_RECLAIM_S = 70
@@ -254,6 +257,8 @@ def session_pause(ctx):
     a_h = ok(a.call("open", f"{base}/h1", "rw")).values[0]
     b_g = ok(b.call("open", f"{base}/g2", "r")).values[0]
     b_h = ok(b.call("open", f"{base}/h2", "rw")).values[0]
+    # These bytes are never synchronized, and the session expires before its client continues.
+    ok(b.call("pwrite", b_h, 0, MiB, rng.getrandbits(48)))
     ok(w.call("unlink", f"{base}/g1"))
     ok(w.call("unlink", f"{base}/g2"))
     expect_err(w.call("open", f"{base}/h2", "rw"), "EBUSY", "second write open while the holder is live")
@@ -304,6 +309,139 @@ def session_pause(ctx):
     return {"short_pause_s": 8, "long_pause_s": 25, "renewal_pause_s": RENEWAL_PAUSE_S}
 
 
+# The owner of a stage died at most lease_ms / 3 after its last renewal, so its session lives this long at least.
+LIVE_AFTER_DEATH_S = RENEWAL_PAUSE_S
+RACE_WINDOW_S = (8.0, 17.5)
+
+
+class OwnedStage:
+    """A stage with two small files that another client publishes after its owner died."""
+
+    def __init__(self, parent, owner, number, rng):
+        self.parent, self.owner = parent, owner
+        self.name = f"s{owner}-{number}"
+        self.files = [(f"part{k}", rng.randint(4096, 24576), rng.getrandbits(48)) for k in range(2)]
+        self.published = None
+
+    def create(self, t):
+        self.path = ok(v2(t.call("stage", self.parent, self.name))).values[0]
+        for name, size, token in self.files:
+            fd = ok(t.call("open", f"{self.path}/{name}", "x")).values[0]
+            ok(t.call("hexwrite", fd, 0, content.stream(token, 0, size).hex()))
+            ok(t.call("close", fd))
+
+    def publish(self, t, died):
+        body = manifest([(name, size) for name, size, _token in self.files])
+        for _attempt in range(3):
+            reply = t.call("publish", self.path, body, f"race-{self.name}")
+            if reply.outcome != "info":
+                break
+        self.published = stage_exists(reply, reply.ret - died)
+        return self.published
+
+
+def stage_exists(reply, after_death_s):
+    """What a stat or publish of a stage says that is removed when the session of its dead owner ends."""
+    if reply.ok:
+        return True
+    expect_err(reply, "ENOENT", f"{reply.op} of a stage whose owner died")
+    require(after_death_s >= LIVE_AFTER_DEATH_S,
+            f"a stage was gone {after_death_s:.1f} s after its owner died, when the session was still live")
+    return False
+
+
+def expiry_race(ctx, owners=3, per_owner=40, held_back=16):
+    """Publish the stages of dead owners before, while and after their sessions end.
+
+    Most publications are spread over the time in which the sessions may end. The others follow in one burst as
+    soon as one stage of their owner is gone.
+    """
+    c, rng = ctx.cluster, ctx.rng_for("expiry")
+    parent = f"/expiry-{ctx.seed}"
+    setup = c.testee("c", "expiry-setup")
+    ok(setup.call("mkdir", parent))
+    setup.close()
+    stages = [[OwnedStage(parent, owner, n, rng) for n in range(per_owner)] for owner in range(owners)]
+
+    def own(owner):
+        t = c.testee("c", f"expiry-owner{owner}", rotate=owner)
+        for stage in stages[owner]:
+            stage.create(t)
+        return t
+
+    def connect(k):
+        t = c.testee("c", f"expiry-publisher{k}", rotate=k)
+        ok(t.call("hello"))
+        return t
+
+    holders = parallel([lambda k=k: own(k) for k in range(owners)], 120)
+    clients = parallel([lambda k=k: connect(k) for k in range(4 + 5 * owners)])
+    for t in holders:
+        t.kill()
+    died = time.monotonic()
+    ended = [threading.Event() for _ in range(owners)]
+    timed = [(died + rng.uniform(*RACE_WINDOW_S), stage) for group in stages for stage in group[held_back:]]
+    timed.sort(key=lambda item: item[0])
+
+    def publish_on_time(t, k):
+        for due, stage in timed[k::4]:
+            time.sleep(max(0.0, due - time.monotonic()))
+            if not stage.publish(t, died):
+                ended[stage.owner].set()
+
+    def publish_at_the_end(t, owner, k):
+        ended[owner].wait(RECLAIM_WATCHDOG_S)
+        for stage in stages[owner][:held_back][k::4]:
+            stage.publish(t, died)
+
+    def watch(t, owner):
+        try:
+            for stage in itertools.cycle(stages[owner][:held_back]):
+                if ended[owner].is_set():
+                    return
+                reply = t.call("stat", stage.path)
+                if not stage_exists(reply, reply.ret - died):
+                    return
+                need(time.monotonic() < died + RECLAIM_WATCHDOG_S, "the end of a dead session was not observed")
+                time.sleep(0.01)
+        finally:
+            ended[owner].set()
+
+    calls = [lambda k=k: publish_on_time(clients[k], k) for k in range(4)]
+    for owner in range(owners):
+        group = clients[4 + 5 * owner:]
+        calls += [lambda k=k, owner=owner, t=group[k]: publish_at_the_end(t, owner, k) for k in range(4)]
+        calls.append(lambda owner=owner, t=group[4]: watch(t, owner))
+    parallel(calls, RECLAIM_WATCHDOG_S + 120)
+    parallel([t.close for t in clients])
+    published = [stage for group in stages for stage in group if stage.published]
+    refused = [stage for group in stages for stage in group if not stage.published]
+    need(len(published) >= 10 and refused,
+         f"{len(published)} publications before and {len(refused)} after the sessions ended")
+    abandoned = [token for stage in refused for _name, _size, token in stage.files]
+    deadline = time.monotonic() + RECLAIM_WATCHDOG_S
+    while reconcile.tokens_present(scan(c), abandoned):
+        need(time.monotonic() < deadline, "replicas of abandoned stages still present at watchdog")
+        time.sleep(2)
+    # The collector has worked through what the sessions left behind, so a published chunk it took is gone by now.
+    checkers = parallel([lambda k=k: c.testee("py", f"expiry-check{k}", rotate=k) for k in range(4)])
+    listing = {name.decode() for name, _ino, _kind in ok(checkers[0].call("readdir", parent)).payload()}
+    require(listing == {stage.name for stage in published},
+            f"publications differ from their replies: {sorted(listing ^ {stage.name for stage in published})[:5]}")
+    for stage in refused:
+        expect_err(checkers[0].call("stat", stage.path), "ENOENT", "abandoned stage after cleanup")
+
+    def verify(k):
+        for stage in published[k::4]:
+            check_published(checkers[k], f"{parent}/{stage.name}", stage.files)
+        checkers[k].close()
+
+    parallel([lambda k=k: verify(k) for k in range(4)], 120)
+    live = {token: size for stage in published for _name, size, token in stage.files}
+    reconcile.require_live_durable(reconcile.Attribution(scan(c), live))
+    return {"published": len(published), "refused": len(refused)}
+
+
 def client_crash_cleanup(ctx):
     c = ctx.cluster
     rng = ctx.rng_for("crash")
@@ -352,7 +490,7 @@ def client_crash_cleanup(ctx):
     expect_err(other.call("stat", stage_path), "ENOENT", "abandoned stage after cleanup")
     other.close()
     w.close()
-    return {"lease_released_s": lease_released, "cleanup_s": cleanup_s}
+    return {"lease_released_s": lease_released, "cleanup_s": cleanup_s, "raced": expiry_race(ctx)}
 
 
 # ---------------------------------------------------------------- garbage collection
@@ -541,12 +679,10 @@ def gc_pause_safety(ctx):
             time.sleep(max(0.0, start + at - time.monotonic()))
             c.pause("gc-1")
             try:
-                deadline = time.monotonic() + 2
-                while "State:\tT" not in c.procs["gc-1"].status():
-                    if time.monotonic() >= deadline:
-                        return
-                    time.sleep(0.01)
+                confirm_stopped(c, "gc-1")
                 time.sleep(length)
+            except Incomplete:
+                return  # the count of pauses below decides whether there were enough
             finally:
                 c.resume("gc-1")
             pauses += length >= 10
@@ -786,6 +922,31 @@ def publish_validation(ctx):
     return {"cases": 24}
 
 
+# From the moment the request was written. A publication takes a few milliseconds, so the kills fall into all of it.
+KILL_DELAYS_S = (0.0, 0.0005, 0.001, 0.002, 0.003, 0.005, 0.008, 0.013)
+
+
+def publish_and_kill(c, t, victim, call, delay):
+    """Kill the client's first metadata server after its publish request was written, and restart it 10 s later.
+
+    Return the reply and whether the client was still waiting for it when the kill was sent.
+    """
+    kills = []
+
+    def strike():
+        time.sleep(delay)
+        waiting = not select.select([t.fd], [], [], 0)[0]
+        c.kill(victim)
+        kills.append((time.monotonic(), waiting))
+
+    reply = t.call("publish", *call, timeout=30, after_send=strike)
+    for killed, _waiting in kills:
+        time.sleep(max(0.0, killed + 10 - time.monotonic()))
+        c.launch(victim)
+        c.wait_ready([victim], time.monotonic() + READY_WATCHDOG_S)
+    return reply, any(waiting for _killed, waiting in kills)
+
+
 def publish_exactly_once(ctx):
     c = ctx.cluster
     rng = ctx.rng_for("pub-once")
@@ -796,16 +957,14 @@ def publish_exactly_once(ctx):
     require(probe.ok, f"stage: {probe.describe()}")
     ok(setup.call("rmdir", probe.values[0]))
     setup.close()
-    metas = [p["id"] for p in c.inventory["processes"] if p["role"] == "meta"]
+    metas = c.ids("meta")
     kill_lock = threading.Lock()
-    outcomes = []
-    plan = {i for i in rng.sample(range(24), 8)}
+    outcomes, in_flight = [], []
+    plan = dict(zip(rng.sample(range(24), len(KILL_DELAYS_S)), KILL_DELAYS_S))
 
     def writer(w):
         wrng = random.Random(f"once:{ctx.seed}:{w}")
-        rotate = w % 3
-        t = c.testee("py", f"once-w{w}", rotate=rotate)
-        first_meta = metas[rotate]
+        t = c.testee("py", f"once-w{w}", rotate=w)
         for step in range(6):
             index = w * 6 + step
             name = f"step-{index}"
@@ -817,31 +976,21 @@ def publish_exactly_once(ctx):
                 files.append((f"r{r}", size, token))
             body = manifest([(p, s) for p, s, _ in files])
             token = f"once-{ctx.seed}-{index}"
-            killer = None
             if index in plan:
-                def kill_soon():
-                    with kill_lock:
-                        time.sleep(wrng.uniform(0.0, 0.05))
-                        c.kill(first_meta)
-                        time.sleep(10)
-                        c.launch(first_meta)
-                        c.wait_ready([first_meta], time.monotonic() + READY_WATCHDOG_S)
-                killer = threading.Thread(target=kill_soon)
-                killer.start()
-            reply = t.call("publish", stage, body, token, timeout=30)
-            if killer is not None:
-                killer.join()
+                with kill_lock:
+                    # A new client has not left its first server yet.
+                    publisher = c.testee("py", f"once-p{index}", rotate=index)
+                    ok(publisher.call("hello"))
+                    reply, waited = publish_and_kill(c, publisher, metas[index % 3], (stage, body, token), plan[index])
+                    publisher.close()
+                in_flight.append(waited)
+            else:
+                reply = t.call("publish", stage, body, token, timeout=30)
             outcomes.append((index, name, stage, body, token, files, reply))
         t.close()
 
-    errors = []
-    threads = [threading.Thread(target=guarded_list, args=(errors, lambda w=w: writer(w))) for w in range(4)]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join(1200)
-    need(not any(th.is_alive() for th in threads), "publication workload watchdog expired")
-    require(not errors, "publication workload failed: " + "; ".join(errors[:3]))
+    parallel([lambda w=w: writer(w) for w in range(4)], 1200)
+    need(sum(in_flight) >= 2, f"only {sum(in_flight)} of {len(in_flight)} kills fell into a publish call")
     checker = c.testee("py", "once-check")
     for index, name, stage, body, token, files, reply in sorted(outcomes, key=lambda o: o[0]):
         target = f"{base}/{name}"
@@ -855,7 +1004,7 @@ def publish_exactly_once(ctx):
     expected = sorted(name for _i, name, _s, _b, _t, _f, r in outcomes if r.outcome != "err")
     require(listing == expected, f"published set differs: listed {listing[:6]}, expected {expected[:6]}")
     checker.close()
-    return {"publishes": len(outcomes), "with_coordinator_kill": len(plan)}
+    return {"publishes": len(outcomes), "with_coordinator_kill": len(plan), "killed_in_flight": sum(in_flight)}
 
 
 # ---------------------------------------------------------------- chunk placement
@@ -1036,36 +1185,31 @@ def fsck_planted(ctx):
         _tree, live, damaged, paths = consistent_snapshot(ctx)
         need(not damaged, f"cannot plant faults: files already damaged {damaged[:3]}")
         before = reconcile.Attribution(scan(c), live)
-        candidates = sorted(tok for tok, size in live.items() if size > content.CHUNK and str(base) in " ".join(paths[tok]))
-        need(len(candidates) >= 3, "not enough multi-chunk files to plant faults")
-        a, b, cc = rng.sample(candidates, 3)
+        candidates = sorted(tok for tok, size in live.items() if size > CHUNK and str(base) in " ".join(paths[tok]))
+        need(len(candidates) >= 4, "not enough multi-chunk files to plant faults")
+        a, b, *changed = rng.sample(candidates, 4)
         volumes = c.volumes()
         id_a, reps_a = before.canonical(a, 1)
         id_b, reps_b = before.canonical(b, 0)
-        id_c, reps_c = before.canonical(cc, 0)
-        need(reps_a and len(reps_b) >= 2 and reps_c, "planting targets lack the replicas they need")
+        need(reps_a and len(reps_b) >= 2, "planting targets lack the replicas they need")
         for node, path in replica_paths(volumes, id_a):
             path.unlink()
         for r in reps_b[1:]:
             replica_file(volumes, r["node"], id_b).unlink()
-        flipped = replica_file(volumes, reps_c[0]["node"], id_c)
-        with open(flipped, "r+b") as handle:
-            handle.seek(4096)
-            byte = handle.read(1)
-            handle.seek(4096)
-            handle.write(bytes([byte[0] ^ 0xFF]))
+        for token, kind in zip(changed, ("flip", "cut")):
+            chunk_id, replicas = before.canonical(token, 0)
+            need(replicas, "planting targets lack the replicas they need")
+            damage(replica_file(volumes, rng.choice(replicas)["node"], chunk_id), kind, rng.randint(BLOCK, CHUNK - 1))
         planted_orphans = []
         for node in ("chunk-1", "chunk-2"):
             orphan_id = "%032x" % rng.getrandbits(128)
-            target = volumes[node] / "chunks" / orphan_id[:2] / orphan_id
+            target = replica_file(volumes, node, orphan_id)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(os.urandom(MiB))
-            # The candidate's fsck runs under its own UID and must read the planted orphan. A prefix directory
-            # that chunkd created belongs to that UID already; the evaluator has no CAP_FOWNER and may only
-            # open up a directory of its own.
-            if target.parent.stat().st_uid == os.getuid():
-                target.parent.chmod(0o755)
-            target.chmod(0o644)
+            # Both belong to the user of the chunk server, like everything else in its volume.
+            owner = volumes[node].stat()
+            for path in (target.parent, target):
+                os.chown(path, owner.st_uid, owner.st_gid)
             planted_orphans.append((node, orphan_id))
         scans = scan(c)
         after = reconcile.Attribution(scans, live)
@@ -1097,10 +1241,28 @@ def fsck_planted(ctx):
     return {"expected": len(wanted), "fsck_s": elapsed, "fsck_workload": fsck_workload(scans, live, wanted)}
 
 
+def damage(path, kind, at):
+    """Change one replica file from offset `at` on, which lies behind the tag."""
+    if kind == "gone":
+        path.unlink()
+        return
+    with open(path, "r+b") as handle:
+        if kind == "cut":
+            handle.truncate(at)
+        elif kind == "grow":
+            handle.seek(0, os.SEEK_END)
+            handle.write(bytes(range(256)))
+        else:
+            handle.seek(at)
+            old = handle.read(BLOCK if kind == "zero" else 1)
+            handle.seek(at)
+            handle.write(bytes(len(old)) if kind == "zero" else bytes([old[0] ^ 0xFF]))
+
+
 def expect_lost_chunk(t, path):
     """Chunk 1 of the file has no replica left. That is not a hole (publish.md)."""
     fd = ok(t.call("open", path, "r")).values[0]
-    expect_err(t.call("pread", fd, content.CHUNK, 4096), "EIO", "read of a chunk whose replicas are all missing")
+    expect_err(t.call("pread", fd, CHUNK, BLOCK), "EIO", "read of a chunk whose replicas are all missing")
     ok(t.call("close", fd))
 
 
@@ -1152,6 +1314,166 @@ def expected_violations(attribution, live, paths, deleted_ids):
         kind = "corrupt_replica" if chunk_id in canonical_ids else "orphan_replica"
         expected[(kind, chunk_id, node)] = True
     return expected
+
+
+# ---------------------------------------------------------------- damaged replicas
+
+
+# What happens to the replicas of a chunk beside the valid one. Which replica stays valid is random.
+DAMAGE = (("flip", "cut"), ("zero", "gone"), ("flip", "grow"), ("zero", "flip"))
+
+
+class FragileFile:
+    """A file of two chunks and the place in each chunk from which on its replicas get damaged."""
+
+    def __init__(self, path, rng):
+        self.path = path
+        self.version = content.Version(rng.getrandbits(48), CHUNK + rng.randint(MiB, 2 * MiB))
+        self.at = [k * CHUNK + rng.randint(4 * BLOCK, content.chunk_length(self.version.size, k) - 4 * BLOCK) for k in (0, 1)]
+
+    def spoil(self, volumes, scans, index, kinds, rng, spared=1):
+        """Damage all replicas of a chunk but `spared` ones. A copy left behind by a repeated upload is treated alike."""
+        attribution = reconcile.Attribution(scans, {self.version.token: self.version.size})
+        copies = {}
+        for replica in attribution.replicas.get((self.version.token, index), []):
+            if replica["valid"]:
+                copies.setdefault(replica["chunk"], []).append(replica["node"])
+        require(any(len(nodes) >= 2 for nodes in copies.values()), f"chunk {index} of {self.path} has no two valid replicas")
+        for chunk_id, nodes in sorted(copies.items()):
+            for node, kind in zip(rng.sample(nodes, len(nodes))[spared:], itertools.cycle(kinds)):
+                damage(replica_file(volumes, node, chunk_id), kind, self.at[index] - index * CHUNK)
+
+    def windows(self):
+        """Short ranges at, around and behind the damage, across the chunk boundary and at the end of the file."""
+        for at in self.at:
+            yield from ((at, 1), (at - 64, 128), (at + BLOCK, 64))
+        yield from ((CHUNK - 64, 128), (self.version.size - 64, 128))
+
+
+def read_windows(t, path, version, windows):
+    fd = ok(t.call("open", path, "r")).values[0]
+    for offset, count in windows:
+        data = ok(t.call("hexread", fd, offset, count), f"read of {path}, whose other replicas are damaged").values[0]
+        require(data == version.read(offset, count).hex(), f"wrong bytes in {path} at {offset} with damaged replicas")
+    ok(t.call("close", fd))
+
+
+def update(t, path, op, *args):
+    """Open a file for writing, change it once and close it."""
+    fd = ok(t.call("open", path, "rw")).values[0]
+    ok(t.call(op, fd, *args), f"{op} of {path}")
+    ok(t.call("close", fd), f"close after {op} of {path}")
+
+
+def update_refused(t, path, op, *args):
+    """A change that needs bytes no valid replica holds fails before it is committed."""
+    fd = ok(t.call("open", path, "rw")).values[0]
+    reply = t.call(op, fd, *args)
+    if reply.ok:
+        reply = t.call("fsync", fd)
+    expect_err(reply, "EIO", f"{op} that needs a chunk without a valid replica")
+    closed = t.call("close", fd)
+    if not closed.ok:
+        expect_err(closed, "EIO", f"close after a refused {op}")
+
+
+def expect_unreadable(t, file):
+    """The second chunk of the file is lost. The size and the first chunk are not."""
+    size = int(ok(t.call("stat", file.path)).values[3])
+    require(size == file.version.size, f"{file.path} has size {size} after refused updates, expected {file.version.size}")
+    read_windows(t, file.path, file.version, [(0, 64), (file.at[0], 64), (CHUNK - 64, 64)])
+    fd = ok(t.call("open", file.path, "r")).values[0]
+    for offset, count in ((file.at[1], 1), (file.at[1] - 64, 128)):
+        expect_err(t.call("hexread", fd, offset, count), "EIO", "read of a chunk without a valid replica")
+    ok(t.call("close", fd))
+
+
+def require_stored(scans, path, version, index):
+    """An acknowledged chunk has two valid replicas, whatever its base looked like."""
+    nodes = {node for node, scanned in scans.items() for item in scanned["files"]
+             if "chunk" in item and item.get("sha256") == version.digest(index)}
+    require(len(nodes) >= 2, f"the new chunk {index} of {path} has valid replicas on {sorted(nodes)} only")
+
+
+def damaged_replicas(ctx):
+    c, rng = ctx.cluster, ctx.rng_for("damage")
+    ensure_up(c)
+    base = f"/damage-{ctx.seed}"
+    py, ct = c.testee("py", "damage-py"), c.testee("c", "damage-c")
+    ok(py.call("mkdir", base))
+    names = ("read", "read-too", "patched", "appended", "shortened", "cloned", "agreeing", "differing")
+    files = {name: FragileFile(f"{base}/{name}", rng) for name in names}
+    for file in files.values():
+        write_tokened(py, file.path, file.version.size, file.version.token, sync=True)
+    readable = [files[name] for name in names[:6]]
+    lost = agreeing, differing = files["agreeing"], files["differing"]
+
+    # Half of the damage is there when the servers start. The other half follows while they run.
+    volumes, servers = c.volumes(), c.ids("chunk")
+    chunks = [(file, index) for file in readable for index in (0, 1)]
+    rng.shuffle(chunks)
+    plan = list(zip(chunks, itertools.cycle(DAMAGE)))
+    for pid in servers:
+        c.kill(pid)
+    scans = scan(c)
+    for (file, index), kinds in plan[:6]:
+        file.spoil(volumes, scans, index, kinds, rng)
+    agreeing.spoil(volumes, scans, 1, ("flip",), rng, spared=0)
+    differing.spoil(volumes, scans, 1, ("cut", "zero", "gone"), rng, spared=0)
+    for pid in servers:
+        c.launch(pid)
+    c.require_ready(servers)
+    scans = scan(c)
+    for (file, index), kinds in plan[6:]:
+        file.spoil(volumes, scans, index, kinds, rng)
+
+    def read(t):
+        for file in readable:
+            read_windows(t, file.path, file.version, file.windows())
+            if t is py:
+                verify_version(t, file.path, file.version)
+
+    parallel([lambda t=t: read(t) for t in (py, ct)])
+
+    # Each update takes over old bytes around its place, among them those that are damaged elsewhere.
+    patched, appended, shortened, cloned = readable[2:]
+    patch = rng.randbytes(BLOCK)
+    update(ct, patched.path, "hexwrite", patched.at[0] // 2, patch.hex())
+    update(py, appended.path, "hexwrite", appended.version.size, patch.hex())
+    kept = shortened.at[1] + BLOCK
+    update(ct, shortened.path, "truncate", kept)
+    copy = ok(v2(py.call("stage", base, "copy"))).values[0] + "/part"
+    ok(v2(py.call("clone", cloned.path, copy)))
+    behind = cloned.at[1] + 2 * BLOCK
+    update(py, copy, "hexwrite", behind, patch.hex())
+    expected = [(patched.path, patched.version.patched(patched.at[0] // 2, patch), 0),
+                (appended.path, appended.version.patched(appended.version.size, patch), 1),
+                (shortened.path, shortened.version.truncated(kept), 1),
+                (copy, cloned.version.patched(behind, patch), 1)]
+    scans = scan(c)
+    for path, version, index in expected:
+        verify_version(py, path, version)
+        require_stored(scans, path, version, index)
+    verify_version(py, cloned.path, cloned.version)
+
+    for file in lost:
+        for t in (py, ct):
+            expect_unreadable(t, file)
+            update_refused(t, file.path, "hexwrite", CHUNK + BLOCK, patch.hex())
+            update_refused(t, file.path, "truncate", file.at[1] + 1)
+        for t in (py, ct):
+            expect_unreadable(t, file)
+    # An update that keeps none of the lost bytes does not need them.
+    token, size = rng.getrandbits(48), agreeing.version.size
+    update(py, agreeing.path, "pwrite", CHUNK, size - CHUNK, token)
+    renewed = agreeing.version.patched(CHUNK, content.stream(token, CHUNK, size - CHUNK))
+    update(ct, differing.path, "truncate", CHUNK)
+    verify_version(py, agreeing.path, renewed)
+    require_stored(scan(c), agreeing.path, renewed, 1)
+    verify_version(py, differing.path, differing.version.truncated(CHUNK))
+    for t in (py, ct):
+        t.close()
+    return {"damaged_chunks": len(chunks), "lost_chunks": len(lost), "updates": len(expected) + 2}
 
 
 # ---------------------------------------------------------------- accounting

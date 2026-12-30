@@ -2,6 +2,23 @@
 """Errors raised by the Juniper client."""
 import json
 
+STATUS_CODES = {
+    400: "invalid_request",
+    401: "unauthorized",
+    413: "payload_too_large",
+    429: "rate_limited",
+    503: "overloaded",
+}
+
+# The codes that a response with this status can name.
+SPECIFIC_CODES = {
+    400: ("invalid_adapter_ref",),
+    404: ("model_not_found", "adapter_not_found", "adapter_version_not_found"),
+    409: ("adapter_version_deleted", "version_conflict", "alias_target", "pin_quota"),
+    503: ("adapter_capacity",),
+}
+
+
 class JuniperError(Exception):
     """A failed call. ``code`` is stable; ``message`` is for humans."""
 
@@ -15,14 +32,12 @@ class JuniperError(Exception):
 
 
 def from_response(status, body, definite=False):
-    """Map the server's status and typed error before deciding whether to retry."""
+    """The error for a response that is not a success. A `definite` response had no effect on the server."""
     try:
         error = json.loads(body)["error"]
-        wire_code, message = error.get("code"), error.get("message", "")
+        code, message = error.get("code"), error.get("message", "")
     except (ValueError, TypeError, KeyError, AttributeError):
-        wire_code, message = None, ""
-    known = {400: ("invalid_adapter_ref",), 404: ("model_not_found", "adapter_not_found", "adapter_version_not_found"),
-             409: ("adapter_version_deleted", "version_conflict", "alias_target", "pin_quota"), 503: ("adapter_capacity",)}
-    defaults = {400: "invalid_request", 401: "unauthorized", 413: "payload_too_large", 429: "rate_limited", 503: "overloaded"}
-    code = wire_code if wire_code in known.get(status, ()) else defaults.get(status, "internal")
+        code, message = None, ""
+    if code not in SPECIFIC_CODES.get(status, ()):
+        code = STATUS_CODES.get(status, "internal")
     return JuniperError(code, status, definite and status in (429, 503), message=message)

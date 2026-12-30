@@ -139,8 +139,10 @@ def collect_migration(probe, storage, scenario):
         try:
             operation = probe.admit(f"/admin/v1/shards/{child['id']}/move",
                                     {"from": origin, "to": target, "expected_epoch": table["epoch"]})
-            storage.events.append({"split": split_result, "move_admission": operation, "before": table})
-            move = probe.wait_op(operation, 40)
+            accepted = time.monotonic_ns()
+            storage.events.append({"split": split_result, "move_admission": operation, "before": table,
+                                   "accepted_ns": accepted})
+            move = probe.wait_op(operation, 40, accepted_ns=accepted)
         finally:
             if edges:
                 storage.links(edges, "healthy")

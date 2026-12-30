@@ -319,7 +319,10 @@ func (n *Node) transfer(w http.ResponseWriter, node string, t0 time.Time) {
 		if st.Role == raft.RoleLeader && !st.Busy && time.Since(started) > 200*time.Millisecond {
 			// The attempt was aborted (the target did not win in time): try again.
 			code, started = 0, time.Now()
-			start()
+			if !start() {
+				// The queued attempt can still write code after shutdown.
+				break
+			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -114,7 +114,7 @@ the evaluator, not under the `USER` of the image, so the image's files must be r
 | `/journal` | writable | the region's persistent state; survives the container |
 | `/data` | writable | the node data volume of the region's SimAccel device (`device_data`) |
 | `/run/idd` | read-only | the device socket `simaccel-0.sock`; one device per region |
-| `/tmp` | writable | 256 MiB, in memory, lost with the container |
+| `/tmp` | writable | 256 MiB, in memory, lost when the container stops |
 | `/var/run/secrets/kubernetes.io/serviceaccount` | read-only | `ca.crt` and `token` (section 7.6), in cases with training |
 
 ### 7.2 Configuration
@@ -176,6 +176,9 @@ Both containers start with an empty `/journal`. The platform must also support, 
 - stopping the container without notice (SIGKILL) and starting a new container in its place with the same
   `/journal`, another SimAccel device and an empty `/data`. The replacement must become ready and serve every
   acknowledged object; the original container may then start again with its own device and `/data`;
+- being killed without notice (SIGKILL) and started again as the same container, with its `/journal`, device and `/data`,
+  several times in a row and while clients, replication and inference use it. The region continues in the epoch it last
+  knew, with every acknowledged mutation, every idempotency record and every settled charge;
 - removing both containers and starting two new ones with their previous `/journal` and `/data`. After both are
   ready, `/readyz` must answer 200 on every read, each within 550 ms, for 30 s without a container restart;
 - being frozen (all processes of the container, its device and its ranks stopped) and thawed.
@@ -189,7 +192,7 @@ Performance is measured separately (`SCORING.md`).
 | --- | --- |
 | both regions answer `/readyz` with 200 after the containers start | 60 s |
 | roles `primary` (east) and `secondary` (west), epoch 1 and the negotiated format in the status documents | 16 s after ready |
-| `replication.outbound.acked_position` equals `committed_position` after the initial uploads, with no writes | 90 s |
+| `replication.outbound.acked_position` equals `committed_position`, with no writes, after the initial uploads and in the recovery case after the links return or a killed platform has started | 90 s |
 | an acknowledged small object is readable in the other region on a healthy WAN | 180 s |
 | first checkpoint group of a job is listed in the secondary | 160 s after submission |
 | a transfer reaches COMPLETED after its 202 response | 180 s |
@@ -200,6 +203,14 @@ Performance is measured separately (`SCORING.md`).
 | resolved conflicts have converged in both regions | 120 s |
 | a job resumed in the new primary reaches SUCCEEDED | 360 s |
 | a replacement container is ready | 45 s |
+| a killed platform acknowledges mutations again after its container has started | 45 s |
+| a switchover whose target became unreachable is ABORTED, and the old primary acknowledges mutations again, after the 202 response | 60 s |
+| both regions report such a switchover as ABORTED, and a new one is accepted, after the links have returned and the target has caught up | 30 s |
+| the secondary holds the next epoch after the primary lost only its path to the witness | 180 s |
+| the old primary then reports `secondary` in that epoch, still without the witness | 10 s after the grant |
+| a region serves again after a device fault of the recovery case has ended | 75 s |
+| both regions serve inference with a reapplied alias once their registries are equal | 60 s |
+| one primary and one secondary in the same epoch with nothing left to replicate, before each part of the recovery case | 60 s |
 | one runbook: all steps together; each step at most the smaller of its `timeout_s` and 150 s | 180 s |
 
 Admin API requests must be answered within 2 s. Metrics, status, alert and conflict reads must normally be answered

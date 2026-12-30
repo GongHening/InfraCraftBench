@@ -36,6 +36,59 @@
       "recovery": "always release both holds on exit. A hold that reaches max_hold_ms, a redispatch or an incorrect release order fails the snapshot gate; the run continues"
     },
     {
+      "id": "broken-dispatch",
+      "phase": "dispatch-faults",
+      "kind": "CONNECTION_LOSS",
+      "target": "capture proxies, for one completion each through c1, c2 and c3 (spec section 5.14)",
+      "at": "after the dispatch was forwarded: before the first byte of the answer for c1 and c2, after the second line of its body for c3",
+      "effect": "the connection to the gateway ends; the engine receives the whole dispatch and finishes it",
+      "recovery": "none needed, other dispatches are not affected"
+    },
+    {
+      "id": "engine-unreachable",
+      "phase": "dispatch-faults",
+      "kind": "PORT_CLOSED",
+      "target": "capture proxy of the engine that has just served the prompt of this phase",
+      "from": "before three concurrent completions with that prompt, one through each gateway",
+      "until": "all three have ended",
+      "effect": "new connections to this engine are refused"
+    },
+    {
+      "id": "billing-lost-answers",
+      "phase": "usage-faults",
+      "kind": "ANSWER_LOSS",
+      "between": [
+        "c1, c2 and c3",
+        "billing"
+      ],
+      "from": "before one completion through each gateway",
+      "until": "billing has stored a report from every gateway, at most 12 s after the last of these completions",
+      "effect": "the billing relay forwards every call and closes the connection without an answer"
+    },
+    {
+      "id": "billing-outage",
+      "phase": "usage-faults",
+      "kind": "PARTITION",
+      "between": [
+        "c1, c2 and c3",
+        "billing"
+      ],
+      "from": "directly after billing-lost-answers",
+      "until": "after gateway-crash",
+      "effect": "the billing relay answers 503 to every call and forwards none"
+    },
+    {
+      "id": "gateway-crash",
+      "phase": "usage-faults",
+      "kind": "SIGKILL",
+      "target": {
+        "role": "c2",
+        "service": "gateway"
+      },
+      "at": "during billing-outage, once four concurrent clients have received at least 8 complete results from c2",
+      "recovery": "the same container is started again 1000 ms later with its data directory"
+    },
+    {
       "id": "billing-kill",
       "phase": "settle",
       "kind": "SIGKILL",
@@ -50,7 +103,7 @@
   "not_injected": [
     "device faults",
     "node loss",
-    "packet loss or delay other than the interrupted control connection and the two bounded dispatch holds",
+    "packet loss or delay outside these plans",
     "clock changes",
     "disk faults"
   ]

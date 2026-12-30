@@ -1,235 +1,373 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Rollout controller and per-chunk source tracker. Control messages contain no weight bytes."""
-from collections import Counter, defaultdict
-import json
-import random
+"""Rollout controller. The nodes contact it: they wait for orders, report their state and ask for sources."""
+from collections import Counter
+import http.client
+from pathlib import Path
 import threading
 import time
 import uuid
 
-from bramble_loader.manifest import CHUNK, MODEL, VERSION, valid, validate, canonical
-from common import App, ApiError, Metrics, request, require
+from bramble_loader.manifest import MODEL, VERSION, canonical, valid, validate
+from common import HOLD_S, App, ApiError, Metrics, request, require
+from ledger import Ledger
+from outbox import Outbox
+from swarm import Swarm
 
-TERMINAL = {'completed','rolled_back','failed'}
+TERMINAL = ('completed', 'rolled_back', 'failed')
+NODE_STATES = ('pending', 'downloading', 'blocked', 'published', 'active', 'rolled_back', 'failed')
+SYNC_S = 10    # wait at most so long after a start for every node to tell which chunks it holds
+SILENT_S = 5   # a node without a report for so long is shown as down
+
+
+class Rollout:
+    def __init__(self, seq, status, healthy=()):
+        self.seq = seq
+        self.status = status          # the public status body
+        self.healthy = set(healthy)   # canaries with an accepted healthy report
+        self.soak_end = None
+
+    @property
+    def id(self):
+        return self.status['id']
+
+    @property
+    def root(self):
+        return self.status['root']
+
+    @property
+    def model(self):
+        return self.status['model']
+
+    @property
+    def state(self):
+        return self.status['state']
+
+    @property
+    def live(self):
+        return self.state not in TERMINAL
+
+    def row(self, node):
+        return next(row for row in self.status['nodes'] if row['id'] == node)
+
+    def authorizes(self, node):
+        """Whether the node may fetch and activate the release."""
+        return self.state == 'distributing' or (self.state in ('canary', 'soaking') and node in self.status['canary'])
 
 
 class Controller(App):
-    def __init__(self, inv):
-        self.cfg = inv['controller']
-        self.cluster = inv['cluster_id']
-        self.nodes = [n['id'] for n in inv['nodes']]
-        self.reports = {n:{'active':{},'states':{},'t':0,'releases':[]} for n in self.nodes}
+    """All state that an answer shows is committed to the ledger before the lock is released.
+
+    The rows of the nodes in a live rollout are the exception. They come from the reports of the nodes, and
+    after a restart the nodes report again."""
+
+    def __init__(self, inventory):
+        config = inventory['controller']
+        self.cluster = inventory['cluster_id']
+        self.nodes = [n['id'] for n in inventory['nodes']]
+        self.origin = config['origin_url'].rstrip('/')
         self.lock = threading.RLock()
-        self.rollouts = {}
-        self.sources = defaultdict(set)
-        self.outstanding = defaultdict(dict)  # (root, receiver) -> digest -> (serving peer, assigned at)
-        self.claims, self.assigned = {}, Counter()
-        self.metrics = Metrics()
-        for result in TERMINAL:
-            self.metrics.add('bramble_rollouts_total',0,result=result)
+        self.changed = threading.Condition(self.lock)   # new orders, or the first report of a node
+        self.reports = {}       # node -> its last report to this process
+        self.swarms = {}        # root -> Swarm, for the roots of live rollouts
+        self.version = 0        # counts the changes of the orders
+        self.epoch = uuid.uuid4().hex                   # a node that sees a new one tells again what it holds
+        self.unsynced, self.started = set(self.nodes), time.monotonic()
+        self.ledger = Ledger(Path(config['state_dir']))
+        self.rollouts = {}      # id -> Rollout, in order of creation
+        for seq, record in self.ledger.rollouts():
+            r = Rollout(seq, record, record.pop('healthy'))
+            self.rollouts[r.id] = r
+            if r.live:
+                self.swarms[r.root] = Swarm()
+                for row in r.status['nodes']:
+                    row.update(state='pending', active=False, bytes=0)
+        webhook = config.get('event_webhook')
+        self.outbox = Outbox(self.ledger, webhook) if webhook else None
 
-    def event(self,r,kind,node=None,detail=None):
-        hook = self.cfg.get('event_webhook')
-        if not hook:
-            return
-        payload = canonical({'schema':'bramble-event-v1','event_id':uuid.uuid4().hex,'cluster_id':self.cluster,
-                             'type':kind,'rollout':r['id'],'model':r['model'],'root':r['root'],'node':node,
-                             'time_ms':time.time_ns()//1000000,'detail':detail or {}})
-        def deliver():
-            end = time.monotonic()+310
-            while time.monotonic()<end:
-                try:
-                    status,_ = request('POST',hook,payload,timeout=5)
-                    if 200<=status<300:
-                        return
-                except OSError:
-                    pass
-                time.sleep(0.5)
-        threading.Thread(target=deliver,daemon=True).start()
+    # -- transitions ---------------------------------------------------------
 
-    def state(self,r,state,event=None):
-        if r['state']==state:
-            return
-        r['state']=state
-        if state in TERMINAL:
-            self.metrics.add('bramble_rollouts_total',result=state)
-        if event:
-            self.event(r,'rollout.'+event)
+    def event(self, r, kind, node=None, detail=None, ident=None):
+        """The event as (id, body), or nothing when the inventory has no webhook."""
+        if self.outbox is None:
+            return []
+        ident = ident or uuid.uuid4().hex
+        return [(ident, canonical({
+            'schema': 'bramble-event-v1', 'event_id': ident, 'cluster_id': self.cluster, 'type': kind,
+            'rollout': r.id, 'model': r.model, 'root': r.root, 'node': node,
+            'time_ms': time.time_ns() // 1000000, 'detail': detail or {}}))]
 
-    def snapshot(self,r):
-        return {k:v for k,v in r.items() if not k.startswith('_')}
+    def send(self, events):
+        if events:
+            self.outbox.put(events)
 
-    def tick(self,r):
-        if r['state'] in TERMINAL:
-            return
-        rows = r['nodes']
-        if r['state']=='aborting':
-            if all(x['state']=='rolled_back' for x in rows):
-                self.state(r,'rolled_back','rolled_back')
-            return
-        if r['state']=='canary' and all(x['state']=='active' for x in rows if x['id'] in r['canary']):
-            self.state(r,'soaking')
-        if r['state']=='soaking' and set(r['_healthy'])==set(r['canary']):
-            if r['_soak_start'] is None:
-                r['_soak_start']=time.monotonic()
-            if time.monotonic()-r['_soak_start']>=r['soak_seconds']:
-                self.state(r,'distributing','canary_passed')
-        if r['state']=='distributing' and all(x['state']=='active' for x in rows):
-            self.state(r,'completed','completed')
+    def commit(self, r, status, events=(), healthy=None):
+        """Makes a new state of a rollout durable together with its events. Only then does anybody see it."""
+        healthy = r.healthy if healthy is None else healthy
+        self.ledger.commit(events, r.seq, dict(status, healthy=sorted(healthy)))
+        r.status, r.healthy = status, healthy
 
-    def create(self,h):
-        body=h.json_body()
-        model,version=body.get('model'),body.get('version')
-        require(valid(MODEL,model) and valid(VERSION,version))
-        strategy=body.get('strategy','canary')
-        canary=body.get('canary',self.nodes[:2]) if strategy=='canary' else []
-        soak=body.get('soak_seconds',30)
-        require(strategy in ('canary','all') and isinstance(canary,list) and all(n in self.nodes for n in canary)
-                and (strategy=='all' or canary) and len(set(canary))==len(canary) and type(soak) is int and 0<=soak<=3600)
-        try:
-            status,raw=request('GET',f"{self.cfg['origin_url'].rstrip('/')}/v1/models/{model}/versions/{version}/manifest?format=v2")
-        except OSError as exc:
-            raise ApiError(502,'ORIGIN_UNAVAILABLE') from exc
-        if status in (404,409):
-            raise ApiError(status,'NOT_FOUND' if status==404 else 'NOT_SEALED')
-        require(status==200,502,'ORIGIN_UNAVAILABLE')
-        try:
-            m=validate(raw)
-        except ValueError as exc:
-            raise ApiError(502,'ORIGIN_UNAVAILABLE') from exc
+    def move(self, r, state, kind=None):
+        events = self.event(r, kind) if kind else []
+        self.commit(r, dict(r.status, state=state), events)
+        self.send(events)
+        if not r.live and not any(o.live and o.root == r.root for o in self.rollouts.values()):
+            del self.swarms[r.root]
+        self.wake()
+
+    def wake(self):
+        self.version += 1
+        self.changed.notify_all()
+
+    def advance(self, r):
+        """Takes every transition that the reports and the soak time allow."""
+        rows = r.status['nodes']
+        canary = set(r.status['canary'])
+        canaries_active = all(row['state'] == 'active' for row in rows if row['id'] in canary)
+        if r.state == 'aborting' and all(row['state'] == 'rolled_back' for row in rows):
+            self.move(r, 'rolled_back', 'rollout.rolled_back')
+        if r.state == 'canary' and canaries_active:
+            self.move(r, 'soaking')
+        if r.state == 'soaking':
+            # The soak is not stored. After a restart it starts again, once every canary has reported.
+            if not canaries_active or r.healthy != canary:
+                r.soak_end = None
+            elif r.soak_end is None:
+                r.soak_end = time.monotonic() + r.status['soak_seconds']
+                timer = threading.Timer(r.status['soak_seconds'], self.soaked, (r,))
+                timer.daemon = True
+                timer.start()
+            if r.soak_end is not None and time.monotonic() >= r.soak_end:
+                self.move(r, 'distributing', 'rollout.canary_passed')
+        if r.state == 'distributing' and all(row['state'] == 'active' for row in rows):
+            self.move(r, 'completed', 'rollout.completed')
+
+    def soaked(self, r):
         with self.lock:
-            require(not any(r['state'] not in TERMINAL and r['model']==model for r in self.rollouts.values()),409,'ROLLOUT_ACTIVE')
-            ident='r-'+str(len(self.rollouts)+1)
-            r={'id':ident,'root':m['merkle_root'],'model':model,'version':version,'strategy':strategy,'soak_seconds':soak,
-               'canary':canary,'created_ms':time.time_ns()//1000000,'state':'canary' if strategy=='canary' else 'distributing',
-               'previous_root':{n:self.reports[n]['active'].get(model) for n in self.nodes},
-               'nodes':[{'id':n,'state':'pending','active':False,'bytes':0,'role':'canary' if n in canary else 'bulk'} for n in self.nodes],
-               '_healthy':set(),'_soak_start':None}
-            self.rollouts[ident]=r
-            h.reply(201,self.snapshot(r))
-            self.event(r,'rollout.started')
+            self.advance(r)
+
+    # -- public API ----------------------------------------------------------
+
+    def create(self, h):
+        body = h.json_body()
+        model, version = body.get('model'), body.get('version')
+        require(valid(MODEL, model) and valid(VERSION, version))
+        strategy = body.get('strategy', 'canary')
+        canary = body.get('canary', self.nodes[:2]) if strategy == 'canary' else []
+        soak = body.get('soak_seconds', 30)
+        require(strategy in ('canary', 'all') and isinstance(canary, list) and all(n in self.nodes for n in canary)
+                and (strategy == 'all' or canary) and len(set(canary)) == len(canary)
+                and type(soak) is int and 0 <= soak <= 3600)
+        root = self.resolve(model, version)
+        status, events = self.accept({'model': model, 'version': version, 'root': root, 'strategy': strategy,
+                                      'canary': canary, 'soak_seconds': soak})
+        try:
+            h.reply(201, status)
+        finally:
+            self.send(events)  # the answer is the trigger of rollout.started
+
+    def resolve(self, model, version):
+        """The root that the origin serves under this name now."""
+        try:
+            status, raw = request('GET', f'{self.origin}/v1/models/{model}/versions/{version}/manifest?format=v2')
+        except (OSError, http.client.HTTPException) as exc:
+            raise ApiError(502, 'ORIGIN_UNAVAILABLE') from exc
+        require(status != 404, 404, 'NOT_FOUND')
+        require(status != 409, 409, 'NOT_SEALED')
+        require(status == 200, 502, 'ORIGIN_UNAVAILABLE')
+        try:
+            return validate(raw)['merkle_root']
+        except ValueError as exc:
+            raise ApiError(502, 'ORIGIN_UNAVAILABLE') from exc
+
+    def accept(self, policy):
+        """Commits a new rollout. Returns its encoded status and the event to send after the answer."""
+        with self.lock:
+            require(not any(r.live and r.model == policy['model'] for r in self.rollouts.values()), 409, 'ROLLOUT_ACTIVE')
+            seq = len(self.rollouts) + 1
+            status = {**policy, 'id': f'r-{seq}', 'created_ms': time.time_ns() // 1000000,
+                      'state': 'canary' if policy['strategy'] == 'canary' else 'distributing',
+                      'previous_root': {n: self.active_root(n, policy['model']) for n in self.nodes},
+                      'nodes': [{'id': n, 'state': 'pending', 'active': False, 'bytes': 0,
+                                 'role': 'canary' if n in policy['canary'] else 'bulk'} for n in self.nodes]}
+            r = Rollout(seq, status)
+            events = self.event(r, 'rollout.started')
+            self.commit(r, status, events)
+            self.rollouts[r.id] = r
+            self.swarms.setdefault(r.root, Swarm())
+            self.wake()
+            return canonical(status), events
+
+    def active_root(self, node, model):
+        """What the node reported to this process, else what the last rollout of the model left active there."""
+        if node in self.reports:
+            return self.reports[node]['active'].get(model)
+        last = next((r for r in reversed(self.rollouts.values()) if r.model == model), None)
+        if last is None:
+            return None
+        return last.root if last.state == 'completed' else last.status['previous_root'][node]
+
+    def abort(self, r):
+        require(r.state not in ('completed', 'failed'), 409, 'TERMINAL')
+        if r.state not in ('aborting', 'rolled_back'):
+            self.move(r, 'aborting', 'rollout.aborted')
+
+    def canary_report(self, r, body):
+        node, healthy = body.get('node'), body.get('healthy')
+        require(node in r.status['canary'] and type(healthy) is bool)
+        # Right after a restart the state of the canary is not known yet.
+        self.changed.wait_for(lambda: node in self.reports or not r.live, SYNC_S)
+        require(r.live, 409, 'TERMINAL')
+        require(r.row(node)['state'] in ('published', 'active'), 409, 'NOT_PUBLISHED')
+        if not healthy:
+            self.abort(r)
+        elif node not in r.healthy:
+            self.commit(r, r.status, healthy=r.healthy | {node})
+            self.advance(r)
+
+    def node_list(self):
+        now = time.monotonic()
+        rows = []
+        for node in self.nodes:
+            report = self.reports.get(node)
+            up = report is not None and now - report['arrived'] < SILENT_S
+            rows.append({'id': node, 'state': 'up' if up else 'down', 'active': report['active'] if report else {},
+                         'releases': report['releases'] if report else [], 'last_report_ms': report['time_ms'] if report else 0})
+        return rows
+
+    def metrics(self):
+        metrics = Metrics()
+        metrics.declare('bramble_rollout_nodes', 'gauge')
+        results = Counter(r.state for r in self.rollouts.values())
+        for result in TERMINAL:
+            metrics.add('bramble_rollouts_total', results[result], result=result)
+        for r in self.rollouts.values():
+            counts = Counter(row['state'] for row in r.status['nodes'])
+            for state in NODE_STATES:
+                metrics.set('bramble_rollout_nodes', 'gauge', counts[state], rollout=r.id, state=state)
+        return metrics.render()
+
+    def handle(self, h, p, q):
+        verb = h.command
+        if p == ['healthz']:
+            return h.reply(200, {'ready': True})
+        if p == ['v1', 'rollouts'] and verb == 'POST':
+            return self.create(h)
+        if p[0] == 'internal':
+            return h.reply(200, self.internal(h, p[1:], q))
+        body = h.json_body() if verb == 'POST' else {}
+        # The answer is encoded under the lock and written after it, so that a slow client blocks nobody.
+        status, kind = 200, 'application/json'
+        with self.lock:
+            if p == ['metrics']:
+                wire, kind = self.metrics(), 'text/plain; version=0.0.4'
+            elif p == ['v1', 'nodes']:
+                wire = canonical({'nodes': self.node_list()})
+            elif p == ['v1', 'rollouts']:
+                wire = canonical({'rollouts': [r.status for r in self.rollouts.values()]})
+            else:
+                require(len(p) in (3, 4) and p[:2] == ['v1', 'rollouts'] and p[2] in self.rollouts, 404, 'NOT_FOUND')
+                r, action = self.rollouts[p[2]], (verb, *p[3:])
+                if action == ('GET',):
+                    wire = canonical(r.status)
+                elif action == ('POST', 'abort'):
+                    self.abort(r)
+                    status, wire = 202, canonical(r.status)
+                elif action == ('POST', 'canary-report'):
+                    self.canary_report(r, body)
+                    wire = canonical({'accepted': True})
+                else:
+                    raise ApiError(404, 'NOT_FOUND')
+        h.reply(status, wire, kind)
+
+    # -- protocol with the nodes ---------------------------------------------
+
+    def internal(self, h, p, q):
+        if h.command == 'GET' and len(p) == 2 and p[0] == 'orders':
+            return self.orders(p[1], q.get('after', [''])[0])
+        require(h.command == 'POST' and p in (['report'], ['source']), 404, 'NOT_FOUND')
+        body = h.json_body()
+        require(body['node'] in self.nodes)
+        return self.report(body) if p == ['report'] else self.source(body)
+
+    def orders(self, node, seen):
+        """The part of the node in every live rollout, as soon as it may differ from what the node has seen."""
+        require(node in self.nodes, 404, 'NOT_FOUND')
+
+        def cursor():
+            return f'{self.epoch}.{self.version}'
+        with self.changed:
+            self.changed.wait_for(lambda: cursor() != seen, HOLD_S)
+            return {'cursor': cursor(), 'epoch': self.epoch,
+                    'orders': [self.order(r, node) for r in self.rollouts.values() if r.live]}
 
     @staticmethod
-    def authorized(r,n):
-        return r['state']=='distributing' or (r['state'] in ('canary','soaking') and n in r['canary'])
+    def order(r, node):
+        action = 'abort' if r.state == 'aborting' else 'fetch' if r.authorizes(node) else 'announce'
+        return {'rollout': r.id, 'model': r.model, 'version': r.status['version'], 'root': r.root,
+                'previous': r.status['previous_root'][node], 'action': action}
 
-    def heartbeat(self,b):
-        n=b['node']; require(n in self.reports)
-        self.reports[n] = dict(b,t=time.monotonic())
-        actions=[]
-        for r in self.rollouts.values():
-            if r['state'] in TERMINAL:
-                continue
-            root,model=r['root'],r['model']
-            row=next(x for x in r['nodes'] if x['id']==n)
-            st=b['states'].get(root,{}) if self.authorized(r,n) or r['state']=='aborting' else {}
-            row['active']=(b['active_rollout'].get(model)==r['id'] and b['active'].get(model)==root
-                           and st.get('state')=='published')
-            if r['state']=='aborting':
-                if r['id'] in b.get('cancelled',[]) and b['active'].get(model)==r['previous_root'][n]:
-                    row['state']='rolled_back'
-            elif row['active']:
-                row['state']='active'
-            elif st:
-                row['state']=st['state']
-            row['bytes']=st.get('bytes',0)
-            self.tick(r)
-            if r['state'] in TERMINAL:
-                continue
-            allowed = self.authorized(r,n)
-            actions.append({'rollout':r['id'],'model':model,'version':r['version'],'root':root,'previous':r['previous_root'][n],
-                            'action':'abort' if r['state']=='aborting' else ('fetch' if allowed else 'announce')})
-        return {'actions':actions}
-
-    def source(self,b,r):
-        n,digest=b['node'],b['digest']
-        key=(r['root'],digest)
-        known=self.sources[key]
-        known.discard(b.get('missing'))
-        # A verification or a retry ends the last assignment for this chunk.
-        # Source selection is serialized with the other worker's assignment.
-        pending=self.outstanding[r['root'],n]
-        pending.pop(digest,None)
-        if b.get('verified'):
-            known.add(n)
-            self.claims.pop(key,None)
-            return {}
-        candidates=known-{n}-set(b.get('avoid',[]))
-        if candidates:
-            # Prefer a responsive peer and spread simultaneous reads. These
-            # preferences never remove the last peer or trigger origin traffic.
-            now=time.monotonic()
-            deferred=b.get('defer',{})
-            busy={p for p,_ in pending.values()}
-            pool=candidates-set(deferred)-busy
-            if not pool and candidates.intersection(deferred):
-                # No idle preferred source. A pending assignment can deliver
-                # at most one chunk in the time elapsed so far. Compare this
-                # upper bound with verified rates from the same receiver.
-                rates={p:deferred.get(p,float('inf')) for p in candidates}
-                for p,started in pending.values():
-                    if p in rates and now>started:
-                        rates[p]=min(rates[p],CHUNK/(now-started))
-                best=max(rates.values())
-                pool={p for p,v in rates.items() if v==best}
-            chosen=min(pool or candidates,key=lambda p:(self.assigned[r['id'],p],random.random()))
-            pending[digest]=(chosen,now)
-            self.assigned[r['id'],chosen]+=1
-            return {'source':chosen}
-        owner,expiry=self.claims.get(key,(None,0))
-        if owner is not None and owner!=n and time.monotonic()<expiry:
-            return {'source':None}
-        self.claims[key]=(n,time.monotonic()+15)
-        return {'source':'origin'}
-
-    def handle(self,h,p,q):
-        if p==['healthz']:
-            return h.reply(200,{'ready':True})
-        if p==['v1','rollouts'] and h.command=='POST':
-            return self.create(h)
+    def report(self, body):
+        node, now = body['node'], time.monotonic()
         with self.lock:
-            if p==['v1','nodes']:
-                return h.reply(200,{'nodes':[{'id':n,'active':b['active'],'releases':b['releases'],'state':'up' if b['t'] else 'down',
-                              'last_report_ms':int((time.time()-time.monotonic()+b['t'])*1000) if b['t'] else 0} for n,b in self.reports.items()]})
-            if p==['metrics']:
-                for r in self.rollouts.values():
-                    counts=Counter(x['state'] for x in r['nodes'])
-                    for state in ('pending','downloading','blocked','published','active','rolled_back','failed'):
-                        self.metrics.set('bramble_rollout_nodes','gauge',counts[state],rollout=r['id'],state=state)
-                return h.reply(200,self.metrics.render(),'text/plain; version=0.0.4')
-            if p[:1]==['internal'] and h.command=='POST':
-                b=h.json_body()
-                if p==['internal','heartbeat']:
-                    return h.reply(200,self.heartbeat(b))
-                if p in (['internal','source'],['internal','blacklist']):
-                    # A shared transfer may outlive any one of its subscribers.
-                    subscribers=(self.rollouts[rid] for rid in b['rollouts'])
-                    r=next((r for r in subscribers if self.authorized(r,b['node'])),None)
-                    require(r,409,'TERMINAL')
-                    if p==['internal','source']:
-                        return h.reply(200,self.source(b,r))
-                    self.event(r,'node.peer_blacklisted',b['node'],{'peer':b['peer']})
-                    return h.reply(200,{})
-            if p==['v1','rollouts']:
-                return h.reply(200,{'rollouts':[self.snapshot(r) for r in self.rollouts.values()]})
-            require(len(p)>=3 and p[:2]==['v1','rollouts'] and p[2] in self.rollouts,404,'NOT_FOUND')
-            r=self.rollouts[p[2]]
-            if len(p)==3 and h.command=='GET':
-                return h.reply(200,self.snapshot(r))
-            if p[3:]==['abort'] and h.command=='POST':
-                require(r['state'] not in ('completed','failed'),409,'TERMINAL')
-                if r['state']!='rolled_back':
-                    self.state(r,'aborting','aborted')
-                return h.reply(202,self.snapshot(r))
-            if p[3:]==['canary-report'] and h.command=='POST':
-                b=h.json_body(); n=b.get('node')
-                require(n in r['canary'] and type(b.get('healthy')) is bool)
-                require(r['state'] not in TERMINAL,409,'TERMINAL')
-                require(any(x['id']==n and x['state'] in ('published','active') for x in r['nodes']),409,'NOT_PUBLISHED')
-                if b['healthy']:
-                    r['_healthy'].add(n)
-                    self.tick(r)
-                else:
-                    self.state(r,'aborting','aborted')
-                return h.reply(200,{'accepted':True})
-        raise ApiError(404,'NOT_FOUND')
+            for incident in body['incidents']:
+                self.blacklisted(node, incident)
+            self.learn(body)
+            for root, digests in body['fetching'].items():
+                if root in self.swarms:
+                    self.swarms[root].fetching(node, digests, now)
+            if body['synced'] and body['epoch'] == self.epoch:
+                self.unsynced.discard(node)
+            first = node not in self.reports
+            self.reports[node] = {'active': body['active'], 'releases': body['releases'],
+                                  'arrived': now, 'time_ms': time.time_ns() // 1000000}
+            if first:
+                self.changed.notify_all()
+            for r in self.rollouts.values():
+                if r.live:
+                    self.observe(r, body)
+                    self.advance(r)
+        return {}
+
+    def learn(self, body):
+        """The chunks that a node has verified since its last message."""
+        for root, digests in body['have'].items():
+            if root in self.swarms:
+                self.swarms[root].have(body['node'], digests)
+
+    @staticmethod
+    def observe(r, body):
+        """Updates the row of the node. It shows only what the node itself has reported."""
+        node, row = body['node'], r.row(body['node'])
+        held = body['states'].get(r.root, {}) if r.authorizes(node) or r.state == 'aborting' else {}
+        root = body['active'].get(r.model)
+        row['bytes'] = held.get('bytes', 0)
+        # Another rollout may have published or activated the same root on this node.
+        row['active'] = body['active_rollout'].get(r.model) == r.id and root == r.root and held.get('state') == 'published'
+        if r.state == 'aborting':
+            if r.id in body['cancelled'] and root == r.status['previous_root'][node]:
+                row['state'] = 'rolled_back'
+        elif row['active']:
+            row['state'] = 'active'
+        elif held:
+            row['state'] = held['state']
+
+    def blacklisted(self, node, incident):
+        """One event per incident, although the node repeats it until it sees an answer."""
+        known = [self.rollouts[ident] for ident in incident['rollouts'] if ident in self.rollouts]
+        r = next((r for r in known if r.authorizes(node)), known[0] if known else None)
+        if r is not None:
+            self.send(self.ledger.commit(
+                self.event(r, 'node.peer_blacklisted', node, {'peer': incident['peer']}, incident['id'])))
+
+    def source(self, body):
+        node, now = body['node'], time.monotonic()
+        with self.lock:
+            self.learn(body)
+            # One transfer serves every rollout of its root. Any of them may authorize the node.
+            subscribed = (self.rollouts.get(ident) for ident in body['rollouts'])
+            r = next((r for r in subscribed if r is not None and r.authorizes(node)), None)
+            require(r is not None, 409, 'TERMINAL')
+            # A process that has just started does not know yet what the nodes hold.
+            informed = not self.unsynced or now > self.started + SYNC_S
+            return {'source': self.swarms[r.root].source(
+                node, body['digest'], now, body['avoid'], body['defer'], body['missing'], origin=informed)}

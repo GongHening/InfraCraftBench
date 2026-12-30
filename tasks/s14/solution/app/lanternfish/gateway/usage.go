@@ -4,8 +4,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
-	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,11 +14,12 @@ import (
 	"time"
 )
 
-// UsageEvent is what the gateway reports to billing for a finished request.
+// UsageEvent is what the gateway reports to billing for a finished request. EventID identifies it: clients may
+// use a request ID more than once.
 type UsageEvent struct {
+	EventID            string          `json:"event_id"`
 	RequestID          string          `json:"request_id"`
 	TenantID           int64           `json:"tenant_id"`
-	KeyID              string          `json:"key_id"`
 	PricesNano         json.RawMessage `json:"prices_nano"`
 	Model              string          `json:"model"`
 	AdmittedMS         int64           `json:"admitted_ms"`
@@ -31,49 +33,43 @@ type UsageEvent struct {
 
 // BillingClient talks to the billing service's internal API.
 type BillingClient struct {
-	base    string
-	token   string
-	client  *http.Client
-	metrics *Metrics
+	base   string
+	token  string
+	client *http.Client
 }
 
 // NewBillingClient creates the client used for usage events and usage queries.
-func NewBillingClient(cfg Config, metrics *Metrics) *BillingClient {
+func NewBillingClient(cfg Config) *BillingClient {
 	return &BillingClient{
-		base:    strings.TrimRight(cfg.BillingURL, "/"),
-		token:   cfg.InternalToken,
-		client:  &http.Client{Timeout: 3 * time.Second},
-		metrics: metrics,
+		base:   strings.TrimRight(cfg.BillingURL, "/"),
+		token:  cfg.InternalToken,
+		client: &http.Client{Timeout: 3 * time.Second},
 	}
 }
 
-// Post delivers one usage event, retrying transient failures.
-func (b *BillingClient) Post(event UsageEvent) {
-	body, err := json.Marshal(event)
+func (b *BillingClient) call(method, path string, body []byte) (int, []byte, error) {
+	request, err := http.NewRequest(method, b.base+path, bytes.NewReader(body))
 	if err != nil {
-		log.Printf("usage: encode %s: %v", event.RequestID, err)
-		return
+		return 0, nil, err
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		request, err := http.NewRequest(http.MethodPost, b.base+"/internal/v1/usage", bytes.NewReader(body))
-		if err != nil {
-			log.Printf("usage: %v", err)
-			return
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-LF-Internal-Token", b.token)
-		response, err := b.client.Do(request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
-			if response.StatusCode < 300 {
-				return
-			}
-		}
-		time.Sleep(time.Duration(100*(attempt+1)) * time.Millisecond)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-LF-Internal-Token", b.token)
+	response, err := b.client.Do(request)
+	if err != nil {
+		return 0, nil, err
 	}
-	b.metrics.UsageFailure()
-	log.Printf("usage: giving up on %s", event.RequestID)
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	return response.StatusCode, answer, err
+}
+
+// Store hands over one usage event. Billing recognizes an event that it already has.
+func (b *BillingClient) Store(event []byte) error {
+	status, _, err := b.call(http.MethodPost, "/internal/v1/usage", event)
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("billing answered %d", status)
+	}
+	return err
 }
 
 func (g *Gateway) handleWhoami(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +83,7 @@ func (g *Gateway) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		"shared_opt_in": record.SharedOptIn,
 		"key_id":        record.KeyID,
 	})
-	g.metrics.Request(strconv.FormatInt(record.TenantID, 10), "200", "")
+	g.metrics.Request(strconv.FormatInt(record.TenantID, 10), "200")
 }
 
 func (g *Gateway) handleUsage(w http.ResponseWriter, r *http.Request) {
@@ -95,42 +91,33 @@ func (g *Gateway) handleUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tenantLabel := strconv.FormatInt(record.TenantID, 10)
+	tenant := strconv.FormatInt(record.TenantID, 10)
 	query := r.URL.Query()
-	if requested := query.Get("tenant_id"); requested != "" && requested != tenantLabel {
-		g.fail(w, tenantLabel, http.StatusForbidden, "permission_denied", "tenant_id must match caller")
+	if requested := query.Get("tenant_id"); requested != "" && requested != tenant {
+		g.fail(w, tenant, http.StatusForbidden, "permission_denied", "tenant_id must match caller")
 		return
 	}
-	startField, endField := "from", "to"
-	path := "/internal/v1/usage"
-	maxRange := int64(31 * 24 * 3600)
+	path, startField, endField, maxRange := "/internal/v1/usage", "from", "to", int64(31*24*3600)
 	if r.URL.Path == "/v1/audit/shared-hits" {
-		startField, endField = "from_ms", "to_ms"
-		path = "/internal/v1/audit/shared-hits"
-		maxRange *= 1000
+		path, startField, endField, maxRange = "/internal/v1/audit/shared-hits", "from_ms", "to_ms", math.MaxInt64
 	}
 	start, err1 := strconv.ParseInt(query.Get(startField), 10, 64)
 	end, err2 := strconv.ParseInt(query.Get(endField), 10, 64)
 	if err1 != nil || err2 != nil || start < 0 || start >= end || end-start > maxRange {
-		g.fail(w, tenantLabel, http.StatusBadRequest, "invalid_request", "invalid query window")
+		g.fail(w, tenant, http.StatusBadRequest, "invalid_request", "invalid query window")
 		return
 	}
-	params := url.Values{"tenant_id": {tenantLabel}, startField: {strconv.FormatInt(start, 10)}, endField: {strconv.FormatInt(end, 10)}}
-	target := g.billing.base + path + "?" + params.Encode()
-	request, err := http.NewRequest(http.MethodGet, target, nil)
-	if err != nil {
-		g.fail(w, tenantLabel, http.StatusInternalServerError, "internal", err.Error())
+	params := url.Values{
+		"tenant_id": {tenant},
+		startField:  {strconv.FormatInt(start, 10)},
+		endField:    {strconv.FormatInt(end, 10)},
+	}
+	status, answer, err := g.billing.call(http.MethodGet, path+"?"+params.Encode(), nil)
+	if err != nil || status != http.StatusOK {
+		g.fail(w, tenant, http.StatusServiceUnavailable, "overloaded", "the billing service is unavailable")
 		return
 	}
-	request.Header.Set("X-LF-Internal-Token", g.billing.token)
-	response, err := g.billing.client.Do(request)
-	if err != nil {
-		g.fail(w, tenantLabel, http.StatusServiceUnavailable, "overloaded", "billing unavailable")
-		return
-	}
-	defer response.Body.Close()
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(response.Body, 1<<20))
-	g.metrics.Request(tenantLabel, strconv.Itoa(response.StatusCode), "")
+	_, _ = w.Write(answer)
+	g.metrics.Request(tenant, "200")
 }

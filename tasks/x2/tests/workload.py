@@ -1,9 +1,11 @@
 """Seeded operation helpers and portable evidence assembly."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
+import threading
 import time
 
-from common import canonical_json, require, sha_bytes
+from common import require
 import chunker
 from evidence import Case, Evidence
 from recording import ref
@@ -74,6 +76,18 @@ class Workload:
             return list(pool.map(call, values))
 
     @staticmethod
+    @contextmanager
+    def background(*calls):
+        """Run each call in its own thread. It gets an event that is set when the block ends, which then waits for it."""
+        stop = threading.Event()
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            tasks = [pool.submit(call, stop) for call in calls]
+            try:
+                yield tasks
+            finally:
+                stop.set()
+
+    @staticmethod
     def ok(reply, context, status=(200,201)):
         require(reply[0] in status, f"{context} returned status {reply[0]}: {reply[2][:250]!r}")
         return json.loads(reply[2])
@@ -98,14 +112,11 @@ class Workload:
         An extra record of None could not be collected. Only the checks that need it lack evidence.
         """
         directory = self.cluster.path
-        evidence = Evidence(directory, {
-            "format":"x2-evidence-v1", "nonce":phase, "submission_sha256":None, "plan_sha256":None,
-            "environment":{"evaluator_materials_sha256":None}}, phase, None, None, None)
-        raw = dict(family=phase, seed=self.seed, config_sha256=sha_bytes(canonical_json(self.config)),
-                   wall_offset_ns=self.wall_offset, credentials=self.cluster.credentials, endpoints=self.cluster.endpoints)
+        raw = dict(seed=self.seed, wall_offset_ns=self.wall_offset, credentials=self.cluster.credentials,
+                   endpoints=self.cluster.endpoints)
         for key in ("exchanges", "ops"):
             raw[key] = ref(directory / f"{key}.jsonl", directory)
         for key, value in extra.items():
             if value is not None:
                 raw[key] = ref(value, directory) if isinstance(value, type(directory)) else value
-        return Case(evidence, f"{phase}:{self.seed}", raw)
+        return Case(Evidence(directory), f"{phase}:{self.seed}", raw)

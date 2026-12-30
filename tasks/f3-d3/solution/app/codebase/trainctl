@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Job-management client of the F3-D3 runner (task/interfaces/trainctl.md).
+"""Job-management client of the F3-D3 controller (task/interfaces/trainctl.md).
 
-Queries go to the read-only API named by TRAIN_API_URL; submit, cancel and resume go to the
-runner's private control port. Every result is one JSON object on stdout, every error one JSON
-object on stderr with the documented exit code. No job field ever reaches a shell.
+Queries go to the read-only API named by TRAIN_API_URL; submit, cancel and resume go to the private
+control port of the controller, which only its own node can reach. Every result is one JSON object on
+stdout, every error one JSON object on stderr with the documented exit code. No job field ever reaches a shell.
 """
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import sys
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+sys.dont_write_bytecode = True
+from trainplat import rundir, web
 
 EXIT = {"INVALID_SPEC": 2, "INVALID_ARGUMENT": 2, "NOT_FOUND": 3, "INVALID_STATE": 4, "UNAVAILABLE": 5}
 QUERIES = {"status": ("", {}), "checkpoints": ("/checkpoints", {}),
@@ -28,11 +33,10 @@ class Failure(Exception):
 
 
 def endpoints() -> dict:
-    path = Path(os.environ.get("IDD_DATA_DIR", "/data")) / "run" / "endpoints.json"
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError) as error:
-        raise Failure("UNAVAILABLE", "the runner is not running") from error
+    controller = rundir.read("runner")
+    if "control_url" not in controller:
+        raise Failure("UNAVAILABLE", "the controller does not run on this node")
+    return controller
 
 
 def call(url: str, body=None, token=None):
@@ -42,16 +46,17 @@ def call(url: str, body=None, token=None):
     request = Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers,
                       method="GET" if body is None else "POST")
     try:
-        with urlopen(request, timeout=60) as response:
+        with web.direct.open(request, timeout=60) as response:
             return json.load(response)
     except HTTPError as error:
         try:
             detail = json.load(error)["error"]
-            raise Failure(detail["code"], detail["message"]) from error
-        except (ValueError, KeyError, TypeError):
-            raise Failure("INTERNAL", f"HTTP {error.code}") from error
-    except (URLError, OSError, ValueError) as error:
-        raise Failure("UNAVAILABLE", "the runner did not answer: " + str(error)) from error
+            failure = Failure(detail["code"], detail["message"])
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            failure = Failure("INTERNAL", f"HTTP {error.code}")
+        raise failure from error
+    except (OSError, ValueError, HTTPException) as error:
+        raise Failure("UNAVAILABLE", "the controller did not answer: " + str(error)) from error
 
 
 def options(arguments, allowed):
@@ -62,10 +67,10 @@ def options(arguments, allowed):
         if flag == "--json":
             index += 1
             continue
-        if flag not in allowed or flag in values or index + 1 >= len(arguments):
+        if flag not in allowed or allowed[flag] in values or index + 1 >= len(arguments):
             raise Failure("INVALID_ARGUMENT", "unknown, repeated or incomplete flag: " + flag)
         value = arguments[index + 1]
-        if not value.lstrip("-").isdigit():
+        if not re.fullmatch(r"-?[0-9]{1,19}", value):
             raise Failure("INVALID_ARGUMENT", flag + " needs an integer")
         values[allowed[flag]] = int(value)
         index += 2
@@ -78,7 +83,8 @@ def run(argv):
     command, rest = argv[0], argv[1:]
     positional = [a for a in rest[:1] if not a.startswith("--")]
     if command not in (*QUERIES, "submit", "cancel", "resume") or not positional:
-        raise Failure("INVALID_ARGUMENT", "usage: trainctl submit FILE | status|logs|metrics|checkpoints|events|cancel|resume JOB [--json]")
+        raise Failure("INVALID_ARGUMENT", "usage: trainctl submit FILE | "
+                      "status|logs|metrics|checkpoints|events|cancel|resume JOB [--json]")
     target, rest = positional[0], rest[1:]
     if command in QUERIES:
         suffix, allowed = QUERIES[command]

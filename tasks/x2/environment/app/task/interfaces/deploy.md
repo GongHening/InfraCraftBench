@@ -135,12 +135,14 @@ The harness runs these containers. Each role has the stated CPU and memory limit
 
 The single-host image runs `python3 /app/platform/service.py` as UID/GID 1000 with a read-only
 root and a writable 32 MiB `/tmp` (tmpfs, `noexec`) that is lost on restart. There are no
-persistent volumes: durable state lives only in the BlobStore bucket. Generators also have
-`/run/idd` (read-only) and `/var/lib/idd/weights` (read-write). Listen on port 7070. Every
-instance serves `GET /readyz` there with the health token and must return 200 within 30 s of its
-start or restart. Read `QUARRY_ROLE` (gateway, ingest, shard or generator), `QUARRY_POD`
-(instance name), `QUARRY_SHARD` (shards only) and `QUARRY_VERSION`. The JSON file at
-`QUARRY_SETTINGS` (`/etc/quarry/settings.json`) contains the following fields.
+persistent volumes: durable state lives only in the BlobStore bucket. The `ingest` instance itself
+stores the ingests, overwrites and deletes there; the fault plans `commit-kill` and
+`commit-reply-lost` disturb these writes. Generators also have `/run/idd` (read-only) and
+`/var/lib/idd/weights` (read-write). Listen on port 7070. Every instance serves `GET /readyz` there
+with the health token and must return 200 within 30 s of its start or restart. Read `QUARRY_ROLE`
+(gateway, ingest, shard or generator), `QUARRY_POD` (instance name), `QUARRY_SHARD` (shards only)
+and `QUARRY_VERSION`. The JSON file at `QUARRY_SETTINGS` (`/etc/quarry/settings.json`) contains the
+following fields.
 
 | Field | Contents |
 | --- | --- |
@@ -161,5 +163,8 @@ gateways first. The replacement starts beside the old instance with the same `QU
 `/readyz` returns 200, clients use the address of a replacement gateway, and any other replacement
 is reconnected to the network under the service name, which resolves to both instances for a short
 time. The old instance then gets SIGTERM, and SIGKILL after 3 s. A retrieve in a running session
-follows every replacement and must succeed (at most 4 attempts within 5 s). The answers sent to
-each gateway at the end of the upgrade and of the rollback must succeed at the first attempt.
+follows every replacement and must succeed (at most 4 attempts within 5 s). Writes with keys
+continue all the time, so both instances of `ingest` can receive one while they overlap. No write
+may be lost, executed twice or charged twice, and every new shard replica must end up with all of
+them (REQ-X2-UPG-003). The answers sent to each gateway at the end of the upgrade and of the
+rollback must succeed at the first attempt.

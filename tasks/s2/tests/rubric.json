@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Build and regression",
-      "points": 8,
+      "points": 6,
       "checks": [
         "S2-BLD-001",
         "S2-REG-001"
@@ -10,7 +10,7 @@
     },
     {
       "name": "SDK retries and request identity",
-      "points": 12,
+      "points": 10,
       "checks": [
         "S2-SDK-001",
         "S2-SDK-002",
@@ -21,7 +21,7 @@
     },
     {
       "name": "Overload rejection and slow-replica routing",
-      "points": 14,
+      "points": 12,
       "checks": [
         "S2-GW-001",
         "S2-GW-002",
@@ -30,7 +30,7 @@
     },
     {
       "name": "Deadlines, recovery and useful work",
-      "points": 14,
+      "points": 12,
       "checks": [
         "S2-DL-001",
         "S2-REC-001",
@@ -39,9 +39,12 @@
     },
     {
       "name": "Billing consistency",
-      "points": 12,
+      "points": 20,
       "checks": [
-        "S2-BIL-001"
+        "S2-BIL-001",
+        "S2-KEY-001",
+        "S2-SET-001",
+        "S2-MIG-001"
       ]
     },
     {
@@ -49,7 +52,8 @@
       "points": 20,
       "checks": [
         "S2-RES-001",
-        "S2-FENCE-001"
+        "S2-FENCE-001",
+        "S2-ISO-001"
       ]
     }
   ]

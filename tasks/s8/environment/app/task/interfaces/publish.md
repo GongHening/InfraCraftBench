@@ -20,6 +20,20 @@ Regular files use 4,194,304-byte chunks: chunk `i` covers bytes
 A chunk reference that exists in metadata but whose replicas are all missing or
 invalid is **not** a hole: reading it returns `EIO`.
 
+A replica counts only when it is valid (`volume-layout.md`). Replicas can be damaged
+at any time, whether their chunk server runs or not. As long as a running chunk server
+holds one valid replica of a chunk, every read returns the exact committed bytes and
+every update works. The other replicas may be missing, shorter, longer or changed.
+
+An update that keeps a part of a chunk needs the old bytes of that chunk: a `pwrite`
+that leaves some of its committed bytes in place, an append to a partly filled chunk,
+or an `ftruncate` to a size within it. The new chunk holds verified bytes only and gets
+its own replicas like any other write. When no valid replica of the old chunk is left,
+the `pwrite` or `ftruncate`, or the `fsync` or `close` that would commit it, returns
+`EIO`, and the file keeps its committed size and contents. A `pwrite` that replaces all
+committed bytes of a chunk and an `ftruncate` that cuts the whole chunk off do not need
+the old bytes. They succeed even when the chunk is unreadable.
+
 ## Staging directories
 
 `stage(parent, name)` creates an empty, hidden staging directory and returns its
@@ -38,11 +52,14 @@ publication target.
 * A pending stage does not keep its target parent alive. `rmdir` of a parent whose
   only children are pending stages succeeds, and publishing such a stage
   afterwards returns `ENOENT`.
-* A stage belongs to the session that created it. When that session expires the
-  stage is abandoned. After the owner process dies, the stage path must
-  return `ENOENT` and all exclusively owned bytes must be reclaimed.
-  The evaluator measures cleanup time as specified in §6.10.
-  Shared chunks follow `sessions.md`.
+* A stage belongs to the session that created it. As long as that session is live
+  (`sessions.md`), any client can use and publish the stage, even when the owner
+  process no longer exists. When the session expires the stage is abandoned. After
+  the owner process dies, the stage path must return `ENOENT` and all exclusively
+  owned bytes must be reclaimed. A publication that races with the expiry either
+  succeeds, and the published files stay complete, or returns `ENOENT`, and nothing
+  is published. The evaluator measures cleanup time as specified in §6.10. Shared
+  chunks follow `sessions.md`.
 
 ## Incremental checkpoint files
 
@@ -64,7 +81,10 @@ order, using `namespace.md` and `errno.md`:
    calling session or after fsync, gives `EBUSY`. Read handles are allowed.
 
 The operation is one linearizable mutation, including source selection and
-all ownership changes. A definite failure changes nothing. A successful
+all ownership changes. While other clients replace, rewrite, truncate or remove
+the source, the clone holds exactly one committed version: the one that is
+current at the instant the operation takes effect. `ENOENT` and `EBUSY` describe
+the source at such an instant too. A definite failure changes nothing. A successful
 clone is closed with `nlink=1`, has the committed size, holes, bytes and
 chunk IDs of the selected source, and inherits no handles or leases. Source
 attributes, link count and contents remain unchanged. Hard links retain their

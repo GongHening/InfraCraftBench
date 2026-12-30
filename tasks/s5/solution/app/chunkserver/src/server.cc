@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <future>
@@ -150,7 +149,9 @@ Response ChunkServer::handle(const Request& req) {
   }
   const bool coordinator = m == "POST" && (req.path == "/internal/v1/encode" || req.path == "/internal/v1/repair" || req.path == "/internal/v1/restore");
   if (coordinator) lower_background_priority();
-  const bool ordered = coordinator || m == "DELETE" || (m == "PUT" && (at(2) == "fragments" || !req.header("x-tide-meta-epoch").empty()));
+  const bool discarding = m == "POST" && req.path == "/internal/v1/discard";
+  const bool ordered = coordinator || discarding || m == "DELETE" ||
+                       (m == "PUT" && (at(2) == "fragments" || !req.header("x-tide-meta-epoch").empty()));
   std::unique_lock<std::mutex> admission(epoch_mu_, std::defer_lock);
   if (ordered) {
     uint64_t epoch;
@@ -187,6 +188,7 @@ Response ChunkServer::handle(const Request& req) {
   if (req.path == "/internal/v1/encode" && m == "POST") return encode(req);
   if (req.path == "/internal/v1/repair" && m == "POST") return repair(req);
   if (req.path == "/internal/v1/restore" && m == "POST") return restore(req);
+  if (discarding) return discard(req);
   if (req.path == "/v1/reconstruct" && m == "POST") return reconstruct(req);
   uint64_t object_id = 0;
   uint32_t a = 0, b = 0;
@@ -212,6 +214,7 @@ Response ChunkServer::handle(const Request& req) {
         return Response::error(409, "STALE_REPLICA", "different replica cycle", false, true);
       if (!store_.remove(path))
         return Response::error(500, "IO_ERROR", "cannot remove replica", true, false);
+      corruption_resolved(path);
       return Response{204, {}, ""};
     }
   }
@@ -225,8 +228,10 @@ Response ChunkServer::handle(const Request& req) {
       uint32_t generation;
       if (!req.param("generation", &raw) || !parse_u32(raw, &generation) || !generation)
         return Response::error(400, "INVALID_ARGUMENT", "valid generation required", false, true);
-      if (!store_.remove(store_.fragment_path(object_id, a, b, generation)))
+      const auto path = store_.fragment_path(object_id, a, b, generation);
+      if (!store_.remove(path))
         return Response::error(500, "IO_ERROR", "cannot remove fragment", true, false);
+      corruption_resolved(path);
       return Response{204, {}, ""};
     }
   }
@@ -259,6 +264,7 @@ Response ChunkServer::put_chunk(const Request& req, uint64_t object_id, uint32_t
     if (!parse_cycle(req, &h.replica_cycle))
       return Response::error(400, "INVALID_ARGUMENT", "a replica cycle is required", false, true);
   }
+  bool existed = false;
   {
     // Ordered requests already hold epoch_mu_. Serialize uploads too, but
     // release their lock before HTTP fan-out to avoid cross-node deadlocks.
@@ -279,12 +285,17 @@ Response ChunkServer::put_chunk(const Request& req, uint64_t object_id, uint32_t
         }
         return Response::error(409, "STALE_REPLICA", "cannot roll back replica cycle", false, true);
       }
-    } else if (previous.status != 404) {
+      existed = previous.header.replica_cycle == h.replica_cycle && store_.read(path, 0, 0, true).data == req.body;
+    } else if (previous.status != 404 && !ordered) {
+      // The cycle of an unreadable replica is unknown and an upload must not reset it.
+      // Metadata knows the cycle, so its repair replaces the file.
       return Response::error(500, "IO_ERROR", "cannot verify prior replica", true, true);
     }
     std::string error;
+    // An identical replica is written again: it may have been published without being durable.
     if (!store_.write(path, h, req.body, true, &error))
       return Response::error(500, "IO_ERROR", error, false, false);
+    corruption_resolved(path);
   }
   std::vector<std::string> stored{self_.id};
   bool failed = false;
@@ -299,6 +310,7 @@ Response ChunkServer::put_chunk(const Request& req, uint64_t object_id, uint32_t
         auto reply = peer.second.get();
         if (reply.status == 200 || reply.status == 201) stored.push_back(peer.first);
         else failed = true;
+        if (reply.status == 201) existed = false;
       }
       pending.clear();
     };
@@ -324,7 +336,7 @@ Response ChunkServer::put_chunk(const Request& req, uint64_t object_id, uint32_t
     return Response::json(502, "{\"code\":\"REPLICATION_FAILED\",\"message\":\"replica fan-out failed\",\"retryable\":true,"
                                "\"definite\":false,\"stored\":" + node_list_json(stored) + "}");
   }
-  return Response::json(201, "{\"stored\":" + node_list_json(stored) + "}");
+  return Response::json(existed ? 200 : 201, "{\"stored\":" + node_list_json(stored) + "}");
 }
 
 Response ChunkServer::read_response(const Request& req, const std::string& path, uint64_t object_id, uint32_t index,
@@ -422,16 +434,23 @@ Response ChunkServer::put_fragment(const Request& req, uint64_t object_id, uint3
   if (req.body.size() != expected_length || crc32c(req.body) != checksum)
     return Response::error(400, "CRC_MISMATCH", "fragment length or CRC mismatch", false, true);
   std::string error;
-  if (!store_.write(store_.fragment_path(object_id, stripe, position, generation), h, req.body, true, &error)) {
+  const auto path = store_.fragment_path(object_id, stripe, position, generation);
+  if (!store_.write(path, h, req.body, true, &error)) {
     return Response::error(500, "IO_ERROR", error, false, false);
   }
+  corruption_resolved(path);
   return Response::json(201, "{\"stored\":true}");
 }
 
 bool ChunkServer::fetch_chunk(uint64_t object_id, const json::Value& chunk, std::string* data, std::string* error) {
   uint32_t index = static_cast<uint32_t>(chunk.u64("index"));
+  uint32_t checksum = 0;
+  if (!parse_crc_hex(chunk.str("crc32c"), &checksum)) {
+    *error = "chunk has no checksum";
+    return false;
+  }
   ReadResult local = store_.read(store_.replica_path(object_id, index), 0, 0, true);
-  if (local.status == 200) {
+  if (local.status == 200 && crc32c(local.data) == checksum) {
     *data = std::move(local.data);
     return true;
   }
@@ -444,7 +463,7 @@ bool ChunkServer::fetch_chunk(uint64_t object_id, const json::Value& chunk, std:
     std::string url = src.str("url");
     if (url.empty()) continue;
     ClientResponse r = background_call("GET", url + "/v1/chunks/" + std::to_string(object_id) + "/" + std::to_string(index), {}, "", 2000, "migration");
-    if (r.status == 200) {
+    if (r.status == 200 && crc32c(r.body) == checksum) {
       *data = std::move(r.body);
       return true;
     }
@@ -468,13 +487,7 @@ Response ChunkServer::encode(const Request& req) {
   }
   std::vector<std::string> data(chunks->items.size());
   for (size_t j = 0; j < chunks->items.size(); ++j) {
-    std::string bytes;
-    if (!fetch_chunk(object_id, chunks->items[j], &bytes, &error)) return Response::error(503, "UNAVAILABLE", error, true, true);
-    uint32_t want = 0;
-    if (!parse_crc_hex(chunks->items[j].str("crc32c"), &want) || crc32c(bytes) != want) {
-      return Response::error(503, "UNAVAILABLE", "source chunk failed its checksum", true, true);
-    }
-    data[j] = std::move(bytes);
+    if (!fetch_chunk(object_id, chunks->items[j], &data[j], &error)) return Response::error(503, "UNAVAILABLE", error, true, true);
   }
   std::vector<std::string> parity;
   rs::encode(data, &parity);
@@ -573,10 +586,14 @@ Response ChunkServer::reconstruct_fragment(const json::Value& body, uint64_t wan
     pieces[j].resize(padded, 0);
     known |= 1u << j;
   }
-  for (const auto& source : sources->items) {
-    uint64_t j = source.u64("frag_index");
+  // The wanted fragment is enough on its own if it can still be read, so it comes first.
+  std::vector<const json::Value*> order;
+  for (const auto& source : sources->items)
+    order.insert(source.u64("frag_index", UINT64_MAX) == want ? order.begin() : order.end(), &source);
+  for (const auto* source : order) {
+    uint64_t j = source->u64("frag_index");
     if (j >= rs::kTotal || (known & (1u << j))) continue;
-    auto url = source.str("url") + "/v1/fragments/" + std::to_string(object_id) + "/" +
+    auto url = source->str("url") + "/v1/fragments/" + std::to_string(object_id) + "/" +
                std::to_string(stripe) + "/" + std::to_string(j) + "?generation=" + std::to_string(generation);
     auto reply = background_call("GET", url, {}, "", 2000, traffic_class);
     uint32_t received;
@@ -640,7 +657,7 @@ Response ChunkServer::restore(const Request& req) {
            {"x-tide-forwarded", "1"}, {"x-tide-meta-epoch", req.header("x-tide-meta-epoch")},
                                   {"x-tide-lease-deadline-ms", req.header("x-tide-lease-deadline-ms")}},
           data[pos], 3000, traffic_class);
-      if (reply.status != 201)
+      if (reply.status != 200 && reply.status != 201)
         return Response::error(503, "UNAVAILABLE", "restore target failed: " + reply.error, true, false);
     }
   }
@@ -661,6 +678,28 @@ Response ChunkServer::restore(const Request& req) {
       return Response::error(503, "UNAVAILABLE", "fragment restore failed: " + reply.error, true, false);
   }
   return Response::json(200, "{\"restored\":true}");
+}
+
+// Removes a container that fails verification from a location that no layout names. No
+// repair would replace it, and a replica without a readable cycle cannot be deleted by one.
+Response ChunkServer::discard(const Request& req) {
+  count("discard");
+  json::Value body;
+  std::string error;
+  if (!json::parse(req.body, &body, &error)) return Response::error(400, "INVALID_ARGUMENT", error, false, true);
+  auto field = [&](const char* name) { return static_cast<uint32_t>(body.u64(name)); };
+  const auto path = body.str("kind") == "replica"
+      ? store_.replica_path(body.u64("object_id"), field("chunk_index"))
+      : store_.fragment_path(body.u64("object_id"), field("stripe"), field("frag_index"), field("generation"));
+  if (store_.exists(path)) {
+    Header header;
+    const int state = store_.verify(path, &header, &error);
+    if (state == 0) return Response::error(409, "INVALID_STATE", "container is valid", false, true);
+    if (state == 2 || !store_.remove(path))
+      return Response::error(500, "IO_ERROR", "cannot remove container", true, false);
+  }
+  corruption_resolved(path);
+  return Response{204, {}, ""};
 }
 
 Response ChunkServer::metrics() {
@@ -774,6 +813,7 @@ Response ChunkServer::storage_inventory() {
                ",\"crc32c\":" + json::quote(crc_hex(header.payload_crc)) +
                ",\"object_id\":" + std::to_string(header.object_id) +
                ",\"chunk_index\":" + std::to_string(header.chunk_index) +
+               ",\"replica_cycle\":" + std::to_string(header.replica_cycle) +
                ",\"stripe_index\":" + std::to_string(header.stripe_index) +
                ",\"generation\":" + std::to_string(header.generation) +
                ",\"frag_index\":" + std::to_string(header.frag_index);

@@ -1,3 +1,4 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 package io.juniper.client;
 
 import java.net.URI;
@@ -11,14 +12,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
-/** Shared, thread-safe Juniper client. Each call retains its identity and deadline across attempts. */
+/**
+ * Juniper client: chat completions, the adapter catalog and usage. Threads can share a client. Each call keeps its
+ * identity and its time budget across the attempts.
+ */
 public final class JuniperClient {
     private static final String NAME = "[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?";
     private static final Pattern REF = Pattern.compile(NAME + "(?:@(?:latest|[1-9][0-9]{0,5}))?");
@@ -49,8 +55,11 @@ public final class JuniperClient {
         public String requestId;
     }
 
-    public record Reply(int attempts, Map<String, Object> value) {}
-    private record Wire(int attempts, String body) {}
+    /** The value of an operation and the number of HTTP requests that it took. */
+    public record Reply<T>(int attempts, T value) {}
+
+    /** A successful response. */
+    private record Wire(int attempts, int status, String body) {}
 
     private static JuniperException error(String code, int status, int attempts, String message) {
         JuniperException error = new JuniperException(code, status, false, message);
@@ -87,7 +96,7 @@ public final class JuniperClient {
             try {
                 var response = pending.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 if (status.get() >= 200 && status.get() < 300) {
-                    return new Wire(attempts, response.body());
+                    return new Wire(attempts, status.get(), response.body());
                 }
                 boolean definite = response.headers().firstValue("X-Juniper-Definite").orElse("").equals("true");
                 JuniperException failed = JuniperException.fromStatus(status.get(), response.body(), definite);
@@ -160,7 +169,7 @@ public final class JuniperClient {
                     count(usage, "prompt_tokens"), count(usage, "completion_tokens"), count(usage, "total_tokens"),
                     null, id, key, wire.attempts());
         } catch (RuntimeException malformed) {
-            throw error("protocol", 200, wire.attempts(), malformed.toString());
+            throw error("protocol", wire.status(), wire.attempts(), malformed.toString());
         }
     }
 
@@ -187,45 +196,40 @@ public final class JuniperClient {
             Map<String, Object> event = object(Json.parse(data.toString()));
             if (event.get("error") != null) {
                 Map<String, Object> detail = object(event.get("error"));
-                throw error((String) detail.get("code"), 200, wire.attempts(), String.valueOf(detail.get("message")));
+                throw error((String) detail.get("code"), wire.status(), wire.attempts(),
+                        String.valueOf(detail.get("message")));
             }
             if (event.get("adapter") != null) adapter = object(event.get("adapter"));
             if (event.get("usage") != null) usage = object(event.get("usage"));
             for (Object item : (List<?>) event.get("choices")) {
                 Map<String, Object> choice = object(item);
                 Map<String, Object> delta = object(choice.get("delta"));
-                if (delta.containsKey("content")) pieces.add((String) delta.get("content"));
+                if (delta.get("content") != null) pieces.add((String) delta.get("content"));
                 if (choice.get("finish_reason") != null) finish = (String) choice.get("finish_reason");
             }
         }
-        throw error("connection", 200, wire.attempts(), "stream ended before [DONE]");
+        throw error("connection", wire.status(), wire.attempts(), "stream ended before [DONE]");
     }
 
-    private Reply json(String method, String path, Map<String, Object> body) throws JuniperException {
+    private <T> Reply<T> call(String method, String path, Map<String, Object> body,
+                              Function<Map<String, Object>, T> decode) throws JuniperException {
         Wire wire = exchange(method, path, body, tag(), null);
         try {
-            return new Reply(wire.attempts(), object(Json.parse(wire.body())));
+            return new Reply<>(wire.attempts(), decode.apply(object(Json.parse(wire.body()))));
         } catch (RuntimeException malformed) {
-            throw error("protocol", 200, wire.attempts(), malformed.toString());
+            throw error("protocol", wire.status(), wire.attempts(), malformed.toString());
         }
     }
 
-    public Reply usage(Object from, Object to) throws JuniperException {
-        List<String> params = new ArrayList<>();
-        if (from != null) params.add("from=" + Long.parseLong(from.toString()));
-        if (to != null) params.add("to=" + Long.parseLong(to.toString()));
-        String path = "/v1/usage/adapters";
-        return json("GET", params.isEmpty() ? path : path + "?" + String.join("&", params), null);
-    }
-
-    public List<UsageRow> usageRows(Reply reply) {
-        List<UsageRow> rows = new ArrayList<>();
-        for (Object row : (List<?>) reply.value().get("data")) rows.add(UsageRow.from(object(row)));
-        return rows;
-    }
-
-    public List<UsageRow> usage() throws JuniperException {
-        return usageRows(usage(null, null));
+    /** The rows of the tenant's usage in [from, to), which are seconds since the epoch. */
+    public Reply<List<UsageRow>> usage(long from, long to) throws JuniperException {
+        return call("GET", "/v1/usage/adapters?from=" + from + "&to=" + to, null, answer -> {
+            List<UsageRow> rows = new ArrayList<>();
+            for (Object row : (List<?>) answer.get("data")) {
+                rows.add(UsageRow.from(object(row)));
+            }
+            return rows;
+        });
     }
 
     private static long version(Object number) throws JuniperException {
@@ -235,40 +239,50 @@ public final class JuniperClient {
         return Long.parseLong(number.toString());
     }
 
-    public Reply admin(String op, Map<String, Object> args) throws JuniperException {
-        String name = (String) args.get("adapter");
-        if (name == null || !name.matches(NAME)) throw error("invalid_adapter_ref", 0, 0, "invalid adapter name");
-        String prefix = "/v1/adapters/" + name;
-        Reply reply;
-        List<String> fields;
-        switch (op) {
-            case "publish" -> {
-                Map<String, Object> artifact = new LinkedHashMap<>();
-                for (String field : List.of("release", "blob_prefix", "manifest_sha256")) artifact.put(field, args.get(field));
-                artifact.put("base_model", "sim-7b-v1");
-                reply = json("PUT", prefix + "/versions/" + version(args.get("version")), artifact);
-                fields = List.of("created");
+    /** Sends a catalog change. The value of the reply has the named fields of the answer. */
+    private Reply<Map<String, Object>> change(String method, String path, Map<String, Object> body, String... fields)
+            throws JuniperException {
+        return call(method, path, body, answer -> {
+            Map<String, Object> value = new LinkedHashMap<>();
+            for (String field : fields) {
+                value.put(field, Objects.requireNonNull(answer.get(field), field));
             }
-            case "set_latest" -> {
+            return value;
+        });
+    }
+
+    /** Changes the catalog by publish, set_latest, delete_version, pin or unpin. */
+    public Reply<Map<String, Object>> admin(String op, Map<String, Object> args) throws JuniperException {
+        String name = (String) args.get("adapter");
+        if (name == null || !name.matches(NAME)) {
+            throw error("invalid_adapter_ref", 0, 0, "invalid adapter name");
+        }
+        String prefix = "/v1/adapters/" + name;
+        switch (op) {
+            case "publish": {
+                Map<String, Object> artifact = new LinkedHashMap<>();
+                for (String field : List.of("release", "blob_prefix", "manifest_sha256")) {
+                    artifact.put(field, args.get(field));
+                }
+                artifact.put("base_model", "sim-7b-v1");
+                return change("PUT", prefix + "/versions/" + version(args.get("version")), artifact, "created");
+            }
+            case "set_latest": {
                 Map<String, Object> move = new LinkedHashMap<>();
                 move.put("version", version(args.get("version")));
-                if (args.get("expected_version") != null) move.put("expected_version", version(args.get("expected_version")));
-                reply = json("PUT", prefix + "/aliases/latest", move);
-                fields = List.of("version", "previous");
+                if (args.get("expected_version") != null) {
+                    move.put("expected_version", version(args.get("expected_version")));
+                }
+                return change("PUT", prefix + "/aliases/latest", move, "version", "previous");
             }
-            case "delete_version" -> {
-                reply = json("DELETE", prefix + "/versions/" + version(args.get("version")), null);
-                fields = List.of("already_deleted");
-            }
-            case "pin", "unpin" -> {
-                reply = op.equals("pin") ? json("PUT", prefix + "/pin", Map.of("version", version(args.get("version"))))
-                        : json("DELETE", prefix + "/pin", null);
-                fields = List.of("pinned");
-            }
-            default -> throw error("unsupported", 0, 0, op);
+            case "delete_version":
+                return change("DELETE", prefix + "/versions/" + version(args.get("version")), null, "already_deleted");
+            case "pin":
+                return change("PUT", prefix + "/pin", Map.of("version", version(args.get("version"))), "pinned");
+            case "unpin":
+                return change("DELETE", prefix + "/pin", null, "pinned");
+            default:
+                throw error("unsupported", 0, 0, "unknown operation " + op);
         }
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (String field : fields) result.put(field, reply.value().get(field));
-        return new Reply(reply.attempts(), result);
     }
 }

@@ -10,7 +10,7 @@ import (
 	"kvref/internal/engine"
 )
 
-// Crash-recovery tasks (F1-D3): a response that shows state the log has not made durable yet has to wait, or a
+// A response that shows state the log has not made durable yet has to wait, or a
 // crash could undo something a client has seen. That is the last change of the key a response observed (its LSN), or,
 // for a response that shows the store as a whole (STATS, NO_SPACE for the capacity), every write the log has been
 // handed (lastLSN). The reader of a connection does not wait for it. It goes on reading and executing, and hands every

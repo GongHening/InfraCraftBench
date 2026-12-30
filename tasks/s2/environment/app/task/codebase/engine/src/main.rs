@@ -66,8 +66,6 @@ fn scheduler(rx:Receiver<Job>,queued:Arc<AtomicUsize>,ready:Sender<Result<(),Str
             let mut bytes=vec![0u8;65536];let len=unsafe{cb_text(a.handle,a.last,finished as i32,bytes.as_mut_ptr(),bytes.len())};
             if len>bytes.len(){let _=a.job.reply.send(error(103));done.push(i);continue}
             let text=String::from_utf8_lossy(&bytes[..len]);
-            // Old worker policy: the queue owns an accepted request even after its HTTP
-            // receiver disappears. No deadline/cancellation check occurs at this boundary.
             let _=a.job.reply.send(format!("{{\"kind\":\"token\",\"token_id\":{},\"index\":{},\"content\":{}}}",a.last,a.count-1,quote(&text)));
             if finished {let reason=if a.last==eos{"stop"}else{"length"};let _=a.job.reply.send(format!("{{\"kind\":\"done\",\"prompt_tokens\":{},\"completion_tokens\":{},\"finish_reason\":{}}}",a.prompt.len(),a.count,quote(reason)));done.push(i)}
         }

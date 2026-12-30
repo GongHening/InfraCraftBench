@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SEEDS = (130021, 130027, 130043)
 PLANS = ("canary-rollback", "full-rollout-slow")
-STATES = ("PASS", "FAIL", "BLOCKED", "INCONCLUSIVE", "ERROR_INFRA", "VERIFIER_BUG")
+LATENCY_FLOOR_MS = 5000
+BILLING_RECOVERY_MS = 10000
 
 
 class Missing(Exception):
@@ -86,7 +87,13 @@ def finite(value):
 
 
 def split_tolerance(weight, n):
-    return max(0.05, 3 * math.sqrt(weight * (1 - weight) / n)) if n else 0.0
+    """Four standard deviations, so that independent random assignment passes every window of a grading run."""
+    return max(0.05, 4 * math.sqrt(weight * (1 - weight) / n)) if n else 0.0
+
+
+def latency(ms):
+    """A delay as it is scored. Polling and scheduling decide the differences below LATENCY_FLOOR_MS."""
+    return None if ms is None else max(ms, LATENCY_FLOOR_MS)
 
 
 SAMPLE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})?\s+(\S+)(\s+\S+)?$')
@@ -117,7 +124,3 @@ def parse_prometheus(text):
             raise Violation("malformed metric value: " + line[:120]) from None
         samples.append((name, labels, number))
     return samples
-
-
-def epoch_window_ms(run, start_ms, end_ms):
-    return run["epoch_ms"] + start_ms, run["epoch_ms"] + end_ms

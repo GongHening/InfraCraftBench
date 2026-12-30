@@ -22,6 +22,8 @@ PUBLIC_FILES = ("lib/libsimaccel.so", "lib/libsimtok.so", "share/simtok-v0.merge
 SIMACCEL = Path("infrastructure/simaccel")
 MODEL = "sim-7b-v1"
 QUOTA = 32
+# Requests that one engine executes at a time, and those that may wait for a slot.
+MAX_RUNNING, QUEUE_LIMIT = 4, 12
 TENANTS = (9007199254740992, 9007199254740993, 9223372036854775807)
 VOCAB = "/opt/infracraftbench/share/simtok-v0.merges"
 PLAN = dict(input=7, cached=3, shared_cached=2, output=11)
@@ -37,6 +39,10 @@ IGNORED = {".git", ".lf-build"}
 TRUSTED = {"preflight", "evaluator", *("sim-" + node for node in DEVICES)}
 # The compiler baseline x86-64-v3 as /proc/cpuinfo names it.
 CPU_FLAGS = {"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe"}
+# Evaluator operations that select the fault of a service relay: the service and the state of its relay.
+FAULTS = {"partition-c3": ("control", "cut"), "heal-c3": ("control", ""),
+          "billing-lose-replies": ("billing", "lose-replies"), "billing-cut": ("billing", "cut"),
+          "billing-heal": ("billing", "")}
 # The evaluator limits its own phases to 1080 s and the deploy.sh commands after them.
 EVALUATOR_S = 1320
 BUILD_S, SELFTEST_S = 1500, 420
@@ -79,7 +85,6 @@ def performance_diagnostics(results):
     counts = {str(row["seed"]): row["pressure_counts"] for row in results.get("S14-EVC-002", [])
               if "pressure_counts" in row}
     return {"S14-EVC-002": counts} if counts else {}
-
 
 
 def model_fixture(root):
@@ -358,8 +363,8 @@ def launch(docker, net, artifacts, work, model, seed):
                               LF_MODEL_PATH=f"/data/weights/{MODEL}", LF_CACHE_RESERVE="64",
                               LF_CACHE_QUOTAS=encoded({str(t): QUOTA for t in TENANTS}),
                               LF_CONTROL_URL="http://control:8300", LF_INTERNAL_TOKEN=INTERNAL,
-                              LF_SHARED_CAPACITY_BLOCKS="32", LF_MAX_RUNNING="4", LF_QUEUE_LIMIT="12",
-                              GOMAXPROCS="2", IDD_NODE=role))
+                              LF_SHARED_CAPACITY_BLOCKS="32", LF_MAX_RUNNING=MAX_RUNNING,
+                              LF_QUEUE_LIMIT=QUEUE_LIMIT, GOMAXPROCS="2", IDD_NODE=role))
     holds = data / "holds"
     holds.mkdir()
     for role in DEVICES:
@@ -369,20 +374,60 @@ def launch(docker, net, artifacts, work, model, seed):
                      mounts=[(HERE / "relay.py", "/relay.py", "ro"), (trace, "/trace", "rw"),
                              (holds, "/holds", "ro")],
                      env={"S14_ENGINE": role})
-    switch = data / "switch"
+    switch, calls = data / "switch", data / "billing-calls"
     switch.mkdir()
+    calls.mkdir()
     docker.start("control-relay", net, ["python3", "-B", "/relay.py", "control"],
                  mounts=[(HERE / "relay.py", "/relay.py", "ro"), (switch, "/switch", "ro")])
+    docker.start("billing-relay", net, ["python3", "-B", "/relay.py", "billing"],
+                 mounts=[(HERE / "relay.py", "/relay.py", "ro"), (switch, "/switch", "ro"), (calls, "/trace", "rw")])
     for role in GATEWAYS:
         state = data / role
         state.mkdir()
         config = dict(listen="0.0.0.0:8080", replica=role, data_dir="/state", model=MODEL,
-                      control_url="http://control-relay:8300" if role == "c3" else "http://control:8300", billing_url="http://billing:8400",
-                      internal_token=INTERNAL, engines=[dict(node=n, url=f"http://dispatch-{n}:8100") for n in DEVICES])
+                      control_url="http://control-relay:8300" if role == "c3" else "http://control:8300",
+                      billing_url="http://billing-relay:8400", internal_token=INTERNAL,
+                      engines=[dict(node=n, url=f"http://dispatch-{n}:8100") for n in DEVICES])
         docker.start(role, net, ["/app/bin/lf-gateway"],
                      mounts=[base_mount, (state, "/state", "rw")],
                      env=dict(LF_GATEWAY_CONFIG=encoded(config), GOMAXPROCS="2"))
     return data
+
+
+def replace_file(path, text):
+    """Readers see the old or the new text, never a part of it."""
+    pending = path.with_name(path.name + ".pending")
+    pending.write_text(text)
+    pending.rename(path)
+
+
+def restart_service(docker, target, info):
+    """Confirm SIGKILL on the running service, then a new start of the same container."""
+    def state():
+        result = docker.call("inspect", "--format", "{{json .State}}", target, timeout=30)
+        return json.loads(result.stdout)
+
+    before = state()
+    info.update(signal="SIGKILL", pid_before=before["Pid"], started_before=before["StartedAt"])
+    killed = docker.call("kill", "--signal", "KILL", target, timeout=30, check=False)
+    info["kill_exit_code"] = killed.returncode
+    resume = time.monotonic() + 1
+    try:
+        stopped = state()
+        info.update(exit_code=stopped["ExitCode"], finished=stopped["FinishedAt"],
+                    oom_killed=stopped["OOMKilled"], stopped=not stopped["Running"])
+    finally:
+        # Restore the service even if fault injection failed, so unrelated checks can proceed.
+        time.sleep(max(0, resume - time.monotonic()))
+        docker.call("start", target, timeout=30)
+    after = state()
+    info.update(pid_after=after["Pid"], started_after=after["StartedAt"])
+    # A PID may be reused. Docker's start timestamp identifies each incarnation.
+    if not (before["Running"] and before["Pid"] > 0 and killed.returncode == 0
+            and not stopped["Running"] and stopped["StartedAt"] == before["StartedAt"]
+            and stopped["ExitCode"] == 137 and not stopped["OOMKilled"]
+            and after["Running"] and after["Pid"] > 0 and after["StartedAt"] != before["StartedAt"]):
+        raise RuntimeError(f"unconfirmed SIGKILL or restart of {target}")
 
 
 def wait_for_evaluator(docker, evaluator, data, artifacts, evidence):
@@ -396,23 +441,17 @@ def wait_for_evaluator(docker, evaluator, data, artifacts, evidence):
             if name in ops:
                 continue
             started = time.monotonic_ns()
-            action = name[3:]
+            # An operation that is repeated has a suffix, for example restart-c2.usage.
+            action = name.removeprefix("op-").partition(".")[0]
             info = {}
             try:
-                if action == "partition-c3":
-                    (data / "switch" / "partitioned").touch()
-                elif action == "heal-c3":
-                    (data / "switch" / "partitioned").unlink(missing_ok=True)
+                if action in FAULTS:
+                    service, fault = FAULTS[action]
+                    replace_file(data / "switch" / service, fault)
                 elif action in {"restart-c2", "restart-billing"}:
                     role = action.removeprefix("restart-")
                     target = f"{docker.prefix}-{role}"
-                    before = docker.call("inspect", "--format", "{{.State.Pid}}", target)
-                    # The service of a failing submission may have ended by itself.
-                    docker.call("kill", "--signal", "KILL", target, timeout=30, check=False)
-                    time.sleep(1)
-                    docker.call("start", target, timeout=30)
-                    after = docker.call("inspect", "--format", "{{.State.Pid}}", target)
-                    info.update(signal="SIGKILL", pid_before=int(before.stdout), pid_after=int(after.stdout))
+                    restart_service(docker, target, info)
                 elif action == "export-ledger":
                     docker.call("stop", "--time", "3", f"{docker.prefix}-billing", timeout=30)
                     (data / "billing/billing").mkdir(exist_ok=True)
@@ -430,10 +469,7 @@ def wait_for_evaluator(docker, evaluator, data, artifacts, evidence):
                 info.update(ok=False, error=str(exc))
             info.update(start_ns=started, finish_ns=time.monotonic_ns())
             ops[name] = info
-            response = evidence / (name + ".response")
-            pending = response.with_suffix(".pending")
-            save(pending, info)
-            pending.rename(response)
+            replace_file(evidence / (name + ".response"), encoded(info))
         time.sleep(.1)
     status = int(waiter.stdout.read().strip()) if waiter.poll() == 0 else None
     waiter.kill()
@@ -453,6 +489,7 @@ def evaluate(docker, seed, source, artifacts, work, out):
               (artifacts / "selftest.xml", "/units/selftest.xml", "ro")]
     mounts += [(data / n / "private", f"/events/{n}", "ro") for n in DEVICES]
     mounts += [(data / f"dispatch-{n}", f"/dispatch/{n}", "ro") for n in DEVICES]
+    mounts.append((data / "billing-calls", "/billing-calls", "ro"))
     evaluator = docker.start("evaluator", net, ["python3", "-B", "/profile/evaluator.py", str(seed)],
                              mounts=mounts, env={"S14_LAUNCH_NS": str(launched_at)})
     docker.start("sdk", "container:" + evaluator, ["python3", "-B", "/relay.py", "sdk"],
@@ -540,7 +577,8 @@ def main():
     names += [f"{seed}/{name}" for seed in PROFILE["seeds"] for name in (
         "checks.json", "http.json", "evaluator-console.log", "sdk/observations.json", "device-replay.json",
         "device-counters-quota.json", "device-counters-replay.json", "device-counters-final.json", "ledger.jsonl",
-        "selftest.xml", "fault-operations.json", "dispatch.json", "endpoints.json", "deploy-commands.json")]
+        "selftest.xml", "fault-operations.json", "dispatch.json", "billing-calls.json", "endpoints.json",
+        "deploy-commands.json")]
     evidence = [name for name in names if (out / name).is_file() and (out / name).stat().st_size]
     save(out / "result.json", dict(task=PROFILE["task"], profile=PROFILE["profile"], seeds=PROFILE["seeds"], checks=rows,
                                   status=status, complete=complete,

@@ -1,8 +1,10 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Independent staged reflink probes. Each gate gets an empty deployment."""
+"""Checks of incremental checkpoints: the clone interface, the lifetime of shared chunks and clones of changing files.
+Each check has a deployment of its own."""
+from collections import Counter
 import errno
 import hashlib
-from pathlib import Path
+import math
 import signal
 import threading
 import time
@@ -11,8 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 import content
 import reconcile
 from common import CHUNK, MiB, RECLAIM_WATCHDOG_S, Violation, need, require
+from content import BLOCK
 from datachecks import manifest, replica_paths, run_fsck, validate_report
-from helpers import expect_err, ok, retry_publication, v2, write_tokened
+from helpers import (Crew, confirm_stopped, expect_err, ok, parallel, read_key, retry_publication, v2, verify_version,
+                     write_tokened)
 
 
 def _number(reply, index=0):
@@ -290,13 +294,7 @@ def _publish_fault(c, reader, publisher, victim, owner, source, stage, target, b
         c.events.append({"t": killed_meta[0], "action": "SIGKILL", "process": victim})
 
     try:
-        process = c.procs[gc]
-        while time.monotonic() < paused + 2:
-            if "State:\tT" in process.status():
-                break
-            time.sleep(0.01)
-        else:
-            need(False, "gc-1 did not stop")
+        confirm_stopped(c, gc)
         ok(reader.call("unlink", source))
         expect_err(reader.call("stat", source), "ENOENT")
         _identity(reader.call("fstat", held), ino_a, SIZE, 0)
@@ -428,3 +426,276 @@ def clone_lifetime(ctx):
                               "physical_bytes": shared["physical"], "replicas": shared["replicas"], "violations": {}},
             "observations": versions.samples, "chunk_ids_by_sha256": versions.ids,
             "replica_nodes_by_sha256": {h: sorted(nodes) for h, nodes in versions.nodes.items()}}
+
+
+# ---------------------------------------------------------------- clones of changing sources
+
+
+RACE_RUN_S = 30.0
+RACE_SOURCES = ((CHUNK + 16 * BLOCK, 0.4), *[(24 * BLOCK, 0.04)] * 3)  # size and longest rest between two changes
+RACE_KEPT = 6
+# The session of the dead owner ends 12 to 16 s after the kill, while the collector stands still.
+OWNER_STAGES_S, OWNER_KILLED_S, COLLECTOR_STOPS_S, COLLECTOR_STOPPED_S = 4.0, 6.0, 10.0, 12.0
+
+
+class Timeline:
+    """What a public name stood for, as its only writer changed it: a version, "ENOENT" or, open for writing, "EBUSY"."""
+
+    def __init__(self):
+        self.states, self.invoked, self.returned = [], [], []
+
+    def enter(self, state, invoked, returned):
+        self.states.append(state)
+        self.invoked.append(invoked)
+        self.returned.append(returned)
+
+    def lasted(self, at, invoke, ret):
+        """Whether the state may have existed at some instant of a call."""
+        end = self.returned[at + 1] if at + 1 < len(self.states) else math.inf
+        return self.invoked[at] <= ret and invoke <= end
+
+    def changed(self, invoke, ret):
+        """Whether a call overlaps a change."""
+        return any(first <= ret and invoke <= last for first, last in zip(self.invoked, self.returned))
+
+    def fault(self, clones):
+        """Say which (invoke, return, outcome) no order of all clones and changes explains, or return None.
+
+        A clone that starts after another one returned must not see an earlier state. Giving every clone the
+        earliest state that fits leaves the most room for the later ones, so this finds an order if there is one.
+        """
+        placed = []
+        for invoke, ret, outcome in sorted(clones, key=lambda row: row[:2]):
+            fits = [at for at, state in enumerate(self.states) if state == outcome and self.lasted(at, invoke, ret)]
+            if not fits:
+                what = outcome if isinstance(outcome, str) else f"a version of {outcome[0]} bytes"
+                return f"a clone returned {what}, which the source was at no instant of the call"
+            earliest = max((at for returned, at in placed if returned < invoke), default=0)
+            later = [at for at in fits if at >= earliest]
+            if not later:
+                return "a clone returned an older state than a clone that had completed before"
+            placed.append((ret, later[0]))
+        return None
+
+
+def change(t, fd, version, rng):
+    """Overwrite one block or cut the last chunk, never touching a tag. Return the version this makes."""
+    chunks = content.chunks_of(version.size)
+    length = content.chunk_length(version.size, chunks[-1])
+    if rng.random() < 0.3 and length > 4 * BLOCK:
+        size = chunks[-1] * CHUNK + rng.randint(4 * BLOCK, length - 1)
+        ok(t.call("truncate", fd, size))
+        return version.truncated(size)
+    index = rng.choice(chunks)
+    at = index * CHUNK + rng.randint(content.TAG_LEN, content.chunk_length(version.size, index) - BLOCK)
+    data = rng.randbytes(BLOCK)
+    ok(t.call("hexwrite", fd, at, data.hex()))
+    return version.patched(at, data)
+
+
+class Source:
+    """A public file that one client keeps changing, all contents it ever had, and what clones of it returned."""
+
+    def __init__(self, path, size, rest, rng):
+        self.path, self.size, self.rest, self.rng = path, size, rest, rng
+        self.timeline = Timeline()
+        self.contents = {}
+        self.clones = []
+
+    def commit(self, version, t, op, *args):
+        """Make a version current. Its content is on record before any client can see it."""
+        self.contents[version.key()] = self.current = version
+        reply = ok(t.call(op, *args))
+        self.timeline.enter(version.key(), reply.invoke, reply.ret)
+
+    def replace(self, t):
+        version = content.Version(self.rng.getrandbits(48), self.size + self.rng.randrange(BLOCK))
+        write_tokened(t, f"{self.path}.new", version.size, version.token)
+        self.commit(version, t, "rename", f"{self.path}.new", self.path)
+
+    def recreate(self, t):
+        gone = ok(t.call("unlink", self.path))
+        self.timeline.enter("ENOENT", gone.invoke, gone.ret)
+        self.replace(t)
+
+    def rewrite(self, t):
+        opened = ok(t.call("open", self.path, "rw"))
+        self.timeline.enter("EBUSY", opened.invoke, opened.ret)
+        self.commit(change(t, opened.values[0], self.current, self.rng), t, "close", opened.values[0])
+
+    def keep_changing(self, t, end):
+        while time.monotonic() < end:
+            self.rng.choice((self.replace, self.rewrite, self.rewrite, self.recreate))(t)
+            time.sleep(self.rng.uniform(0.0, self.rest))
+        t.close()
+
+
+class Cloner:
+    """A client that turns clones into checkpoints, keeps the latest and removes the older ones."""
+
+    def __init__(self, c, base, k, sources, inodes, rng):
+        self.base, self.k, self.sources, self.inodes, self.rng = base, k, sources, inodes, rng
+        self.reader = c.testee("py", f"race-reader{k}", rotate=k)
+        self.tool = c.testee("c", f"race-cloner{k}", rotate=k) if k % 2 else self.reader
+        self.count = 0
+        self.kept = []
+
+    def clone(self, source, path):
+        """The version a new clone holds, or None when the source was absent or open for writing."""
+        reply = v2(self.tool.call("clone", source.path, path))
+        if reply.ok:
+            ino = _clone_inode(reply)
+            require(self.inodes.setdefault(ino, path) == path, f"{path} and {self.inodes[ino]} got the same inode {ino}")
+            outcome = read_key(self.reader, path)
+            require(outcome in source.contents, f"a clone of {source.path} holds {outcome}, which the source never held")
+        else:
+            outcome = reply.errname
+            require(outcome in ("EBUSY", "ENOENT"), f"clone of a changing file: {reply.describe()}")
+        source.clones.append((reply.invoke, reply.ret, outcome))
+        return source.contents.get(outcome)
+
+    def stage(self, clones):
+        """A new stage with clones of random sources, some of them changed or removed again."""
+        self.count += 1
+        name = f"k{self.k}-{self.count}"
+        stage = ok(v2(self.tool.call("stage", self.base, name))).values[0]
+        files = {}
+        for j in range(clones):
+            path = f"{stage}/f{j}"
+            version = self.clone(self.rng.choice(self.sources), path)
+            if version is None:
+                continue
+            roll = self.rng.random()
+            if roll < 0.15:
+                ok(self.tool.call("unlink", path))
+                continue
+            if roll < 0.6:
+                fd = ok(self.tool.call("open", path, "rw")).values[0]
+                version = change(self.tool, fd, version, self.rng)
+                ok(self.tool.call("close", fd))
+            files[f"f{j}"] = version
+        return name, stage, files
+
+    def save(self):
+        name, stage, files = self.stage(3)
+        if not files:
+            ok(self.tool.call("rmdir", stage))
+            return
+        body = manifest([(file, version.size) for file, version in files.items()])
+        ok(self.tool.call("publish", stage, body, f"race-{name}"))
+        self.kept.append((f"{self.base}/{name}", files))
+        if len(self.kept) > RACE_KEPT:
+            self.remove(*self.kept.pop(0))
+
+    def remove(self, path, files):
+        """Every file is still exact when its last name goes."""
+        for file, version in files.items():
+            verify_version(self.reader, f"{path}/{file}", version)
+            ok(self.tool.call("unlink", f"{path}/{file}"))
+        ok(self.tool.call("rmdir", path))
+
+    def keep_saving(self, end):
+        while time.monotonic() < end:
+            self.save()
+
+    def close(self):
+        for t in {self.tool, self.reader}:
+            t.close()
+
+
+def _settled(c, reader, live, abandoned):
+    """What is still to be reclaimed, or None and the numbers of chunks and replicas. Live versions are always complete."""
+    scans = reconcile.scan_all(c.volumes())
+    found, replicas = {}, 0
+    for node, scanned in scans.items():
+        for item in scanned["files"]:
+            if "chunk" in item:
+                replicas += 1
+                found.setdefault(item.get("sha256"), {}).setdefault(item["chunk"], set()).add(node)
+    chunks = {version.digest(k): content.chunk_length(version.size, k)
+              for version in live.values() for k in content.chunks_of(version.size)}
+    lost = [digest for digest in chunks if not any(len(nodes) >= 2 for nodes in found.get(digest, {}).values())]
+    require(not lost, f"{len(lost)} chunks of live clones and sources have fewer than two valid replicas")
+    stage = reader.call("stat", abandoned)
+    if stage.ok:
+        return "the stage of a dead owner", None
+    expect_err(stage, "ENOENT", "stage of a dead owner")
+    surplus = sum(map(len, found.values())) - len(chunks)
+    if surplus:
+        return f"{surplus} surplus chunks", None
+    physical, unique = reconcile.physical(scans), sum(chunks.values())
+    require(physical <= 3.03 * unique + 32 * MiB, f"{physical} physical bytes for {unique} distinct live bytes")
+    info = v2(reader.call("statfs"))
+    logical = sum(version.size for version in live.values())
+    if (_number(info, 2), _number(info, 4)) != (logical, len(live)) or abs(_number(info, 1) - physical) > 0.01 * physical:
+        return f"statfs {info.values} for {physical} physical bytes, {logical} logical bytes and {len(live)} files", None
+    return None, {"chunks": len(chunks), "replicas": replicas}
+
+
+def clone_races(ctx):
+    c, base = ctx.cluster, f"/races-{ctx.seed}"
+    setup = c.testee("py", "race-setup")
+    ok(setup.call("mkdir", base))
+    sources = [Source(f"{base}/source{k}", size, rest, ctx.rng_for(f"race-source{k}"))
+               for k, (size, rest) in enumerate(RACE_SOURCES)]
+    for source in sources:
+        source.replace(setup)
+    setup.close()
+    inodes = {}
+    cloners = parallel([lambda k=k: Cloner(c, base, k, sources, inodes, ctx.rng_for(f"race-cloner{k}")) for k in range(5)])
+    writers = parallel([lambda k=k: c.testee("py", f"race-writer{k}", rotate=k) for k in range(len(sources))])
+    owner = cloners.pop()
+    started = time.monotonic()
+    end = started + RACE_RUN_S
+    crew = Crew([lambda s=s, t=t: s.keep_changing(t, end) for s, t in zip(sources, writers)]
+                + [lambda x=x: x.keep_saving(end) for x in cloners])
+    time.sleep(OWNER_STAGES_S)
+    _name, abandoned, files = owner.stage(12)
+    time.sleep(max(0.0, started + OWNER_KILLED_S - time.monotonic()))
+    owner.tool.kill()
+    time.sleep(COLLECTOR_STOPS_S - OWNER_KILLED_S)
+    try:
+        c.pause("gc-1")
+        stopped = confirm_stopped(c, "gc-1")
+        time.sleep(COLLECTOR_STOPPED_S)
+    finally:
+        c.resume("gc-1")
+    paused_s = time.monotonic() - stopped
+    crew.join(RACE_RUN_S + 120)
+    for source in sources:
+        fault = source.timeline.fault(source.clones)
+        require(fault is None, f"clones of {source.path}: {fault}")
+    outcomes = Counter(outcome if isinstance(outcome, str) else "ok" for s in sources for *_, outcome in s.clones)
+    overlapping = sum(s.timeline.changed(invoke, ret) for s in sources for invoke, ret, _outcome in s.clones)
+    need(files and overlapping >= 10 and outcomes["ok"] >= 50,
+         f"{outcomes['ok']} clones, {overlapping} of them during a change, {len(files)} files in the stage of the dead owner")
+
+    live = {source.path: source.current for source in sources}
+    for cloner in cloners:
+        live.update({f"{path}/{file}": version for path, files in cloner.kept for file, version in files.items()})
+        cloner.close()
+    owner.reader.close()
+    readers = parallel([lambda k=k: c.testee("py", f"race-check{k}", rotate=k) for k in range(4)])
+    deadline = time.monotonic() + RECLAIM_WATCHDOG_S
+    while True:
+        left, counted = _settled(c, readers[0], live, abandoned)
+        if left is None:
+            break
+        need(time.monotonic() < deadline, f"reclamation watchdog expired: {left}")
+        time.sleep(1.0)
+    settled_s = time.monotonic() - started - RACE_RUN_S
+
+    def verify(k):
+        for path in sorted(live)[k::4]:
+            verify_version(readers[k], path, live[path])
+        readers[k].close()
+
+    parallel([lambda k=k: verify(k) for k in range(4)], 120)
+    rc, report, fsck_s = run_fsck(ctx, "races")
+    validate_report(report)
+    require(rc == 0 and not report["violations"], f"fsck after the clone races: {report['violations'][:3]}")
+    checked = {key: report["checked"][key] for key in counted}
+    require(checked == counted, f"fsck counted {checked}, the volumes hold {counted}")
+    return {"clones": dict(outcomes), "overlapping": overlapping, "states": sum(len(s.timeline.states) for s in sources),
+            "checkpoints": sum(x.count for x in cloners), "collector_stopped_s": paused_s, "settled_s": settled_s,
+            "fsck_s": fsck_s, "live": {"files": len(live), **counted}}

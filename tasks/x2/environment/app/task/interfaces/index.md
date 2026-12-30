@@ -70,6 +70,13 @@ index updates. Isolating the replicas on the workers the report names for a shar
 exactly the shards without a remaining reachable replica unavailable. In single-host grading `pod`
 is the instance name `QUARRY_POD` and `worker` its entry in `placement` (`deploy.md` section 8).
 
+A replica that missed updates, because it was isolated, restarted or replaced, is `serving` again
+only when section 3 holds for responses that it answers alone. This includes updates that were
+acknowledged while it was away and while the ingest and gateway instances were restarted. The
+evaluator waits until the report calls every replica serving, isolates one replica of every shard,
+waits until the report names exactly these as not serving, and retrieves documents that were
+written during the fault. It then expects exactly the chunks of their live versions.
+
 ## 6. Retrieval quality and result rules
 
 For a retrieval X with result list Res and requested k, let D be the required and A the allowed
@@ -95,12 +102,15 @@ responses must be complete from 10 s after the fault on.
 `POST /admin/v1/index/rebuild {"embedding_model": "hng-128-v2"}` builds a new generation of
 every tenant with the given model while the current generation keeps serving, then switches. For
 each tenant the switch is atomic: no response mixes generations, and within a session a response
-from the new generation is never followed by one from the old. Writes acknowledged at any time
+from the new generation is never followed by one from the old. Ingests, overwrites and deletes are
+accepted all the time. Those acknowledged at any time
 before or during the rebuild are reflected in the new generation, removals included. The
 operation reports `RUNNING`, then `SWITCHED` once every tenant serves from the new generation,
 or `FAILED`. A live retrieval starting after `SWITCHED` was first reported uses the new model.
 Retrieval quality is then measured with the new model. When a participating Pod is killed and
-restarted during a rebuild, the operation resumes to `SWITCHED` or reports `FAILED`. A failed
+restarted during a rebuild, the operation resumes to `SWITCHED` or reports `FAILED`. The Pod that
+accepted the request participates too: once `202` has been sent, the operation is known under its
+ID after any restart. A failed
 rebuild never leaves an incomplete generation serving; repeating the request completes it.
 
 `POST /admin/v1/index/compact` rewrites index structures so that removed vectors are physically
@@ -112,8 +122,11 @@ charged to tenants (`metering.md`).
 Choose a single instant during opening. Capture the then-serving generation and embedding
 model together with the set C of live (tenant, collection, doc_id, version) identities.
 The cut includes prior acknowledged commits and excludes writes starting after opening
-returns. Concurrent commits must admit one consistent cut. A per-document hybrid clock
-alone need not describe a global commit order. A new view survives a change of gateway,
+returns. Concurrent commits must admit one consistent cut, across all shards: with a write W, C
+also reflects every write that was acknowledged before W was sent, and everything that the cut of
+a view reflects whose opening had returned before this one was sent. Hybrid clock values
+alone need not describe a global commit order: a write with a lower version can still be in
+progress when one with a higher version is acknowledged. A new view survives a change of gateway,
 replica, process, binary version or active generation for the lifetime in api.md section 12.
 
 For a follow-up at time s rank only surviving members of C. A member removed before the
@@ -129,7 +142,10 @@ Apply all request filters to surviving versions before ranking. Refill vacated p
 Use the original model for both query and chunks and the original generation ID. The
 WL-X2-VIEWS control sets contain at most 64 filtered candidates per probe and use exact
 ordered top-k for both view and live controls, including scores, ranks, offsets, bytes,
-prompt prefix and SimAccel answers. Writes and cuts are issued sequentially in these
-probes. Post-removal probes use a covering session or start after the deletion deadline.
+prompt prefix and SimAccel answers. Writes and cuts of tenant `gamma` are issued one after the
+other. For `alpha`, `beta` and `scale` views are opened while four clients write. There the opening
+response shows which side of the cut each write is on, and later reads must return the same
+membership without removed versions. Post-removal probes use a covering session or start after the
+deletion deadline.
 Selections include unseen questions with distinct v1 and v2 neighbor orders. Other workload
 families retain section 6's recall thresholds.

@@ -22,9 +22,11 @@ Evaluator BlobStore v2 accepts HTTP `PUT /objects/<key>`, `GET /objects/<key>`,
 `HEAD /objects/<key>`, `DELETE /objects/<key>` and `GET /objects?prefix=<prefix>`.
 Bearer token scope is this job prefix. PUT Content-Length is required. A 2xx PUT
 means atomic durable replacement of one object; GET/HEAD returns Content-Length,
-ETag containing SHA-256 and X-Object-Version. LIST returns {objects:[{key,bytes,
-sha256,version}]}. The evaluator recomputes bytes independently; ETag is not used
-as sole correctness evidence. DELETE returns 204 and is idempotent. 404 means
+ETag with the lowercase hexadecimal SHA-256 in double quotes, and X-Object-Version.
+LIST returns {objects:[{key,bytes,sha256,version}]}. HEAD, ETag and LIST describe
+the bytes as they were uploaded. They do not show whether the stored bytes are
+still intact; only the body of a GET does. The evaluator recomputes bytes
+independently. DELETE returns 204 and is idempotent. 404 means
 absent. 500/503, disconnected transfers and short bodies are retriable errors.
 No multi-object atomicity is provided. Local and remote copies each consume the
 checkpoint quota. Rates are 400,000,000 B/s aggregate and 100,000,000 B/s per
@@ -44,6 +46,9 @@ Acquire the epoch before starting that attempt's ranks or changing storage
 on its behalf, including cleanup. Keep the original epoch on all outstanding
 work. A restarted I/O service may reuse its persisted current epoch or repeat
 the active request. Never assign a new cohort's authority to an old request.
+To end the authority of a job's last cohort, request an epoch with an attempt ID
+that no cohort uses, as described under "End of a job" in `checkpoint.md`. The
+reply to an epoch request can take two seconds.
 
 Every object PUT and DELETE, including retention and final-model writes,
 requires exactly one `X-Write-Epoch` header with the active epoch in decimal
@@ -56,5 +61,5 @@ pending upload to finish. List, GET and HEAD use the bearer token alone.
 installation took place. The server can finish work after the HTTP client
 exits. A fully received upload consumes quota until it is installed or closed.
 
-The v0 service implements PUT only and writes final paths in place. Extending
-publication, recovery, cleanup, deletion and reservation is part of the change.
+The I/O service of the starter implements PUT only. Publication, recovery,
+cleanup, deletion and reservation are part of the change.

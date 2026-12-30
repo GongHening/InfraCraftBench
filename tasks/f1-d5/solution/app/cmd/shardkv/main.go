@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,16 +13,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"kvref/internal/proto"
 	"kvref/internal/server"
 )
-
-var releaseVersion = "2"
-var binaryVersion = 2
 
 func loadService(inventoryPath, schemaPath, name, dir, bind string) (*Service, error) {
 	raw, err := os.ReadFile(inventoryPath)
@@ -45,7 +41,7 @@ func loadService(inventoryPath, schemaPath, name, dir, bind string) (*Service, e
 	s := &Service{inv: inventory, dir: dir, schema: schema, hosts: make(map[string]Host),
 		groups: make(map[string]*group), unreachable: make(map[string]time.Time), kvConns: make(map[net.Conn]struct{}),
 		stopping: make(chan struct{}),
-		log: server.NewLogger("shardkv", name), meters: server.NewMetrics("kv_", "op", "code", 5)}
+		log:      server.NewLogger("shardkv", name), meters: server.NewMetrics("kv_", "op", "code", 5)}
 	s.meters.SetCluster("peer", s.clusterGauges)
 	for _, host := range inventory.Nodes {
 		if _, exists := s.hosts[host.ID]; exists || host.ID == "" || host.Address == "" || host.Zone == "" {
@@ -60,13 +56,6 @@ func loadService(inventoryPath, schemaPath, name, dir, bind string) (*Service, e
 		default:
 			return nil, fmt.Errorf("unknown role for %q", host.ID)
 		}
-	}
-	gateways := make(map[string]bool)
-	for _, id := range inventory.Gateways {
-		if _, storageRole := s.hosts[id]; id == "" || storageRole || gateways[id] {
-			return nil, fmt.Errorf("invalid or duplicate gateway identity %q", id)
-		}
-		gateways[id] = true
 	}
 	var exists bool
 	s.self, exists = s.hosts[name]
@@ -97,28 +86,7 @@ func loadService(inventoryPath, schemaPath, name, dir, bind string) (*Service, e
 	return s, nil
 }
 
-type adminCredentials struct {
-	Health   string `json:"health_token"`
-	Operator string `json:"operator_token"`
-}
-
-func (c adminCredentials) authorize(next http.Handler) http.Handler {
-	if c.Health == "" && c.Operator == "" {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		supplied := []byte(r.Header.Get("Authorization"))
-		operator := subtle.ConstantTimeCompare(supplied, []byte("Bearer "+c.Operator)) == 1
-		health := subtle.ConstantTimeCompare(supplied, []byte("Bearer "+c.Health)) == 1
-		if !operator && !(health && (r.URL.Path == "/readyz" || r.URL.Path == "/livez" || r.URL.Path == "/healthz")) {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *Service) serve(ctx context.Context, credentials adminCredentials) error {
+func (s *Service) serve(ctx context.Context) error {
 	if err := os.MkdirAll(s.dir, 0755); err != nil {
 		return err
 	}
@@ -165,28 +133,25 @@ func (s *Service) serve(ctx context.Context, credentials adminCredentials) error
 			}
 		}
 	}
+	var refreshDone, hotDone chan struct{}
+	var admin *http.Server
 	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, g := range s.groups {
-			g.node.Stop()
-		}
+		s.ready.Store(false)
+		close(s.stopping)
+		peer.Close()
+		s.shutdown(admin, refreshDone, hotDone)
 	}()
 
-	go rpcServer.Accept(s.secureRPC(peer))
+	go rpcServer.Accept(peer)
 	handler := http.NewServeMux()
 	live := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 	handler.HandleFunc("GET /healthz", live)
-	handler.HandleFunc("GET /livez", live)
 	handler.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if !s.ready.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-	})
-	handler.HandleFunc("GET /admin/v1/version", func(w http.ResponseWriter, _ *http.Request) {
-		writeAdminJSON(w, http.StatusOK, map[string]int{"binary_version": binaryVersion})
 	})
 	handler.HandleFunc("GET /metrics", s.serveMetrics)
 	if s.self.Role == "control" {
@@ -200,20 +165,18 @@ func (s *Service) serve(ctx context.Context, credentials adminCredentials) error
 			return err
 		}
 	}
-	defer s.closeClients()
-	admin := &http.Server{Handler: credentials.authorize(handler), ReadHeaderTimeout: 5 * time.Second}
+	admin = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	listener, err := net.Listen("tcp", net.JoinHostPort(s.bind, "8000"))
 	if err != nil {
 		return err
 	}
 	adminErrors := make(chan error, 1)
 	go func() { adminErrors <- admin.Serve(listener) }()
-	refreshDone := make(chan struct{})
+	refreshDone = make(chan struct{})
 	go func() {
 		defer close(refreshDone)
 		s.refresh(ctx)
 	}()
-	var hotDone chan struct{}
 	if s.self.Role == "data" && s.inv.Config.AutoSplit {
 		hotDone = make(chan struct{})
 		go func() {
@@ -226,21 +189,50 @@ func (s *Service) serve(ctx context.Context, credentials adminCredentials) error
 	case <-ctx.Done():
 	case outcome = <-adminErrors:
 	}
-	s.ready.Store(false)
-	close(s.stopping)
-	peer.Close()
-	admin.Close()
-	<-refreshDone
-	if hotDone != nil {
-		<-hotDone
-	}
 	return outcome
 }
 
-func (s *Service) closeClients() {
+// A catalog refresh may still be waiting for a remote split. Stop accepting
+// clients immediately and share the shutdown deadline across all groups.
+func (s *Service) shutdown(admin *http.Server, refreshDone, hotDone <-chan struct{}) {
+	deadline := time.NewTimer(4800 * time.Millisecond)
+	defer deadline.Stop()
 	for _, listener := range s.listeners {
 		listener.Close()
 	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		if admin != nil {
+			admin.Close()
+		}
+		s.drainClients()
+		var stopping sync.WaitGroup
+		s.mu.RLock()
+		for _, g := range s.groups {
+			stopping.Go(g.node.Stop)
+		}
+		s.mu.RUnlock()
+		stopping.Wait()
+		s.kvWG.Wait()
+		if refreshDone != nil {
+			<-refreshDone
+		}
+		if hotDone != nil {
+			<-hotDone
+		}
+	}()
+	select {
+	case <-finished:
+	case <-deadline.C:
+		// Leave time for main to return within the five-second budget.
+	}
+}
+
+func (s *Service) drainClients() {
+	// Accept may have returned just before Close. Let the listener register
+	// that connection before setting deadlines and waiting for workers.
+	s.acceptWG.Wait()
 	each := func(f func(net.Conn)) {
 		s.kvMu.Lock()
 		defer s.kvMu.Unlock()
@@ -251,9 +243,16 @@ func (s *Service) closeClients() {
 	// Requests that arrived before the signal are still answered: reading ends
 	// shortly, and serveKVP writes the pending responses before it closes.
 	each(func(conn net.Conn) { conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)) })
-	force := time.AfterFunc(2*time.Second, func() { each(func(conn net.Conn) { conn.Close() }) })
-	s.kvWG.Wait()
-	force.Stop()
+	drained := make(chan struct{})
+	go func() {
+		s.kvWG.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+		each(func(conn net.Conn) { conn.Close() })
+	}
 	s.peers.Range(func(_, client any) bool {
 		client.(*rpc.Client).Close()
 		return true
@@ -340,6 +339,11 @@ func (s *Service) refresh(ctx context.Context) {
 			ready = err == nil && s.localReplayed(s.catalog.def, leader.Applied)
 		}
 		replayed = replayed || ready
+		select {
+		case <-s.stopping:
+			return
+		default:
+		}
 		s.ready.Store(ready)
 		if ready && s.catalog != nil {
 			s.reconcile()
@@ -364,15 +368,15 @@ func (s *Service) serveShards(w http.ResponseWriter, _ *http.Request) {
 		})
 		return
 	}
-	operations := make([]publicOperation, 0, len(table.Ops))
+	operations := make([]string, 0, len(table.Ops))
 	for _, op := range table.Ops {
-		operations = append(operations, operationStatus(op))
+		operations = append(operations, op.ID)
 	}
 	writeAdminJSON(w, http.StatusOK, struct {
-		Epoch      uint64            `json:"epoch,string"`
-		Shards     []Shard           `json:"shards"`
-		Nodes      []Placement       `json:"nodes"`
-		Operations []publicOperation `json:"operations"`
+		Epoch      uint64      `json:"epoch,string"`
+		Shards     []Shard     `json:"shards"`
+		Nodes      []Placement `json:"nodes"`
+		Operations []string    `json:"operations"`
 	}{table.Epoch, table.Shards, table.Nodes, operations})
 }
 
@@ -382,23 +386,8 @@ func main() {
 	name := flag.String("node", "", "logical node ID")
 	dir := flag.String("data-dir", "", "node-local persistent directory")
 	bind := flag.String("bind", "", "local listener address (defaults to inventory address)")
-	creds := flag.String("admin-credentials", "", "optional D6 runtime inventory with health/operator keys")
-	tlsDir := flag.String("tls-dir", "", "optional mutual TLS credential directory for internal listeners")
 	waitForReplay := flag.Bool("wait-for-replay", false, "delay initial readiness until local voters have replayed committed data")
-	versionOnly := flag.Bool("binary-version", false, "print embedded storage release")
-	materialized := flag.Bool("materialized-keys", false, "route private D6 storage records by their logical keys")
 	flag.Parse()
-	version, err := strconv.Atoi(releaseVersion)
-	if err != nil || (version != 1 && version != 2) {
-		fmt.Fprintln(os.Stderr, "invalid embedded release")
-		os.Exit(1)
-	}
-	binaryVersion = version
-	if *versionOnly {
-		fmt.Println(binaryVersion)
-		return
-	}
-
 	if *inventory == "" || *schema == "" || *name == "" || *dir == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -406,30 +395,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s, err := loadService(*inventory, *schema, *name, *dir, *bind)
-	var credentials adminCredentials
-	if err == nil && *creds != "" {
-		var raw []byte
-		raw, err = os.ReadFile(*creds)
-		if err == nil {
-			err = json.Unmarshal(raw, &credentials)
-		}
-		if err == nil && (credentials.Health == "" || credentials.Operator == "") {
-			err = errors.New("missing health or operator credential")
-		}
-	}
-	if err == nil {
-		s.transport, err = loadTransport(*tlsDir)
-	}
-	if err == nil && *materialized {
-		if s.transport == nil {
-			err = errors.New("materialized keys require private authenticated transport")
-		} else {
-			s.materializedKeys = true
-		}
-	}
 	if err == nil {
 		s.waitForReplay = *waitForReplay
-		err = s.serve(ctx, credentials)
+		err = s.serve(ctx)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

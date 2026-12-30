@@ -1,4 +1,4 @@
-"""Kernel TCP socket observations for the native Gloo rendezvous store."""
+"""Kernel TCP observations for the native Gloo store and delivery of a delayed launch."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import threading
 import time
@@ -51,6 +52,17 @@ def socket_inventory(pid, ticks):
     if identity(pid) != ticks:
         raise ProcessLookupError(pid)
     return rows
+
+
+def acknowledged_bytes(connection):
+    """Linux tcp_info.tcpi_bytes_acked, a cumulative byte count including the SYN.
+
+    Read it on the same socket before and after writing a single request, with
+    no other writes or local shutdown in between. A successful send alone
+    would only show that the bytes reached the local send queue.
+    """
+    info = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 128)
+    return struct.unpack_from("=Q", info, 120)[0]
 
 
 def local_store(rows, address):

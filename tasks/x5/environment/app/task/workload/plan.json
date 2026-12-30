@@ -6,7 +6,7 @@
   "generator": "generate.py (SHA-256 counter-mode stream, byte-identical evaluator copy)",
   "tenants": {
     "alpha": {"role": "general traffic, probe writers and training jobs"},
-    "beta": {"role": "billing retries and foreign tenant in isolation probes"},
+    "beta": {"role": "billing retries, foreign tenant in isolation probes, and inference while platforms are killed"},
     "delta": {
       "role": "quota tenant: driven to refusal in one region with a healthy WAN, and in both regions concurrently while replication is cut",
       "quota_inference_tokens": "1024"
@@ -24,6 +24,15 @@
     },
     "partition": {"markers": 110, "rate_per_s": 4, "payload_bytes": 320, "sends_to": "the primary"},
     "planned_transfer": {"rate_per_s_per_region": 3, "sends_to": "a fixed region, whatever its role"},
+    "recovery": {
+      "during_link_faults": {"rate_per_s": 4, "sends_to": "the old primary, whatever its role"},
+      "during_kills": {
+        "clients": {"new_objects": 4, "deleted_objects": 2, "overwritten_object": 1, "alias": 1, "versions": 1},
+        "payload_bytes": [512, 1024, 262144],
+        "sends_to": "the primary",
+        "repeats": "the unchanged request with its Idempotency-Key until it has a final answer, for at most 60 s"
+      }
+    },
     "chains": {"count": 12, "length": 5, "list_poll_interval_ms": 500, "cases": ["steady", "partition"]},
     "aliases": {
       "alias": "prod-small",
@@ -38,7 +47,8 @@
     "max_tokens_applies_to": "requests of generate.py",
     "evaluator_max_tokens": 6,
     "client_timeout_ms": 6000,
-    "billing_patterns": ["single", "replay-same-region", "retry-other-region"]
+    "during_kills": {"clients": 2, "max_tokens": 48, "client_timeout_ms": 8000},
+    "billing_patterns": ["single", "replay-same-region", "retry-other-region", "repeat-unanswered"]
   },
   "training": {
     "world_size": 2,

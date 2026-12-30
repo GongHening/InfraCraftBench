@@ -90,7 +90,11 @@ appears exactly once across the pages of one traversal.
 
 `updates_applied` counts committed updates (`commit_update` returned). `error` is null or
 `{"code","message"}` with codes REWARD_FAILED, CHECKPOINT_FAILED or INTERNAL.
-`usage.reward_evaluations` equals the reward service's billed keys of the job.
+`usage.reward_evaluations` equals the reward service's billed keys of the job, also those
+of groups that were interrupted and never acknowledged. `usage.samples_consumed` is 32 for
+each committed update, counted once even if a restarted trainer repeats the update.
+`usage.groups_dropped` is the number of `group_dropped` events of the job. The counters
+survive restarts of the platform.
 
 ### Version, Checkpoint, Usage, Quota
 
@@ -203,18 +207,29 @@ durable records or repeating successful CAS writes.
 States: PENDING, RUNNING, SUCCEEDED, FAILED, CANCELLED. Transitions: PENDING to RUNNING
 when admitted resources are allocated; RUNNING to SUCCEEDED, FAILED or CANCELLED;
 PENDING to CANCELLED; FAILED or CANCELLED to PENDING by resume. Automatic recovery from
-component failures keeps the job RUNNING (events record it).
+component failures keeps the job RUNNING (events record it), also after a kill of all
+Pods. It needs no request from outside.
 
 * SUCCEEDED only after `total_updates` committed updates, version
   `initial_version + total_updates` published and a final checkpoint committed. The
   evaluator measures how long trainer processes and rollout tasks take to drain.
-* cancel: idempotent (repeat returns 200 with the CANCELLED job). Once cancellation is
-  complete the job is
-  CANCELLED, no trainer process of the job is alive and no new group of the job starts.
-* resume: only from CANCELLED or FAILED; continues the same job ID from the latest
-  committed checkpoint, keeping version numbers, published versions and the event
-  sequence. Resume of PENDING, RUNNING or SUCCEEDED is 409 FAILED_PRECONDITION.
+* cancel: a 200 response promises that the job will be CANCELLED, whatever fails from then
+  on. It can precede the end of the job, and its body shows the current state. A RUNNING
+  job stays RUNNING, with its slots and reservations, until its trainer process has exited
+  and no rollout worker executes one of its tasks. Reward calls that are being retried
+  must not delay this (reward.md). Cancel is idempotent: a repeat returns 200 with the
+  job, which is CANCELLED once the cancellation is complete. Cancel of a SUCCEEDED or
+  FAILED job is 409 FAILED_PRECONDITION.
 * A non-retryable reward error fails the job with `error.code` REWARD_FAILED (reward.md).
+  The job becomes FAILED under the same conditions as CANCELLED.
+* A CANCELLED or FAILED job does nothing until it is resumed: it starts no trainer
+  attempt, rollout group, reward request or object PUT, and no response shows it in
+  another state. This holds across restarts of the platform. Obsolete objects may still be
+  deleted.
+* resume: only from CANCELLED or FAILED; continues the same job ID from the latest
+  committed checkpoint, keeping version numbers, the content of every published version
+  and the event sequence. Resume of PENDING, RUNNING or SUCCEEDED is 409
+  FAILED_PRECONDITION.
 
 ## Admission and quotas
 
@@ -225,9 +240,11 @@ requests (`max_inflight_generate`). Submission that would exceed `max_active_job
 whose own `rollout_workers` or `buffer.max_samples` exceeds the tenant maximum, is
 QUOTA_EXCEEDED and creates nothing. Otherwise the job is PENDING until its rollout
 workers, buffer reservation and one trainer slot fit both the tenant quota and the free
-capacity (4 rollout slots, 2 trainer slots); a job that fits starts without
-waiting behind jobs that do not fit. A RUNNING job never holds more rollout slots than
-requested and never shares a slot with another job at the same time.
+capacity (4 rollout slots, 2 trainer slots). Jobs that fit start in admission order,
+without waiting behind jobs that do not fit. A RUNNING job never holds more rollout slots
+than requested and never shares a slot with another job at the same time. It keeps its
+slots until it ends; only a restart of the platform may assign them anew. It never has two
+live trainer processes.
 
 ## Generate
 

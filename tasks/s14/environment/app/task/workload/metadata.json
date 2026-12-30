@@ -7,8 +7,15 @@
     "WL-REUSE": {"tenants": 6, "system_prompts_per_tenant": 2, "system_prompt_words": 380, "duration_s": 300,
                  "arrival": "poisson", "rate_per_tenant_per_s": 1.0, "question_words": [15, 150], "max_tokens": 16},
     "latency-pairs": {"pairs_per_tenant": 20, "system_prompt_words": 760, "gap_ms": 1000, "between_pairs_ms": 300},
+    "live-quotas": {"tenants": 3, "initial_quota_blocks": 32, "lowered_quota_blocks": 8, "new_tenant_quota_blocks": 48,
+                    "effect_within_ms": 5000, "requests": 8},
+    "burst": {"requests": 48, "requests_per_engine": 16, "max_tokens": 128, "min_completed": 24,
+              "other_tenant_requests": 3, "max_overtaking_requests": 8},
     "tenant-policy-snapshot": {"tenants": 2, "gateways": 3, "published_prompts": 4, "patches": 2,
-                               "held_dispatches": 2, "completion_order": ["Z", "Y", "X"], "requests": 6}
+                               "held_dispatches": 2, "completion_order": ["Z", "Y", "X"], "requests": 6},
+    "dispatch-faults": {"broken_dispatches": 3, "refused_connections": 3},
+    "billing-faults": {"completions_with_lost_answers": 3, "completions_during_outage": 3, "completions_with_one_request_id": 3,
+                       "clients_of_killed_gateway": 4, "min_completed_before_kill": 8, "settled_within_ms": 10000}
   },
   "status": "WL-REUSE and latency-pairs are development shapes for local load tests; the single-host grader runs the workload of spec section 5.12"
 }

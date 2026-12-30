@@ -37,7 +37,7 @@ workload functions, tensors or arguments.
   W3C `traceparent`. It returns the 4 bytes of `reward_f32_hex` (binary32, little-endian).
   It retries retryable outcomes per reward.md; after a non-retryable error it MUST NOT
   return a value: it records the failure for the controller and raises (the job fails
-  with REWARD_FAILED).
+  with REWARD_FAILED). Nor does it return a value when a stop of the job ends the retries.
 * `submit_group(task, record)` makes the canonical record durable and acknowledged; when
   it returns, the group may be lost only through an explicit `group_dropped` event. It
   stores the exact bytes; identical resubmissions of the same (position, version) must

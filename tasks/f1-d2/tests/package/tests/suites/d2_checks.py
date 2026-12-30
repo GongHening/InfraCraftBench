@@ -40,7 +40,8 @@ def _sockets(ctx) -> list[dict]:
 
 # ---------------------------------------------------------------- F1-D2-FLT-004
 def slow_reader(ctx):
-    """REQ-F1-RES-003: the memory and service of slow readers, then the point where the server stops reading."""
+    """REQ-F1-RES-003: the memory and service of slow readers, then the point where the server stops reading, and
+    REQ-F1-SEM-001 for values that are overwritten before their reader has taken them."""
     flt.slow_reader(ctx)
     reading_stops(ctx, [ctx.key(b"big%02d" % i) for i in range(GETS)], bytes(range(256)) * 4096)
 
@@ -49,29 +50,40 @@ def reading_stops(ctx, keys: list[bytes], value: bytes) -> None:
     """One client asks for 64 MiB, reads nothing and goes on sending 48 PUTs of 1 MiB.
 
     A PUT that another connection can see has been processed and is no backlog, so a server may execute PUTs
-    ahead of the GETs it cannot answer. The bytes it has read of the other PUTs are what it holds back."""
+    ahead of the GETs it cannot answer. The bytes it has read of the other PUTs are what it holds back.
+
+    Before the client reads, the other connection overwrites every value that it has asked for. A GET takes effect
+    before or after the PUT: it returns the old version with the old value or the new version with the new value."""
     s = ctx.schema
     new = [ctx.key(b"behind%02d" % i) for i in range(PUTS)]
     frames = [s.request("PUT", 1000 + i, {"Key": key, "Value": value}) for i, key in enumerate(new)]
     gets = b"".join(s.request("GET", 2000 + i, {"Key": key}) for i, key in enumerate(keys))
+    changed = value[::-1]          # another byte at every position
+    answers = {}                   # RequestId of a GET: the versions and values it may return
     with ctx.connect() as c:
         c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
         stream = memoryview(gets + b"".join(frames))
         sent = _send_until_stalled(c.sock, stream)
-        read = _settled(lambda: _bytes_read(ctx, c.sock, sent)) - len(gets)
+        read = _settled(lambda: bytes_read(ctx, c.sock, sent)) - len(gets)
         with ctx.connect(timeout=30) as other:
             done = sum(other.get(key).ok for key in new)
-        held = read - done * len(frames[0])
-        ctx.note("reading_stops", {"put_bytes_read": read, "puts_processed": done, "held_bytes": held})
-        ctx.check(held <= BACKLOG, f"the server had read {held / 2**20:.1f} MiB of requests it had not processed from a "
-                                   "client that does not read its responses (it must stop at 16 MiB)")
+            held = read - done * len(frames[0])
+            ctx.note("reading_stops", {"put_bytes_read": read, "puts_processed": done, "held_bytes": held})
+            ctx.check(held <= BACKLOG, f"the server had read {held / 2**20:.1f} MiB of requests it had not processed "
+                                       "from a client that does not read its responses (it must stop at 16 MiB)")
+            for i, key in enumerate(keys):
+                r = other.put(key, changed)
+                ctx.check(r.ok, f"PUT of a key while a client does not read its responses to GETs of it: {r.status}")
+                answers[2000 + i] = ((r["Version"] - 1, value), (r["Version"], changed))
         c.sock.settimeout(60)
         rest = threading.Thread(target=_send_rest, args=(c.sock, stream[sent:]), daemon=True)
         rest.start()
         for _ in range(GETS + PUTS):
             r = c.recv_response(timeout=30)
             ctx.check(r.ok, f"request {r.request_id} of the client that had stopped reading: {r.status}")
-            ctx.check(r.request_id < 2000 or r["Value"] == value, f"GET {r.request_id} returned another value")
+            ctx.check(r.request_id < 2000 or (r["Version"], r["Value"]) in answers.get(r.request_id, ()),
+                      f"GET {r.request_id} returned version {r['Version']} with bytes that are not the value of this "
+                      "version; another client had overwritten the key before the response was read (REQ-F1-SEM-001)")
         rest.join(timeout=30)
 
 
@@ -95,7 +107,7 @@ def _send_rest(sock: socket.socket, data: memoryview) -> None:
         pass   # the responses that stay out fail the check
 
 
-def _bytes_read(ctx, sock: socket.socket, sent: int) -> int:
+def bytes_read(ctx, sock: socket.socket, sent: int) -> int:
     """What the server process has read of the bytes sent: all but those still in one of the two kernels."""
     unacknowledged = struct.unpack("i", fcntl.ioctl(sock, termios.TIOCOUTQ, bytes(4)))[0]
     client, server = sock.getsockname()[1], sock.getpeername()[1]

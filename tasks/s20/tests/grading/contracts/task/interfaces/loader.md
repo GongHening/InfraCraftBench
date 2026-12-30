@@ -32,8 +32,10 @@ change what `state_dict()` reports.
 `close()` stops background activity; it is idempotent.
 
 Fetching is your design, but the only sources of sample bytes are the workers'
-`GET /v1/fetch` (worker-api.md) and the in-process fallback. Trainer processes
-must not obtain samples through the coordinator or any other path. In every job,
+`GET /v1/fetch` (worker-api.md) and the in-process fallback. The trainer process
+itself sends the fetches and must not obtain samples through the coordinator or
+any other path. Every sample that it consumes from the fallback is reported to
+the coordinator for `wren_fallback_samples_total` (`metrics.md`). In every job,
 reach each worker at its address in the `WREN_ENDPOINTS` file, not at the `addr`
 reported by `/v1/workers` or at a constructed port 7410 address: on trainer nodes
 the file names the relay through which the evaluator observes trainer-to-worker
@@ -57,9 +59,10 @@ a needed shard. Fallback output must be byte-identical to worker output.
   `grad_accum = 8 / world_size`, `seed`, `max_steps`, `resumed_from_step` (None
   until `restore`).
 * `restore(state) -> int`: `state` holds `model, optimizer, scheduler, loader,
-  eval_rng`. Restores the newest valid committed checkpoint of `job.name`
-  (checkpoint.md), **including when it was written at a different world size**,
-  sets `resumed_from_step = c` and returns `c + 1`; returns 0 when none exists.
+  eval_rng`. Restores the newest committed checkpoint of `job.name` and never a
+  damaged directory (checkpoint.md), **including when it was written at a
+  different world size**, sets `resumed_from_step = c` and returns `c + 1`;
+  returns 0 when none exists.
 * `checkpoint(step, state)`: called after every step; saves when
   `(step + 1) % interval_steps == 0` or `step + 1 == max_steps`.
 * `finish(state)`: all ranks; rank 0 writes `final.safetensors`.

@@ -86,7 +86,8 @@ class RunTests(unittest.TestCase):
         code, _ = self.grade()
         result = json.loads((self.out / "result.json").read_text())
         self.assertEqual((code, result["status"]), (2, "INCONCLUSIVE"))
-        self.assertEqual(len(result["checks"]), 20)
+        declared = json.loads((HERE / "profile.json").read_text())["checks"]
+        self.assertEqual([row["id"] for row in result["checks"]], [row["id"] for row in declared])
         self.assertIn("f3-d3-evidence/run.log", result["evidence"])
 
     def test_native_failure_is_the_result(self):

@@ -1,16 +1,13 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Clients for the latmeta admin API (HTTP/JSON) and chunkd (LCP/1)."""
+import http.client
 import json
 import socket
 import struct
-import urllib.error
 import urllib.parse
-import urllib.request
 
 SHARDS = 4
 
-LCP_READ = 0x03
-LCP_STAT = 0x04
 LCP_LIST = 0x05
 LCP_DELETE = 0x06
 LCP_INSPECT = 0x07
@@ -23,24 +20,32 @@ class AdminError(Exception):
 
 
 class MetaAdmin:
-    def __init__(self, endpoints, timeout=10.0):
+    def __init__(self, endpoints, timeout=5.0):  # a server may need 4 s to find the new leader of a shard
         self.endpoints = list(endpoints)
         self.timeout = timeout
+        self.preferred = 0
 
     def _request(self, path, params, method="GET"):
-        query = urllib.parse.urlencode(params)
+        target = f"{path}?{urllib.parse.urlencode(params)}"
         last = None
-        for base in self.endpoints:
-            request = urllib.request.Request(f"{base}{path}?{query}", method=method, data=b"" if method == "POST" else None)
+        # Start with the server that answered last. One that hangs then costs a single timeout, not one per request.
+        first = self.preferred
+        for step in range(len(self.endpoints)):
+            index = (first + step) % len(self.endpoints)
+            connection = http.client.HTTPConnection(*self.endpoints[index], timeout=self.timeout)
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    return response.status, json.load(response)
-            except urllib.error.HTTPError as exc:
-                if exc.code in (400, 409):
-                    return exc.code, json.load(exc)
+                connection.request(method, target)
+                response = connection.getresponse()
+                status, body = response.status, json.load(response)
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 last = exc
-            except (OSError, ValueError) as exc:
-                last = exc
+                continue
+            finally:
+                connection.close()
+            if status in (200, 400, 409):
+                self.preferred = index
+                return status, body
+            last = body
         raise AdminError(f"no metadata server answered {path}: {last}")
 
     def scan(self, shard, prefix, after="", limit=1024):
@@ -115,22 +120,9 @@ class ChunkAdmin:
         return struct.unpack(">QI", payload)
 
     def delete(self, chunk_id):
-        status, _ = self._call(LCP_DELETE, chunk_id.encode())
-        return status
-
-    def stat(self, chunk_id):
-        status, payload = self._call(LCP_STAT, chunk_id.encode())
-        if status != LCP_OK:
-            return status, None
-        length, crc, sealed, mtime_ms = struct.unpack(">QIBQ", payload)
-        return status, {"len": length, "crc": crc, "sealed": bool(sealed), "mtime_ms": mtime_ms}
-
-    def read(self, chunk_id, offset, count):
-        status, payload = self._call(LCP_READ, chunk_id.encode() + struct.pack(">QI", offset, count))
-        if status != LCP_OK:
-            return status, b""
-        (n,) = struct.unpack_from(">I", payload, 0)
-        return status, payload[4:4 + n]
+        """Delete a replica. Returns the status and the bytes that the volume got back."""
+        status, payload = self._call(LCP_DELETE, chunk_id.encode())
+        return status, struct.unpack(">Q", payload)[0] if status == LCP_OK else 0
 
 
 def load_inventory(path):
@@ -139,8 +131,9 @@ def load_inventory(path):
 
 
 def meta_endpoints(inventory):
-    return [f"http://{p['host']}:{p['http_port']}" for p in inventory["processes"] if p["role"] == "meta"]
+    return [(p["host"], int(p["http_port"])) for p in inventory["processes"] if p["role"] == "meta"]
 
 
-def chunk_clients(inventory):
-    return {p["id"]: ChunkAdmin(p["id"], f"{p['host']}:{p['port']}") for p in inventory["processes"] if p["role"] == "chunk"}
+def chunk_clients(inventory, timeout=10.0):
+    return {p["id"]: ChunkAdmin(p["id"], f"{p['host']}:{p['port']}", timeout)
+            for p in inventory["processes"] if p["role"] == "chunk"}

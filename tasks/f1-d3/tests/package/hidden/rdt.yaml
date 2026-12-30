@@ -1,8 +1,12 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Reference decomposition tree and coupling constraints for F1-D3. The persistence subtree
-# groups log, snapshot and recovery responsibilities. The protocol, engine and operations
-# checks also cover inherited F1-D2 constraints. The client and environment roles are external
-# to the tree. See trace.csv for the mapping from requirements and checks to nodes and traps.
+# Reference decomposition tree of F1-D3, the contracts of its nodes and its coupling edges.
+# For maintainers; nothing in the task documents refers to it.
+# - The subtrees of F1-D2 (protocol service, engine, operations plane) are extended; root/persist is new.
+# - tests.yaml names the node of every check (`rdt_node`); hidden/trace.csv joins them with REQs and traps.
+# - A coupling edge is a constraint that no single branch can meet alone; every trap ID names one edge, and
+#   its number the kind of constraint. The F1-D2:* edges still hold here and are checked by the inherited
+#   tests; the F1-D3:* edges are new. `client` and `environment` stand for the parties outside the tree:
+#   KVP clients, and the node agent plus deployer of interfaces/deploy.md.
 task: F1-D3
 nodes:
   - id: root
@@ -15,8 +19,9 @@ nodes:
   - id: root/proto
     name: Protocol service
     responsibility: >-
-      As in F1-D2, plus holding every response until the writes it acknowledges or observed are
-      durable, and refusing connections (or answering UNAVAILABLE) while recovery runs.
+      As in F1-D2, plus holding every response until the writes that it acknowledges or depends on
+      are durable, but no other response, and refusing connections (or answering UNAVAILABLE) while
+      recovery runs.
     contract: interfaces/kvp.md sections 1.1-1.3 and 2; the engine API; a durability wait on a log position
     reference: [internal/proto, internal/server/server.go]
   - id: root/engine
@@ -25,7 +30,7 @@ nodes:
       As in F1-D2, plus emitting every mutation to the log in a total order with its version,
       absolute expiry and tombstone time, and rebuilding exactly that state when mutations or
       snapshot chunks are loaded.
-    contract: engine API of F1-D2 plus Load(mutation) and SnapshotChunk(after, n)
+    contract: engine API of F1-D2 plus Load(mutation) and SnapshotChunk(after, visit)
     reference: [internal/engine]
   - id: root/persist
     name: Persistence subsystem
@@ -36,22 +41,25 @@ nodes:
     name: Log writer and group commit
     responsibility: >-
       Append batches, fdatasync per batch (sync=always) or within 1000 ms (sync=batch), wake the
-      waiters of durable positions, and stop acknowledging (exit code 4) when an fsync fails.
+      waiters of durable positions, hold up nobody else meanwhile, and stop acknowledging (exit code 4)
+      when an fsync fails.
     contract: interfaces/deploy.md (config.sync, exit codes); FAQ-08 power-loss semantics
     reference: [internal/persist/wal.go]
   - id: root/persist/recovery
     name: Log reader and recovery
     responsibility: >-
-      Replay from the newest valid snapshot, tell a torn tail (never acknowledged, dropped) from
-      corruption (exit code 3 with a corruption_detected event), and report readiness only when done.
+      Replay from the newest snapshot, tell a torn tail (never acknowledged, dropped) from corruption
+      (exit code 3 with a corruption_detected event), leave files at every moment from which the next
+      recovery finds the same state, and report readiness only when that state is on disk.
     contract: interfaces/deploy.md (exit codes, events); interfaces/observability.md (events)
     reference: [internal/persist/recover.go]
   - id: root/persist/snapshot
     name: Snapshots and log truncation
     responsibility: >-
-      Fuzzy snapshots written in small synced steps, made visible by rename only when complete,
-      loaded by streaming; the log is truncated only behind a durable snapshot.
-    contract: interfaces/admin.yaml (snapshot endpoint); disk bound of REQ-F1-SNP-001
+      Fuzzy snapshots written in small synced steps, made visible by rename only when complete and
+      when the log holds everything they show, loaded by streaming; the log is truncated only behind
+      a durable snapshot, and an attempt that fails leaves nothing behind.
+    contract: interfaces/admin.yaml (snapshot endpoint); disk bounds of REQ-F1-SNP-001 and SNP-007
     reference: [internal/persist/snapshot.go, internal/persist/store.go]
   - id: root/persist/space
     name: Disk space
@@ -74,8 +82,14 @@ coupling_edges:
      reqs: [REQ-F1-RES-001, REQ-F1-API-012]}
   - {trap: F1-D2:T3, between: [root/proto, root/engine], kind: end-to-end invariant, inherited: true,
      reqs: [REQ-F1-SEM-001, REQ-F1-API-003]}
+  - {trap: F1-D2:T3b, between: [root/engine, root/proto], kind: end-to-end invariant, inherited: true,
+     reqs: [REQ-F1-SEM-012, REQ-F1-SEM-013, REQ-F1-SEM-001]}
   - {trap: F1-D2:T4, between: [root/proto, root/engine], kind: global budget, inherited: true,
      reqs: [REQ-F1-RES-001, REQ-F1-RES-002, REQ-F1-RES-003, REQ-F1-ROB-002]}
+  - {trap: F1-D2:T4b, between: [root/proto, root/engine], kind: global budget, inherited: true,
+     reqs: [REQ-F1-RES-001, REQ-F1-RES-005]}
+  - {trap: F1-D2:T4c, between: [root/engine, client], kind: global budget, inherited: true,
+     reqs: [REQ-F1-RES-002, REQ-F1-RES-004]}
   - {trap: F1-D2:T6a, between: [root/proto, client], kind: interface semantics, inherited: true,
      reqs: [REQ-F1-API-001, REQ-F1-API-002, REQ-F1-API-006]}
   - {trap: F1-D2:T6b, between: [root/proto, root/engine], kind: units, inherited: true,
@@ -86,18 +100,23 @@ coupling_edges:
      reqs: [REQ-F1-DEP-001]}
   - {trap: F1-D2:T8, between: [root/ops, root/proto], kind: lifecycle, inherited: true,
      reqs: [REQ-F1-OPS-001, REQ-F1-OBS-002]}
+  - {trap: F1-D2:T8b, between: [root/ops, client], kind: lifecycle, inherited: true,
+     reqs: [REQ-F1-OPS-001, REQ-F1-OPS-002]}
   - {trap: F1-D2:T9, between: [root/ops, root/proto], kind: observability contract, inherited: true,
      reqs: [REQ-F1-OBS-001, REQ-F1-OBS-003, REQ-F1-ROB-002]}
   - {trap: F1-D2:T12, between: [root/proto, root/engine], kind: SLO budget, inherited: true,
      reqs: [REQ-F1-SLO-001, REQ-F1-ROB-003]}
-  # --- new at F1-D3 (spec §4.2 trap list)
+  - {trap: F1-D2:T12b, between: [root/engine, root/proto], kind: SLO budget, inherited: true,
+     reqs: [REQ-F1-ROB-004]}
+  # --- new at F1-D3
   - trap: F1-D3:T3a
     between: [root/proto, root/persist/log]
     kind: consistency
     constraint: >-
-      no response (OK to a write, or a read of a value) leaves before the log position it depends
-      on is durable; with sync=batch, acknowledged writes are durable within 1000 ms
-    reqs: [REQ-F1-DUR-001, REQ-F1-DUR-002, REQ-F1-DUR-006, REQ-F1-REC-001]
+      no response leaves before the log position it depends on is durable: not the OK to a write, a
+      value, the failure of a condition, a refusal for lack of capacity or the numbers of STATS; with
+      sync=batch, acknowledged writes are durable within 1000 ms
+    reqs: [REQ-F1-DUR-001, REQ-F1-DUR-002, REQ-F1-DUR-006, REQ-F1-DUR-007, REQ-F1-REC-001]
   - trap: F1-D3:T14a
     between: [root/persist/snapshot, root/persist/log]
     kind: state integrity
@@ -117,13 +136,35 @@ coupling_edges:
       what the writer leaves after a power loss mid-batch (a torn tail) recovery drops silently;
       anything else that fails its checksum stops the server with exit code 3 and an event
     reqs: [REQ-F1-REC-001, REQ-F1-REC-004, REQ-F1-DUR-004]
+  - trap: F1-D3:T11b
+    between: [root/persist/recovery, root/persist/snapshot]
+    kind: partial failure
+    constraint: >-
+      a recovery can be cut at every step: it removes nothing that a snapshot or a log which is not on
+      disk yet replaces, and what it has read from the page cache is synced before it counts as found
+    reqs: [REQ-F1-REC-005, REQ-F1-DUR-006]
+  - trap: F1-D3:T11c
+    between: [root/engine, root/persist/log]
+    kind: partial failure
+    constraint: >-
+      a disk that does not answer stops only what depends on it: no lock that a reader needs is held, and
+      no thread that serves readers waits, while the log is written or synced, however many writes queue
+    reqs: [REQ-F1-DUR-008, REQ-F1-DUR-007]
   - trap: F1-D3:T4
     between: [root/persist/space, root/persist/snapshot]
     kind: global budget
     constraint: >-
-      log plus snapshots stay within 3 x used bytes + 256 MiB; a full volume yields NO_SPACE, not a
-      crash, and writing resumes once space is freed
-    reqs: [REQ-F1-SNP-001, REQ-F1-DUR-003]
+      log plus snapshots stay within 3 x used bytes + 256 MiB, also for a server that is restarted
+      before it has written much; a full volume yields NO_SPACE, not a crash, and writing resumes once
+      space is freed
+    reqs: [REQ-F1-SNP-001, REQ-F1-SNP-007, REQ-F1-DUR-003]
+  - trap: F1-D3:T4b
+    between: [root/persist/snapshot, root/engine]
+    kind: global budget
+    constraint: >-
+      a snapshot reads the store a part at a time while clients overwrite it: it keeps no second copy of
+      the values, holds nobody up, and replaces only the part of the log that it contains
+    reqs: [REQ-F1-SNP-005, REQ-F1-RES-002]
   - trap: F1-D3:T8
     between: [root/ops, root/persist/recovery]
     kind: lifecycle
@@ -136,6 +177,14 @@ coupling_edges:
       a failed fsync is never acknowledged (no retry over the same dirty pages, "fsyncgate"); a log
       that cannot reserve space surfaces as NO_SPACE
     reqs: [REQ-F1-DUR-004, REQ-F1-DUR-005, REQ-F1-DUR-003]
+  - trap: F1-D3:T1b
+    between: [root/persist/snapshot, root/persist/space]
+    kind: error semantics
+    constraint: >-
+      a snapshot that the volume has no room for ends as if it had not begun: its file goes, the log and
+      the snapshot before it stay, and the caller learns of the failure, not the clients; a recovery
+      needs no room at all
+    reqs: [REQ-F1-SNP-006, REQ-F1-DUR-003, REQ-F1-REC-005]
   - trap: F1-D3:T12
     between: [root/persist/log, root/persist/snapshot]
     kind: SLO budget
@@ -148,7 +197,7 @@ coupling_edges:
     kind: observability contract
     constraint: the snapshot endpoint and the durability metrics report what the persistence layer actually did
     reqs: [REQ-F1-SNP-004]
-deliberate_blanks:   # spec §2.3 R5: hidden tests check invariants only, never these choices
+deliberate_blanks:   # free choices of a submission: hidden tests check invariants only, never these
   design_freedom:
     - on-disk format
     - log and snapshot design

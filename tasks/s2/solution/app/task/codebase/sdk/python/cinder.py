@@ -12,8 +12,8 @@ import uuid
 
 
 def classify(status):
-    return {401: 'authentication', 403: 'permission', 404: 'not_found', 409: 'conflict',
-            413: 'payload_too_large', 429: 'rate_limited', 503: 'overloaded'}.get(
+    return {401: 'authentication', 403: 'permission', 404: 'not_found', 408: 'timeout',
+            409: 'conflict', 413: 'payload_too_large', 429: 'rate_limited', 503: 'overloaded'}.get(
                 status, 'internal' if status >= 500 else 'invalid_request')
 
 
@@ -92,7 +92,7 @@ class Client:
         events, finish, billed = [], None, None
         while time.monotonic() < deadline:
             attempts += 1
-            remaining = deadline - time.monotonic()
+            remaining = max(.001, deadline - time.monotonic())
             conn, prefix = self.connect(self.config['base_url'], remaining)
             active = False
             try:

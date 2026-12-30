@@ -85,6 +85,10 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S11-FLT-006
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S11-CAN-001
   status: not_done
   p_pass: 0.0
@@ -138,6 +142,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S11-MIG-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S11-MIG-002
   status: not_done
   p_pass: 0.0
   evidence: []

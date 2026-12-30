@@ -26,28 +26,31 @@ speed diagnostics do not decide these groups.
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
 | Protocol and input validation | 20 | 15 | 3 + 3 |
-| Key-value semantics and resources | 27 | 25 | 9 + 9 |
-| Concurrency and linearizability | 6 | 25 | 12 + 12 |
-| Faults and isolation | 10 | 15 | 9 + 9 |
+| Key-value semantics and resources | 27 | 15 | 4 + 4 |
+| Concurrency and linearizability | 6 | 20 | 12 + 12 |
+| Faults and isolation | 10 | 10 | 5 + 5 |
+| Expiry, capacity and shutdown under load | 5 | 25 | 9 + 9 |
 | Original performance thresholds | 2 | 10 | 4 + 4 |
-| Deployment and draining | 6 | 10 | 3 + 3 |
+| Deployment and draining | 6 | 5 | 3 + 3 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### F1-D3: KV-2
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Inherited: interfaces | 20 | 4 | 1 + 1 |
-| New: durability and snapshot semantics | 9 | 15 | 6 + 6 |
-| Inherited: component semantics | 27 | 9 | 2 + 2 |
-| Inherited: end to end | 6 | 7 | 2 + 2 |
-| New: consistency across crashes | 2 | 10 | 7 + 7 |
-| Inherited: faults | 10 | 9 | 3 + 3 |
-| New: power loss, corruption and disk faults | 17 | 25 | 10 + 10 |
-| Inherited: performance | 2 | 3 | 1 + 1 |
-| New: write and snapshot performance | 2 | 10 | 3 + 3 |
-| Inherited: operations | 6 | 3 | 1 + 1 |
-| New: recovery and capacity | 2 | 5 | 4 + 4 |
+| Inherited: interfaces | 20 | 3 | 1 + 1 |
+| New: durability and snapshot semantics | 9 | 10 | 4 + 4 |
+| Inherited: component semantics | 27 | 5 | 1 + 1 |
+| Inherited: end to end | 6 | 5 | 1 + 1 |
+| Inherited: expiry, capacity and shutdown under load | 5 | 10 | 4 + 4 |
+| New: consistency across crashes | 2 | 9 | 6 + 6 |
+| Inherited: faults | 10 | 4 | 2 + 2 |
+| New: power loss, corruption and disk faults | 16 | 18 | 7 + 7 |
+| New: visibility, interrupted recovery and snapshot limits | 5 | 20 | 8 + 8 |
+| Inherited: performance | 2 | 2 | 1 + 1 |
+| New: write and snapshot performance | 2 | 9 | 3 + 3 |
+| Inherited: operations | 6 | 2 | 1 + 1 |
+| New: recovery and capacity | 2 | 3 | 1 + 1 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### F1-D4: KV-3
@@ -82,10 +85,10 @@ speed diagnostics do not decide these groups.
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Requests and interfaces | 9 | 15 | 4 + 4 |
-| Sampling, output and device evidence | 11 | 30 | 10 + 10 |
-| Concurrent end-to-end behavior | 3 | 20 | 9 + 9 |
-| Faults and overload | 7 | 20 | 11 + 11 |
+| Requests and interfaces | 9 | 10 | 3 + 3 |
+| Sampling, output and device evidence | 11 | 25 | 8 + 8 |
+| Concurrent end-to-end behavior | 3 | 15 | 8 + 8 |
+| Faults and overload | 9 | 35 | 15 + 15 |
 | Original performance thresholds | 1 | 5 | 3 + 3 |
 | Deployment and draining | 2 | 10 | 3 + 3 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
@@ -94,17 +97,17 @@ speed diagnostics do not decide these groups.
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Inherited: interfaces | 9 | 4 | 1 + 1 |
-| Inherited: component semantics | 11 | 9 | 2 + 2 |
-| Inherited: end to end | 3 | 7 | 2 + 2 |
-| Inherited: faults | 7 | 9 | 3 + 3 |
+| Inherited: interfaces | 9 | 3 | 1 + 1 |
+| Inherited: component semantics | 11 | 7 | 2 + 2 |
+| Inherited: end to end | 3 | 6 | 2 + 2 |
+| Inherited: faults | 9 | 13 | 4 + 4 |
 | Inherited: performance | 1 | 3 | 1 + 1 |
 | Inherited: operations | 2 | 3 | 1 + 1 |
-| New: output consistency after preemption | 2 | 15 | 7 + 7 |
-| New: preemption and long-context concurrency | 4 | 15 | 6 + 6 |
-| New: disconnects, cancellation and device errors | 6 | 20 | 8 + 8 |
-| New: batching performance | 2 | 7 | 4 + 4 |
-| New: overload recovery and long runs | 2 | 8 | 5 + 5 |
+| New: output consistency after preemption | 2 | 13 | 6 + 6 |
+| New: preemption and long-context concurrency | 6 | 20 | 8 + 8 |
+| New: disconnects, cancellation and device errors | 6 | 19 | 8 + 8 |
+| New: batching performance | 2 | 6 | 3 + 3 |
+| New: overload recovery and long runs | 2 | 7 | 4 + 4 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### F2-D4: INF-3
@@ -112,11 +115,11 @@ speed diagnostics do not decide these groups.
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
 | Inherited: component semantics | 13 | 9 | 2 + 2 |
-| New: prefix sharing and accounting | 5 | 15 | 6 + 6 |
-| Inherited: end to end | 7 | 7 | 2 + 2 |
+| New: prefix sharing and accounting | 7 | 15 | 6 + 6 |
+| Inherited: end to end | 9 | 7 | 2 + 2 |
 | New: load balancing across addresses | 2 | 12 | 5 + 5 |
 | Inherited: faults | 13 | 9 | 3 + 3 |
-| New: cluster fault recovery | 6 | 15 | 8 + 8 |
+| New: cluster fault recovery | 9 | 15 | 8 + 8 |
 | Inherited: interfaces | 9 | 4 | 1 + 1 |
 | New: authentication and check order | 2 | 8 | 5 + 5 |
 | Inherited: operations | 3 | 3 | 1 + 1 |
@@ -129,11 +132,11 @@ speed diagnostics do not decide these groups.
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Workload integrity and deployment | 2 | 10 | 3 + 3 |
-| Job lifecycle and control | 4 | 15 | 6 + 6 |
-| Checkpoint publication | 1 | 15 | 7 + 7 |
-| Training trajectory | 1 | 20 | 8 + 8 |
-| Termination, corruption and disk exhaustion | 4 | 30 | 13 + 13 |
+| Workload integrity and deployment | 2 | 8 | 2 + 2 |
+| Job lifecycle and control | 4 | 14 | 5 + 5 |
+| Checkpoint publication | 1 | 12 | 6 + 6 |
+| Training trajectory | 1 | 14 | 7 + 7 |
+| Termination, corruption and disk exhaustion | 7 | 42 | 17 + 17 |
 | Metrics and observability | 2 | 10 | 3 + 3 |
 
 ### F3-D3: Multi-node data-parallel training
@@ -142,71 +145,71 @@ speed diagnostics do not decide these groups.
 | --- | ---: | ---: | ---: |
 | Integrity and job management | 6 | 10 | 3 + 3 |
 | Training trajectory and checkpoints | 2 | 20 | 7 + 7 |
-| Single-node fault semantics | 4 | 15 | 5 + 5 |
+| Single-node fault semantics | 6 | 15 | 5 + 5 |
 | Basic observability | 2 | 5 | 2 + 2 |
 | Collective startup and rank assignment | 2 | 15 | 6 + 6 |
 | Data sharding | 1 | 10 | 5 + 5 |
-| Cross-process commit and whole-group recovery | 2 | 20 | 10 + 10 |
+| Cross-process commit and whole-group recovery | 4 | 20 | 10 + 10 |
 | Distributed metrics | 1 | 5 | 2 + 2 |
 
 ### S1: Harborstone: slow disks without failed heartbeats
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Build, regression and SDKs | 3 | 8 | 2 + 2 |
-| Observability and alerting | 2 | 8 | 3 + 3 |
-| Detection and isolation | 3 | 18 | 7 + 7 |
-| Goodput of reads during faults | 2 | 12 | 5 + 5 |
-| Replica repair and takeover | 2 | 18 | 6 + 6 |
-| Read and write safety | 1 | 16 | 7 + 7 |
+| Build, regression and SDKs | 3 | 6 | 2 + 2 |
+| Observability and alerting | 2 | 6 | 2 + 2 |
+| Detection and isolation | 5 | 24 | 8 + 8 |
+| Goodput of reads during faults | 2 | 10 | 4 + 4 |
+| Replica repair and takeover | 2 | 14 | 6 + 6 |
+| Read and write safety | 2 | 20 | 8 + 8 |
 | Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### S2: Cinder: retries outlive the traffic spike
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Build and regression | 2 | 8 | 2 + 2 |
-| SDK retries and request identity | 5 | 12 | 4 + 4 |
-| Overload rejection and slow-replica routing | 3 | 14 | 5 + 5 |
-| Deadlines, recovery and useful work | 3 | 14 | 5 + 5 |
-| Billing consistency | 1 | 12 | 6 + 6 |
-| Stream resumption across faults and isolation | 2 | 20 | 8 + 8 |
+| Build and regression | 2 | 6 | 2 + 2 |
+| SDK retries and request identity | 5 | 10 | 3 + 3 |
+| Overload rejection and slow-replica routing | 3 | 12 | 4 + 4 |
+| Deadlines, recovery and useful work | 3 | 12 | 4 + 4 |
+| Billing consistency | 4 | 20 | 8 + 8 |
+| Stream resumption across faults and isolation | 3 | 20 | 9 + 9 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### S3: Checkpoint pauses in a distributed training platform
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Asynchronous saves and final drain | 2 | 10 | 3 + 3 |
-| Snapshots, atomic publication and acknowledgment | 3 | 22 | 8 + 8 |
-| Recovery, faults and numerical replay | 4 | 22 | 10 + 10 |
-| Cleanup and retention | 2 | 8 | 3 + 3 |
-| Memory, quotas and paired runs | 3 | 10 | 4 + 4 |
-| Execution authenticity and interfaces | 3 | 8 | 2 + 2 |
+| Asynchronous saves and final drain | 2 | 8 | 2 + 2 |
+| Snapshots, atomic publication and acknowledgment | 4 | 22 | 8 + 8 |
+| Recovery, faults and numerical replay | 5 | 24 | 10 + 10 |
+| Cleanup and retention | 3 | 14 | 6 + 6 |
+| Memory, quotas and paired runs | 3 | 6 | 2 + 2 |
+| Execution authenticity and interfaces | 3 | 6 | 2 + 2 |
 
 ### S5: Tidewater: online migration from triple replication to erasure coding
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Build, regression and clients | 6 | 8 | 2 + 2 |
-| Encoding, placement and degraded reads | 4 | 14 | 5 + 5 |
-| Scrubbing, repair and resources | 7 | 10 | 4 + 4 |
-| Metadata faults and rollback | 6 | 14 | 6 + 6 |
-| Observability and alerting | 2 | 4 | 2 + 2 |
-| Durability and visibility | 2 | 16 | 6 + 6 |
-| Migration and foreground service | 6 | 14 | 5 + 5 |
-| Diagnostics | 0 (3 diagnostic) | 0 | 0 |
+| Build, regression and clients | 6 | 6 | 2 + 2 |
+| Encoding, placement and degraded reads | 5 | 11 | 4 + 4 |
+| Scrubbing, repair and resources | 8 | 12 | 5 + 5 |
+| Metadata faults and rollback | 9 | 23 | 9 + 9 |
+| Observability and alerting | 2 | 3 | 1 + 1 |
+| Durability and visibility | 2 | 13 | 5 + 5 |
+| Migration and foreground service | 6 | 12 | 4 + 4 |
+| Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### S8: Lattice FS: incremental checkpoint publication and cross-shard rename
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment, clients and observability | 7 | 8 | 2 + 2 |
-| Restarts, node faults and topology | 3 | 10 | 5 + 5 |
-| Namespace and cross-shard transactions | 8 | 18 | 7 + 7 |
-| Reads, writes, leases and reclamation | 6 | 14 | 5 + 5 |
-| Atomic publication and incremental cloning | 6 | 22 | 8 + 8 |
-| Consistency scrubbing and workload verification | 4 | 8 | 3 + 3 |
+| Deployment, clients and observability | 7 | 6 | 2 + 2 |
+| Restarts, node faults and topology | 3 | 9 | 4 + 4 |
+| Namespace and cross-shard transactions | 10 | 22 | 8 + 8 |
+| Reads, writes, leases and reclamation | 7 | 14 | 5 + 5 |
+| Atomic publication and incremental cloning | 7 | 22 | 8 + 8 |
+| Consistency scrubbing and workload verification | 4 | 7 | 3 + 3 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### S9: Bramble: model-weight distribution without a thundering herd
@@ -214,11 +217,11 @@ speed diagnostics do not decide these groups.
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
 | Build, deployment and control plane | 3 | 8 | 2 + 2 |
-| Manifest pinning, publication and loading | 7 | 16 | 6 + 6 |
-| Eviction, observability and notifications | 4 | 10 | 3 + 3 |
-| Distribution, egress budget and congestion avoidance | 5 | 14 | 5 + 5 |
-| Corruption detection, retries and resumed transfers | 6 | 14 | 6 + 6 |
-| Canary releases, authorization and rollback | 4 | 18 | 8 + 8 |
+| Manifest pinning, publication and loading | 7 | 13 | 5 + 5 |
+| Eviction, observability and notifications | 6 | 15 | 5 + 5 |
+| Distribution, egress budget and congestion avoidance | 6 | 12 | 5 + 5 |
+| Corruption detection, retries and resumed transfers | 6 | 12 | 5 + 5 |
+| Canary releases, authorization and rollback | 6 | 20 | 8 + 8 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### S11: Fennel: retrofit prefill/decode disaggregation into a monolithic server
@@ -226,126 +229,128 @@ speed diagnostics do not decide these groups.
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
 | Deployment, original API and SDKs | 6 | 8 | 2 + 2 |
-| Output equivalence and device attribution | 4 | 16 | 6 + 6 |
-| Role pairing and KV transfer | 6 | 16 | 6 + 6 |
-| Stream resumption after faults, cancellation and migration | 7 | 20 | 8 + 8 |
-| Billing, observability and performance load | 5 | 10 | 4 + 4 |
-| Online configuration switching | 4 | 10 | 4 + 4 |
+| Output equivalence and device attribution | 4 | 14 | 5 + 5 |
+| Role pairing and KV transfer | 6 | 14 | 5 + 5 |
+| Stream resumption after faults, cancellation and migration | 9 | 26 | 10 + 10 |
+| Billing, observability and performance load | 5 | 9 | 4 + 4 |
+| Online configuration switching | 4 | 9 | 4 + 4 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### S12: Juniper: hot-loading hundreds of LoRA adapters
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment and SDKs | 7 | 8 | 2 + 2 |
-| Catalog, versions and aliases | 5 | 14 | 5 + 5 |
+| Deployment and SDKs | 7 | 6 | 2 + 2 |
+| Catalog, versions and aliases | 7 | 14 | 5 + 5 |
 | On-demand loading and preemption | 7 | 18 | 6 + 6 |
 | Batching and routing | 4 | 10 | 3 + 3 |
-| Recovery and weight integrity | 7 | 14 | 7 + 7 |
+| Recovery and weight integrity | 10 | 20 | 9 + 9 |
 | Metering and device metrics | 2 | 6 | 2 + 2 |
-| Tenant isolation | 1 | 10 | 5 + 5 |
-| Diagnostics | 0 (2 diagnostic) | 0 | 0 |
+| Tenant isolation | 1 | 6 | 3 + 3 |
+| Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### S13: Halyard: version skew during a rolling model upgrade
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Build, regression and SDKs | 7 | 8 | 2 + 2 |
-| Control plane, billing and metrics | 4 | 12 | 4 + 4 |
-| Version, template and output correctness | 7 | 18 | 7 + 7 |
-| Traffic splitting, stickiness and affinity | 4 | 12 | 5 + 5 |
-| Rollback, restarts and durable replay | 3 | 20 | 8 + 8 |
-| Draining, unloading and resource budgets | 3 | 10 | 4 + 4 |
+| Build, regression and SDKs | 7 | 6 | 2 + 2 |
+| Control plane, billing and metrics | 5 | 12 | 4 + 4 |
+| Version, template and output correctness | 7 | 16 | 6 + 6 |
+| Traffic splitting, stickiness and affinity | 4 | 10 | 4 + 4 |
+| Rollback, restarts and durable replay | 5 | 28 | 11 + 11 |
+| Draining, unloading and resource budgets | 3 | 8 | 3 + 3 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### S14: Lanternfish: cross-tenant isolation of the prefix cache
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment, regression and SDKs | 8 | 8 | 2 + 2 |
-| Output and device-cache authenticity | 3 | 12 | 5 + 5 |
-| Authorized sharing and tenant isolation | 6 | 20 | 8 + 8 |
-| Configuration snapshots and revocation | 4 | 16 | 7 + 7 |
-| Genuine hits and quota eviction | 4 | 10 | 4 + 4 |
-| Billing, auditing and observability | 5 | 14 | 4 + 4 |
-| Diagnostics | 0 (3 diagnostic) | 0 | 0 |
+| Deployment, regression and SDKs | 8 | 6 | 2 + 2 |
+| Output and device-cache authenticity | 3 | 9 | 3 + 3 |
+| Authorized sharing and tenant isolation | 6 | 14 | 5 + 5 |
+| Configuration snapshots and revocation | 4 | 12 | 5 + 5 |
+| Genuine hits and quota eviction | 6 | 17 | 7 + 7 |
+| Billing, auditing and observability | 5 | 8 | 2 + 2 |
+| Exactly-once execution and billing under faults | 3 | 14 | 6 + 6 |
+| Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### S18: Osprey: sharded optimizer state and resharding checkpoints
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Workload, runs and API | 4 | 8 | 2 + 2 |
-| Layout and training determinism | 4 | 14 | 5 + 5 |
-| Durable commits and asynchronous saves | 7 | 16 | 6 + 6 |
-| Memory and training load | 4 | 8 | 3 + 3 |
-| Recovery and resharding | 6 | 16 | 7 + 7 |
-| Inspection tools and observability | 7 | 6 | 2 + 2 |
-| Parity stripes and fault tolerance | 4 | 12 | 5 + 5 |
+| Workload, runs and API | 4 | 5 | 1 + 1 |
+| Layout and training determinism | 4 | 10 | 4 + 4 |
+| Durable commits and asynchronous saves | 8 | 17 | 6 + 6 |
+| Memory and training load | 4 | 10 | 4 + 4 |
+| Recovery and resharding | 9 | 24 | 10 + 10 |
+| Inspection tools and observability | 7 | 5 | 2 + 2 |
+| Parity stripes and fault tolerance | 4 | 9 | 3 + 3 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### S19: Heron: pipeline-parallel hangs and activation memory
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Integrity, deployment and API | 5 | 8 | 2 + 2 |
-| Pipeline scheduling and activation memory | 6 | 16 | 6 + 6 |
-| Numerical and trajectory equivalence | 5 | 16 | 7 + 7 |
-| Checkpoint commit and retention | 4 | 10 | 4 + 4 |
-| Hang detection and recovery | 11 | 22 | 8 + 8 |
-| Observability and paired runs | 4 | 8 | 3 + 3 |
+| Integrity, deployment and API | 5 | 6 | 2 + 2 |
+| Pipeline scheduling and activation memory | 6 | 13 | 5 + 5 |
+| Numerical and trajectory equivalence | 5 | 13 | 5 + 5 |
+| Checkpoint commit and retention | 4 | 8 | 3 + 3 |
+| Hang detection and recovery | 14 | 34 | 13 + 13 |
+| Observability and paired runs | 4 | 6 | 2 + 2 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### S20: Wren: an exactly-once, deterministic streaming data pipeline
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Build, deployment and immutable boundaries | 5 | 8 | 2 + 2 |
-| Tokenization, packing and deduplication | 6 | 12 | 4 + 4 |
-| Ordering, mixing and numerical replay | 5 | 14 | 5 + 5 |
-| Exactly-once delivery and state recovery | 4 | 18 | 7 + 7 |
-| Fault handling, coordination and retries | 7 | 12 | 5 + 5 |
-| Backpressure, resources, metrics and auditing | 5 | 6 | 2 + 2 |
-| Version switches and cold recovery | 2 | 10 | 5 + 5 |
+| Build, deployment and immutable boundaries | 5 | 6 | 2 + 2 |
+| Tokenization, packing and deduplication | 6 | 10 | 3 + 3 |
+| Ordering, mixing and numerical replay | 5 | 10 | 4 + 4 |
+| Exactly-once delivery and state recovery | 5 | 18 | 7 + 7 |
+| Fault handling, coordination and retries | 8 | 15 | 6 + 6 |
+| Backpressure, resources, metrics and auditing | 5 | 4 | 2 + 2 |
+| Version switches and cold recovery | 3 | 17 | 6 + 6 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### X2: Multi-tenant retrieval-augmented generation with verifiable freshness and deletion
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment, configuration and SDKs | 9 | 6 | 2 + 2 |
-| Interfaces and write durability | 6 | 8 | 3 + 3 |
-| Retrieval, generation and goodput | 11 | 14 | 5 + 5 |
-| Freshness, deletion and historical views | 7 | 16 | 6 + 6 |
-| Tenant isolation and authentication | 3 | 10 | 4 + 4 |
-| Rebuilds, fault tolerance and upgrades | 10 | 14 | 5 + 5 |
-| Billing and quotas | 5 | 8 | 3 + 3 |
-| Monitoring and alerting | 3 | 4 | 2 + 2 |
+| Deployment, configuration and SDKs | 9 | 4 | 2 + 2 |
+| Interfaces and write durability | 7 | 12 | 5 + 5 |
+| Retrieval, generation and goodput | 11 | 12 | 4 + 4 |
+| Freshness, deletion and historical views | 8 | 18 | 6 + 6 |
+| Tenant isolation and authentication | 3 | 8 | 3 + 3 |
+| Rebuilds, fault tolerance and upgrades | 11 | 16 | 6 + 6 |
+| Billing and quotas | 5 | 7 | 2 + 2 |
+| Monitoring and alerting | 3 | 3 | 2 + 2 |
 | Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### X3: Online RL post-training loop with a rollout fleet and weight synchronization
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment, isolation and execution authenticity | 5 | 6 | 2 + 2 |
-| Job control and clients | 5 | 8 | 3 + 3 |
-| Versions, staleness and weight publication | 8 | 16 | 6 + 6 |
-| Lineage, exactly-once delivery and replay | 3 | 18 | 7 + 7 |
-| Rewards and billing | 1 | 8 | 3 + 3 |
-| Checkpoints and fault recovery | 1 | 10 | 4 + 4 |
-| Resources, observability and scale verification | 5 | 6 | 2 + 2 |
-| Tenants, permissions and quotas | 5 | 8 | 3 + 3 |
+| Deployment, isolation and execution authenticity | 5 | 5 | 2 + 2 |
+| Job control and clients | 5 | 6 | 2 + 2 |
+| Versions, staleness and weight publication | 8 | 13 | 5 + 5 |
+| Lineage, exactly-once delivery and replay | 4 | 18 | 7 + 7 |
+| Rewards and billing | 3 | 10 | 4 + 4 |
+| Checkpoints and fault recovery | 3 | 18 | 7 + 7 |
+| Resources, observability and scale verification | 5 | 4 | 1 + 1 |
+| Tenants, permissions and quotas | 5 | 6 | 2 + 2 |
 | Diagnostics | 0 (3 diagnostic) | 0 | 0 |
 
 ### X5: Two-region disaster recovery for an AI platform
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Deployment, clients and operations drills | 12 | 8 | 2 + 2 |
-| Object durability and cross-region replication | 6 | 12 | 5 + 5 |
-| Write fencing and ownership transfer | 4 | 12 | 5 + 5 |
-| Planned switchover, takeover and failback | 9 | 16 | 6 + 6 |
-| Training continuity | 3 | 8 | 3 + 3 |
-| Registry, routing and inference | 6 | 10 | 3 + 3 |
-| Billing, quotas and security | 6 | 10 | 4 + 4 |
+| Deployment, clients and operations drills | 12 | 6 | 2 + 2 |
+| Object durability and cross-region replication | 6 | 10 | 4 + 4 |
+| Write fencing and ownership transfer | 4 | 11 | 4 + 4 |
+| Planned switchover, takeover and failback | 9 | 14 | 5 + 5 |
+| Partial failure and crash recovery | 5 | 12 | 5 + 5 |
+| Training continuity | 3 | 7 | 3 + 3 |
+| Registry, routing and inference | 6 | 8 | 2 + 2 |
+| Billing, quotas and security | 6 | 8 | 3 + 3 |
 | Observability and format upgrades | 6 | 4 | 2 + 2 |
 | Diagnostics | 0 (4 diagnostic) | 0 | 0 |

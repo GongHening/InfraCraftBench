@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 // A replicated decision record orders namespace transactions. A coordinator
 // records the complete write set before applying it to any participant. Every
 // metadata server can finish a decided transaction after the original server

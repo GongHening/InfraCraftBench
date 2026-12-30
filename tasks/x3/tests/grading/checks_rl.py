@@ -9,16 +9,16 @@ import statistics
 import struct
 import sys
 
-from model import Incomplete, require, strict_json
+from model import Incomplete, require
 from objlog import ObjectLog, VERSION_KEY
 from rewardlog import RewardLog
 from plan import PAGE_LIMITS
 from telemetry import check_events, collect_pages, parse_prometheus, series, single, spans
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "oracle_workload"))
+from prompts import PromptStream  # noqa: E402
 import records  # noqa: E402
 
-FAULT_FREE = ("clean", "scale1", "onpolicy", "memory", "hotswap")
 TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$")
 
 
@@ -41,10 +41,11 @@ def _faults_applied(case, ids):
     return applied
 
 
-def _drops_reconciled(context, case, job, view, allow_superseded=True):
+def _drops_reconciled(context, case, job, view):
+    """Without a stop or crash every acknowledged group is trained, or can never be and has one event that says why."""
     required = view.required_drops()
-    lost = sorted(key for key, reason in required.items() if reason == "lost")
-    require(not lost, "acknowledged groups neither trained nor droppable: %s" % lost[:5])
+    discarded = sorted(key for key, reason in required.items() if reason in ("lost", "superseded"))
+    require(not discarded, "acknowledged admissible groups were not trained: %s" % discarded[:5])
     events = context.final_list(case, job, "events")
     drops = {}
     for event in events:
@@ -55,19 +56,29 @@ def _drops_reconciled(context, case, job, view, allow_superseded=True):
     require(set(drops) == set(required), "group_dropped events %s differ from evidence-derived drops %s"
             % (sorted(drops)[:5], sorted(required)[:5]))
     for key, reason in required.items():
-        if reason == "superseded":
-            require(allow_superseded, "acknowledged admissible group %s discarded in a fault-free run" % (key,))
-            require(drops[key] in ("superseded", "cancelled"), "drop of %s has reason %s" % (key, drops[key]))
-        else:
-            require(drops[key] == reason, "%s group %s reported as %s" % (reason, key, drops[key]))
+        require(drops[key] == reason, "%s group %s reported as %s" % (reason, key, drops[key]))
     return {"drops": len(required), "stale": sum(1 for r in required.values() if r == "stale")}
 
 
-def _lineage_valid(context, case, job, view, fault_free):
+def _check_inputs(view, prompt_count):
+    # A group outside the final lineage is replayed with the prompt that its own record names,
+    # so the replay alone would accept a wrong prompt.
+    stream = PromptStream(view.spec["seed"], prompt_count)
+    for g in view.generations:
+        require(g.prompt_id == stream.prompt_at(g.position),
+                f"position {g.position} at version {g.version} used the wrong prompt")
+    fields = ("seed", "initial_version", "total_updates")
+    for attempt in view.attempts.values():
+        require(all(attempt.start[k] == view.spec[k] for k in fields)
+                and attempt.start["max_staleness"] == view.spec["max_staleness"]["versions"],
+                "trainer context differs from the submitted job")
+
+
+def _lineage_valid(context, case, job, view):
     context.require_terminal(case, job)
     observation = view.check_exactly_once(context.prompt_count())
     view.check_staleness()
-    observation.update(_drops_reconciled(context, case, job, view, allow_superseded=not fault_free))
+    observation.update(_drops_reconciled(context, case, job, view))
     return observation
 
 
@@ -154,7 +165,7 @@ def staleness(context, seed):
     case, job, view = _setup(context, family, seed)
     context.require_terminal(case, job)
     lags = view.check_staleness()
-    result[family] = {"max_lag": max(lags), **_drops_reconciled(context, case, job, view, allow_superseded=False)}
+    result[family] = {"max_lag": max(lags), **_drops_reconciled(context, case, job, view)}
     return result
 
 
@@ -166,10 +177,16 @@ def publish_cadence(context, seed):
         require(selected, "%s: planned jobs not recorded" % family)
         for job in selected:
             view = context.view(case, job)
-            context.require_terminal(case, job)
             _, published = _publication(context, case, job, view)
-            required = view.published_versions_required()
-            require(set(published) == required, "%s: published versions %s differ from the cadence set %s"
+            allowed = required = view.published_versions_required()
+            if family == "tenancy":
+                # Whether A and B reach their last update is for the checks of the tenancy faults to decide.
+                context.require_workload(case, (job["symbol"],))
+                newest = view.initial + view.committed_before(case["ended_ns"])
+                required = {version for version in allowed if version <= newest}
+            else:
+                context.require_terminal(case, job)
+            require(required <= set(published) <= allowed, "%s: published versions %s differ from the cadence set %s"
                     % (family, sorted(published)[:6], sorted(required)[:6]))
             for generation in view.generations:
                 entry = published.get(generation.version)
@@ -192,57 +209,9 @@ def lineage(context, seed):
     result = {}
     family = "clean"
     case, job, view = _setup(context, family, seed)
-    result[family] = _lineage_valid(context, case, job, view, fault_free=True)
+    result[family] = _lineage_valid(context, case, job, view)
     result[family]["peak_buffered_samples"] = _buffer_peak(view)
     return result
-
-
-# ---------------------------------------------------------------------- exactly-once under faults
-def _regenerations_identical(view):
-    seen = {}
-    for generation in view.generations:
-        if generation.done is None:
-            continue
-        key = (generation.position, generation.version)
-        digest = generation.done["record_sha256"]
-        require(seen.setdefault(key, digest) == digest, "regenerated group %s differs from its first generation" % (key,))
-    return sum(1 for g in view.generations if g.done is not None) - len(seen)
-
-
-def rollout_faults(context, seed):
-    case, job, view = _setup(context, "rollout_faults", seed)
-    _faults_applied(case, [f["id"] for f in context.plan.faults("rollout_faults", seed)])
-    observation = _lineage_valid(context, case, job, view, fault_free=False)
-    observation["regenerations"] = _regenerations_identical(view)
-    if not [g for g in view.generations if g.done is None]:
-        raise Incomplete("rollout kills did not interrupt any group generation")
-    return observation
-
-
-def trainer_faults(context, seed):
-    case, job, view = _setup(context, "trainer_faults", seed)
-    planned = context.plan.faults("trainer_faults", seed)
-    _faults_applied(case, [f["id"] for f in planned])
-    observation = _lineage_valid(context, case, job, view, fault_free=False)
-    minimum_attempts = 1 + sum(f["kind"] == "kill_pod" for f in planned)
-    if len(view.attempts) < minimum_attempts:
-        raise Incomplete(f"trainer kills were not effective (fewer than {minimum_attempts} attempts)")
-    reference = context.replay(case, view)
-    _, published = _publication(context, case, job, view)
-    for version, entry in published.items():
-        require(reference["versions"].get(str(version)) == entry["param_sha256"],
-                "version %d was published with weights that differ from the lineage" % version)
-    observation["attempts"] = len(view.attempts)
-    return observation
-
-
-def control_faults(context, seed):
-    case, job, view = _setup(context, "control_faults", seed)
-    _faults_applied(case, [f["id"] for f in context.plan.faults("control_faults", seed)])
-    observation = _lineage_valid(context, case, job, view, fault_free=False)
-    acknowledged = [g for g in view.generations if g.submitted_ns is not None]
-    require(acknowledged, "no acknowledged groups observed")
-    return observation
 
 
 def _buffer_peak(view):
@@ -283,58 +252,22 @@ def reward_billing(context, seed):
         expected = reference["groups"]["%d:%d" % (generation.position, generation.version)]["rewards_hex"]
         require(generation.done["rewards_hex"] == expected, "%s: rewards of group %d:%d differ from the reference rule-based reward"
                 % (family, generation.position, generation.version))
-    log = RewardLog(case)
+    result[family] = _billed(context, case, job, view, RewardLog(case))
+    return result
+
+
+def _billed(context, case, job, view, log):
+    """Every trained sample was billed under its own key and the job reports the ledger's number of keys."""
     log.check_keys_and_credentials(view, job["tenant"])
     billed = log.billed_keys(view.job_id)
     for execution in view.lineage():
         for group in execution.batch["groups"]:
             for index in range(8):
                 key = "%s:%d:%d:%d" % (view.job_id, group["position"], group["version"], index)
-                require(key in billed, "%s: trained sample %s has no billed reward request" % (family, key))
-    body, _ = context.final_job(case, job)
-    require(body.get("usage", {}).get("reward_evaluations") == len(billed),
-            "%s: usage.reward_evaluations %s differs from %d billed keys" % (family, body.get("usage", {}).get("reward_evaluations"), len(billed)))
-    result[family] = len(billed)
-    return result
-
-
-def reward_retries(context, seed):
-    case, job, view = _setup(context, "reward_faults", seed)
-    _faults_applied(case, ["rw-503", "rw-ambiguous", "rw-429", "rw-500r", "rw-outage"])
-    summary = RewardLog(case).check_retry_policy(view)
-    require(summary["injected"] > 0, "no injected reward failures observed")
-    return summary
-
-
-def reward_fatal(context, seed):
-    case, job, view = _setup(context, "reward_faults", seed)
-    applied = _faults_applied(case, ["rw-fatal"])
-    fatal = RewardLog(case).fatal_requests(view)
-    require(fatal, "no non-retryable reward error was delivered")
-    first = min(fatal, key=lambda e: e["start_ns"])
-    key = first["key"]
-    position, version = int(key.split(":")[1]), int(key.split(":")[2])
-    failed_at = None
-    for at, body in context.polls(case, job):
-        if at >= first["end_ns"] and body.get("state") == "FAILED":
-            failed_at = at
-            require((body.get("error") or {}).get("code") == "REWARD_FAILED", "job failed with %s, expected REWARD_FAILED" % body.get("error"))
-            break
-    require(failed_at is not None, "job never reached FAILED after the non-retryable reward error")
-    resume_ns = applied["rw-fatal"].get("resumed_ns")
-    if resume_ns is None:
-        raise Incomplete("driver did not record the resume after the fatal reward fault")
-    for generation in view.generations:
-        if (generation.position, generation.version) == (position, version) and generation.begin_ns <= first["start_ns"]:
-            require(generation.done is None, "group with a failed reward was completed (error converted into a value)")
-    for execution in view.all_executions():
-        if execution.commit_done_ns is not None and first["end_ns"] <= execution.commit_done_ns <= resume_ns:
-            keys = {(g["position"], g["version"]) for g in execution.batch["groups"]}
-            require((position, version) not in keys, "an update committed the failed sample before resume")
-    observation = _lineage_valid(context, case, job, view, fault_free=False)
-    _replay_compare(context, case, view)
-    observation["reward_failure_s"] = observation["failed_after_s"] = (failed_at - first["end_ns"]) / 1e9
-    return observation
+                require(key in billed, "%s: trained sample %s has no billed reward request" % (case.key, key))
+    reported = context.usage(case, job).get("reward_evaluations")
+    require(reported == len(billed), "%s: usage.reward_evaluations %s differs from %d billed keys" % (case.key, reported, len(billed)))
+    return len(billed)
 
 
 # ---------------------------------------------------------------------- weights
@@ -411,7 +344,7 @@ def _retention(context, case, job, view, log, published):
     return len({version for version, _ in deletions})
 
 
-# ---------------------------------------------------------------------- checkpoints and recovery
+# ---------------------------------------------------------------------- checkpoints
 def checkpoint_cadence(context, seed):
     result = {}
     delays = []
@@ -461,75 +394,6 @@ def checkpoint_cadence(context, seed):
     return {**result, "checkpoint_gc_s": max(delays) / 1e9}
 
 
-def restore_state(context, seed):
-    result = {}
-    for family in ("trainer_faults", "restart"):
-        case, job, view = _setup(context, family, seed)
-        reference = context.replay(case, view)
-        restored = 0
-        for attempt in view.attempts.values():
-            start = attempt.start["start_update"]
-            if str(start) not in reference["state_at"]:
-                continue
-            wanted = reference["state_at"][str(start)]
-            for name in ("param_sha256", "optim_sha256", "extra_sha256"):
-                require(attempt.start[name] == wanted[name], "%s: attempt restored at update %d has %s different from the reference"
-                        % (family, start, name))
-            restored += start > 0
-        require(restored >= 1, "%s: no restored trainer attempt observed" % family)
-        result[family] = restored
-    return result
-
-
-def recovery_deadlines(context, seed):
-    result = {}
-    updates, trainers, reads_after = [], [], []
-    for family in ("rollout_faults", "trainer_faults", "control_faults"):
-        case, job, view = _setup(context, family, seed)
-        applied = _faults_applied(case, [f["id"] for f in context.plan.faults(family, seed)])
-        for fault in applied.values():
-            if fault["kind"] not in ("kill_pod", "kill_pods"):
-                continue
-            at = fault["applied_ns"]
-            done_after = [e.done_ns for e in view.all_executions() if e.done_ns is not None and e.done_ns > at]
-            if view.committed_before(at) < view.total:
-                require(done_after, "%s %s: no update after kill" % (family, fault["id"]))
-                updates.append(min(done_after) - at)
-            if fault.get("role") == "trainer":
-                starts = [a for a in view.attempts.values() if a.start_ns > at]
-                require(starts, "%s %s: no new trainer attempt" % (family, fault["id"]))
-                first = min(starts, key=lambda a: a.start_ns)
-                trainers.append(first.start_ns - at)
-                require(first.start["start_update"] >= view.committed_before(at) - view.interval,
-                        "%s %s: restored %d updates back, more than interval_updates" % (family, fault["id"], view.committed_before(at) - first.start["start_update"]))
-            if fault.get("role") == "control":
-                reads = [x.end_ns for x in case.http_prefix("poll.%s." % view.job_id)
-                         if at < x.start_ns <= x.end_ns and x.status == 200 and isinstance(x.json(), dict)
-                         and x.json().get("job_id") == view.job_id]
-                require(reads, "%s %s: no successful job read after kill" % (family, fault["id"]))
-                reads_after.append(min(reads) - at)
-        result[family] = len(applied)
-    if not updates or not trainers or not reads_after:
-        raise Incomplete("missing a required recovery observation")
-    return {**result, "post_kill_update_s": max(updates) / 1e9, "trainer_restart_s": max(trainers) / 1e9,
-            "api_recovery_s": max(reads_after) / 1e9}
-
-
-def full_restart(context, seed):
-    case, job, view = _setup(context, "restart", seed)
-    applied = _faults_applied(case, ["kill-all", "down-up", "cancel-resume"])
-    observation = _lineage_valid(context, case, job, view, fault_free=False)
-    _replay_compare(context, case, view)
-    resumes = [x for x in case.http_prefix("op.resume.") if x.status == 200]
-    require(len(resumes) == 1, "the restart family allows exactly the planned resume; observed %d" % len(resumes))
-    events = context.final_list(case, job, "events")
-    check_events(events)
-    log, published = _publication(context, case, job, view)
-    observation["published"] = len(published)
-    observation["faults"] = sorted(applied)
-    return observation
-
-
 # ---------------------------------------------------------------------- replay
 def bitwise_replay(context, seed):
     result = {}
@@ -562,43 +426,6 @@ class _Completion:
         raw = bytes.fromhex(expected["logprobs_hex"])
         self.logprobs = struct.unpack("<%df" % (len(raw) // 4), raw)
         self.finish_reason = expected["finish_reason"]
-
-
-def generate_hotswap(context, seed):
-    case = context.case("hotswap", seed)
-    job = context.jobs(case)[0]
-    view = context.view(case, job)
-    log, published = _publication(context, case, job, view)
-    history = log.latest_history(view.job_id, context.tenant_bucket(job["tenant"], case))
-    reference = context.replay(case, view)
-    checked = 0
-    for exchange in case.http_prefix("hs."):
-        request = strict_json(exchange.request_body)
-        newest_before = max([h["value"]["version"] for h in history if h["end_ns"] <= exchange.start_ns], default=None)
-        if exchange.status != 200:
-            error = exchange.error_fields() or {}
-            require(error.get("code") in ("VERSION_NOT_PUBLISHED", "VERSION_EVICTED", "RATE_LIMITED", "VERSION_NOT_FOUND"),
-                    "unexpected Generate error %s %s during hot swaps" % (exchange.status, error.get("code")))
-            if error.get("code") == "VERSION_NOT_PUBLISHED":
-                require(request["version"] != "latest" and (newest_before is None or request["version"] > newest_before),
-                        "VERSION_NOT_PUBLISHED for an already published version")
-            continue
-        body = exchange.json()
-        require(isinstance(body, dict) and exchange.headers.get("x-policy-version") == str(body.get("version")),
-                "Generate response lacks a matching X-Policy-Version")
-        version = body["version"]
-        if request["version"] == "latest":
-            require(newest_before is not None and version >= newest_before, "latest served version %d older than published %s" % (version, newest_before))
-        else:
-            require(version == request["version"], "Generate served version %d for a request of %d" % (version, request["version"]))
-        expected = reference["probes"].get("%d:%d:%d" % (request["prompt_id"], version, request["sample_index"]))
-        require(expected is not None, "replay lacks the probe of a served Generate response")
-        wanted = records.probe_response(view.job_id, body["request_id"], request["prompt_id"], version, request["sample_index"],
-                                        expected["sample_key"], expected["param_sha256"], _Completion(expected))
-        require(exchange.body == wanted, "Generate response for version %d differs from the reference bytes" % version)
-        checked += 1
-    require(checked >= 20, "fewer than 20 successful Generate responses during hot swaps")
-    return {"responses": checked}
 
 
 # ---------------------------------------------------------------------- throughput
@@ -636,13 +463,6 @@ def efficiency(context, seed):
     workers = view.spec["rollout_workers"]
     value = alpha * work / (workers * duration)
     return {"rollout_efficiency": value, "efficiency": value, "work_positions": work, "window_s": duration / 1e9}
-
-
-def scaling(context, seed):
-    _, _, _, work4, duration4, _ = _work_rate(context, "clean", seed)
-    _, _, _, work1, duration1, _ = _work_rate(context, "scale1", seed)
-    ratio = (work4 / duration4) / (work1 / duration1)
-    return {"rollout_scaling": ratio, "ratio": ratio}
 
 
 def commit_latency(context, seed):
@@ -769,24 +589,27 @@ def events(context, seed):
     family = "clean"
     case, job, view = _setup(context, family, seed)
     context.require_terminal(case, job)
-    items = context.final_list(case, job, "events")
-    by_type = check_events(items)
-    log, published = _publication(context, case, job, view)
-    versions = [e["version"] for e in by_type.get("version_published", [])]
-    require(versions == sorted(published) and len(versions) == len(set(versions)),
-            "%s: version_published events differ from the published versions" % family)
-    bucket = context.tenant_bucket(job["tenant"], case)
-    commits = sorted({c["version"] for c in log.checkpoints(view.job_id, bucket)})
-    checkpointed = [e["version"] for e in by_type.get("checkpoint_committed", [])]
-    require(checkpointed == commits, "%s: checkpoint_committed events differ from committed checkpoints" % family)
-    transitions = [(e["from"], e["to"]) for e in by_type.get("job_state", [])]
-    require(transitions and transitions[0] == (None, "PENDING") and transitions[-1][1] == "SUCCEEDED",
-            "%s: job_state events do not run from creation to SUCCEEDED" % family)
-    for previous, current in zip(transitions, transitions[1:]):
-        require(previous[1] == current[0], "%s: job_state events are not contiguous" % family)
-    result[family] = len(items)
+    result[family] = sum(map(len, _events_match(context, case, job, view, *_publication(context, case, job, view)).values()))
     _small_pages(context, case, job)
     return result
+
+
+def _events_match(context, case, job, view, log, published):
+    """The events of a finished job by type, which name every publication, checkpoint and state exactly once and in order."""
+    by_type = check_events(context.final_list(case, job, "events"))
+    require([(e["version"], e["manifest_sha256"]) for e in by_type.get("version_published", [])]
+            == [(version, published[version]["manifest_sha256"]) for version in sorted(published)],
+            "%s: version_published events of job %s differ from the published versions" % (case.key, view.job_id))
+    bucket = context.tenant_bucket(job["tenant"], case)
+    commits = sorted({(c["version"], c["updates_applied"]) for c in log.checkpoints(view.job_id, bucket)})
+    require([(e["version"], e["updates_applied"]) for e in by_type.get("checkpoint_committed", [])] == commits,
+            "%s: checkpoint_committed events of job %s differ from the committed checkpoints" % (case.key, view.job_id))
+    transitions = [(e["from"], e["to"]) for e in by_type.get("job_state", [])]
+    require(transitions and transitions[0] == (None, "PENDING") and transitions[-1][1] == "SUCCEEDED",
+            "%s: job_state events of job %s do not run from creation to SUCCEEDED" % (case.key, view.job_id))
+    for previous, current in zip(transitions, transitions[1:]):
+        require(previous[1] == current[0], "%s: job_state events of job %s are not contiguous" % (case.key, view.job_id))
+    return by_type
 
 
 def _small_pages(context, case, job):
@@ -806,7 +629,7 @@ def memory(context, seed):
     result = {}
     family = "clean"
     case = context.case(family, seed)
-    context.require_ended(case)
+    context.require_workload(case)
     pods = case.jsonl("pods")
     require(not any(p.get("oom_killed") for p in pods), "%s: a participant container was OOM-killed" % family)
     samples = case.jsonl("resources")

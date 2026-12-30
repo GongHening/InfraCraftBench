@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import socket
 import threading
 from threading import Barrier, Event
@@ -27,7 +28,9 @@ HERE = Path(__file__).resolve().parent
 with patch.object(sys, "path", [str(HERE), str(HERE / "package/tests/suites"), *sys.path]), \
         patch.dict(os.environ, CB_F1_D4_NETWORK="offline", CB_SINGLE_HOST_RUN="test",
                    CB_F1_D4_RECEIPT=os.devnull):
+    import _d4_helpers
     import _d4_record
+    import _space_error
     import b_faults
     import contract
     import crash
@@ -71,6 +74,25 @@ class CrashTests(unittest.TestCase):
         self.cluster.signal.assert_called_once_with("kv", "KILL", node=self.node, group=True)
         self.assertEqual(result["n2"]["dropped_bytes"], 17)
         self.assertEqual(result["late_dropped_bytes"], 9)
+
+    def test_abandon_held_write_after_kill_before_crash(self):
+        order = []
+        self.cluster.node.return_value = self.node
+
+        def volume(node, method, path, body):
+            self.assertIs(node, self.node)
+            order.append(path)
+            if path == "/unblock":
+                self.assertEqual(body, {"abandon": True})
+                return {"active": False, "hit": True, "op": "write"}
+            return {}
+
+        self.cluster.fs.side_effect = volume
+        self.ctx._sigkill_all = lambda: order.append("kill") or 100
+        self.ctx._wait_dead = lambda t: order.append("reaped")
+        cut = self.ctx.power_loss(blocked_node="n2")
+        self.assertEqual(order, ["kill", "/unblock", "/crash", "reaped", "/crash"])
+        self.assertTrue(cut["released_gate"]["hit"])
 
     def test_unknown_or_live_service_is_not_confirmed(self):
         self.cluster.signal.side_effect = SignalTargetGone()
@@ -470,6 +492,8 @@ class Server:
 
     def __init__(self, **behavior):
         self.rows, self.notes, self.full = {}, {}, ""
+        self.full_status = "NO_SPACE"
+        self.cluster = SimpleNamespace(node=lambda name: name, fs=self.volume)
         self.refused_put_applies = self.cursors_lost = self.cursor_repeats = False
         self.on_restart = lambda server: None
         self.params = {"reserved": {"node_agent_port": 7070, "ports": [7070, 7071, 9464]}}
@@ -483,6 +507,14 @@ class Server:
 
     def members(self):
         return ["n1", "n2", "n3"]
+
+    def volume(self, node, method, path, body=None):
+        if path == "/stats":
+            return {"enospc": 0}
+        if path == "/space-error":
+            self.full = self.full_status if body["attempts"] else ""
+            return body
+        raise AssertionError(path)
 
     def lifecycle(self):
         return []
@@ -557,18 +589,10 @@ class SuiteTests(unittest.TestCase):
         self.fails("SEM-010: the pages", snapshot_restart, cursor_repeats=True)
         self.fails("SEM-010: the pages", snapshot_restart, on_restart=lambda s: s.rows.pop(s.key("snap/449")))
 
-    @staticmethod
-    def space_error(status):
-        def switch(ctx, members, enabled):
-            ctx.full = status if enabled else ""
-            return {}
-        return switch
-
     def test_full_disk_refuses_with_no_space_and_without_effect(self):
         def disk_full(status, **behavior):
-            with patch.object(crash, "switch_space_error", self.space_error(status)), \
-                    patch.object(crash, "no_restarts"):
-                crash.disk_full(Server(**behavior))
+            with patch.object(crash, "no_restarts"):
+                crash.disk_full(Server(full_status=status, **behavior))
         disk_full("NO_SPACE")
         self.fails("full disk answered OVERLOADED", disk_full, "OVERLOADED")
         self.fails("is back", disk_full, "NO_SPACE", refused_put_applies=True)
@@ -579,11 +603,78 @@ class SuiteTests(unittest.TestCase):
 
         def full_volume(status):
             with patch.multiple(b_faults, seeded_ledger=lambda *a, **k: ledger, evidence=Mock(), crash=Mock(),
-                                recover=Mock(), assert_read=Mock(), ok=Mock(),
-                                switch_space_error=self.space_error(status)):
-                b_faults.full_volume(Server())
+                                recover=Mock(), assert_read=Mock(), ok=Mock()):
+                b_faults.full_volume(Server(full_status=status))
         full_volume("NO_SPACE")
         self.fails("answered OVERLOADED", full_volume, "OVERLOADED")
+
+    def test_successful_reply_must_finish_by_the_same_recovery_deadline(self):
+        for op in ("PUT", "DELETE"):
+            with self.subTest(op=op), patch.object(crash, "time") as clock:
+                clock.monotonic.side_effect = [108, 110, 110.001]
+                request = Mock(side_effect=[Reply("NO_SPACE"), Reply(), Reply()])
+                self.assertTrue(crash._resume(Server(), op, request, 100).ok)
+                self.fails(op + " did not succeed", crash._resume, Server(), op, request, 100)
+
+    def test_space_fault_confirms_the_replacement_and_allows_reserved_writes(self):
+        old = ["n1", "n2", "n3"]
+        added = old + ["n4"]
+        server = Server(node_names=lambda: added, unbind=Mock(), full_status="")
+        calls = []
+
+        def remove(ctx, target, members, node):
+            self.assertEqual(members, added)
+            self.assertIn(target, ("n2", "n3"))
+            current = sorted(set(members) - {target})
+            ctx.members = lambda: current
+            return current, 0
+
+        def volume(node, method, path, body=None):
+            if path == "/space-error":
+                calls.append((node, bool(body["attempts"])))
+            return server.volume(node, method, path, body)
+
+        server.cluster.fs = volume
+        with patch.multiple(_d4_helpers, initial=lambda ctx: ("n1", old), wait_catchup=Mock(),
+                            admin_change=Mock(return_value=(200, {"members": added}, 0)), remove_member=remove), \
+                patch.object(crash, "no_restarts"):
+            crash.disk_full_after_change(server)
+        self.assertIn("n4", server.members())
+        self.assertEqual(calls, [(n, enabled) for enabled in (True, False) for n in server.members()])
+        self.assertEqual(server.notes["space_error_window"]["enospc_by_member"], dict.fromkeys(server.members(), 0))
+        self.assertEqual(server.notes["space_error_window"]["freed"],
+                         server.notes["virtual_space_error_clear"]["completed_s"])
+
+    def test_unconfirmed_volume_cannot_earn_a_pass(self):
+        server = Server()
+        server.cluster.fs = lambda node, method, path, body=None: (
+            {} if node == "n2" and body == _space_error.FAULT else server.volume(node, method, path, body))
+        with self.assertRaises(InfraError):
+            with _space_error.full_volumes(server, server.members()):
+                self.fail("workload started with a partial arm")
+        self.assertEqual(set(server.notes["virtual_space_error_clear"]["members"]), set(server.members()))
+
+    def test_corruption_needs_one_real_target(self):
+        server = Server()
+        valid = {"flipped": [{"file": "data", "offset": 0, "bit": 4}]}
+        with patch.object(b_faults, "evidence"):
+            server.cluster.fs = Mock(side_effect=[{"flipped": None}, valid])
+            self.assertEqual(b_faults._flip_one(server, server.members(), False), "n2")
+            self.assertEqual(server.cluster.fs.call_count, 2)
+            for bad in ({"flipped": []}, {}, {"flipped": [{"file": "x", "offset": 0, "bit": 3}]}):
+                server.cluster.fs = Mock(return_value=bad)
+                with self.assertRaises(InfraError):
+                    b_faults._flip_one(server, server.members(), True)
+
+    def test_direct_member_data_is_checked_even_if_leader_recovered(self):
+        server = Server(schema=SCHEMA, node_addr=lambda name: name)
+        ledger = SimpleNamespace(rows={b"key": (b"new", 2, 0)})
+        with patch.object(kvp, "connect") as connect:
+            get = connect.return_value.get
+            get.return_value = Reply("NOT_LEADER")
+            b_faults.probe_member(server, "n2", ledger, ready=True)
+            get.return_value = Reply(Value=b"new", Version=1)
+            self.fails("version changed", b_faults.probe_member, server, "n2", ledger, ready=True)
 
     def test_member_with_the_changed_byte_answers_for_itself(self):
         event = {"event": "corruption_detected", "file": "wal/1.log", "offset": 4096}
@@ -606,6 +697,81 @@ class SuiteTests(unittest.TestCase):
         self.fails("corruption_detected", judge, node="n2")  # another member's log
         for wrong in ({"offset": "4096"}, {"offset": -1}, {"file": None}):
             self.fails("corruption_detected", judge, line={**event, **wrong})
+
+    def test_readback_has_separate_availability_and_safety_verdicts(self):
+        server = Server(schema=SCHEMA, node_addr=lambda node: node)
+        with patch.object(_d4_helpers, "Client") as factory, patch.object(_d4_helpers, "write_json"):
+            client = factory.return_value.__enter__.return_value
+            client.addrs, client.target = ["n1"], 0
+            client.last = {"send_ns": 5, "end_ns": 15, "redirects": 0}
+
+            def sample(read, deleted, verify=True, put=Reply(Version=1), delete=Reply(Version=2)):
+                client.call.side_effect = [put, read, delete, deleted, Reply()]
+                _d4_helpers.availability(server, ["n1"], "case", 0, check_reads=verify)
+
+            value = random.Random(server.key("availability/case/n1")).randbytes(24)
+            live = Reply(Version=1, Value=value)
+            absent = Reply("NOT_FOUND")
+            sample(live, absent)
+            sample(absent, live, verify=False)  # Both are definite and timely.
+            sample(absent, absent, put=Reply("OVERLOADED"), delete=absent)
+            sample(live, live, delete=Reply("OVERLOADED"))
+            self.fails("value or version", sample, Reply(Version=2, Value=value), absent)
+            self.fails("value or version", sample, Reply(Version=1, Value=b"wrong"), absent)
+            self.fails("value or version", sample, absent, absent)
+            self.fails("deleted key", sample, live, live)
+
+    def test_expiry_on_the_new_leader_uses_the_original_ack(self):
+        server = Server()
+        args = (server, "n2", ["n2", "n3"], b"key", 100, 1_000_000_000)
+        with patch.object(d4_transitions, "Client") as factory, patch.object(d4_transitions, "hold_until") as hold:
+            client = factory.return_value.__enter__.return_value
+            client.last = {"send_ns": 1_200_000_000}
+            client.get.return_value = Reply("NOT_FOUND")
+            d4_transitions._expiry_read(*args)
+            hold.assert_called_once_with(1.2)
+            factory.assert_called_once_with(server, names=["n2", "n3"], first="n2")
+            client.get.return_value = Reply(Version=1, Value=b"stale")
+            self.fails("SEM-005", d4_transitions._expiry_read, *args)
+            client.last["send_ns"] -= 1
+            with self.assertRaises(InfraError):
+                d4_transitions._expiry_read(*args)
+
+    def test_isolated_snapshot_may_defer_but_must_cover_acks_on_success(self):
+        server = Server(admin=Mock(), node_names=lambda: ["n1", "n2", "n3"], cluster_status=lambda node: {
+            "node": node, "role": "follower", "leader": "n1", "members": ["n1", "n2", "n3"],
+            "applied_index": 104})
+        with patch.object(d4_transitions, "_snapshot_counter") as counter, \
+                patch.object(d4_transitions, "admin_stats_at") as stats:
+            def snapshot(index, stored, after, code=200):
+                counter.side_effect = [3, after]
+                stats.return_value = {"snapshot_index": stored}
+                server.admin.return_value = (code, {"snapshot_index": index}, {})
+                return d4_transitions._member_snapshot(server, "n2", 100, isolated=True)
+            self.assertIsNone(snapshot(0, 0, 3, 409))
+            self.assertIsNone(snapshot(0, 0, 3, 503))
+            self.assertEqual(snapshot(101, 102, 5), 102)
+            self.fails("omitted acknowledged", snapshot, 99, 99, 4)
+            self.fails("inconsistent snapshot", snapshot, 101, 100, 4)
+            self.fails("inconsistent snapshot", snapshot, 105, 105, 4)
+            self.fails("did not advance", snapshot, 100, 100, 3)
+
+    def test_held_read_recovery_and_synchronous_write_fallback(self):
+        server = Server(schema=SCHEMA, bound_node=lambda: "n2")
+        old, new = Reply(Version=1, Value=b"v1"), Reply(Version=2, Value=b"v2")
+        crash._visibility_result(server, None, None, old)
+        crash._visibility_result(server, Reply("TIMEOUT"), old, new)
+        crash._visibility_result(server, None, new, new)
+        self.fails("observed value", crash._visibility_result, server, None, new, old)
+        self.fails("observed value", crash._visibility_result, server, Reply(Version=2), old, old)
+        self.fails("observed value", crash._visibility_result, server, Reply("NOT_LEADER"), old, new)
+        self.fails("wrong version", crash._visibility_result, server, None, Reply(Version=3, Value=b"v2"), new)
+        with patch.object(crash, "_visibility_probe", side_effect=[False, False, True]) as probe:
+            crash.visible_before_durable(server)
+            self.assertEqual([c.args[1:] for c in probe.call_args_list],
+                             [("n2", "fsync"), ("n2", "write"), ("n1", "write")])
+        with patch.object(crash, "_visibility_probe", return_value=False), self.assertRaises(InfraError):
+            crash.visible_before_durable(server)
 
     def test_crash_during_snapshot_cuts_every_point(self):
         class Ledger:

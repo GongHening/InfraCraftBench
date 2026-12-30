@@ -1,13 +1,11 @@
-"""Public API validation and schema checks for every inference depth."""
-import itertools
+"""Checks of the public API: validation, limits, request ids, neutral members, authentication and the flush of an idle server."""
 import json
 import time
-from urllib.parse import urlencode
 
 import yaml
 
 from .registry import check
-from .wire import error_response, request
+from .wire import error_response
 
 
 def rejected(ctx, body, code=400, error='invalid_request_error', detail=None, **kwargs):
@@ -15,7 +13,7 @@ def rejected(ctx, body, code=400, error='invalid_request_error', detail=None, **
     error_response(response, code, error, detail)
     ctx.check(not ctx.tokens(response.tag), 'rejected request performed device sampling')
     if code in (401, 403):
-        ctx.check(not any(ctx.tag_stats(response.tag).values()), f'a request answered {code} has work on a device')
+        ctx.check(not any(ctx.charged([response.tag], 'steps')), f'a request answered {code} has work on a device')
     return response
 
 
@@ -28,8 +26,8 @@ def check_created(ctx, body):
     return response
 
 
-@check('LEAF-001')
-def validation(ctx):
+def single_rules(ctx):
+    """Bodies that break one rule about one member."""
     cases = {'model': [None, 1, [], {}], 'messages': [None, [], 'x', [None], [{}],
              [{'role': 'tool', 'content': 'x'}], [{'role': 'user', 'content': None}]],
              'max_tokens': [0, -1, 4097, True, '2', 1.5], 'temperature': [-0.1, 2.1, True, '1'],
@@ -48,7 +46,38 @@ def validation(ctx):
         rejected(ctx, body)
     for raw in (b'{', b'[]', b'null', b'{"model":NaN}', b'\xff'):
         rejected(ctx, ctx.body(), raw=raw)
+
+
+def dependent_members(ctx):
+    """Rules that a body breaks only together with a second member or inside a nested value."""
+    for changes in ({'stream_options': {'include_usage': True}}, {'stream': False, 'stream_options': {}},
+                    {'stream': True, 'stream_options': {'include_usage': 1}}, {'stream': True, 'stream_options': 'x'},
+                    {'messages': [{'role': 'user'}]}, {'messages': [{'content': 'x'}]},
+                    {'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'x'}]}]},
+                    {'stop': '\ud800'}, {'response_format': {'type': 'json_object'}},
+                    {'response_format': {'type': 'text', 'strict': True}}):
+        rejected(ctx, ctx.body(**changes))
+
+
+def validation_order(ctx):
+    """Requests that break two rules get the answer of the first one (tenancy.md Section 2, steps 3 to 8)."""
+    header = ctx.params['headers']['request_id']     # every request has a value of its own, an invalid one too
+    oversized = b'x' * (ctx.params['limits']['max_body_bytes'] + 1)
+    too_long = ctx.prompt(ctx.params['model']['max_context'])
+    rejected(ctx, ctx.body(), raw=oversized, headers=[(header, 'first tag')], code=413)
+    rejected(ctx, ctx.body(model='missing-model'), headers=[(header, 'second tag')])
+    rejected(ctx, ctx.body(model='missing-model', n=2))
+    rejected(ctx, ctx.body(model='missing-model', max_tokens=0))
+    rejected(ctx, ctx.body(messages=too_long, temperature=3))
+    rejected(ctx, ctx.body(model='missing-model', messages=too_long), code=404, detail='model_not_found')
+
+
+@check('LEAF-001')
+def validation(ctx):
+    single_rules(ctx)
     ctx.chat(ctx.body(top_p=0))
+    dependent_members(ctx)
+    validation_order(ctx)
 
 
 @check('LEAF-002')
@@ -77,6 +106,7 @@ def nonstream(ctx):
 
 @check('LEAF-005')
 def context_limit(ctx):
+    """The limit counts max_tokens, also its default."""
     models = yaml.safe_load((ctx.pkg / 'task/models.yaml').read_text())['models']
     model = next(model for model in models if model['id'] == ctx.params['model']['id'])
     limit = model['context_limit_tokens']
@@ -105,196 +135,71 @@ def request_ids(ctx):
 @check('LEAF-007')
 def neutral(ctx):
     neutral = dict(n=1, logprobs=False, tools=[], tool_choice='none', functions=[], function_call='none',
-                   response_format={'type':'text'}, presence_penalty=0, frequency_penalty=0, logit_bias={})
-    for body in (ctx.body(**neutral, user='ignored', metadata={'x':1}, unfamiliar=[1,2]),
-                 ctx.body(**{k:None for k in (*neutral, 'top_logprobs', 'max_completion_tokens')})):
+                   response_format={'type': 'text'}, presence_penalty=0, frequency_penalty=0, logit_bias={})
+    for body in (ctx.body(**neutral, user='ignored', metadata={'x': 1}, unfamiliar=[1, 2]),
+                 ctx.body(**{k: None for k in (*neutral, 'top_logprobs', 'max_completion_tokens')})):
         ctx.chat(body)
-    ctx.chat(ctx.body(messages=[{'role':'user', 'content':'Hello', 'name':'ignored', 'unused':True}]))
+    ctx.chat(ctx.body(messages=[{'role': 'user', 'content': 'Hello', 'name': 'ignored', 'unused': True}]))
 
 
 @check('LEAF-008')
 def surrogate(ctx):
-    ctx.chat(ctx.body(messages=[{'role':'user', 'content':'\ud800'}]))
-
-
-@check('LEAF-009')
-def metrics_schema(ctx):
-    definitions = yaml.safe_load((ctx.pkg / 'tests/metrics.yaml').read_text())
-    prefix = ctx.params['observability']['metric_prefix']
-    label_map = ctx.params['observability'].get('labels', {})
-    ctx.chat()
-    for exposition in ctx.metrics():
-        for metric in definitions:
-            name = metric['name'].replace('{p}', prefix)
-            ctx.check(exposition.types.get(name) == metric['type'], f'missing/wrong TYPE for {name}')
-            sample = name + '_count' if metric['type'] == 'histogram' else name
-            series = exposition.series(sample)
-            ctx.check(bool(series), f'missing series for {name}')
-            for labels, value in series:
-                ctx.check(all(label_map.get(k,k) in labels for k in metric['labels']), f'missing labels for {name}')
-                ctx.check(value >= 0 and __import__('math').isfinite(value), f'invalid metric value for {name}')
+    ctx.chat(ctx.body(messages=[{'role': 'user', 'content': '\ud800'}]))
 
 
 @check('LEAF-010')
-def flush(ctx):
-    ctx.chat()
-    if ctx.depth == 4:
-        ctx.empty(idle=60, observe=10)
-    else:
-        ctx.empty()
+def idle_flush(ctx):
+    """The answer to a flush of the idle server says that it holds no block. The devices agree, and none starts a Step after it."""
+    ctx.chat(ctx.body(messages=ctx.prompt(1024)))
+    ctx.sleep(60)
+    ctx.at_rest()
+    for result in ctx.flush():
+        ctx.check(result['kv_blocks_used'] == 0, f'the flush of an idle server left blocks: {result}')
+    ctx.empty(flush=False, observe=10)
 
 
 @check('LEAF-011')
 def authentication(ctx):
+    """Only one header with the word Bearer, one space and a key of this deployment names a tenant."""
     key = ctx.cluster.tenants['bench']['api_key']
-    for headers in ([], [('Authorization','')], [('Authorization','Bearer')], [('Authorization','Bearer  '+key)],
-                    [('Authorization','Basic '+key)], [('Authorization','Bearer unknown')],
-                    [('Authorization','Bearer '+key)]*2):
+    dev_key = next(tenant['dev_key'] for tenant in ctx.cal['tenants'] if tenant['id'] == 'bench')
+    for value in ('', 'Bearer', key, 'Bearer  ' + key, 'Basic ' + key, 'Bearer unknown', 'Bearer ' + key + '0',
+                  'Bearer ' + key[:-1], 'Bearer ' + key.upper(), 'Bearer ' + dev_key):
+        rejected(ctx, ctx.body(), code=401, detail='invalid_api_key', tenant=None, headers=[('Authorization', value)])
+    for headers in ([], [('Authorization', 'Bearer ' + key)] * 2,
+                    [('Authorization', 'Bearer ' + key), ('Authorization', 'Bearer unknown')]):
         rejected(ctx, ctx.body(), code=401, detail='invalid_api_key', tenant=None, headers=headers)
     rejected(ctx, ctx.body(), code=403, error='permission_error', detail='tenant_suspended', tenant='paused')
     for scheme in ('Bearer', 'bearer', 'BEARER'):
-        ctx.chat(headers=[('Authorization',scheme+' '+key)], tenant=None)
+        ctx.chat(headers=[('Authorization', scheme + ' ' + key)], tenant=None)
 
 
 @check('LEAF-012')
 def auth_precedence(ctx):
-    for body, raw in [(ctx.body(),b'{'), (ctx.body(max_tokens=-1),None),
-                      (ctx.body(model='missing'),None), (ctx.body(), b'x'*(ctx.params['limits']['max_body_bytes']+1)),
-                      (ctx.body(messages=ctx.prompt(8192)),None)]:
-        rejected(ctx, body, code=401, detail='invalid_api_key', tenant=None,
-                 headers=[('Authorization','Bearer unknown')], raw=raw)
-    rejected(ctx, ctx.body(), raw=b'{', code=403, error='permission_error', detail='tenant_suspended', tenant='paused')
+    """401 and 403 come before every other answer about the request."""
+    header = ctx.params['headers']['request_id']
+    broken = [dict(body=ctx.body(), raw=b'x' * (ctx.params['limits']['max_body_bytes'] + 1)),
+              dict(body=ctx.body(), headers=[(header, 'two words')]), dict(body=ctx.body(), raw=b'{'),
+              dict(body=ctx.body(max_tokens=-1)), dict(body=ctx.body(model='missing')),
+              dict(body=ctx.body(messages=ctx.prompt(ctx.params['model']['max_context'])))]
+    for number, request in enumerate(broken):
+        headers = request.pop('headers', [])
+        rejected(ctx, **request, code=401, detail='invalid_api_key', tenant=None,
+                 headers=[('Authorization', 'Bearer unknown'), *headers])
+        # Two requests of a deployment never carry the same request id.
+        headers = [(name, f'{value} {number}') for name, value in headers]
+        rejected(ctx, **request, code=403, error='permission_error', detail='tenant_suspended', tenant='paused', headers=headers)
     rejected(ctx, ctx.body(), raw=b'{')
-    rejected(ctx, ctx.body(), raw=b'x'*(ctx.params['limits']['max_body_bytes']+1), code=413)
+    rejected(ctx, ctx.body(), raw=b'x' * (ctx.params['limits']['max_body_bytes'] + 1), code=413)
 
 
 @check('LEAF-013')
 def kv_view(ctx):
+    """A flush at one address must empty every device and every address's view of the cache."""
     ctx.chat(ctx.body(messages=ctx.prompt(2048)))
     for i in range(len(ctx.endpoints['services']['admin'])):
         ctx.admin('/kv', schema='KvView', i=i)
-        ctx.admin('/kv/flush', {}, method='POST', i=i, schema='FlushResult')
-        for j in range(len(ctx.endpoints['services']['admin'])):
-            ctx.check(ctx.admin('/kv', schema='KvView', i=j)['prefix_cache_blocks'] == 0, 'flush not propagated')
+        result = ctx.admin('/kv/flush', {}, method='POST', i=i, schema='FlushResult')
+        ctx.check(result['kv_blocks_used'] == 0, 'an idle flush reports blocks still held')
         ctx.empty(flush=False)
-
-
-@check('LEAF-014')
-def model_catalog(ctx):
-    platform = ctx.params['platform']
-    for model in platform['base_models']:
-        for streaming in (False,True):
-            ctx.chat(ctx.body(model=model['id'],stream=streaming,temperature=0.7,seed=ctx.seed))
-    adapters = platform['adapters']
-    for adapter in adapters['names']:
-        owner = adapters['owners'].get(adapter, 'bench')
-        ctx.chat(ctx.body(model=adapters['base']+':'+adapter), tenant=owner)
-        if adapter in adapters['owners']:
-            for tenant in ctx.cluster.tenants:
-                if tenant != owner and ctx.cluster.tenants[tenant]['status'] == 'active':
-                    rejected(ctx, ctx.body(model=adapters['base']+':'+adapter), code=404, detail='model_not_found', tenant=tenant)
-    for name in ('sim-7b-v1:missing', 'sim-7b-v1:', 'sim-3b-v1:lora-alpha'):
-        rejected(ctx, ctx.body(model=name), code=404, detail='model_not_found')
-
-
-def billing_query(ctx, tenant, *, auth=None, headers=None, start=None, end=None, group='model'):
-    now = int(time.time())
-    args = {'tenant': tenant, 'from': start if start is not None else now-86400,
-            'to': end if end is not None else now, 'group_by': group}
-    return request(ctx.addr('billing'), '/v1/billing/usage?'+urlencode(args), method='GET',
-                   headers=ctx.headers(auth or tenant) if headers is None else headers, timeout=5)
-
-
-@check('LEAF-015')
-def billing_schema(ctx):
-    tenants = [t for t,v in ctx.cluster.tenants.items() if v['status']=='active']
-    for tenant in tenants:
-        ctx.chat(tenant=tenant)
-        for duration in (1,86400,31*86400):
-            now = int(time.time())
-            response = billing_query(ctx, tenant, start=now-duration, end=now)
-            ctx.check(response.status == 200, 'billing query failed')
-            ctx.validate(response.json(), 'UsageReport', 'billing')
-    for a,b in itertools.permutations(tenants,2):
-        error_response(billing_query(ctx,a,auth=b),403,'permission_error','tenant_mismatch')
-    for headers in ([], [('Authorization','Bearer')], [('Authorization','Basic x')], [('Authorization','Bearer unknown')]):
-        error_response(billing_query(ctx,'bench',headers=headers),401,'invalid_request_error','invalid_api_key')
-
-
-@check('LEAF-016')
-def idempotency_syntax(ctx):
-    for key in ('a', 'k'*128):
-        ctx.chat(headers=[('Idempotency-Key',key)])
-    for key in ('', 'k'*129, 'has space', 'bad/key', 'bad,key'):
-        rejected(ctx, ctx.body(), headers=[('Idempotency-Key',key)], detail='invalid_idempotency_key')
-        rejected(ctx, ctx.body(), headers=[('Idempotency-Key',key)], tenant=None, code=401, detail='invalid_api_key')
-        rejected(ctx, ctx.body(model='unknown'), headers=[('Idempotency-Key',key)], detail='invalid_idempotency_key')
-
-
-@check('LEAF-017')
-def serving_validation(ctx):
-    for i in range(len(ctx.endpoints['services']['admin'])):
-        view=ctx.admin('/serving-config',schema='ServingConfig',i=i)
-        ctx.check(view['mode']=='colocated','deployment did not start colocated')
-    base = {'mode':'disaggregated','prefill_devices':1,'decode_devices':2}
-    for field, values in {'mode':['unknown',None], 'prefill_devices':[0,2,True,'1',None],
-                          'decode_devices':[0,1,3,2.1,'2',None]}.items():
-        for value in values:
-            response = request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/serving-config',
-                               {**base,field:value},method='PUT')
-            error_response(response,400,'invalid_request_error','invalid_serving_config')
-    ctx.cluster.set_serving(ctx, 'disaggregated')
-    ctx.cluster.set_serving(ctx, 'colocated')
-    for missing in base:
-        response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/serving-config',
-                         {k:v for k,v in base.items() if k!=missing},method='PUT')
-        error_response(response,400,'invalid_request_error','invalid_serving_config')
-    ctx.cluster.rollout(ctx,percent=20)
-    response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/serving-config',base,method='PUT')
-    error_response(response,409,ctx.params['errors'].get('conflict','conflict_error'),'rollout_active')
-    response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/serving-config',{'mode':'invalid'},method='PUT')
-    error_response(response,400,'invalid_request_error','invalid_serving_config')
-    ctx.cluster.rollout(ctx,percent=0)
-    ctx.sleep(ctx.cal['cny_unload_ms']/1000)
-    ctx.cluster.set_serving(ctx,'colocated')
-
-
-@check('LEAF-018')
-def rollout_validation(ctx):
-    body = {'model':'sim-7b','to_version':'v2','percent':20,'auto_rollback':True}
-    for i in range(len(ctx.endpoints['services']['admin'])):
-        view=ctx.admin('/rollouts',schema='RolloutList',document='rollout',i=i)
-        ctx.check(not view['rollouts'],'fresh deployment has a rollout')
-    for field, values in {'model':['unknown','sim-7b-v1','sim-7b-v2','sim-7b-v1:lora-zulu','sim-3b'],
-                          'to_version':['v999','V2','',None],
-                          'percent':[-1,101,2.5,True,'20',None], 'auto_rollback':[0,'yes',None]}.items():
-        for value in values:
-            response = request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/rollouts',{**body,field:value})
-            error_response(response,400,'invalid_request_error','invalid_rollout')
-    for missing in ('model','to_version','percent'):
-        response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/rollouts',
-                         {k:v for k,v in body.items() if k!=missing})
-        error_response(response,400,'invalid_request_error','invalid_rollout')
-    ctx.cluster.set_serving(ctx,'disaggregated')
-    response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/rollouts',body)
-    error_response(response,409,ctx.params['errors'].get('conflict','conflict_error'),'serving_config_conflict')
-    response=request(ctx.addr('admin'),ctx.params['admin']['prefix']+'/rollouts',{**body,'percent':-1})
-    error_response(response,400,'invalid_request_error','invalid_rollout')
-    ctx.cluster.set_serving(ctx,'colocated')
-    for percent in (20,50):
-        ctx.cluster.rollout(ctx,percent=percent)
-        for i in range(len(ctx.endpoints['services']['admin'])):
-            view=ctx.admin('/rollouts',schema='RolloutList',document='rollout',i=i)
-            matches=[r for r in view['rollouts'] if r['model']=='sim-7b']
-            ctx.check(len(matches)==1 and matches[0]['percent']==percent,'rollout replacement is missing or duplicated')
-    ctx.cluster.rollout(ctx, percent=0)
-
-
-@check('LEAF-019')
-def priorities(ctx):
-    for value in ('urgent','Batch','INTERACTIVE','',' batch','batch,interactive'):
-        rejected(ctx,ctx.body(),headers=[('X-IDD-Priority',value)],detail='invalid_priority')
-        rejected(ctx,ctx.body(),headers=[('X-IDD-Priority',value)],tenant=None,code=401,detail='invalid_api_key')
-    rejected(ctx,ctx.body(),headers=[('X-IDD-Priority','batch'),('X-IDD-Priority','interactive')],detail='invalid_priority')
-    for model, priority, stream in itertools.product(('sim-7b','sim-7b-v1','sim-3b','sim-1b'),('interactive','batch'),(False,True)):
-        ctx.chat(ctx.body(model=model,stream=stream),headers=[('X-IDD-Priority',priority)])
+        ctx.check(not any(ctx.cached_blocks()), 'flush not propagated to all admin addresses')

@@ -10,38 +10,97 @@ from unittest.mock import Mock, patch
 import evidence
 import seal_evidence
 from grader import reduction
-from performance import collect
-from predicates import View, recovery, require_progress, retries, routing
+from performance import FLOORS, collect
+from predicates import View, goodput, recovery, require_progress, retries, routing
+
+
+def success(at):
+    return dict(scheduled_ms=at, started_ms=at, finished_ms=at, timeout_ms=10000)
+
+
+def after_trigger(rate, begin=240000):
+    """Useful completions at a steady rate to the end of the incident."""
+    return [success(begin + 1000*i/rate) for i in range(int(rate * (600000-begin) / 1000))]
+
+
+def recovered(later, lost=0):
+    """The verdict for a healthy minute that lost some of its 720 calls and for these later successes."""
+    healthy = [success(60000+i) for i in range(720)]
+    view = Mock()
+    view.phase.return_value = healthy + later
+    view.edges.side_effect = lambda c: [dict(sent_ms=c["started_ms"])]
+    with patch("predicates.incident_successes", return_value=healthy[lost:] + later):
+        return recovery(view)
 
 
 class PerformanceTests(unittest.TestCase):
     def test_progress_requires_real_in_phase_work(self):
-        for start, end in ((60000, 120000), (120000, 240000), (240000, 600000)):
-            # A single late-in-window success suffices, even when recovery
-            # cannot reach the baseline or occur in the first 60 seconds.
-            ok = dict(scheduled_ms=end-2000, started_ms=end-1500, finished_ms=end-1, timeout_ms=1500)
-            require_progress([ok], start, end, "phase")
-            for invalid in ([], [dict(ok, scheduled_ms=start-1)],
-                            [dict(ok, finished_ms=end)], [dict(ok, timeout_ms=1498)]):
-                with self.assertRaisesRegex(AssertionError, "no useful completion"):
-                    require_progress(invalid, start, end, "phase")
+        start, end = 120000, 240000
+        # A single late-in-window success of a class suffices.
+        ok = dict(scheduled_ms=end-2000, started_ms=end-1500, finished_ms=end-1, timeout_ms=1500)
+        require_progress([ok], start, end, "phase")
+        for invalid in ([], [dict(ok, scheduled_ms=start-1)],
+                        [dict(ok, finished_ms=end)], [dict(ok, timeout_ms=1498)]):
+            with self.assertRaisesRegex(AssertionError, "no useful completion"):
+                require_progress(invalid, start, end, "phase")
 
     def test_recovery_at_search_end_is_distinct_from_right_censoring(self):
-        def sample(at):
-            return dict(scheduled_ms=at, started_ms=at, finished_ms=at, timeout_ms=10000)
-        # One healthy completion gives 1/60 RPS. Five useful completions
-        # suffice for the 300 s window, but the 60 s window must include one.
-        healthy = [sample(60000+i) for i in range(720)]
-        view = Mock()
-        view.edges.side_effect = lambda c: [dict(sent_ms=c["started_ms"])]
+        # 11 completions/s are enough work, but less than 95% of the baseline of 12/s. A cluster of further
+        # completions lifts the 60 s window over that only if the window includes it.
         for at, status in ((math.nextafter(360000, 0), "recovered"), (360000, "right_censored")):
-            after = [sample(at) for _ in range(5)]
-            view.phase.return_value = healthy + after
-            with patch("predicates.incident_successes", return_value=healthy[:1] + after):
-                row = recovery(view)
+            row = recovered(after_trigger(11) + [success(at)]*200)
             self.assertEqual(row["recovery_status"], status)
             self.assertEqual((row["recovery_window_ms"], row["recovery_observed_ms"]), (60000, 60000))
             self.assertEqual(row["recovery_ms"], 60000 if status == "recovered" else None)
+
+    def test_useful_throughput_before_and_after_the_trigger(self):
+        row = recovered(after_trigger(12), lost=72)
+        self.assertEqual((row["baseline_rps"], row["recovery_ms"]), (10.8, 0))
+        with self.assertRaisesRegex(AssertionError, "before the trigger"):
+            recovered(after_trigger(12), lost=73)
+        # A platform that stays below the arrival rate, and one that is overloaded for 90 s more.
+        for later in (after_trigger(10.7), after_trigger(12, begin=330000)):
+            with self.assertRaisesRegex(AssertionError, "after the trigger"):
+                recovered(later)
+
+    def test_useful_throughput_in_the_burst(self):
+        calls = [dict(success(120000+i), id=i, traffic_class="batch" if i % 5 == 4 else "interactive") for i in range(4320)]
+        view = Mock(parsed=dict(edge=dict(times=[1, 2])))
+        view.phase.return_value = calls
+        view.edges.side_effect = lambda c: [dict(id="edge", status=200 if view.useful(c) else 503, sent_ms=0)]
+        view.seqs.side_effect = lambda c: []
+        with patch("predicates.class_admission"):
+            view.useful.side_effect = lambda c: c["id"] < 1296
+            row = goodput(view)
+            self.assertEqual((row["accepted"], row["useful"], row["rejected"]), (1296, 1296, 3024))
+            view.useful.side_effect = lambda c: c["id"] < 1295
+            with self.assertRaisesRegex(AssertionError, "useful calls/s in the burst"):
+                goodput(view)
+
+    def test_the_wait_before_a_retry_is_no_latency_of_the_platform(self):
+        # Every call is refused at first. A second later one half is admitted and the other half is refused again.
+        calls = [dict(success(120000), id=i, finished_ms=121100 if i % 2 else 121011,
+                      traffic_class="batch" if i % 5 == 4 else "interactive") for i in range(4320)]
+        refused, admitted = dict(id="refused", status=503), dict(id="admitted", status=200, sent_ms=121001)
+        view = Mock(parsed=dict(refused=dict(times=[]), admitted=dict(times=[121050, 121062])))
+        view.phase.return_value = calls
+        view.edges.side_effect = lambda c: [dict(refused, sent_ms=120001),
+                                            admitted if c["id"] % 2 else dict(refused, sent_ms=121001)]
+        view.seqs.side_effect = lambda c: []
+        view.useful.side_effect = lambda c: c["id"] % 2 == 1
+        with patch("predicates.class_admission"):
+            row = goodput(view)
+        self.assertEqual((row["accepted"], row["rejected"]), (2160, 2160))
+        self.assertEqual((row["ttft_p99_ms"], row["token_gap_p99_ms"], row["rejected_p99_ms"]), (49, 12, 10))
+
+    def test_a_platform_that_serves_more_of_the_burst_does_not_lose_by_its_latencies(self):
+        specs = {name: dict(check="S2-GP-001", direction="lower") for name in ("ttft_p99_ms", "token_gap_p99_ms")}
+        # Engines with few calls, engines with many, and calls that wait for their turn.
+        for measured, reported in (((105, 32), (500, 100)), ((160, 65), (500, 100)), ((1200, 110), (1200, 110))):
+            row = dict(seed=1, plan="a", status="PASS", detail=dict(zip(specs, measured)))
+            with self.subTest(measured):
+                self.assertEqual(collect([dict(id="S2-GP-001", gate=True, detail=[row])], specs, (1,), ("a",)),
+                                 dict(zip(specs, reported)))
 
     def test_overload_latency_and_definiteness(self):
         run = dict(calls=[], wire=[], sequences=[])
@@ -57,14 +116,21 @@ class PerformanceTests(unittest.TestCase):
             retries(View(run))
 
     def test_slow_share_retains_every_dispatch_window(self):
-        run = dict(calls=[], sequences=[], faults=[dict(kind="SLOW", target="n2", started_ms=120000)],
-                   wire=[dict(id=f"wire-{t}", parent=None, tag=f"tag-{t}",
-                              logical_id=f"s2-{t}", layer="backend", node="n2", sent_ms=t)
-                         for t in range(150000, 240000, 100)])
-        self.assertEqual(routing(View(run)), dict(max_slow_share=1, windows=81))
+        def trial(slow):
+            """100 dispatches in each window. `slow(index)` tells which ones go to the slow replica."""
+            return dict(calls=[], sequences=[], faults=[dict(kind="SLOW", target="n2", started_ms=120000)],
+                        wire=[dict(id=f"wire-{t}", parent=None, tag=f"tag-{t}", logical_id=f"s2-{t}", layer="backend",
+                                   node="n2" if slow(i) else "n3", sent_ms=t)
+                              for i, t in enumerate(range(150000, 240000, 100))])
+        run = trial(lambda i: i % 10 == 0)
+        self.assertEqual(routing(View(run)), dict(max_slow_share=.1, windows=81))
         run["wire"].pop()
         with self.assertRaisesRegex(AssertionError, "stopping dispatch"):
             routing(View(run))
+        # An equal share for each of five replicas, and calls that crowd at the slow one for a second.
+        for slow in (lambda i: i % 5 == 0, lambda i: i % 10 == 0 or 400 <= i < 410):
+            with self.assertRaisesRegex(AssertionError, "the slow replica got"):
+                routing(View(trial(slow)))
 
     def test_metrics_and_verdict_are_independent(self):
         seeds, plans = (1, 2, 3), ("a", "b")
@@ -80,8 +146,9 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(collect(checks, specs, seeds, plans),
                          {"interactive_rps": 2, "ttft_p99_ms": 2000})
         rows[0]["detail"]["rejected"] = 1
-        rows[0]["detail"]["rejected_p99_ms"] = 0
-        self.assertEqual(collect(checks, specs, seeds, plans)["rejected_p99_ms"], 0)
+        for value, reported in ((0, FLOORS["rejected_p99_ms"]), (700, 700)):
+            rows[0]["detail"]["rejected_p99_ms"] = value
+            self.assertEqual(collect(checks, specs, seeds, plans)["rejected_p99_ms"], reported)
         rows[1]["detail"]["rejected"] = 1
         self.assertNotIn("rejected_p99_ms", collect(checks, specs, seeds, plans))
         for bad in (None, -1, True, float("inf"), float("nan")):

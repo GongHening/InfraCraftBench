@@ -1,46 +1,47 @@
-"""Independently witnessed fixed-rank kills and worker TCP partitions."""
+"""Planned faults of one job: verified moments, signals, a worker partition and storage mutations."""
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
-import stat
-import struct
 import os
 from pathlib import Path
 import select
-import signal
 import shutil
+import signal
+import stat
+import struct
 import threading
 import time
 
 from .multinode_checkpoints import SHARDS, checkpoint_root, file_digest
-from .multinode_observe import identity
+from .multinode_controller import ControllerTrace, killed_line
+from .multinode_observe import identity, task_stat
+from .multinode_probe import SubmissionFailure
+
+# The FUSE observer waits this long for a checkpoint operation after all ranks are ready.
+OPERATION_SECONDS = 30
+# How long to keep an unreplaced process stopped before cleanup. The public restart deadline is separate.
+REPLACEMENT_SECONDS = 45
 
 
 def proxy_gates(plan):
-    if plan["kind"] not in {"kill", "rank_kill", "enospc_retry", "enospc_fail"}:
-        return {}
-    fault, = plan["faults"]
-    step = fault["trigger_step"]
-    prefix = rf"^ckpt/[A-Za-z0-9_-]+/\.staging-{step}-[^/]+/"
-    if fault["kind"] == "ENOSPC":
-        return {"worker-0": {"op": "write", "path": prefix + r"extra\.json$",
-                             "payload": True, "min_offset": 1}}
-    phase = fault["phase"]
-    if phase in ("before_checkpoint", "shard_write"):
-        op = "model_start" if phase == "before_checkpoint" else "model_tail"
-        return {"worker-0": {"op": op, "path": prefix + r"(model\.safetensors|\.tmp[^/]+)$",
-                             "payload": True}}
-    if phase == "shard_fsync":
-        return {"worker-0": {"op": "fsync", "path": prefix + r"model\.safetensors$"}}
-    if phase in ("manifest_publish", "before_publish"):
-        return {"worker-0": {"op": "fsync", "path": prefix + r"manifest\.json$"}}
-    if phase == "retention":
-        return {name: {"op": "readdir", "path": r"^ckpt/[A-Za-z0-9_-]+$", "commit": step}
-                for name in ("worker-0", "controller")}
-    return {}
+    """The operation of worker-0's view that is held for each planned fault, None where there is none."""
+    def gate(fault):
+        step, job = fault.get("trigger_step"), r"^ckpt/[A-Za-z0-9_-]+/"
+        staging = job + rf"\.staging-{step}-[^/]+/"
+        return {
+            "ENOSPC": {"op": "write", "path": staging + r"extra\.json$", "payload": True, "min_offset": 1},
+            "shard_write": {"op": "model_tail", "path": staging + r"(model\.safetensors|\.tmp[^/]+)$", "payload": True},
+            "before_publish": {"op": "fsync", "path": staging + r"manifest\.json$"},
+            "published": {"op": "renamed", "path": job + rf"{step}$"},
+            "completion": {"op": "changed", "path": job + ".+", "commit": step},
+        }.get(fault.get("phase", fault["kind"]))
+
+    return [gate(fault) for fault in plan["faults"]]
 
 
 def model_shapes():
@@ -55,7 +56,7 @@ def model_shapes():
     return shapes
 
 
-def model_proof(data, expected, *, first=False):
+def model_proof(data, expected):
     """Match the exact schema and reproduce state.tensor_digest without loading participant code."""
     size = int.from_bytes(data[:8], "little")
     if not 0 < size <= 128 * 1024 or len(data) < size + 8:
@@ -74,22 +75,19 @@ def model_proof(data, expected, *, first=False):
                 or type(stop) is not int or stop - start != 4 * math.prod(dims)):
             raise ValueError("unexpected model tensor layout")
         ranges.append((start, stop))
-        if not first:
-            meta = json.dumps(dict(name=name, dtype="torch.float32", shape=dims),
-                              sort_keys=True, separators=(",", ":")).encode()
-            digest.update(struct.pack("<Q", len(meta)) + meta + struct.pack("<Q", stop - start))
-            digest.update(values[start:stop])
+        meta = json.dumps(dict(name=name, dtype="torch.float32", shape=dims),
+                          sort_keys=True, separators=(",", ":")).encode()
+        digest.update(struct.pack("<Q", len(meta)) + meta + struct.pack("<Q", stop - start))
+        digest.update(values[start:stop])
     last = 0
     for start, stop in sorted(ranges):
         if start != last:
             raise ValueError("noncontiguous model tensor data")
         last = stop
-    proof = {"header_sha256": hashlib.sha256(data[:8+size]).hexdigest(), "model_bytes": 8+size+last}
-    if not first:
-        if len(values) != last or digest.hexdigest() != expected:
-            raise ValueError("model write does not match checkpoint_ready")
-        proof["model_digest"] = digest.hexdigest()
-    return proof
+    if len(values) != last or digest.hexdigest() != expected:
+        raise ValueError("model write does not match checkpoint_ready")
+    return {"header_sha256": hashlib.sha256(data[:8+size]).hexdigest(), "model_bytes": 8+size+last,
+            "model_digest": digest.hexdigest()}
 
 
 def read_held_file(path, inode, limit, *, prefix=None):
@@ -109,6 +107,7 @@ def read_held_file(path, inode, limit, *, prefix=None):
 
 
 def verify_staging(paused, root, job, cohort, request, ready):
+    """Prove that the held operation belongs to the planned checkpoint and carries the ranks' real state."""
     phase, step = request["phase"], request["trigger_step"]
     stage = root / f".staging-{step}-{cohort}"
     name = Path(paused["path"]).name
@@ -116,7 +115,7 @@ def verify_staging(paused, root, job, cohort, request, ready):
             or not stage.is_dir() or (root / str(step)).exists() or not paused["inode"]):
         raise RuntimeError("unbound staged checkpoint")
     path = stage / name
-    if phase in ("manifest_publish", "before_publish"):
+    if phase == "before_publish":
         if paused["op"] != "fsync" or name != "manifest.json":
             raise RuntimeError("not a manifest flush")
         raw = read_held_file(path, paused["inode"], 1 << 20)
@@ -133,76 +132,186 @@ def verify_staging(paused, root, job, cohort, request, ready):
                 paused.update(model_proof(shard, ready["state_digest"]["model"]))
         paused["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         return
-    first = phase == "before_checkpoint"
-    if phase == "shard_fsync":
-        if paused["op"] != "fsync" or name != "model.safetensors":
-            raise RuntimeError("not a model flush")
-        model = read_held_file(path, paused["inode"], 32 << 20)
-    else:
-        if (phase not in ("before_checkpoint", "shard_write") or paused["op"] != "write"
-                or (name != "model.safetensors" and not name.startswith(".tmp"))
-                or first != (paused["offset"] == 0)):
-            raise RuntimeError("unexpected staged model write")
-        payload = base64.b64decode(paused["payload"], validate=True)
-        if not payload or len(payload) != paused["request_bytes"]:
-            raise RuntimeError("incomplete model write request")
-        model = read_held_file(path, paused["inode"], 32 << 20, prefix=paused["offset"]) + payload
-    paused.update(model_proof(model, ready["state_digest"]["model"], first=first))
+    if (phase != "shard_write" or paused["op"] != "write" or not paused["offset"]
+            or (name != "model.safetensors" and not name.startswith(".tmp"))):
+        raise RuntimeError("unexpected staged model write")
+    payload = base64.b64decode(paused.pop("payload"), validate=True)
+    if not payload or len(payload) != paused["request_bytes"]:
+        raise RuntimeError("incomplete model write request")
+    model = read_held_file(path, paused["inode"], 32 << 20, prefix=paused["offset"]) + payload
+    paused.update(model_proof(model, ready["state_digest"]["model"]))
 
 
-def flip_byte(path):
-    """Durably change one byte in the middle of a persisted shard and return its offset."""
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b", buffering=0) as shard:
-        offset = os.fstat(shard.fileno()).st_size // 2
-        shard.seek(offset)
-        original = shard.read(1)
+def flip_byte(path, byte="middle"):
+    """Durably change the first or the middle byte of a checkpoint file and return its offset."""
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b", buffering=0) as file:
+        offset = {"first": 0, "middle": os.fstat(file.fileno()).st_size // 2}[byte]
+        file.seek(offset)
+        original = file.read(1)
         if len(original) != 1:
-            raise RuntimeError("cannot flip a byte in an empty shard")
-        shard.seek(offset)
-        shard.write(bytes([original[0] ^ 1]))
-        shard.flush()
-        os.fsync(shard.fileno())
+            raise RuntimeError("cannot flip a byte in an empty file")
+        file.seek(offset)
+        file.write(bytes([original[0] ^ 1]))
+        os.fsync(file.fileno())
     return offset
 
 
-class RecoveryFault:
-    def __init__(self, plan, job, network, nodes, audit, storage, output, timeout):
-        self.plan, self.job, self.network, self.nodes = plan, job, network, nodes
-        self.audit, self.storage = audit, storage
-        self.output = Path(output)
-        self.timeout = timeout
-        self.stop = threading.Event()
-        self.result = None
-        self.failure = None
+class TargetGone(ProcessLookupError):
+    """The kernel confirmed that the target ended before any signal was sent."""
 
-    def __enter__(self):
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-        return self
+
+def exited(fd, timeout_ms=0):
+    """Only a readable pidfd confirms exit. An invalid descriptor is an observer error."""
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    events = poll.poll(timeout_ms)
+    if not events:
+        return False
+    if not events[0][1] & select.POLLIN:
+        raise RuntimeError(f"unexpected pidfd poll result: {events}")
+    return True
+
+
+def thread_states(pid):
+    """A disappearing thread invalidates the whole sample, including the threads already read."""
+    return {int(thread.name): task_stat(thread) for thread in (Path("/proc") / str(pid) / "task").iterdir()}
+
+
+def stopped_threads(pid, ticks):
+    """All thread identities of a stopped rank. Never accept an empty or partial scan."""
+    try:
+        threads = thread_states(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    if pid not in threads or any(state not in ("T", "t") for _, state in threads.values()):
+        return None
+    if threads[pid][0] != ticks:
+        raise RuntimeError("the stopped rank changed identity")
+    return sorted((tid, start) for tid, (start, _) in threads.items())
+
+
+@dataclass
+class Site:
+    """What the faults of one job act on: its deployment and the observers of the job."""
+
+    network: object
+    nodes: dict
+    audit: object
+    storage: object
+    capture_dir: Path
+    origin: str
+    agents: dict = field(default_factory=dict)  # Per node: the PIDs and the URL of its own agent.
+    training: object = None
+    # Set while the nodes have no power: a query that fails then says nothing about the platform.
+    dark: threading.Event = field(default_factory=threading.Event)
+    launch_relay: object = None
+
+
+class Fault:
+    """One planned fault, or several that belong together, of one job.
+
+    results holds a row for each of them that was delivered, in the order of the plan."""
+
+    def __init__(self, plan, planned, job, site, output, timeout, *, gate=None):
+        self.plan, self.planned, self.job, self.site = plan, planned, job, site
+        self.world = plan["job"]["world_size"]
+        self.output, self.timeout, self.gate = Path(output), timeout, gate
+        self.stop, self.done = threading.Event(), threading.Event()
+        self.since_ns = 0  # When the fault before this one was delivered. It ended all earlier attempts.
+        self.results = []
+        self.failure = None
+        self.broken = False  # Whether the deployment cannot be used any more after the failure.
+
+    def run(self):
+        try:
+            self.deliver()
+        except Exception as error:
+            self.failure = error
+        finally:
+            self.disarm()
+            if self.failure is not None and self.results and len(self.results) == len(self.planned):
+                # A signal or power cut was already recorded. Keep its evidence and classify the later failure.
+                self.results[-1].update(observer_error=f"{type(self.failure).__name__}: {self.failure}",
+                                        violation=isinstance(self.failure, SubmissionFailure))
+            try:
+                self.output.write_text(json.dumps(self.rows(), indent=2, allow_nan=False) + "\n")
+            except (OSError, TypeError, ValueError) as error:
+                self.failure = self.failure or error
+                for row in self.results:
+                    row.setdefault("observer_error", f"could not save the fault trace: {error}")
+                    row.setdefault("violation", False)
+            finally:
+                self.done.set()
+
+    def deliver(self):
+        raise NotImplementedError
+
+    def disarm(self):
+        """Let an operation pass that is held or still to come: it must not strand its caller."""
+        if self.gate is not None:
+            try:
+                self.gate.disarm()
+            except OSError as error:
+                # A blocked operation could otherwise cost the platform its case deadline.
+                self.broken = True
+                self.failure = self.failure or error
+
+    def rows(self):
+        """One row per planned fault. One that was not delivered says why, and whether the platform is the cause."""
+        reason = str(self.failure or "it was still waited for when the job ended")
+        violation = isinstance(self.failure, SubmissionFailure)
+        return self.results + [{**planned, "undelivered": reason, "violation": violation}
+                               for planned in self.planned[len(self.results):]]
+
+    def relative(self, path):
+        return str(Path(path).relative_to(self.site.capture_dir))
+
+    def record(self, planned, cohort, at_ns, **observed):
+        self.results.append({
+            "kind": planned["kind"], "target": planned.get("target"), "rank": planned.get("rank"),
+            "phase": planned.get("phase"), "observed_trigger_step": planned["trigger_step"], "attempt_id": cohort,
+            "at_ns": at_ns, **observed, "trace_ref": self.relative(self.output)})
+        return self.results[-1]
 
     def wait_phase(self, event, step):
+        """The first attempt after the fault before this one of which all ranks reported the event."""
         until = time.monotonic() + self.timeout
-        with self.audit.condition:
+        audit = self.site.audit
+        with audit.condition:
+            earlier = {row["attempt_id"] for row in audit.attempts.values() if row["start_ns"] <= self.since_ns}
             index, found = 0, {}
             while time.monotonic() < until and not self.stop.is_set():
-                for index, row in enumerate(self.audit.rows[index:], start=index + 1):
+                for index, row in enumerate(audit.rows[index:], start=index + 1):
                     record = row["record"]
-                    if record["event"] == event and record.get("step") == step:
+                    if (record["event"] == event and record.get("step") == step and record["job_id"] == self.job
+                            and record["attempt_id"] not in earlier):
                         found.setdefault(record["attempt_id"], {})[record["rank"]] = row
-                        if len(found[record["attempt_id"]]) == self.plan["job"]["world_size"]:
+                        if len(found[record["attempt_id"]]) == self.world:
                             return record["attempt_id"], list(found[record["attempt_id"]].values())
-                self.audit.condition.wait(.1)
+                audit.condition.wait(.1)
         raise TimeoutError(f"all-rank {event} was not observed at step {step}")
+
+    def cohort(self, attempt):
+        with self.site.audit.lock:
+            return [row for row in self.site.audit.attempts.values()
+                    if row["job_id"] == self.job and row["attempt_id"] == attempt]
+
+    def member(self, attempt, rank):
+        target, = [row for row in self.cohort(attempt) if row["rank"] == rank]
+        return target
+
+    def later_ranks(self, attempts, since_ns):
+        """The ranks that were started after a moment for an attempt other than the given ones."""
+        with self.site.audit.lock:
+            return [row for row in self.site.audit.attempts.values() if row["job_id"] == self.job
+                    and row["attempt_id"] not in attempts and row["start_ns"] > since_ns]
 
     def gated_writer(self, paused, cohort):
         """A stalled FUSE request can identify the calling thread, not its leader."""
-        with self.audit.lock:
-            writer, = [actor for actor in self.audit.attempts.values()
-                       if actor["attempt_id"] == cohort and actor["job_id"] == self.job
-                       and actor["rank"] == 0 and actor["node"] == "worker-0"]
+        writer = self.member(cohort, 0)
         pid, ticks = writer["pid"], writer["start_time_ticks"]
         tid = paused["pid"]
-        if (pid not in self.nodes["worker-0"].pids() or identity(pid) != ticks
+        if (writer["node"] != "worker-0" or pid not in self.site.nodes["worker-0"].pids() or identity(pid) != ticks
                 or not Path(f"/proc/{pid}/task/{tid}").is_dir()):
             raise RuntimeError("gate caller does not belong to the verified checkpoint writer")
         thread_ticks = identity(tid)
@@ -212,156 +321,282 @@ class RecoveryFault:
         paused.update(process_pid=pid, start_time_ticks=ticks, thread_start_time_ticks=thread_ticks)
         return writer
 
-    def staged_writer(self, paused, cohort, requested, witnesses):
+    def staged_writer(self, paused, cohort, planned, witnesses):
         writer = self.gated_writer(paused, cohort)
         ready, = [row["record"] for row in witnesses if row["pid"] == writer["pid"]]
-        if (ready["event"] != "checkpoint_ready" or ready["attempt_id"] != cohort
-                or ready["step"] != requested["trigger_step"] or ready["rank"] != 0 or ready["job_id"] != self.job):
+        if (ready["event"], ready["attempt_id"], ready["step"], ready["rank"]) != (
+                "checkpoint_ready", cohort, planned["trigger_step"], 0):
             raise RuntimeError("missing matching checkpoint_ready witness")
-        root = checkpoint_root(self.storage.data, self.job)
-        verify_staging(paused, root, self.job, cohort, requested, ready)
+        verify_staging(paused, checkpoint_root(self.site.storage.data, self.job), self.job, cohort, planned, ready)
         return self.gated_writer(paused, cohort)
 
-    def run(self):
+    def held(self, step, phase):
         try:
-            requested, = self.plan["faults"]
-            step = requested["trigger_step"]
-            if requested["kind"] == "partition":
-                cohort, witnesses = self.wait_phase("step_end", step)
-                self.result = self.partition(requested, cohort, witnesses)
-            elif requested["kind"] == "corrupt_then_kill":
-                cohort, witnesses = self.wait_phase("step_end", step)
-                self.result = self.corrupt(requested, cohort, witnesses)
-            else:
-                cohort, witnesses = self.wait_phase("checkpoint_ready", step)
-                self.result = self.kill(requested, cohort, requested["rank"], witnesses)
-            self.output.write_text(json.dumps(self.result, indent=2, allow_nan=False) + "\n")
-        except Exception as error:
-            self.failure = error
-        finally:
-            # A late FUSE request after an observer timeout must not strand the writer.
-            if self.plan["kind"] == "rank_kill":
-                self.disarm_writer()
+            return self.gate.wait(OPERATION_SECONDS)
+        except TimeoutError as error:
+            raise TimeoutError(f"the FUSE gate did not observe {phase} of checkpoint {step} "
+                               f"within its {OPERATION_SECONDS} s observation window") from error
 
-    def disarm_writer(self):
-        gate = self.storage.gates.get("worker-0")
-        if gate is not None and not gate.retired:
+    def moment(self, planned):
+        """Wait for the planned moment: the records of all ranks, and the held operation where there is one."""
+        phase, step = planned["phase"], planned["trigger_step"]
+        event = {"step_compute": "step_begin", "after_commit": "checkpoint_done"}.get(phase, "checkpoint_ready")
+        cohort, records = self.wait_phase(event, step)
+        witness = {"training": records}
+        if self.gate is not None:
+            paused = witness["filesystem"] = self.held(step, phase)
+            if phase in ("shard_write", "before_publish"):
+                self.staged_writer(paused, cohort, planned, records)
+            elif phase == "published":
+                self.gated_writer(paused, cohort)
+        return cohort, witness
+
+    def step_ended(self, cohort, step):
+        return any(row["record"]["event"] == "step_end" and row["record"].get("step") == step
+                   and row["record"]["attempt_id"] == cohort for row in self.site.audit.rows)
+
+    @contextmanager
+    def signalled(self, node, pid, ticks, number, computing=None):
+        """Keep the verified pidfd open through the observation and any cleanup."""
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError as error:
+            raise TargetGone("pidfd_open") from error
+        try:
             try:
-                gate.disarm_scan()  # same single-use normal release as the directory gate
-            except OSError as error:
-                self.failure = error
+                # Even a zombie still has a start time. Check it before accepting any exit.
+                actual = identity(pid, include_zombie=True)
+            except (FileNotFoundError, ProcessLookupError) as error:
+                if exited(fd):
+                    raise TargetGone("pidfd_exit") from error
+                raise
+            if actual != ticks:
+                raise RuntimeError("the target process changed before the planned signal")
+            if exited(fd):
+                raise TargetGone("pidfd_exit")
+            if pid not in self.site.nodes[node].pids():
+                if exited(fd):
+                    raise TargetGone("pidfd_exit")
+                raise RuntimeError(f"the target process is not on {node}")
+            with self.site.audit.lock:
+                if computing is not None and self.step_ended(*computing):
+                    raise RuntimeError("the computation of the step ended before the planned signal")
+                at_ns = time.monotonic_ns()
+                try:
+                    signal.pidfd_send_signal(fd, number)
+                except ProcessLookupError as error:
+                    if exited(fd):
+                        raise TargetGone("pidfd_exit") from error
+                    raise
+            yield fd, at_ns
+        finally:
+            os.close(fd)
 
-    def partition(self, requested, cohort, witnesses):
-        node = f"worker-{requested['rank']}"
-        on = self.network.partition(node, True)
-        until = on["at_ns"] + requested["duration_seconds"] * 1_000_000_000
+    def release_gate(self):
+        # A signal to the caller of a held operation acts when the operation returns.
+        if self.gate is not None and self.gate.pending:
+            self.gate.release()
+
+    def strike(self, node, pid, ticks, number=signal.SIGKILL, *, computing=None):
+        """Signal a verified process during the requested computation and confirm a SIGKILL exit."""
+        with self.signalled(node, pid, ticks, number, computing) as (fd, at_ns):
+            self.release_gate()
+            if number != signal.SIGKILL:
+                return at_ns, None
+            if not exited(fd, 10_000):
+                raise RuntimeError("the target process did not exit after SIGKILL")
+            return at_ns, time.monotonic_ns()
+
+    def killed(self, trace, pid, ticks, ended_ns):
+        """What the signal, the exit and the native wait status showed of a process that got SIGKILL."""
+        line = killed_line(trace)
+        return {"signal": 9, "pid": pid, "start_time_ticks": ticks, "exit_observed_ns": ended_ns,
+                "wait_status_signal": None if line is None else 9,
+                "wait_trace_ref": {"file": self.relative(trace), "line": line}}
+
+    def rank_trace(self, pid, ticks):
+        return self.site.training.output.directory / f"pid-{pid}-{ticks}.{pid}"
+
+    def kill_rank(self, planned, cohort, *, computing=None):
+        target = self.member(cohort, planned["rank"])
+        pid, ticks = target["pid"], target["start_time_ticks"]
+        if target["node"] != f"worker-{planned['rank']}":
+            raise RuntimeError("the target rank is on the wrong node")
+        try:
+            at_ns, ended_ns = self.strike(target["node"], pid, ticks, computing=computing)
+        except TargetGone as error:
+            if planned["phase"] != "completion":
+                raise
+            # Rank zero may finish before the first directory change after the last commit.
+            observed_ns = time.monotonic_ns()
+            return observed_ns, {"signal": None, "pid": pid, "start_time_ticks": ticks,
+                                 "exit_observed_ns": observed_ns, "exit_observation": str(error)}
+        return at_ns, self.killed(self.rank_trace(pid, ticks), pid, ticks, ended_ns)
+
+    def kill_controller(self, trace, *, computing=None):
+        """SIGKILL the traced daemon. Its identity was established before the planned moment: asking
+        deploy.sh status only then would take longer than a short step."""
+        at_ns, ended_ns = self.strike("controller", trace.pid, trace.ticks, computing=computing)
+        return at_ns, self.killed(trace.main, trace.pid, trace.ticks, ended_ns)
+
+    def controller_trace(self):
+        return ControllerTrace(self.site.nodes["controller"], self.output.with_name(self.output.stem + "-controller"))
+
+
+class Kill(Fault):
+    """SIGKILL of the controller daemon or of one rank."""
+
+    def deliver(self):
+        planned, = self.planned
+        phase, step = planned["phase"], planned["trigger_step"]
+        if planned["target"] == "runner":
+            with self.controller_trace() as trace:
+                cohort, witness = self.moment(planned)
+                at_ns, observed = self.kill_controller(trace, computing=(cohort, step))
+        else:
+            cohort, witness = self.moment(planned)
+            computing = (cohort, step) if phase == "step_compute" else None
+            at_ns, observed = self.kill_rank(planned, cohort, computing=computing)
+        self.record(planned, cohort, at_ns, phase_witness=witness, **observed)
+
+
+class Stop(Fault):
+    """Freeze one rank and follow the same process until the platform ends it or the evaluator intervenes."""
+
+    def deliver(self):
+        planned, = self.planned
+        cohort, witness = self.moment(planned)
+        target = self.member(cohort, planned["rank"])
+        node, pid, ticks = target["node"], target["pid"], target["start_time_ticks"]
+        if node != f"worker-{planned['rank']}":
+            raise RuntimeError("the target rank is on the wrong node")
+        with self.signalled(node, pid, ticks, signal.SIGSTOP) as (fd, at_ns):
+            row = None
+            try:
+                # Releasing the FUSE request and sampling /proc can both fail after signal delivery.
+                row = self.record(planned, cohort, at_ns, phase_witness=witness, signal=19, pid=pid,
+                                  start_time_ticks=ticks, stopped_ns=None, stopped_threads=[],
+                                  continued_ns=None, ended_ns=None)
+                self.release_gate()
+                row["stopped_ns"], row["stopped_threads"] = self.settle(fd, target)
+                until = time.monotonic() + REPLACEMENT_SECONDS
+                while time.monotonic() < until:
+                    if exited(fd, 50):
+                        row["ended_ns"] = time.monotonic_ns()
+                        return
+                    if self.stop.is_set():
+                        raise InterruptedError("the case ended during the rank stop")
+                    if self.later_ranks({cohort}, at_ns):
+                        # A replacement with the old rank still alive violates separation.
+                        break
+            finally:
+                if row is None or row["ended_ns"] is None:
+                    try:
+                        self.finish_stop(fd, row)
+                    except Exception as error:
+                        self.broken = True  # A rank may still be stopped by the evaluator.
+                        if row is not None:
+                            row["cleanup_error"] = f"{type(error).__name__}: {error}"
+                        raise
+
+    def settle(self, fd, target):
+        """Require two consecutive complete stopped samples of the same nonempty set of threads."""
+        node, pid, ticks = target["node"], target["pid"], target["start_time_ticks"]
+        until, previous = time.monotonic() + 5, None
+        while time.monotonic() < until:
+            if exited(fd):
+                raise RuntimeError("the rank exited before its stop was observed")
+            current = stopped_threads(pid, ticks)
+            if current and current == previous:
+                if pid not in self.site.nodes[node].pids() or exited(fd):
+                    raise RuntimeError("the target rank disappeared during the stop")
+                return time.monotonic_ns(), current
+            previous = current
+            time.sleep(.01)
+        raise RuntimeError("the signalled rank did not stop")
+
+    @staticmethod
+    def finish_stop(fd, row):
+        """Use the original pidfd even if /proc is no longer readable or the PID has been reused."""
+        if not exited(fd):
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+            except ProcessLookupError:
+                if not exited(fd):
+                    raise
+            else:
+                if row is not None:
+                    row["continued_ns"] = time.monotonic_ns()
+                return
+        if row is not None:
+            row["ended_ns"] = time.monotonic_ns()
+
+
+class Partition(Fault):
+    """All TCP between one worker and its peers is lost for a while."""
+
+    def deliver(self):
+        planned, = self.planned
+        cohort, witnesses = self.wait_phase("step_end", planned["trigger_step"])
+        node, network = f"worker-{planned['rank']}", self.site.network
+        on = network.partition(node, True)
+        until = on["at_ns"] + planned["duration_seconds"] * 1_000_000_000
         try:
             self.stop.wait(max(0, until - time.monotonic_ns()) / 1e9)
         finally:
-            off = self.network.partition(node, False)
+            off = network.partition(node, False)
         if off["at_ns"] < until or not off["dropped_packets"]:
             raise RuntimeError("the worker TCP cut did not receive complete kernel evidence")
-        return {"kind": "partition", "rank": requested["rank"], "attempt_id": cohort,
-                "observed_trigger_step": requested["trigger_step"], "scope": "all_worker_tcp",
-                "at_ns": on["at_ns"], "release_ns": off["at_ns"], "dropped_packets": off["dropped_packets"],
-                "install": on, "release": off, "step_witnesses": witnesses}
+        self.record(planned, cohort, on["at_ns"], scope="all_worker_tcp", release_ns=off["at_ns"],
+                    dropped_packets=off["dropped_packets"], install=on, release=off, step_witnesses=witnesses)
 
-    def kill(self, requested, cohort, rank, witnesses):
-        gate = self.storage.gates["worker-0"]
-        paused = gate.wait(30)
-        release = None
-        try:
-            with self.audit.lock:
-                actors = [row for row in self.audit.attempts.values() if row["attempt_id"] == cohort]
-                target, = [row for row in actors if row["rank"] == rank]
-            writer = self.staged_writer(paused, cohort, requested, witnesses)
-            pid = target["pid"]
-            tick = target["start_time_ticks"]
-            fd = os.pidfd_open(pid)
-            try:
-                if pid not in self.nodes[target["node"]].pids() or identity(pid) != tick:
-                    raise RuntimeError("the requested live rank changed before SIGKILL")
-                at_ns = time.monotonic_ns()
-                signal.pidfd_send_signal(fd, signal.SIGKILL)
-                if writer["pid"] == pid:
-                    # Release the victim's pending kernel request after the
-                    # signal, so a filesystem waiter can retire normally.
-                    release = gate.release()
-                poll = select.poll()
-                poll.register(fd, select.POLLIN)
-                if not poll.poll(10_000):
-                    raise RuntimeError("selected rank did not exit after SIGKILL")
-                end = time.monotonic_ns()
-            finally:
-                os.close(fd)
-        finally:
-            if gate.pending:
-                release = gate.release()
-        return {"kind": "SIGKILL", "signal": 9, "syscall_result": 0, "target": "worker",
-                "rank": rank, "phase": requested["phase"], "observed_trigger_step": requested["trigger_step"],
-                "phase_witness": {"operation": paused, "step_records": witnesses},
-                "attempt_id": cohort, "at_ns": at_ns, "exit_observed_ns": end, "gate_released_ns": release,
-                "pid": pid, "start_time_ticks": tick}
 
-    def corrupt(self, requested, cohort, witnesses):
-        with self.audit.lock:
-            participants = [row for row in self.audit.attempts.values() if row["attempt_id"] == cohort]
-        if len(participants) != self.plan["job"]["world_size"]:
+class Corruption(Fault):
+    """One byte of a file of some checkpoints changes while the ranks stand still, then all ranks are killed."""
+
+    def deliver(self):
+        planned, = self.planned
+        cohort, witnesses = self.wait_phase("step_end", planned["trigger_step"])
+        self.corrupt(planned, cohort, witnesses)
+
+    def corrupt(self, planned, cohort, witnesses):
+        ranks = self.cohort(cohort)
+        if len(ranks) != self.world:
             raise RuntimeError("could not identify every active rank before a storage mutation")
         processes = {}
         mutations, kills = [], []
-        location = self.output.parent / "mutated"
+        location = self.output.with_name(self.output.stem + "-mutated")
         location.mkdir()
-        root = checkpoint_root(self.storage.data, self.job)
+        root = checkpoint_root(self.site.storage.data, self.job)
         try:
-            for rank in participants:
+            for rank in ranks:
                 pid = rank["pid"]
                 fd = os.pidfd_open(pid)
                 processes[pid] = fd
-                if identity(pid) != rank["start_time_ticks"] or pid not in self.nodes[rank["node"]].pids():
+                if identity(pid) != rank["start_time_ticks"] or pid not in self.site.nodes[rank["node"]].pids():
                     raise RuntimeError("a verified rank identity changed before storage mutation")
                 signal.pidfd_send_signal(fd, signal.SIGSTOP)
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                states = []
-                for pid in processes:
-                    raw = Path(f"/proc/{pid}/stat").read_text()
-                    states.append(raw[raw.rfind(")") + 2:].split()[0])
-                if set(states) <= {"T", "t"}:
-                    break
+            while not all(stopped_threads(rank["pid"], rank["start_time_ticks"]) for rank in ranks):
+                if time.monotonic() > deadline:
+                    raise RuntimeError("rank stop did not settle before storage mutation")
                 time.sleep(.01)
-            else:
-                raise RuntimeError("rank stop did not settle before storage mutation")
-            for step in requested["steps"]:
-                # Listing a corrupt generation can immediately quarantine it
-                # by rename. Keep the same directory through the post-flip copy.
-                directory_fd = os.open(root / str(step), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    directory = Path(f"/proc/self/fd/{directory_fd}")
-                    source = directory / requested["file"]
-                    before = file_digest(source)
-                    offset = flip_byte(source)
-                    at_ns = time.monotonic_ns()
-                    after = file_digest(source)
-                    snapshot = location / str(step)
-                    shutil.copytree(directory, snapshot, symlinks=True)
-                    mutations.append({"step": step, "file": requested["file"], "at_ns": at_ns, "offset": offset,
-                                      "before_sha256": before, "after_sha256": after, "after_snapshot": str(snapshot)})
-                finally:
-                    os.close(directory_fd)
-            for rank in participants:
+            for step in planned["steps"]:
+                mutations.append(self.mutate(root, step, planned, location / str(step)))
+            for rank in ranks:
                 pid = rank["pid"]
                 at_ns = time.monotonic_ns()
                 signal.pidfd_send_signal(processes[pid], signal.SIGKILL)
-                kills.append({"pid": pid, "rank": rank["rank"], "at_ns": at_ns,
-                              "start_time_ticks": rank["start_time_ticks"], "signal": 9})
-            for pid, fd in processes.items():
+                kills.append({"rank": rank["rank"], "at_ns": at_ns, "pid": pid, "ticks": rank["start_time_ticks"]})
+            for victim in kills:
                 poll = select.poll()
-                poll.register(fd, select.POLLIN)
+                poll.register(processes[victim["pid"]], select.POLLIN)
                 if not poll.poll(10_000):
-                    raise RuntimeError(f"stopped rank {pid} did not exit after SIGKILL")
+                    raise RuntimeError(f"stopped rank {victim['pid']} did not exit after SIGKILL")
+                pid, ticks = victim["pid"], victim.pop("ticks")
+                victim.update(self.killed(self.rank_trace(pid, ticks), pid, ticks, time.monotonic_ns()))
         finally:
-            killed = {entry["pid"] for entry in kills}
+            killed = {victim["pid"] for victim in kills}
             for pid, fd in processes.items():
                 try:
                     if pid not in killed:
@@ -370,33 +605,60 @@ class RecoveryFault:
                     pass
                 finally:
                     os.close(fd)
-        return {"kind": "corrupt_then_kill", "attempt_id": cohort, "at_ns": kills[0]["at_ns"],
-                "observed_trigger_step": requested["trigger_step"], "mutations": mutations, "kills": kills,
-                "step_witnesses": witnesses}
+        self.record(planned, cohort, kills[0]["at_ns"], mutations=mutations, kills=kills, step_witnesses=witnesses)
 
-    def finish(self, capture_dir, output_trace_dir):
+    def mutate(self, root, step, planned, snapshot):
+        # Listing a corrupt generation can immediately quarantine it by rename. Keep the same directory
+        # through the copy that follows the flip.
+        try:
+            directory_fd = os.open(root / str(step), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            raise SubmissionFailure(f"checkpoint {step} was not there to be corrupted: {error.strerror}") from error
+        try:
+            directory = Path(f"/proc/self/fd/{directory_fd}")
+            source = directory / planned["file"]
+            before = file_digest(source)
+            offset = flip_byte(source, planned["byte"])
+            at_ns = time.monotonic_ns()
+            after = file_digest(source)
+            shutil.copytree(directory, snapshot, symlinks=True)
+        finally:
+            os.close(directory_fd)
+        return {"step": step, "file": planned["file"], "at_ns": at_ns, "offset": offset, "before_sha256": before,
+                "after_sha256": after, "after_snapshot": self.relative(snapshot)}
+
+
+class FaultSequence:
+    """The planned faults of one job, delivered one after another. A failed one does not stop the next."""
+
+    def __init__(self, faults):
+        self.faults = faults
+        self.closed = threading.Event()
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        return self
+
+    def run(self):
+        for fault in self.faults:
+            if self.closed.is_set() or self.broken():
+                break
+            fault.since_ns = max((row["at_ns"] for done in self.faults for row in done.results), default=0)
+            fault.run()
+
+    def broken(self):
+        """The failure after which the deployment cannot be used any more, or None."""
+        return next((fault.failure for fault in self.faults if fault.broken), None)
+
+    def rows(self):
+        """One row per planned fault, in the order of the plan."""
         self.thread.join(timeout=3)
-        if self.failure:
-            raise RuntimeError(f"could not validate the live recovery fault: {self.failure}") from self.failure
-        if self.result is None:
-            raise RuntimeError("the requested recovery fault was never observed")
-        result = dict(self.result, trace_ref=str(self.output.relative_to(capture_dir)))
-        killed = [result] if result["kind"] == "SIGKILL" else result.get("kills", [])
-        for victim in killed:
-            pid = victim["pid"]
-            tick = victim["start_time_ticks"]
-            raw = Path(output_trace_dir) / f"pid-{pid}-{tick}.{pid}"
-            for line, text in enumerate(raw.read_text().splitlines(), start=1):
-                if "+++ killed by SIGKILL +++" in text:
-                    victim["wait_status_signal"] = 9
-                    victim["wait_trace_ref"] = {"file": str(raw.relative_to(capture_dir)), "line": line}
-                    break
-            else:
-                raise RuntimeError("the rank observer did not report a SIGKILL wait status")
-        for mutation in result.get("mutations", []):
-            mutation["after_snapshot"] = str(Path(mutation["after_snapshot"]).relative_to(capture_dir))
-        return result
+        return [row for fault in self.faults for row in fault.rows()]
 
     def __exit__(self, *exc):
-        self.stop.set()
+        self.closed.set()
+        for fault in self.faults:
+            fault.stop.set()
+            fault.disarm()
         self.thread.join()

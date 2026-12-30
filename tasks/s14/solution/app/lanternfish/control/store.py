@@ -1,6 +1,10 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""SQLite persistence of tenants, API keys and the platform prompt library."""
+"""SQLite persistence of tenants, API keys and the platform prompt library.
+
+All threads share one connection. Every access holds the lock, so a reader never sees a part of a change.
+"""
 import contextlib
+import functools
 import hashlib
 import json
 import secrets
@@ -49,7 +53,7 @@ class Conflict(Exception):
 
 
 class SharedCapacityExceeded(Conflict):
-    """The proposed catalog exceeds the configured shared block budget."""
+    """The published prompts would need more blocks than the shared capacity."""
 
 
 class NotFound(Exception):
@@ -74,6 +78,37 @@ def check_prices(prices):
     return prices
 
 
+def encode_prices(prices):
+    return json.dumps(check_prices(prices), sort_keys=True)
+
+
+def encode_quota(value):
+    if type(value) is not int or not 0 <= value < 2 ** 63:
+        raise ValueError("cache_quota_blocks must be a non-negative signed 64-bit integer")
+    return value
+
+
+def encode_opt_in(value):
+    if type(value) is not bool:
+        raise ValueError("shared_opt_in must be a boolean")
+    return int(value)
+
+
+# The tenant fields of the admin API with their columns and the stored form of a value.
+TENANT_FIELDS = {
+    "name": ("name", str),
+    "prices_nano": ("prices", encode_prices),
+    "cache_quota_blocks": ("quota_blocks", encode_quota),
+    "shared_opt_in": ("shared_opt_in", encode_opt_in),
+}
+
+
+def tenant_columns(fields):
+    if not fields.keys() <= TENANT_FIELDS.keys():
+        raise ValueError("unsupported tenant fields: " + ", ".join(sorted(fields.keys() - TENANT_FIELDS.keys())))
+    return {column: encode(fields[name]) for name, (column, encode) in TENANT_FIELDS.items() if name in fields}
+
+
 def check_tenant_id(value):
     if type(value) is str and value.lstrip("-").isdigit():
         value = int(value)
@@ -84,10 +119,11 @@ def check_tenant_id(value):
 
 class Store:
     def __init__(self, path, *, shared_capacity=None, measure_blocks=None):
-        if shared_capacity is not None and (type(shared_capacity) is not int or shared_capacity < 0 or measure_blocks is None):
+        if shared_capacity is not None and (type(shared_capacity) is not int or shared_capacity < 0
+                                            or measure_blocks is None):
             raise ValueError("shared capacity requires a non-negative integer and a tokenizer")
         self.shared_capacity = shared_capacity
-        self.measure_blocks = measure_blocks
+        self.full_blocks = functools.lru_cache(maxsize=256)(measure_blocks or (lambda text: 0))
         self.lock = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -116,47 +152,36 @@ class Store:
                 "cache_quota_blocks": row["quota_blocks"], "shared_opt_in": bool(row["shared_opt_in"]),
                 "created_ms": row["created_ms"]}
 
-    def create_tenant(self, tenant_id, name, prices, quota_blocks, shared_opt_in):
-        tenant_id = check_tenant_id(tenant_id)
-        check_prices(prices)
-        if type(quota_blocks) is not int or quota_blocks < 0:
-            raise ValueError("cache_quota_blocks must be a non-negative integer")
-        with self.transaction() as db:
-            if db.execute("SELECT 1 FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone():
-                raise Conflict("tenant exists")
-            db.execute("INSERT INTO tenants VALUES (?, ?, ?, ?, ?, ?)",
-                       (tenant_id, str(name), json.dumps(prices, sort_keys=True), quota_blocks,
-                        int(bool(shared_opt_in)), now_ms()))
-            self._change(db, "tenant", tenant_id)
-        return self.tenant(tenant_id)
-
-    def update_tenant(self, tenant_id, fields):
-        tenant_id = check_tenant_id(tenant_id)
-        allowed = {"name", "prices_nano", "cache_quota_blocks", "shared_opt_in"}
-        if not set(fields) <= allowed:
-            raise ValueError("unsupported tenant fields: " + ", ".join(sorted(set(fields) - allowed)))
-        with self.transaction() as db:
-            if not db.execute("SELECT 1 FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone():
-                raise NotFound("tenant")
-            if "name" in fields:
-                db.execute("UPDATE tenants SET name = ? WHERE tenant_id = ?", (str(fields["name"]), tenant_id))
-            if "prices_nano" in fields:
-                db.execute("UPDATE tenants SET prices = ? WHERE tenant_id = ?",
-                           (json.dumps(check_prices(fields["prices_nano"]), sort_keys=True), tenant_id))
-            if "cache_quota_blocks" in fields:
-                db.execute("UPDATE tenants SET quota_blocks = ? WHERE tenant_id = ?", (int(fields["cache_quota_blocks"]), tenant_id))
-            if "shared_opt_in" in fields:
-                if type(fields["shared_opt_in"]) is not bool:
-                    raise ValueError("shared_opt_in must be a boolean")
-                db.execute("UPDATE tenants SET shared_opt_in = ? WHERE tenant_id = ?", (int(fields["shared_opt_in"]), tenant_id))
-            self._change(db, "tenant", tenant_id)
-            return self.tenant(tenant_id)
-
-    def tenant(self, tenant_id):
-        row = self.db.execute("SELECT * FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone()
+    def _tenant(self, db, tenant_id):
+        row = db.execute("SELECT * FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone()
         if row is None:
             raise NotFound("tenant")
         return self._tenant_row(row)
+
+    def create_tenant(self, tenant_id, name, prices, quota_blocks, shared_opt_in):
+        tenant_id = check_tenant_id(tenant_id)
+        values = {"tenant_id": tenant_id, "created_ms": now_ms(),
+                  **tenant_columns({"name": name, "prices_nano": prices, "cache_quota_blocks": quota_blocks,
+                                    "shared_opt_in": shared_opt_in})}
+        with self.transaction() as db:
+            if db.execute("SELECT 1 FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone():
+                raise Conflict("tenant exists")
+            db.execute(f"INSERT INTO tenants({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                       tuple(values.values()))
+            self._change(db, "tenant", tenant_id)
+            return self._tenant(db, tenant_id)
+
+    def update_tenant(self, tenant_id, fields):
+        tenant_id = check_tenant_id(tenant_id)
+        values = tenant_columns(fields)
+        with self.transaction() as db:
+            current = self._tenant(db, tenant_id)
+            if not values:
+                return current
+            db.execute(f"UPDATE tenants SET {', '.join(column + ' = ?' for column in values)} WHERE tenant_id = ?",
+                       (*values.values(), tenant_id))
+            self._change(db, "tenant", tenant_id)
+            return self._tenant(db, tenant_id)
 
     def tenants(self):
         with self.lock:
@@ -168,12 +193,13 @@ class Store:
         tenant_id = check_tenant_id(tenant_id)
         key = key or "lf-" + secrets.token_hex(24)
         key_id = key_id or "k-" + secrets.token_hex(6)
+        digest = key_hash(key)
         with self.transaction() as db:
-            if not db.execute("SELECT 1 FROM tenants WHERE tenant_id = ?", (tenant_id,)).fetchone():
-                raise NotFound("tenant")
-            if db.execute("SELECT 1 FROM api_keys WHERE key_id = ? OR key_sha256 = ?", (key_id, key_hash(key))).fetchone():
+            self._tenant(db, tenant_id)
+            if db.execute("SELECT 1 FROM api_keys WHERE key_id = ? OR key_sha256 = ?", (key_id, digest)).fetchone():
                 raise Conflict("key exists")
-            db.execute("INSERT INTO api_keys VALUES (?, ?, ?, 'active', ?, NULL)", (key_id, key_hash(key), tenant_id, now_ms()))
+            db.execute("INSERT INTO api_keys VALUES (?, ?, ?, 'active', ?, NULL)",
+                       (key_id, digest, tenant_id, now_ms()))
             self._change(db, "key", key_id)
         return {"key_id": key_id, "key": key, "tenant_id": tenant_id}
 
@@ -195,11 +221,10 @@ class Store:
         if tenant_id is not None:
             query += " WHERE tenant_id = ?"
             args = (check_tenant_id(tenant_id),)
-        return [dict(row) for row in self.db.execute(query + " ORDER BY created_ms, key_id", args)]
+        with self.lock:
+            return [dict(row) for row in self.db.execute(query + " ORDER BY created_ms, key_id", args)]
 
     def key_record(self, digest):
-        # Readers share this SQLite connection with PATCH. Wait for its full transaction
-        # so a gateway can never lease the new prices with the previous opt-in.
         with self.lock:
             row = self.db.execute(
                 "SELECT k.key_id, k.tenant_id, k.status, t.name, t.shared_opt_in, t.prices FROM api_keys k "
@@ -211,9 +236,6 @@ class Store:
                 "prices_nano": json.loads(row["prices"])}
 
     # Prompts -------------------------------------------------------------------------------------
-
-    def full_blocks(self, text):
-        return 0 if self.measure_blocks is None else self.measure_blocks(text)
 
     def publish(self, prompt_id, text):
         blocks = self.full_blocks(text)
@@ -244,36 +266,45 @@ class Store:
             self._change(db, "prompt", prompt_id)
         return {"prompt_id": prompt_id, "version": row["version"], "unpublished_ms": stamp}
 
+    def _published(self):
+        return self.db.execute("SELECT * FROM prompts WHERE status = 'published' ORDER BY prompt_id").fetchall()
+
     def prompt(self, prompt_id):
-        row = self.db.execute("SELECT * FROM prompts WHERE prompt_id = ?", (prompt_id,)).fetchone()
+        with self.lock:
+            row = self.db.execute("SELECT * FROM prompts WHERE prompt_id = ?", (prompt_id,)).fetchone()
         if row is None:
             raise NotFound("prompt")
         return {"prompt_id": row["prompt_id"], "version": row["version"], "text": row["text"],
-                "status": row["status"], "published_ms": row["published_ms"],
-                "full_blocks": self.full_blocks(row["text"])}
+                "status": row["status"], "published_ms": row["published_ms"]}
 
-    def prompts(self, *, include_text=False):
+    def prompts(self):
         with self.lock:
-            rows = list(self.db.execute("SELECT * FROM prompts WHERE status = 'published' ORDER BY prompt_id"))
-        result = []
-        for row in rows:
-            item = {"prompt_id": row["prompt_id"], "version": row["version"], "published_ms": row["published_ms"],
-                    "full_blocks": self.full_blocks(row["text"])}
-            if include_text:
-                item["text"] = row["text"]
-            result.append(item)
-        return result
+            rows = self._published()
+        return [{"prompt_id": row["prompt_id"], "version": row["version"], "published_ms": row["published_ms"],
+                 "full_blocks": self.full_blocks(row["text"])} for row in rows]
+
+    # Engines -------------------------------------------------------------------------------------
+
+    def engine_policy(self):
+        """What every engine enforces: the published prompts and the quota of each tenant, read as one state."""
+        with self.lock:
+            prompts = self._published()
+            quotas = self.db.execute("SELECT tenant_id, quota_blocks FROM tenants ORDER BY tenant_id").fetchall()
+        return {"prompts": [{key: row[key] for key in ("prompt_id", "version", "text")} for row in prompts],
+                "quotas": {str(row["tenant_id"]): row["quota_blocks"] for row in quotas}}
 
     # Change feed ---------------------------------------------------------------------------------
 
+    def _head(self):
+        return self.db.execute("SELECT COALESCE(MAX(version), 0) FROM changes").fetchone()[0]
+
     def changes(self, since, limit=1000):
-        rows = [dict(row) for row in self.db.execute(
-            "SELECT version, kind, subject, at_ms FROM changes WHERE version > ? ORDER BY version LIMIT ?", (since, limit))]
-        head = self.db.execute("SELECT COALESCE(MAX(version), 0) AS v FROM changes").fetchone()["v"]
-        return {"version": head, "changes": rows}
+        with self.lock:
+            rows = self.db.execute("SELECT version, kind, subject, at_ms FROM changes WHERE version > ? "
+                                   "ORDER BY version LIMIT ?", (since, limit)).fetchall()
+            return {"version": self._head(), "changes": [dict(row) for row in rows]}
 
     def counts(self):
-        keys = {row["status"]: row["n"] for row in self.db.execute("SELECT status, COUNT(*) AS n FROM api_keys GROUP BY status")}
-        prompts = self.db.execute("SELECT COUNT(*) AS n FROM prompts WHERE status = 'published'").fetchone()["n"]
-        head = self.db.execute("SELECT COALESCE(MAX(version), 0) AS v FROM changes").fetchone()["v"]
-        return keys, prompts, head
+        with self.lock:
+            keys = dict(self.db.execute("SELECT status, COUNT(*) FROM api_keys GROUP BY status").fetchall())
+            return keys, len(self._published()), self._head()

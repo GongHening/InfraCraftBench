@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Node is one inventory entry. Chunk nodes carry a peer_url that 1.4 does not use yet.
+// Node is one inventory entry. Background transfers use the peer_url of a chunk node.
 type Node struct {
 	ID       string          `json:"id"`
 	Role     string          `json:"role"`

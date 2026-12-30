@@ -11,10 +11,35 @@ import (
 
 func(s *Service) listen(port string,router bool)error{
     ln,e:=net.Listen("tcp",net.JoinHostPort(s.bind,port));if e!=nil{return e}
-    ln=s.secureKVP(ln,router)
     s.listeners=append(s.listeners,ln)
-    go func(){for{c,e:=ln.Accept();if e!=nil{return};s.kvMu.Lock();s.kvConns[c]=struct{}{};s.kvWG.Add(1);s.kvMu.Unlock()
-        go func(){s.connections.Add(1);s.meters.AdjustConnections(1);defer func(){c.Close();s.connections.Add(-1);s.meters.AdjustConnections(-1);s.kvMu.Lock();delete(s.kvConns,c);s.kvMu.Unlock();s.kvWG.Done()}();s.serveKVP(c,router)}()}}()
+    s.acceptWG.Add(1)
+    go func() {
+        defer s.acceptWG.Done()
+        for {
+            c, err := ln.Accept()
+            if err != nil {
+                return
+            }
+            s.kvMu.Lock()
+            s.kvConns[c] = struct{}{}
+            s.kvWG.Add(1)
+            s.kvMu.Unlock()
+            go func() {
+                s.connections.Add(1)
+                s.meters.AdjustConnections(1)
+                defer func() {
+                    c.Close()
+                    s.connections.Add(-1)
+                    s.meters.AdjustConnections(-1)
+                    s.kvMu.Lock()
+                    delete(s.kvConns, c)
+                    s.kvMu.Unlock()
+                    s.kvWG.Done()
+                }()
+                s.serveKVP(c, router)
+            }()
+        }
+    }()
     return nil
 }
 func (s *Service) decode(sc *proto.Schema,op int,flags uint16,b []byte)(Request,int){
@@ -29,7 +54,7 @@ func (s *Service) decode(sc *proto.Schema,op int,flags uint16,b []byte)(Request,
     }
     q.HasEpoch=has("ROUTE");if q.HasEpoch{q.Epoch=r.U64()}
     if !r.Done(){return q,proto.StBadRequest}
-    if len(s.placementKey(q.Key))>sc.KeyMax{return q,proto.StKeyTooLarge};if len(q.Value)>sc.ValueMax{return q,proto.StValueTooLarge}
+    if len(q.Key)>sc.KeyMax{return q,proto.StKeyTooLarge};if len(q.Value)>sc.ValueMax{return q,proto.StValueTooLarge}
     if (op==proto.OpGet||op==proto.OpPut||op==proto.OpDelete)&&len(q.Key)==0 || has("TTL")&&q.TTL==0 || q.Session&&(q.Client==0||q.Seq==0){return q,proto.StBadRequest}
     if op==proto.OpScan&&(len(q.Start)>sc.KeyMax||len(q.End)>sc.KeyMax||len(q.Cursor)>sc.CursorMax||q.Limit<sc.ScanMin||q.Limit>sc.ScanMax){return q,proto.StBadRequest}
     return q,proto.StOK

@@ -40,7 +40,7 @@ class LocalTimingTest(unittest.TestCase):
     def test_replay_includes_recovery_once(self):
         for replaced in (False, True):
             with self.subTest(replaced=replaced), tempfile.TemporaryDirectory() as root:
-                cfg = SimpleNamespace(stage=1, stages=4, job_id="j-test", attempt_id="j-test-a1",
+                cfg = SimpleNamespace(stage=1, stages=4, job_id="j-test", attempt_id="j-test-a1", incarnation=0,
                                       ckpt_root=Path(root) / "shared",
                                       spec=SimpleNamespace(micro_batches=1, schedule="1f1b"))
                 with patch.dict(os.environ, HERON_JOB_SPEC=str(Path(root) / "local" / "spec.json")):
@@ -49,8 +49,8 @@ class LocalTimingTest(unittest.TestCase):
                     recovery.save(state, 39, engine)
                     self.elapsed(engine, 40, 101.0, 107.0)  # discarded
                     if replaced:
-                        with patch.dict(os.environ, HERON_REPLACES_PID="123"):
-                            engine, state, recovery = self.stage(cfg)
+                        cfg.incarnation = 1
+                        engine, state, recovery = self.stage(cfg)
                     self.assertEqual(recovery.restore(state, 40, engine), (39, 40))
                     self.assertEqual(self.elapsed(engine, 40, 117.0, 119.0), 19.0)
                     self.assertEqual(self.elapsed(engine, 41, 119.5, 121.0), 2.0)

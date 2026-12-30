@@ -38,7 +38,7 @@
       "max_stop_strings": 4,
       "max_stop_bytes": 32,
       "max_body_bytes": 4194304,
-      "rss_budget_bytes": 6442450944,
+      "rss_budget_bytes": 3221225472,
       "overload_burst": 72
     },
     "headers": {
@@ -312,9 +312,7 @@
     "over_low_s": 12,
     "over_complete_ms": 600000,
     "over_goodput": 5.5,
-    "soak_s": 60,
-    "soak_interval_s": 15,
-    "soak_min_pct": 80,
+    "soak_s": 30,
     "tenants": [
       {
         "id": "bench",

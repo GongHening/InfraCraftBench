@@ -2,7 +2,7 @@
   {
     "id": "REQ-S3-CKP-001",
     "level": "MUST",
-    "text": "Every clean seed MUST provide all eleven scheduled nonterminal checkpoints and complete paired c+1..k windows. Compare the median of the three p95 pauses against the bundled solution under the 95% rule in measurements.md.",
+    "text": "Every clean seed MUST provide all eleven scheduled nonterminal checkpoints and complete paired c+1..k windows. In at least eight of them all four ranks MUST begin step c+1 before checkpoint c is durable. Compare the median of the three median pauses against the bundled solution under the 95% rule in measurements.md.",
     "checks": [
       "S3-PAUSE"
     ]
@@ -29,7 +29,7 @@
   {
     "id": "REQ-S3-REC-001",
     "level": "MUST",
-    "text": "After every prescribed worker or I/O-service kill, the platform MUST autonomously recover from the newest valid durable checkpoint, resume its next step with the same four-rank cohort state, and produce a bitwise-identical final and recomputed training trajectory. Compare worker recovery time under the 95% rule.",
+    "text": "After every prescribed worker or I/O-service kill, the platform MUST autonomously recover from the newest valid durable checkpoint and resume its next step with the same four-rank cohort state, or restart at step zero if no valid checkpoint exists, and produce a bitwise-identical final and recomputed training trajectory. Compare worker recovery time under the 95% rule.",
     "checks": [
       "S3-FAULTS",
       "S3-RESTORE",
@@ -47,7 +47,7 @@
   {
     "id": "REQ-S3-STO-001",
     "level": "MUST",
-    "text": "Total local, staging, remote and incomplete-upload checkpoint occupancy MUST remain <= floor(ckpt_quota_gb times 1000000000) bytes at every storage mutation. At shutdown retain only the newest keep_last valid commits and protect active restores until close.",
+    "text": "Total local, staging, remote and incomplete-upload checkpoint occupancy MUST remain <= floor(ckpt_quota_gb times 1000000000) bytes at every storage mutation. Never remove the newest valid commit before its successor has committed. At shutdown retain only the newest keep_last valid commits and protect active restores until close.",
     "checks": [
       "S3-QUOTA",
       "S3-RETENTION"
@@ -89,7 +89,7 @@
   {
     "id": "REQ-S3-OPS-002",
     "level": "MUST",
-    "text": "On I/O failure the platform MUST obey retry or fail policy from checkpoint.md, preserve the last good generation byte for byte, retry the same owned snapshot after transient faults, and fence obsolete attempts before any replacement cohort writes or publishes. Compare time to FAILED under the 95% rule.",
+    "text": "On I/O failure, including the death of the I/O service alone, the platform MUST obey retry or fail policy from checkpoint.md, preserve the last good generation byte for byte, retry the same owned snapshot in the same attempt after transient faults, and fence obsolete attempts before any replacement cohort writes or publishes. Compare time to FAILED under the 95% rule.",
     "checks": [
       "S3-IOERROR",
       "S3-PUBLISH",
@@ -110,6 +110,30 @@
     "text": "After a lost manifest PUT receipt the platform MUST fence mutations with a fresh job epoch before launching each replacement cohort. If the original PUT has not taken effect, replay from the preceding commit and durably replace the generation before release of that PUT. Compare cut-to-release time under the 95% rule. If already installed, adopt the complete two-tier generation without rewriting it. Each subsequent recovery MUST read the winning version on all four ranks, with no transient stale mutation.",
     "checks": [
       "S3-ACK"
+    ]
+  },
+  {
+    "id": "REQ-S3-STO-002",
+    "level": "MUST",
+    "text": "Any process that holds a shared flock on the directory of a published generation is a reader of it. While a reader holds the lock, no file of the generation may disappear from either tier or change, except to rebuild a damaged copy. Readers MUST NOT delay a checkpoint that fits the quota, the training steps before the next due checkpoint, or the end of the job. A checkpoint that does not fit MUST wait within the quota, without being dropped and without removing the newest valid commit, and MUST reserve its space within five seconds after enough readers have closed. A generation that only its readers still keep MUST leave both tiers within five seconds after the last of them has closed, also when the job has already ended.",
+    "checks": [
+      "S3-READERS"
+    ]
+  },
+  {
+    "id": "REQ-S3-REC-003",
+    "level": "MUST",
+    "text": "Before any rank of a new cohort reads a generation, the platform MUST compare the content of both copies of each of its files with the manifest and rebuild every damaged or missing copy from the intact copy in the other tier, without touching intact files. A generation is invalid only if one of its files has no intact copy. The cohort MUST resume from the newest generation that is valid in this sense.",
+    "checks": [
+      "S3-REPAIR"
+    ]
+  },
+  {
+    "id": "REQ-S3-OPS-004",
+    "level": "MUST",
+    "text": "Before a job is reported as CANCELLED or FAILED, the platform MUST end the write authority of its last cohort with a new epoch, so that no request of that cohort can change a stored object afterwards. This includes an upload that BlobStore has already received in full.",
+    "checks": [
+      "S3-FENCE"
     ]
   }
 ]

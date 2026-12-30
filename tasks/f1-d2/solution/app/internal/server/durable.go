@@ -123,12 +123,11 @@ func (d *durWait) run() {
 // reading; REQ-F1-RES-003 allows 16 MiB. The server keeps a private copy of every response that waits for the log
 // (a replicated task builds its responses when they are written, and holds none), and REQ-F1-RES-002 gives a
 // connection 16 MiB in all, buffers and slack included: a client that pipelines SCANs of large pages and does not read
-// held about 20 MiB on the server at maxBacklog, and holds about 11 MiB at this bound, as it did when the reader
-// still waited for the log.
+// holds about 20 MiB on the server at maxBacklog, and about 11 MiB at this bound.
 const durBacklog = maxBacklog / 2
 
 // reserveWrite takes the budget for a PUT or DELETE of n request bytes (crash-recovery tasks), as clusterWrite
-// does: the reader no longer waits for the log, so the writes it has executed but not yet made durable are
+// does: the reader does not wait for the log, so the writes it has executed but not yet made durable are
 // bounded here (REQ-F1-RES-002). The response gives the budget back when the write is durable.
 func (c *conn) reserveWrite(n int) int {
 	if c.s.dur == nil {

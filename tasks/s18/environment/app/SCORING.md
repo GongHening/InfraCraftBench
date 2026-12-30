@@ -6,7 +6,8 @@ capability groups allocate 80 points to functional checks, split equally within
 each group. Checks with performance measurements share the remaining 20 points
 equally, with one performance item per check. Performance points require all
 functional checks to pass. Each performance item passes when all applicable
-measurements meet its threshold.
+measurements meet their thresholds. If the reference proves that no metric
+applies to an item, the remaining items share the 20 points equally.
 
 A test that does not pass earns nothing, whatever the reason: a wrong result, a
 failed build, a timeout, or behavior that was not observed. The other tests keep
@@ -48,10 +49,15 @@ the contract. SHOULD requirements are reported as diagnostics and earn no points
   restoring from unvalidated checkpoints even if the run happens to finish;
   inspector output that is correct only for your own checkpoints; tests that are
   skipped or weakened.
+* **Failures.** The evaluator kills ranks, whole attempts, node agents and writer
+  daemons, delays and fails storage requests and damages committed checkpoints.
+  It judges a recovery by process, storage and training records, not by the final
+  state alone.
+* **Parity.** The XOR-001 through XOR-004 gates cover the opt-in v3 path. The
+  evaluator independently checks parity bytes and commit ordering, imports a
+  damaged read-only state with a separate canonical continuation, combines a
+  double erasure with damage to the fallback, and checks all inspector commands
+  on independently generated inputs.
 
-The XOR-001 through XOR-004 gates cover the opt-in v3 path. The evaluator
-independently checks parity bytes and commit ordering, imports a damaged
-read-only state with a separate canonical continuation, combines a double
-erasure with damage to the fallback, and checks all inspector commands on
-independently generated inputs. task/faults/plans.json documents the schedule of
-every case of the single-host profile.
+`task/faults/plans.json` documents the schedule of every case of the single-host
+profile.

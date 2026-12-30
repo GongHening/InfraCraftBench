@@ -192,12 +192,10 @@ class SdkStage:
             return
         self.node = None
         if containerized and SCRIPTED & set(found):
-            from sdk_live import stage_node
-
             node_stage = work / 'node-stage'
             node_stage.mkdir()
             try:
-                self.node = twice(stage_node, os.environ['CB_X3_SDK_IMAGE'], node_stage, self.out)
+                self.node = twice(sdk_container.stage_node, os.environ['CB_X3_SDK_IMAGE'], node_stage, self.out)
             except (OSError, subprocess.SubprocessError) as error:
                 self.build_error = InfraError("cannot stage the evaluator's Node.js: %s" % error)
                 return

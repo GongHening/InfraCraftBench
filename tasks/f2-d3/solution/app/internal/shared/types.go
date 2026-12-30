@@ -1,7 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
 // Package shared holds the types that the api, engine and ops packages share.
-// Owned by the integrator: a work package that needs a change asks for it; it does not edit this file.
 package shared
 
 import (
@@ -40,12 +39,13 @@ type Event struct {
 	Text   string    // the text of the token event; may be ""
 	Final  bool      // the last token of the generation
 	Finish string    // "stop" or "length" when Final
-	Err    error     // ErrDevice: the job failed and no event follows
+	Err    error     // ErrDevice: the engine gave the job up and no event follows
 	At     time.Time // when the engine received the Step reply that carried the token
 }
 
 // Handle is what Engine.Submit returns. Events has capacity MaxTokens+1, so the engine never blocks on it.
-// The engine closes Events after the last event (final token, failure, or cancellation).
+// The engine closes Events when the job has ended (final token, failure, or cancellation) and the device has got back what the job
+// held; when no other job is left, that is every block and every sequence of the server.
 type Handle struct {
 	ID     uint64
 	Events <-chan Event
@@ -54,19 +54,19 @@ type Handle struct {
 var (
 	ErrNotReady     = errors.New("model not loaded yet") // the API answers 503 overloaded
 	ErrShuttingDown = errors.New("shutting down")        // the API answers 503 overloaded
-	ErrDevice       = errors.New("device failure")       // in Event.Err: 500 internal_error, or one error event after the status line
+	ErrDevice       = errors.New("device failure")       // in Event.Err; the API answers 500, or one error event after the status line
 )
 
 // Engine is the generation engine as the API and ops see it (implemented by internal/engine).
 type Engine interface {
-	Submit(j *Job) (*Handle, error)                          // never waits for the device
+	Submit(j *Job) (*Handle, error)                          // never waits for the device; the job outlives a device failure
 	Cancel(h *Handle)                                        // the client went away; idempotent; a no-op after the last event
-	Flush(ctx context.Context) (kvBlocksUsed int, err error) // release every block no job needs; returns the blocks still held
+	Flush(ctx context.Context) (kvBlocksUsed int, err error) // release every block no job holds; returns the blocks still held
 	Started() bool                                           // the start-up sequence completed once (GetDeviceInfo, Reset, LoadModel)
 	Loaded() bool                                            // Started, and the device is not known to be faulted or in recovery
 	ContextLimit() int                                       // min(max_context, kv_blocks_total*block_tokens); 0 before Started
 	Idle() bool                                              // no job queued and none running
-	Close(ctx context.Context) error                         // after the drain: free the reserve, close the device client, stop
+	Close(ctx context.Context) error                         // after the drain: close the device client, stop
 }
 
 // TextStream is the stream algorithm of tokenizer.md Section 6.2 for one job (implemented by internal/textstream).
@@ -80,7 +80,8 @@ type TextStream interface {
 type EngineObserver interface {
 	TokensGenerated(n int) // tokens that Step replies returned for client tags, also of cancelled and failed jobs
 	SetQueueDepth(n int)   // jobs in flight that no Step has included yet
-	SetKVBlocksUsed(n int) // blocks the engine holds on the device: its jobs' blocks, pending frees and the reserve
+	SetKVBlocksUsed(n int) // blocks the engine holds on the device: those of its jobs and the reserve
+	Preempted()            // a job that gave up its KV to make room has begun to write it again
 }
 
 // RequestObserver receives the API-side metrics (implemented by ops.Metrics).

@@ -174,7 +174,7 @@ class SingleHostGrader(ObserveNativeChecks, Grader):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--submission", type=Path)
-    parser.add_argument("--bootstrap", action="store_true")
+    parser.add_argument("--bootstrap", action="store_true", help="build and deploy only, without any check")
     parser.add_argument("--preflight", action="store_true",
                         help="check the host and the plan, without touching the submission")
     args = parser.parse_args()
@@ -205,22 +205,6 @@ def main():
                 raise RuntimeError("participant build failed")
             grader.deploy({}, stability_s=3)
             print("participant build, node provisioning and readiness passed", flush=True)
-            grader.shared = True
-            scoped = os.environ.get("CB_F1_QUALIFY_CASES")
-            selected = (scoped or "F1-D3-B-LEAF-012").split(",")
-            catalog = {test["id"]: test for test in grader.tests}
-            if len(set(selected)) != len(selected) or not all(case in catalog for case in selected):
-                raise ValueError("invalid native qualification check selection")
-            verdicts = []
-            for identity in selected:
-                verdict = grader.run_test(catalog[identity])
-                verdicts.append(verdict)
-                print(json.dumps(verdict), flush=True)
-            (ROOT / "qualification.json").write_text(json.dumps(verdicts, indent=2) + "\n")
-            # A scope requested explicitly is a completed evidence capture;
-            # the paired reviewer reports and returns its observed verdict.
-            if not scoped and any(verdict["status"] != "PASS" for verdict in verdicts):
-                raise RuntimeError("native qualification did not pass")
         finally:
             grader.teardown()
         return 0

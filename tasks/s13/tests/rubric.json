@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Build, regression and SDKs",
-      "points": 8,
+      "points": 6,
       "checks": [
         "S13-BLD-001",
         "S13-SDK-001",
@@ -19,13 +19,14 @@
       "checks": [
         "S13-BIL-002",
         "S13-BIL-001",
+        "S13-BIL-003",
         "S13-MET-001",
         "S13-CTL-001"
       ]
     },
     {
       "name": "Version, template and output correctness",
-      "points": 18,
+      "points": 16,
       "checks": [
         "S13-MIX-001",
         "S13-ORC-001",
@@ -38,7 +39,7 @@
     },
     {
       "name": "Traffic splitting, stickiness and affinity",
-      "points": 12,
+      "points": 10,
       "checks": [
         "S13-SPL-001",
         "S13-STK-001",
@@ -48,16 +49,18 @@
     },
     {
       "name": "Rollback, restarts and durable replay",
-      "points": 20,
+      "points": 28,
       "checks": [
         "S13-RBK-001",
         "S13-RST-001",
-        "S13-RPL-001"
+        "S13-RPL-001",
+        "S13-RTR-001",
+        "S13-CTL-002"
       ]
     },
     {
       "name": "Draining, unloading and resource budgets",
-      "points": 10,
+      "points": 8,
       "checks": [
         "S13-DRN-001",
         "S13-MEM-001",

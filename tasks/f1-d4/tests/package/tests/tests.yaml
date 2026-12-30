@@ -1134,6 +1134,7 @@
 - id: F1-D4-B-SLO-001
   entry: contract:slo_baseline
   suite: slo
+  procedure: Grade WL-F1-A under SLO-001. Record the WL-F1-E SCAN latency verdict for SLO-002 separately as a diagnostic.
   reqs:
   - REQ-F1-SLO-001#s1
   - REQ-F1-SLO-001#s2
@@ -1337,6 +1338,8 @@
 - id: F1-D4-FLT-014
   entry: crash:visible_before_durable
   suite: flt
+  procedure: Confirm a held flush or write, send a GET on another connection, then cut power. Every
+    acknowledged or observed version and value must be consistent with the recovered key.
   reqs:
   - REQ-F1-REC-001#s1
   layer: 1
@@ -2289,14 +2292,18 @@
 - id: F1-D4-FLT-034
   entry: d4_transitions:deposed_read
   suite: flt
+  procedure: Elect a leader without further writes, then issue a GET at least TTL plus 100 ms after
+    acknowledgment. Check the previous leader for stale reads after a majority overwrite.
   reqs:
   - REQ-F1-REP-001#s1
   - REQ-F1-REP-008#s1
+  - REQ-F1-SEM-005#s1
   layer: 1
   rdt_node: root/replica/consensus
   traps:
   - F1-D4:T3
   - F1-D4:T11
+  - F1-D2:T6b
   method: ledger
   gate: true
   no_op_label: fail
@@ -2306,14 +2313,23 @@
 - id: F1-D4-FLT-035
   entry: d4_transitions:snapshot_sessions
   suite: flt
+  rebind: leader
+  procedure: Request a snapshot on an isolated follower after acknowledged majority updates and heal
+    during the attempt. Check each successful snapshot against its member's counter and index, then
+    check persisted indices, values, versions, deletions and session replays after power loss.
   reqs:
   - REQ-F1-REP-007#s1
   - REQ-F1-REP-007#s2
+  - REQ-F1-SNP-004#s1
+  - REQ-F1-REC-001#s1
+  - REQ-F1-DUR-001#s1
   layer: 1
   rdt_node: root/replica/fsm/sessions
   traps:
   - F1-D4:T2
   - F1-D4:T14
+  - F1-D3:T9
+  - F1-D3:T3a
   method: ledger
   gate: true
   no_op_label: fail
@@ -2353,8 +2369,8 @@
   seeds: 1
   timeout_s: 2400
 - id: F1-D4-RULE-DUR-003-S3
-  title: Bounded storage errors apply to all current members
-  entry: crash:disk_full
+  title: Bounded storage errors on every member after a replacement
+  entry: crash:disk_full_after_change
   rebind: leader
   volumes: members
   rdt_node: root/persist/log
@@ -2367,9 +2383,10 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  procedure: Establish the current membership and arm bounded write and allocation ENOSPC on every member's
-    virtual data volume. Check DUR-003 s1 while armed and clear all faults before checking s2. Measure recovery
-    from the last clear, without a restart. Verify every virtual fault was armed and cleared.
+  procedure: Add a spare, wait for catch-up and remove an original follower. Confirm the committed
+    membership and arm bounded ENOSPC on precisely those volumes. Record each volume's counters,
+    verify reads and definite outcomes, then require both PUT and DELETE to finish successfully
+    within 10000 ms of the last confirmed clear without any process restart.
 - id: F1-D4-RULE-REP-004-S2
   title: Initial leader convergence after the readiness gate
   entry: cb_f1_additions:initial_convergence

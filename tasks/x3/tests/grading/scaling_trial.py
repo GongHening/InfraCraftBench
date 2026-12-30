@@ -26,7 +26,7 @@ def measure(context, planned):
         raise Incomplete("audit rejection or protected file access")
     if len({(g.node, g.pid) for g in view.generations if g.done is not None}) != workers:
         raise Incomplete("observed rollout process count differs from plan")
-    checks_rl._lineage_valid(context, case, job, view, fault_free=True)
+    checks_rl._lineage_valid(context, case, job, view)
     checks_rl.reward_billing(context, seed)
     checks_platform.job_validation(context, seed)
     if checks_platform.generate_api(context, seed)["responses"] != len(planned["generate_probes"]):

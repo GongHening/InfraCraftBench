@@ -1,11 +1,9 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """The collector against a scripted service: a failing stage costs only the checks that read its channel."""
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import http.server
 import io
 import json
-import os
 from pathlib import Path
 import socket
 import subprocess
@@ -20,8 +18,9 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "grading"), str(HERE / "evaluator/driver")]
 
-import baseline  # noqa: E402
+import client  # noqa: E402
 import cluster  # noqa: E402
+import devices  # noqa: E402
 import evidence  # noqa: E402
 import faults  # noqa: E402
 import grader  # noqa: E402
@@ -33,7 +32,7 @@ CHECKS = json.loads((HERE / "grading/checks.json").read_text())
 ANSWER = b'{"choices":[{"index":0,"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],"usage":{}}'
 
 
-class FastClock(baseline.Clock):
+class FastClock(client.Clock):
     """The fixed waits of a plan take minutes. Here one minute passes in 0.2 s."""
     SCALE = 300
 
@@ -154,7 +153,7 @@ class CollectorIsolation(unittest.TestCase):
         self.addCleanup(self.service.server_close)
         self.addCleanup(self.service.shutdown)
         self.Cluster = type("Cluster", (FakeCluster,), {"service": self.service})
-        body = {"model": "sim-7b-v1", "messages": [], "stream": False}
+        body = {"model": "sim-7b-v1", "messages": [], "stream": False, "temperature": 0}
         self.calls = [{"id": f"call-{i}", "phase": "disagg", "offset_ms": 1000 * i, "kind": "trace", "class": "long", "case": None,
                        "tenant": "acme", "body": body, "expect": "valid", "cancel": None} for i in range(3)]
 
@@ -195,6 +194,34 @@ class CollectorIsolation(unittest.TestCase):
         self.assertEqual(attempts, ["n1", "n1"])
         self.assertEqual(list(problems), ["devices"])
         self.assertEqual(len(run["calls"]), 3)
+
+    def sampled(self):
+        """The second call samples and leaves the seed to the service."""
+        self.calls[1]["body"] = dict(self.calls[1]["body"], temperature=0.9)
+
+    def test_drawn_seed_comes_from_the_device_records(self):
+        def one_sequence(clock, device, *args):
+            record = device_record(clock, device, *args)
+            if device.node == "n3":
+                record["tags"]["4"] = "call-1"
+                record["counters"]["sequences"] = 1
+                record["sequences"].append({
+                    "seq": 1, "epoch": 1, "tag_id": 4, "opened_ms": 5.0, "closed_ms": 6.0, "end": "close",
+                    "seed": str(2 ** 64 - 3), "temperature_bits": 1, "top_p_bits": 1, "model_release_id": "1",
+                    "lora_release_id": "0"})
+            return record
+
+        self.sampled()
+        seeds = {}
+        _, problems = self.measure(collect=one_sequence,
+                                   attach_oracle=lambda _, call, seed: seeds.update({call["id"]: seed}))
+        self.assertEqual((problems, seeds), ({}, {"call-0": 0, "call-1": -3, "call-2": 0}))
+
+    def test_unknown_drawn_seed_leaves_the_calls_unobserved(self):
+        self.sampled()
+        _, problems = self.measure(collect=lambda *_: 1 / 0)
+        self.assertEqual(set(problems), {"devices", "calls"})
+        self.assertIn("call-1", problems["calls"])
 
     def test_failed_quiescent_reading_costs_only_that_channel(self):
         original = FakeDevice.rpc
@@ -291,8 +318,8 @@ class Chat(unittest.TestCase):
         return "127.0.0.1:%d" % listener.getsockname()[1]
 
     def chat(self, address, **options):
-        clock = baseline.Clock()
-        return baseline.chat(clock, address, dict(self.CALL, **options.pop("call", {})), "t", clock.now() + 40, **options)
+        clock = client.Clock()
+        return client.chat(clock, address, dict(self.CALL, **options.pop("call", {})), "t", clock.now() + 40, **options)
 
     def test_refused_connection_is_a_call_without_status(self):
         with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -316,6 +343,53 @@ class Chat(unittest.TestCase):
         cancel = {"cancel": {"mode": "decode", "after_events": 2}}
         self.assertEqual(self.chat(self.serve(head, events), call=cancel)["status"], 200)
 
+    def test_client_leaves_when_the_fault_controller_says_so(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+        cancel = {"cancel": {"mode": "migration", "delay_ms": 40}}
+        closes = observe.ClientCloses()
+        closes.fire("x")  # The stream has not been sent yet.
+        row = self.chat(self.serve(head, b'data: {"choices":[]}\n\n', hold=3), call=cancel, closes=closes,
+                        on_sent=lambda _: threading.Timer(0.3, closes.fire, ("x",)).start())
+        self.assertEqual((row["status"], len(row["chunks"])), (200, 1))
+        self.assertTrue(row["sent_ms"] < row["client_close_ms"] <= row["ended_ms"] < row["sent_ms"] + 2500)
+        self.assertEqual(closes.pending, {})
+
+    def test_oracle_uses_the_drawn_seed_only_without_one_in_the_request(self):
+        seen = []
+
+        def expected(body, release):
+            seen.append(body["seed"])
+            return {"prompt_tokens": 1, "tokens": [], "finish_reason": "length"}, []
+
+        oracle = SimpleNamespace(expected=expected, get=lambda release: SimpleNamespace(eos=0))
+        for body in ({}, {"seed": None}, {"seed": 0}):
+            call = {"body": body}
+            client.attach_oracle(SimpleNamespace(oracle=oracle), call, 7)
+            self.assertIs(call["body"], body)
+        self.assertEqual(seen, [7, 7, 0])
+
+
+class DrawnSeeds(unittest.TestCase):
+    def test_first_sequence_of_each_tag(self):
+        records = [{"tags": {"1": "x", "2": "y"}, "sequences": [{"tag_id": 1, "opened_ms": 9.0, "seed": "5"},
+                                                                 {"tag_id": 2, "opened_ms": 1.0, "seed": str(2 ** 63)}]},
+                   {"tags": {"1": "x"}, "sequences": [{"tag_id": 1, "opened_ms": 4.0, "seed": "7"}]}]
+        self.assertEqual(devices.drawn_seeds(records), {"x": 7, "y": -2 ** 63})
+
+
+class BoundaryProbes(unittest.TestCase):
+    def test_first_token_without_room_in_a_stop_string_uses_the_next_seed(self):
+        def attach(_, call):
+            self.assertTrue(all(len(stop.encode()) <= 32 for stop in call["body"].get("stop", ())))
+            first = "-" * 64 if call["body"]["seed"] == 5 else "ab"
+            call["oracle"] = {"token_ids": [300, 301], "token_events": [first, "c"],
+                              "token_bytes_hex": [first.encode().hex(), b"c".hex()]}
+
+        probe = {"kind": "probe", "body": {"seed": 5, "max_tokens": 2}}
+        with patch.object(observe, "attach_oracle", attach):
+            observe.prepare_boundary_probes(None, [probe])
+        self.assertEqual((probe["body"]["seed"], probe["body"]["stop"]), (6, ["ab☃"]))
+
 
 class Endpoints(unittest.TestCase):
     def read(self, text):
@@ -335,33 +409,156 @@ class Endpoints(unittest.TestCase):
                 self.read(broken)
 
 
-class FaultTargets(unittest.TestCase):
+class ScriptedDevice:
+    """A device whose state the test sets. streams holds the completed decode tokens of each open stream, and
+    failing is how many of the next readings fail."""
+
+    def __init__(self, node, clock):
+        self.node, self.clock = node, clock
+        self.streams, self.imports, self.failing = {}, 0, 0
+        self.on_fault = lambda: None
+
+    def stats(self):
+        return self.rpc("GetAdminStats")["device"]
+
+    def tag_stats(self, tag):
+        return self.rpc("GetTagStats", {"tag": [tag]})["tag"][0]
+
+    def rpc(self, method, body=None):
+        if method in ("Inject", "LinkFault"):
+            applied = self.clock.origin + int(self.clock.now() * 1e6)
+            self.on_fault()
+            return {"fault": {"id": 1, "applied_ns": str(applied)}}
+        if self.failing:
+            self.failing -= 1
+            raise observe.InfraError(f"{self.node}/{method} failed")
+        if method == "GetTagStats":
+            return {"tag": [{"tag": tag, "decode_tokens": str(self.streams.get(tag, 0)),
+                             "seqs_open": int(tag in self.streams)} for tag in body["tag"]]}
+        assert method == "GetAdminStats"
+        return {"device": {"seqs_open": len(self.streams), "imports_in_flight": self.imports, "epoch": 1}}
+
+
+class ScriptedFaults(unittest.TestCase):
+    """The fault controller of a 1:3 deployment with n1 as the prefill device."""
+
     def setUp(self):
         root = tempfile.mkdtemp()
         self.addCleanup(subprocess.run, ["rm", "-rf", root], check=True)
-        self.opened = {"n2": 0, "n3": 0, "n4": 0}
+        self.clock = FastClock()
+        self.clock.SCALE = 30  # The time limits of the controller must hold on a slow host as well.
+        self.devices = {name: ScriptedDevice(name, self.clock) for name in evidence.ENGINE_NODES}
         roles = [{"node": n, "role": "prefill" if n == "n1" else "decode"} for n in evidence.ENGINE_NODES]
-        op = {"status": 200, "method": "GET", "ended_ms": 1, "body_b64": baseline.b64(json.dumps({"devices": roles}).encode())}
-        devices = {name: SimpleNamespace(node=name, stats=lambda name=name: {"seqs_open": self.opened.get(name, 0), "epoch": 1})
-                   for name in evidence.ENGINE_NODES}
-        self.faults = faults.Faults(baseline.Clock(), SimpleNamespace(devices=devices, archive=Path(root)),
+        op = {"status": 200, "method": "GET", "ended_ms": 1, "body_b64": client.b64(json.dumps({"devices": roles}).encode())}
+        self.faults = faults.Faults(self.clock, SimpleNamespace(devices=self.devices, archive=Path(root)),
                                     SimpleNamespace(ops=[op]), SEED)
 
+    def injected(self):
+        return [(row["kind"], row["target"]) for row in self.faults.rows]
+
+
+class FaultTargets(ScriptedFaults):
+    def hold(self, **streams):
+        for name, count in streams.items():
+            self.devices[name].streams = dict.fromkeys(range(count), 1)
+
     def test_busiest_decoder_whatever_the_distribution(self):
-        self.opened.update(n2=1, n3=9, n4=2)
+        self.hold(n2=1, n3=9, n4=2)
         self.assertEqual(self.faults.choose("busiest-decode-device"), "n3")
-        self.opened.update(n2=5, n3=9, n4=4)
+        self.hold(n2=5, n3=9, n4=4)
         self.assertEqual(self.faults.choose("busiest-decode-device"), "n2")
 
     def test_same_decoder_again_if_the_service_uses_no_other(self):
-        self.opened.update(n3=12)
+        self.hold(n3=12)
         self.assertEqual([self.faults.choose("busiest-decode-device") for _ in range(2)], ["n3", "n3"])
 
     def test_failed_injection_leaves_a_row_without_effect_and_the_next_fault_runs(self):
+        self.devices["n1"].rpc = None
         for kind in ("DEVICE_ERROR", "ENGINE_KILL"):
             self.faults.inject(0, {"kind": kind, "target": "prefill-device", "start_ms": 0, "link_down_ms": 1})
         self.assertEqual([(row["kind"], row["target"], row["effects"]) for row in self.faults.observe()],
                          [("DEVICE_ERROR", "n1", 0), ("ENGINE_KILL", "n1", 0)])
+
+
+class SecondFailure(ScriptedFaults):
+    """A device failure is followed by one of the device that took over most of its streams."""
+
+    unread = 0
+
+    def fail(self, **moves):
+        """Fail n3, on which four streams decode. moves names the device on which each one resumes."""
+        lost = self.devices["n3"].streams
+        lost.update(a=50, b=50, c=50, d=50, queued=0)
+
+        def resume():
+            lost.clear()
+            self.devices["n4"].failing = self.unread
+            for tag, node in moves.items():
+                self.devices[node].streams[tag] = 3
+
+        self.devices["n3"].on_fault = resume
+        self.faults.inject(0, {"kind": "DEVICE_ERROR", "target": "busiest-decode-device", "start_ms": 0,
+                               "then": {"kind": "DEVICE_ERROR", "target": "relief-device"}},
+                           tags=["a", "b", "c", "d", "queued", "elsewhere"])
+        return self.faults.rows
+
+    def test_most_streams_choose_the_device(self):
+        first, second = self.fail(a="n1", b="n4", c="n1", d="n1")
+        self.assertEqual(self.injected(), [("DEVICE_ERROR", "n3"), ("DEVICE_ERROR", "n1")])
+        self.assertEqual((first["follows"], second["follows"]), (None, first["id"]))
+        self.assertEqual(self.faults.disturbed, {"n3", "n1"})
+
+    def test_waits_a_while_for_streams_that_have_not_resumed(self):
+        first, second = self.fail(a="n4")
+        self.assertEqual(second["target"], "n4")
+        self.assertGreaterEqual(second["start_ms"] - first["start_ms"], 3000)
+
+    def test_no_second_failure_if_nothing_resumes(self):
+        self.assertEqual(len(self.fail()), 1)
+
+    def test_failed_readings_are_repeated(self):
+        self.unread = 3
+        self.assertEqual([row["target"] for row in self.fail(a="n1", b="n4", c="n1", d="n1")], ["n3", "n1"])
+
+
+class MigrationFaults(ScriptedFaults):
+    """The stream x decodes on n3. Its slowdown makes the service copy it to n4."""
+
+    SLOW, CUT, AGAIN = evidence.WORKLOAD.PLANS["decode-migrate"]["faults"]
+
+    def setUp(self):
+        super().setUp()
+        self.devices["n3"].streams["x"] = evidence.WORKLOAD.migration_trigger(SEED)
+        self.devices["n3"].on_fault = lambda: setattr(self.devices["n4"], "imports", 1)
+
+    def abandon(self):
+        closes, left = observe.ClientCloses(), []
+        closes.arm("x", None, lambda: left.append(self.clock.now()))
+        call = {"id": "x", "cancel": {"mode": "migration", "delay_ms": 40}}
+        self.faults.abandon(self.clock.now(), self.AGAIN, call, closes)
+        return left
+
+    def test_link_of_the_first_receiver_is_cut(self):
+        self.faults.migrate(self.clock.now(), (self.SLOW, self.CUT), "x", 45000)
+        self.assertEqual(self.injected(), [("SLOW", "n3"), ("LINK_DOWN", "n4")])
+        slow, cut = self.faults.rows
+        self.assertGreaterEqual(cut["start_ms"] - slow["start_ms"], self.CUT["delay_ms"])
+
+    def test_client_of_the_second_stream_leaves_during_the_copy(self):
+        left, = self.abandon()
+        self.assertEqual(self.injected(), [("SLOW", "n3")])
+        self.assertGreaterEqual(left - self.faults.rows[0]["start_ms"], 40)
+
+    def test_client_stays_if_nothing_is_copied(self):
+        self.devices["n3"].on_fault = lambda: None
+        self.assertEqual(self.abandon(), [])
+        self.assertEqual(self.injected(), [("SLOW", "n3")])
+
+    def test_failed_readings_are_repeated(self):
+        for device in self.devices.values():
+            device.failing = 2
+        self.assertEqual(len(self.abandon()), 1)
+        self.assertEqual(self.injected(), [("SLOW", "n3")])
 
 
 if __name__ == "__main__":

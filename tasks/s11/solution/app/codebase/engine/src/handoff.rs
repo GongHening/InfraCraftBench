@@ -1,8 +1,9 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+//! The records that hand the KV of a request to another engine (proto/fennel/handoff.proto).
 //! The source owns exported blocks until the destination acknowledges its import.
 
 use crate::ffi::{DevResult, Device};
-use crate::json::{quote, Value};
+use crate::json::{quote, Obj, Value};
 
 #[derive(Clone, Debug, Default)]
 pub struct SamplingParams {
@@ -38,7 +39,8 @@ fn put_str(out: &mut Vec<String>, key: &str, v: &str) {
     }
 }
 
-fn put_num<T: PartialEq + Default + std::fmt::Display>(out: &mut Vec<String>, key: &str, v: T) {
+/// Numbers are written even when they are zero: a reader must not guess the value of a missing one.
+fn put_num<T: std::fmt::Display>(out: &mut Vec<String>, key: &str, v: T) {
     out.push(format!("{}:{}", quote(key), v));
 }
 
@@ -80,10 +82,7 @@ impl KvHandoff {
         if self.precopy {
             f.push("\"precopy\":true".into());
         }
-        let sampling = self.sampling.to_json();
-        if sampling != "{}" {
-            f.push(format!("\"sampling\":{}", sampling));
-        }
+        f.push(format!("\"sampling\":{}", self.sampling.to_json()));
         put_str(&mut f, "source_node", &self.source_node);
         put_num(&mut f, "source_epoch", self.source_epoch);
         put_num(&mut f, "config_version", self.config_version);
@@ -157,7 +156,7 @@ impl Tail {
     }
 
     pub fn to_json(&self) -> String {
-        crate::json::Obj::new()
+        Obj::new()
             .str("export_handle", &self.handle)
             .num("first", self.first)
             .num("blocks", self.blocks)
@@ -172,8 +171,8 @@ impl Tail {
             return false;
         }
         let written = prefix.prompt_tokens as usize + known.len() - 1;
-        self.written == written && self.first.checked_add(self.blocks) ==
-            Some((written + prefix.block_tokens as usize - 1) / prefix.block_tokens as usize)
+        self.written == written
+            && self.first.checked_add(self.blocks) == Some(written.div_ceil(prefix.block_tokens as usize))
     }
 }
 
@@ -204,6 +203,20 @@ mod tests {
         assert!(!tail.matches(&prefix, &before, &before));
         let overlapping = Tail { first: 1, ..tail };
         assert!(!overlapping.matches(&prefix, &before, &after));
+    }
+
+    #[test]
+    fn omits_defaults() {
+        let h = KvHandoff {
+            request_id: "r1".into(), export_handle: "kvx1.abc".into(), blocks: 3, block_tokens: 16, prompt_tokens: 48,
+            ..Default::default()
+        };
+        let json = h.to_json();
+        assert!(json.contains("\"blocks\":3"));
+        assert!(!json.contains("source_node") && !json.contains("precopy") && !json.contains("prompt\":"));
+        assert!(json.contains("\"first_token\":0") && json.contains("\"temperature\":0"));
+        let back = KvHandoff::from_json(&crate::json::parse(json.as_bytes()).unwrap()).unwrap();
+        assert_eq!(back.resume_position(), 48);
     }
 
     #[test]

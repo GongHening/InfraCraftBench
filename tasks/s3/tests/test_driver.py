@@ -81,6 +81,28 @@ class DriverTest(unittest.TestCase):
         self.assertFalse(cluster.scratch.exists())
         self.docker.assert_called_once_with("network", "rm", cluster.net, check=False)
 
+    def test_held_uploads_and_readers_wait_for_the_terminal_state(self):
+        order = []
+
+        def step(name, value):
+            return lambda *_: order.append(name) or value
+
+        cluster = Mock(out=self.path, submitted_ns=11, audit=Mock(rows=[], rejected=[]))
+        cluster.wait.side_effect = step("terminal", {"state": "CANCELLED"})
+        cluster.call.return_value = [200, []]
+        cluster.close.return_value = []
+        observer = Mock(errors=[], fired=[], commits=[], shards=[])
+        observer.settle.side_effect = step("settle", None)
+        case = next(c for c in case_matrix() if c["id"] == "sut-ack_cancel-31")
+        args = SimpleNamespace(assets=self.root, run_id="offline", image="offline")
+        with patch.multiple("evaluate", Cluster=Mock(return_value=cluster), PhaseObserver=Mock(return_value=observer),
+                            ManifestWindow=Mock(), Sampler=Mock(), CatalogSampler=Mock(),
+                            verify_processing=step("processing", {}), capture_final=step("final", None),
+                            generation_inventory=lambda _: {}), patch("evaluate.time.sleep"):
+            result = run_case(self.root, self.root, self.root, args, case, ())
+        self.assertNotIn("error", result)
+        self.assertEqual(order, ["terminal", "settle", "processing", "final"])
+
     def test_cleanup_continues_after_stop_and_inventory_errors(self):
         cluster = self.cluster
         cluster.containers["io"] = "test-io"
@@ -188,6 +210,20 @@ class DeliverablesTest(unittest.TestCase):
         subprocess.run([str(evaluate.TASK / "solution/solve.sh"), str(self.app)], check=True)
         self.assertEqual(set(map(len, self.inspect().values())), {0})
 
+    def test_the_reference_is_graded_as_a_submission_would_be(self):
+        """The assembled tree holds the delivered bytes, without any adjustment for the grading scale."""
+        work = self.app.parent / "work"
+        work.mkdir()
+        evaluate.prepare(work)
+        evaluate.install(work, None)
+        delivered = evaluate.TASK / "solution/app"
+        for path in delivered.rglob("*"):
+            if path.is_file():
+                name = path.relative_to(delivered)
+                self.assertEqual((work / "app" / name).read_bytes(), path.read_bytes(), name)
+        for name in (evaluate.TASK / "solution/deleted.txt").read_text().split():
+            self.assertFalse((work / "app" / name).exists(), name)
+
     def test_deviations(self):
         (self.app / "codebase/workload/train.py").write_text("print()\n")
         (self.app / "codebase/node.py").write_text("# import ray\nfrom torch.distributed import checkpoint\n")
@@ -228,7 +264,8 @@ class ExitTest(unittest.TestCase):
         return code, json.loads(path.read_text()) if path.exists() else None
 
     def assert_all(self, result, status):
-        self.assertEqual([row["status"] for row in result["checks"]], [status] * 17)
+        required = json.loads((evaluate.HERE / "profile.json").read_text())["checks"]
+        self.assertEqual([row["status"] for row in result["checks"]], [status] * len(required))
         self.assertTrue(all(row["detail"] for row in result["checks"]))
         self.assertTrue((self.out / result["evidence"][0]).stat().st_size)
 

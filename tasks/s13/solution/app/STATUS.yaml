@@ -1,30 +1,31 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 # One claim per requirement of task/requirements.json. Claims earn no credit.
 task: S13
 claims:
   - req: REQ-S13-OPS-001
     status: done
     p_pass: 0.9
-    evidence: ["deploy/deploy.py"]
+    evidence: ["build.sh", "deploy/deploy.py", "deploy/node_engine.py"]
   - req: REQ-S13-REG-001
     status: done
     p_pass: 0.9
-    evidence: ["tests/public_test.py"]
+    evidence: ["router/internal/api/request.go", "tests/public_test.py"]
   - req: REQ-S13-KEY-001
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/route/affinity_test.go"]
+    evidence: ["engine/src/prefix_cache.rs"]
   - req: REQ-S13-KEY-002
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/route/affinity_test.go"]
+    evidence: ["engine/src/prefix_cache.rs", "router/internal/config/config.go"]
   - req: REQ-S13-KEY-003
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/route/affinity_test.go"]
+    evidence: ["router/internal/route/affinity_test.go", "router/internal/route/digest.go"]
   - req: REQ-S13-KEY-004
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/route/affinity_test.go"]
+    evidence: ["router/internal/route/affinity.go"]
   - req: REQ-S13-TPL-001
     status: done
     p_pass: 0.9
@@ -32,120 +33,132 @@ claims:
   - req: REQ-S13-TPL-002
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/tmpl/catalog.go"]
+    evidence: ["router/internal/tmpl/catalog.go", "engine/src/catalog.rs", "sdk/python/halyard/templates.py", "sdk/typescript/src/template.ts"]
   - req: REQ-S13-PIN-001
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/api/proxy.go"]
+    evidence: ["router/internal/api/chat.go", "router/internal/api/chat_test.go"]
   - req: REQ-S13-MIX-001
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/scheduler.rs"]
+    evidence: ["router/internal/api/proxy.go", "engine/src/scheduler.rs"]
   - req: REQ-S13-MIX-002
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/scheduler.rs"]
+    evidence: ["engine/src/protocol.rs", "engine/src/scheduler.rs", "router/internal/api/chat_test.go"]
   - req: REQ-S13-ORC-001
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/scheduler.rs"]
+    evidence: ["engine/src/scheduler.rs", "router/internal/api/chat.go"]
   - req: REQ-S13-STP-001
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/api/validate_test.go"]
+    evidence: ["router/internal/api/chat.go", "router/internal/api/validate_test.go"]
   - req: REQ-S13-RO-001
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["controller/rollout.py", "tests/controller/test_rollout.py"]
   - req: REQ-S13-RO-002
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["router/internal/route/session_test.go"]
   - req: REQ-S13-RO-003
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["router/internal/route/session_test.go"]
   - req: REQ-S13-RO-004
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["controller/rollout.py", "tests/controller/test_rollout.py"]
   - req: REQ-S13-RO-005
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["router/internal/route/session_test.go", "controller/rollout.py"]
   - req: REQ-S13-RO-006
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["router/internal/route/session_test.go", "controller/rollout.py"]
   - req: REQ-S13-RPL-001
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/api/replay_test.go"]
+    evidence: ["router/internal/api/units_test.go", "router/internal/api/chat_test.go"]
   - req: REQ-S13-MEM-001
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/prefix_cache.rs"]
+    evidence: ["engine/src/scheduler.rs", "engine/src/prefix_cache.rs"]
   - req: REQ-S13-MEM-002
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/prefix_cache.rs"]
+    evidence: ["controller/rollout.py", "engine/native/bridge.c"]
   - req: REQ-S13-FLT-001
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/main.rs"]
+    evidence: ["engine/src/main.rs", "engine/src/scheduler.rs"]
   - req: REQ-S13-FLT-002
     status: done
     p_pass: 0.9
-    evidence: ["engine/src/main.rs"]
+    evidence: ["router/internal/route/pool.go", "router/internal/route/pool_test.go"]
+  - req: REQ-S13-FLT-003
+    status: done
+    p_pass: 0.9
+    evidence: ["router/internal/route/pool.go", "router/internal/api/units.go", "router/internal/api/units_test.go"]
+  - req: REQ-S13-FLT-004
+    status: done
+    p_pass: 0.9
+    evidence: ["controller/rollout.py", "engine/src/scheduler.rs", "tests/controller/test_rollout.py"]
   - req: REQ-S13-BIL-001
     status: done
     p_pass: 0.9
-    evidence: ["billing/ledger.py"]
+    evidence: ["router/internal/api/chat.go", "engine/src/protocol.rs"]
   - req: REQ-S13-BIL-002
     status: done
     p_pass: 0.9
-    evidence: ["billing/ledger.py"]
+    evidence: ["billing/ledger.py", "router/internal/billing/client.go"]
   - req: REQ-S13-BIL-003
     status: done
     p_pass: 0.9
-    evidence: ["billing/ledger.py"]
+    evidence: ["billing/service.py", "billing/ledger.py"]
   - req: REQ-S13-BIL-004
     status: done
     p_pass: 0.9
-    evidence: ["billing/ledger.py"]
+    evidence: ["billing/ledger.py", "tests/unit/test_ledger.py"]
+  - req: REQ-S13-BIL-005
+    status: done
+    p_pass: 0.9
+    evidence: ["router/internal/api/units.go", "router/internal/billing/client.go", "router/internal/api/units_test.go"]
   - req: REQ-S13-MET-001
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/api/proxy.go"]
+    evidence: ["router/internal/api/chat.go"]
   - req: REQ-S13-MET-002
     status: done
     p_pass: 0.9
-    evidence: ["router/internal/api/proxy.go"]
+    evidence: ["engine/src/main.rs"]
   - req: REQ-S13-NAM-001
     status: done
     p_pass: 0.9
-    evidence: ["controller/rollout.py"]
+    evidence: ["controller/rollout.py", "router/internal/tmpl/catalog.go"]
   - req: REQ-S13-SDK-001
     status: done
     p_pass: 0.9
-    evidence: ["sdk/python/halyard/client.py"]
+    evidence: ["sdk/python/halyard/client.py", "sdk/typescript/src/client.ts"]
   - req: REQ-S13-SDK-002
     status: done
     p_pass: 0.9
-    evidence: ["sdk/python/halyard/client.py"]
+    evidence: ["sdk/python/halyard/testee.py", "sdk/typescript/src/client.ts"]
   - req: REQ-S13-SDK-003
     status: done
     p_pass: 0.9
-    evidence: ["sdk/python/halyard/client.py"]
+    evidence: ["sdk/python/halyard/templates.py", "sdk/typescript/src/template.ts"]
   - req: REQ-S13-SDK-004
     status: done
     p_pass: 0.9
-    evidence: ["sdk/python/halyard/client.py"]
+    evidence: ["sdk/python/halyard/client.py", "sdk/typescript/src/client.ts"]
   - req: REQ-S13-SDK-005
     status: done
     p_pass: 0.9
-    evidence: ["sdk/python/halyard/client.py"]
+    evidence: ["sdk/python/halyard/testee.py", "sdk/typescript/src/driver.ts"]
   - req: REQ-S13-OPS-002
     status: done
     p_pass: 0.9
-    evidence: ["deploy/deploy.py"]
+    evidence: ["controller/rollout.py"]

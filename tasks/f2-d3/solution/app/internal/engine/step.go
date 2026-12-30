@@ -18,80 +18,117 @@ const (
 	stepResends = 3 // how often a Step with an indefinite outcome is sent again
 )
 
-// stepPlan is a Step that is to be sent: the request, and per entry the job, the number of input tokens and the flags.
+// stepPlan is a Step: per entry the job, the number of input tokens and the flags, and the request that is sent.
 type stepPlan struct {
-	req   *pb.StepRequest
-	ents  []*req
-	nin   []int
-	flags []uint32
-	at    time.Time // when the reply arrived
+	ents   []*req
+	nin    []int
+	flags  []uint32
+	blocks int // the blocks that the jobs need in addition to those they have
+	req    *pb.StepRequest
+	at     time.Time // when the reply arrived
 }
 
-// buildStep builds the next Step: at most one entry per job of the batch, in the order of the batch. A job whose prompt is not
-// written yet gets a PREFILL entry (a chunk of at most the rest of the prefill budget; every chunk that does not end the prompt is
-// NO_SAMPLE); a job whose prompt is written gets a DECODE entry with the token sampled last. The block table is attached to the
-// first prefill entry in one go and never changes afterwards (keep = the length of the table).
-func (e *Engine) buildStep() *stepPlan {
-	n := len(e.batch)
-	p := &stepPlan{
-		req: &pb.StepRequest{Seq: make([]uint64, 0, n), Flags: make([]uint32, 0, n), Pos: make([]uint32, 0, n), NIn: make([]uint32, 0, n),
-			Keep: make([]uint32, 0, n), NAppend: make([]uint32, 0, n)},
-		ents: make([]*req, 0, n), nin: make([]int, 0, n), flags: make([]uint32, 0, n),
+// The input of a sequence is the prompt, followed by the tokens that the job has sampled, and the entry that ends with the last of
+// them samples the next one. Writing a prompt, writing again what an eviction or a device failure cost, and decoding are all this
+// one rule.
+
+// decoding reports that only the token sampled last is left to write.
+func (r *req) decoding() bool {
+	return len(r.history) > 0 && r.written == len(r.job.Prompt)+len(r.history)-1
+}
+
+// nextInput returns the length and the flags of the next entry of the job. A PREFILL takes at most budget tokens, and it is
+// NO_SAMPLE unless it ends the input: the device counts every token it samples, also one that is known already.
+func (r *req) nextInput(budget int) (n int, flags uint32) {
+	if r.decoding() {
+		return 1, 0
 	}
+	left := len(r.job.Prompt) + len(r.history) - r.written
+	n, flags = min(left, budget), flagPrefill
+	if n < left {
+		flags |= flagNoSample
+	}
+	return n, flags
+}
+
+// appendInput appends the next n input tokens of the job to dst.
+func (r *req) appendInput(dst []uint32, n int) []uint32 {
+	m := len(r.job.Prompt)
+	from, to := r.written, r.written+n
+	if from < m {
+		dst = append(dst, r.job.Prompt[from:min(to, m)]...)
+	}
+	if to > m {
+		dst = append(dst, r.history[max(from, m)-m:to-m]...)
+	}
+	return dst
+}
+
+// plan chooses the entries of the next Step: at most one per job, the oldest job first. The PREFILL entries share the prefill budget
+// of the Step, so that a long prompt holds up the decodes only for the time of a chunk.
+func (e *Engine) plan() *stepPlan {
 	decodes := 0
 	for _, r := range e.batch {
-		if r.prefilled >= len(r.job.Prompt) {
+		if r.decoding() {
 			decodes++
 		}
 	}
 	budget := min(e.cfg.PrefillChunk, e.maxStepTokens-decodes)
-	fresh := 0
-	rq := p.req
+	p := &stepPlan{}
 	for _, r := range e.batch {
-		m := len(r.job.Prompt)
-		var (
-			flags   uint32
-			pos, n  int
-			keep    int
-			nAppend int
-		)
-		if r.prefilled < m {
-			if budget <= 0 {
-				continue // the budget of this Step is used up: the job waits for the next one
-			}
-			n = min(m-r.prefilled, budget)
-			budget -= n
-			flags = flagPrefill
-			if r.prefilled+n < m {
-				flags |= flagNoSample
-			}
-			pos = r.prefilled
-			rq.InTokens = append(rq.InTokens, r.job.Prompt[pos:pos+n]...)
-			if r.tableLen == 0 {
-				keep, nAppend = 0, len(r.blocks)
-				rq.AppendBlocks = append(rq.AppendBlocks, r.blocks...)
-			} else {
-				keep = r.tableLen
-			}
-		} else {
-			n, pos, keep = 1, m+r.n-1, r.tableLen // the token sampled last sits at position m+n-1
-			rq.InTokens = append(rq.InTokens, r.last)
+		if r.cancelled.Load() {
+			continue // cancelled since the round began: the next one takes it off the device
 		}
-		rq.Seq = append(rq.Seq, r.seq)
-		rq.Flags = append(rq.Flags, flags)
-		rq.Pos = append(rq.Pos, uint32(pos))
-		rq.NIn = append(rq.NIn, uint32(n))
-		rq.Keep = append(rq.Keep, uint32(keep))
-		rq.NAppend = append(rq.NAppend, uint32(nAppend))
+		n, flags := r.nextInput(budget)
+		if n <= 0 {
+			continue // the budget of this Step is used up: the job waits for the next one
+		}
+		if flags&flagPrefill != 0 {
+			budget -= n
+		}
 		p.ents = append(p.ents, r)
 		p.nin = append(p.nin, n)
 		p.flags = append(p.flags, flags)
+		p.blocks += e.blockCount(r.written+n) - len(r.blocks)
+	}
+	return p
+}
+
+// buildStep builds the next Step and gives its jobs the blocks that it writes to; when blocks are missing, the youngest jobs leave the
+// batch. It returns nil when there is no Step to send: the clients have left meanwhile, or the device refused a call.
+func (e *Engine) buildStep() *stepPlan {
+	p := e.plan()
+	for p.blocks > len(e.reserve)+e.deviceFree {
+		e.evict()
+		p = e.plan()
+	}
+	e.closeSeqs() // of the jobs that left: only now their blocks may be written to
+	if e.faulted || len(p.ents) == 0 || !e.provide(p.blocks) {
+		return nil
+	}
+	size := len(p.ents)
+	rq := &pb.StepRequest{Seq: make([]uint64, 0, size), Flags: p.flags, Pos: make([]uint32, 0, size), NIn: make([]uint32, 0, size),
+		Keep: make([]uint32, 0, size), NAppend: make([]uint32, 0, size)}
+	fresh := 0
+	for i, r := range p.ents {
+		n := p.nin[i]
+		rest := len(e.reserve) - (e.blockCount(r.written+n) - len(r.blocks))
+		r.blocks = append(r.blocks, e.reserve[rest:]...)
+		e.reserve = e.reserve[:rest]
+		rq.Seq = append(rq.Seq, r.seq)
+		rq.Pos = append(rq.Pos, uint32(r.written))
+		rq.NIn = append(rq.NIn, uint32(n))
+		rq.Keep = append(rq.Keep, uint32(r.tableLen))
+		rq.NAppend = append(rq.NAppend, uint32(len(r.blocks)-r.tableLen))
+		rq.AppendBlocks = append(rq.AppendBlocks, r.blocks[r.tableLen:]...)
+		rq.InTokens = r.appendInput(rq.InTokens, n)
 		if !r.stepped {
 			r.stepped = true
 			fresh++
 		}
 	}
-	if fresh > 0 { // these jobs are no longer waiting for their first Step
+	p.req = rq
+	if fresh > 0 { // the first Step of these jobs
 		e.locked(func() {
 			e.queueDepth -= fresh
 			e.obs.SetQueueDepth(e.queueDepth)
@@ -152,27 +189,30 @@ func (e *Engine) awaitNoStep() bool {
 	}
 }
 
-// applyStep hands the tokens of a Step reply to the jobs: every entry that sampled produces one event, and the jobs that ended are
-// retired, so a job that ended is never in the next Step. The tokens of a cancelled job count too (the device produced them).
+// applyStep hands the tokens of a Step reply to the jobs: every entry that sampled produces one event, and a job that has its last
+// token leaves the batch, so it is never in the next Step. The tokens of a cancelled job count too (the device produced them).
 func (e *Engine) applyStep(p *stepPlan, resp *pb.StepResponse) {
 	sampled := 0
 	for i, r := range p.ents {
-		if p.flags[i]&flagPrefill != 0 {
-			r.prefilled += p.nin[i]
-			r.tableLen = len(r.blocks)
+		r.written += p.nin[i]
+		r.tableLen = len(r.blocks)
+		if r.preempted {
+			r.preempted = false
+			e.obs.Preempted()
 		}
+		if p.flags[i]&flagNoSample == 0 {
+			sampled++
+		}
+	}
+	e.obs.TokensGenerated(sampled) // first: a client that has its last token finds it counted
+	for i, r := range p.ents {
 		if p.flags[i]&flagNoSample != 0 {
 			continue
 		}
-		sampled++
 		e.onToken(r, resp.Token[i], p.at)
-	}
-	if sampled > 0 {
-		e.obs.TokensGenerated(sampled)
-	}
-	for _, r := range p.ents {
 		if r.final {
-			e.retire(r, retireFinished)
+			e.vacate(r)
+			e.ended = append(e.ended, r)
 		}
 	}
 }
@@ -181,23 +221,20 @@ func (e *Engine) applyStep(p *stepPlan, resp *pb.StepResponse) {
 // EOS ends the job with the text that finish() releases; a token that completes a stop string ends it with the text of push();
 // the max_tokens-th token ends it with push() and finish(); any other token is the text of push() (often empty).
 func (e *Engine) onToken(r *req, tok uint32, at time.Time) {
-	if e.cfg.Continuous {
-		r.history = append(r.history, tok)
-	}
-	r.n++
-	r.last = tok
-	ev := shared.Event{Index: r.n, Token: tok, At: at}
+	r.history = append(r.history, tok)
+	r.stalls = 0
+	ev := shared.Event{Index: len(r.history), Token: tok, At: at}
 	if tok == e.eos { // EOS: no push; the event carries finish()
 		ev.Text, ev.Final, ev.Finish = r.ts.Finish(), true, "stop"
 	} else {
 		ev.Text = r.ts.Push(tok)
 		if r.ts.Stopped() { // the token that completes a stop string: the event carries what push() released
 			ev.Final, ev.Finish = true, "stop"
-		} else if r.n == r.job.MaxTokens { // the max_tokens-th token: push() and finish()
+		} else if ev.Index == r.job.MaxTokens { // the max_tokens-th token: push() and finish()
 			ev.Text += r.ts.Finish()
 			ev.Final, ev.Finish = true, "length"
 		}
 	}
-	r.final = ev.Final
 	e.send(r, ev)
+	r.final = ev.Final
 }

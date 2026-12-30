@@ -4,6 +4,8 @@ package api
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -26,8 +28,10 @@ func TestValidateRejects(t *testing.T) {
 		`{"model":"sim-7b","messages":[{"role":"robot","content":"x"}]}`,
 		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}],"max_tokens":0}`,
 		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}],"seed":9223372036854775808}`,
+		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}],"seed":"7"}`,
 		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}],"stop":["a","b","c","d","e"]}`,
 		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}],"temperature":3}`,
+		`{"model":"sim-7b","messages":[{"role":"user","content":"x"}]} {}`,
 	}
 	for _, body := range bad {
 		if _, err := validate([]byte(body)); err == nil {
@@ -57,5 +61,21 @@ func TestValidateRejectsInvalidUTF8(t *testing.T) {
 	}
 	if _, err := validate([]byte(fmt.Sprintf(body, "\xff"))); err == nil {
 		t.Fatal("accepted a stop string that is not UTF-8")
+	}
+}
+
+func TestHeaderGrammars(t *testing.T) {
+	r := &http.Request{Header: http.Header{}}
+	if value, err := optionalHeader(r, "Idempotency-Key", keyPattern); value != "" || err != nil {
+		t.Fatalf("absent header: %q, %v", value, err)
+	}
+	for value, valid := range map[string]bool{
+		"k-1.a:b_C": true, strings.Repeat("k", 128): true,
+		strings.Repeat("k", 129): false, "a/b": false, "a b": false, "k\u00e9": false,
+	} {
+		r.Header.Set("Idempotency-Key", value)
+		if _, err := optionalHeader(r, "Idempotency-Key", keyPattern); (err == nil) != valid {
+			t.Errorf("%q: %v", value, err)
+		}
 	}
 }

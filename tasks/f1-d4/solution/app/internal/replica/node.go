@@ -124,11 +124,14 @@ type waiter struct {
 type readReq struct {
 	done     func(Outcome)
 	deadline time.Time
+	view     ReadView // KVP only; a snapshot just needs a committed index
+	key      []byte   // GET key, nil for SCAN
+	tail     uint64   // last client write proposed before this read
 }
 
 type readWaiter struct {
 	index uint64
-	done  func(Outcome)
+	req   *readReq
 }
 
 type readHeap []readWaiter
@@ -140,6 +143,7 @@ func (h *readHeap) Push(x any)        { *h = append(*h, x.(readWaiter)) }
 func (h *readHeap) Pop() any {
 	old := *h
 	x := old[len(old)-1]
+	old[len(old)-1] = readWaiter{}
 	*h = old[:len(old)-1]
 	return x
 }
@@ -150,7 +154,10 @@ type applyTask struct {
 	snap    *snapStart // take a local snapshot at this point
 }
 
-type snapStart struct{ reply chan snapState }
+type snapStart struct {
+	reply    chan snapState
+	canceled <-chan struct{}
+}
 
 type snapState struct {
 	meta snapMeta
@@ -187,6 +194,9 @@ type Node struct {
 	loopDone chan struct{}
 	stopOnce sync.Once
 
+	drainc    chan struct{}
+	drainOnce sync.Once
+
 	stableMu   sync.Mutex
 	stableIdx  uint64
 	stableTerm uint64
@@ -201,6 +211,7 @@ type Node struct {
 	leaderBase  int64
 	leaderMono  time.Time
 	lastPropTs  int64
+	lastWrite   uint64 // last client write proposed in this term, excluding ticks
 	held        []*proposal
 	logWait     []*proposal // writes waiting for the log's next segment, in order (see propose)
 	accepted    int64       // bytes of entry data the core took in this turn of the loop, not yet in the log (see step)
@@ -221,7 +232,8 @@ type Node struct {
 	snapIndex     atomic.Uint64
 	snapMu        sync.Mutex
 	recvMu        sync.Mutex
-	snapHanded    atomic.Uint64 // the latest snapshot from the leader handed to the apply loop
+	publishMu     sync.Mutex    // final rename and handoff only, never held while waiting for apply
+	snapHanded    atomic.Uint64 // latest accepted install, including one awaiting the WAL reset
 	logAtSnap     atomic.Int64
 }
 
@@ -233,6 +245,7 @@ func Open(cfg Config) (*Node, error) {
 		cfg: cfg, self: cfg.Self, log: cfg.Log, eng: cfg.Engine, info: map[string]NodeInfo{},
 		recvc: make(chan raft.Message, 4096), propc: make(chan *proposal, 4096), readc: make(chan *readReq, 4096),
 		ctrlc: make(chan func(), 256), notec: make(chan struct{}, 1), stopc: make(chan struct{}),
+		drainc:   make(chan struct{}),
 		loopDone: make(chan struct{}), applyNote: make(chan struct{}, 1), reads: map[uint64]*readReq{},
 		waiters: map[uint64]*waiter{}, snapSending: map[string]bool{},
 	}
@@ -314,7 +327,11 @@ func Open(cfg Config) (*Node, error) {
 		}
 		if !match {
 			n.wal.Reset(S, T)
-			n.wal.Sync()
+			if err := n.wal.Sync(); err != nil {
+				n.wal.Close()
+				n.hs.Close()
+				return nil, err
+			}
 			first, last, terms = S+1, S, nil
 		}
 	}
@@ -391,6 +408,12 @@ func (n *Node) Start() error {
 	return nil
 }
 
+// BeginDrain releases requests blocked on admission. Leave Raft and the
+// apply loop running so operations already accepted can finish.
+func (n *Node) BeginDrain() {
+	n.drainOnce.Do(func() { close(n.drainc) })
+}
+
 // Stop stops the node. The log writes what is queued and is synced, unless it waits for a segment that the volume
 // does not give (or is late with): Stop does not wait for that, nor for more than a second or two (raftlog Close).
 func (n *Node) Stop() {
@@ -438,12 +461,17 @@ func (n *Node) SnapshotIndex() uint64 { return n.snapIndex.Load() }
 func (n *Node) LogBytes() int64 { return n.wal.Bytes() }
 
 // Write proposes an encoded command (EncodePut, EncodeDelete). done is
-// called once with the outcome, from another goroutine.
+// called once with the outcome, possibly inline during shutdown.
 func (n *Node) Write(cmd []byte, done func(Outcome)) {
-	n.snapRoom()
+	if !n.snapRoom() {
+		done(Outcome{Kind: Timeout})
+		return
+	}
 	p := &proposal{data: cmd, done: done, deadline: time.Now().Add(opDeadline)}
 	select {
 	case n.propc <- p:
+	case <-n.drainc:
+		done(Outcome{Kind: Timeout})
 	case <-n.stopc:
 		done(Outcome{Kind: Timeout})
 	}
@@ -455,10 +483,10 @@ func (n *Node) Write(cmd []byte, done func(Outcome)) {
 // faster than the snapshot reads them would otherwise hold the data set twice
 // (REQ-F1-RES-002). The writes go on as the snapshot advances. The wait is
 // bounded, so that a snapshot that makes no progress cannot stop the writes.
-func (n *Node) snapRoom() {
+func (n *Node) snapRoom() bool {
 	limit := n.eng.Capacity() / 4
 	if n.eng.SnapPinned() <= limit {
-		return
+		return true
 	}
 	tick := time.NewTicker(2 * time.Millisecond)
 	defer tick.Stop()
@@ -468,23 +496,38 @@ func (n *Node) snapRoom() {
 		select {
 		case <-tick.C:
 		case <-end.C:
-			return
+			return true
+		case <-n.drainc:
+			return false
 		case <-n.stopc:
-			return
+			return false
 		}
 	}
+	return true
 }
 
-// Read waits until a read of the state machine is linearizable: this node
-// confirmed with a heartbeat round, started after the call, that it is still
-// the leader, and applied everything committed before. On a follower the
-// read index comes from the leader. done is called once.
+// Read is the snapshot barrier. The leader confirms its authority with
+// a heartbeat round started after the call. A follower asks the leader
+// for this index. Done requires that this node has applied through it.
 func (n *Node) Read(done func(Outcome)) {
-	rq := &readReq{done: done, deadline: time.Now().Add(opDeadline)}
+	n.queueRead(&readReq{done: done})
+}
+
+// ReadData confirms leadership for a GET of key or a SCAN (nil key).
+// Check the view after reading the engine, as a slow connection can defer
+// the lookup. The caller keeps key immutable until done.
+func (n *Node) ReadData(key []byte, done func(Outcome)) {
+	n.queueRead(&readReq{done: done, key: key, view: ReadView{node: n}})
+}
+
+func (n *Node) queueRead(rq *readReq) {
+	rq.deadline = time.Now().Add(opDeadline)
 	select {
 	case n.readc <- rq:
+	case <-n.drainc:
+		rq.done(Outcome{Kind: Timeout})
 	case <-n.stopc:
-		done(Outcome{Kind: Timeout})
+		rq.done(Outcome{Kind: Timeout})
 	}
 }
 
@@ -518,7 +561,9 @@ func (n *Node) query(f func(), timeout time.Duration) bool {
 // acknowledged yet.
 func (n *Node) Lag() map[string]uint64 {
 	var lag map[string]uint64
-	n.query(func() { lag = n.r.Lag() }, time.Second)
+	if !n.query(func() { lag = n.r.Lag() }, time.Second) {
+		return nil // a timed-out callback may still be filling in lag
+	}
 	return lag
 }
 

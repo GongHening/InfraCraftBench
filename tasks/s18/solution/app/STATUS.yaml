@@ -1,0 +1,290 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: S18
+claims:
+- req: REQ-S18-DEP-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/workload/ is unchanged
+  - codebase/osprey/exchange.py and codebase/osprey/snapshots.py use plain torch.distributed collectives
+- req: REQ-S18-DEP-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - STATUS.yaml
+- req: REQ-S18-OPS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - build.sh
+  - codebase/deploy/node.py
+  - codebase/tests/test_node.py
+- req: REQ-S18-OPS-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - selftest.sh
+  - codebase/tests/run_tests.py
+- req: REQ-S18-OPS-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/deploy/node.py (supervise)
+  - codebase/controller/internal/agent/agent.go (Reclaim)
+  - codebase/tests/test_node.py
+  - codebase/controller/internal/agent/agent_test.go
+- req: REQ-S18-API-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/api.py
+  - codebase/controller/cmd/ospreyctl/main.go
+  - codebase/tests/test_api.py
+- req: REQ-S18-LAY-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/layout.py
+- req: REQ-S18-LAY-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/layout.py (ownership)
+  - codebase/osprey/exchange.py (gaps stay +0.0)
+- req: REQ-S18-DET-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/exchange.py
+  - codebase/osprey/engine.py
+  - codebase/controller/internal/agent/agent.go (environment)
+  - codebase/tests/test_platform.py
+- req: REQ-S18-DET-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey/engine.py (gather_losses)
+- req: REQ-S18-DET-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py (over)
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-CKP-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py
+  - codebase/osprey_format/shards.py
+  - codebase/tests/test_platform.py
+- req: REQ-S18-CKP-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (publish)
+- req: REQ-S18-CKP-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (save)
+  - codebase/tests/test_platform.py
+- req: REQ-S18-CKP-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/job.py (commit)
+  - codebase/coordinator/storage.py (sweep)
+  - codebase/tests/test_storage.py
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-CKP-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (write_file)
+- req: REQ-S18-CKP-006
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/storage.py (remove, quarantine)
+  - codebase/tests/test_storage.py
+- req: REQ-S18-ASY-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (save)
+- req: REQ-S18-ASY-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (save, persist)
+- req: REQ-S18-MEM-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/engine.py
+  - codebase/osprey_format/parity.py
+- req: REQ-S18-MEM-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/engine.py
+  - codebase/osprey/exchange.py
+- req: REQ-S18-MEM-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py
+  - codebase/osprey_format/shards.py (blocks)
+- req: REQ-S18-REC-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py (starting_point)
+  - codebase/osprey_format/shards.py (inspect)
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-REC-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py (reject)
+  - codebase/coordinator/storage.py (quarantine)
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-REC-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py (drain)
+  - codebase/controller/internal/agent/agent.go (kill)
+  - codebase/controller/internal/agent/agent_test.go
+- req: REQ-S18-REC-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey_format/legacy.py
+  - codebase/coordinator/storage.py (validate_import)
+  - codebase/tests/test_inspect_cli.py
+- req: REQ-S18-REC-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py (settle)
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-RSH-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/supervisor.py
+  - codebase/osprey/engine.py (finish)
+  - codebase/tests/test_platform.py
+- req: REQ-S18-RSH-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (restore)
+  - codebase/osprey_format/shards.py (blocks)
+  - codebase/tests/test_platform.py
+- req: REQ-S18-RSH-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey/snapshots.py (save, apply)
+- req: REQ-S18-RSH-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/engine.py (finish)
+  - codebase/osprey/snapshots.py (finish)
+- req: REQ-S18-RSH-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/shards.py (blocks)
+- req: REQ-S18-RSH-006
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/engine.py (finish)
+  - codebase/coordinator/job.py (begin)
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-INS-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/tools/inspectlib/cli.py
+  - codebase/osprey_format/shards.py
+  - codebase/osprey_format/legacy.py
+  - codebase/tests/test_inspect_cli.py
+- req: REQ-S18-INS-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/shards.py (metadata, verify_files)
+  - codebase/tests/test_parity.py
+- req: REQ-S18-INS-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/layout.py (read_plan)
+  - codebase/tests/test_parity.py
+- req: REQ-S18-INS-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - platform and inspector both call codebase/osprey_format/shards.py (inspect)
+- req: REQ-S18-OBS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/metrics.py
+  - codebase/tests/test_api.py
+- req: REQ-S18-OBS-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/job.py
+  - codebase/coordinator/metrics.py
+  - codebase/tests/test_api.py
+- req: REQ-S18-OBS-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/coordinator/job.py
+  - codebase/tests/test_supervisor.py
+- req: REQ-S18-PRF-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/exchange.py
+- req: REQ-S18-PRF-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/exchange.py
+- req: REQ-S18-XOR-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey/snapshots.py (publish)
+  - codebase/osprey_format/parity.py (encode)
+  - codebase/tests/test_platform.py
+- req: REQ-S18-XOR-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey_format/shards.py (blocks)
+  - codebase/coordinator/storage.py (validate_import)
+  - codebase/tests/test_parity.py
+- req: REQ-S18-XOR-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/osprey_format/parity.py (verify_stripes)
+  - codebase/coordinator/supervisor.py (starting_point)
+  - codebase/tests/test_parity.py
+- req: REQ-S18-XOR-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - codebase/osprey_format/parity.py
+  - codebase/tools/inspectlib/cli.py
+  - codebase/tests/test_parity.py

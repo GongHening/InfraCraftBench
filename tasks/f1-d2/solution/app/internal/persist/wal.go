@@ -332,6 +332,7 @@ func (w *WAL) run() {
 		last := take[len(take)-1].lsn
 		w.mu.Lock()
 		w.segOff += int64(len(buf))
+		clear(w.queue[:len(take)]) // the array stays in use, and must not keep values that clients replace
 		w.queue = w.queue[len(take):]
 		w.reserved -= res
 		w.spill = min(w.spill, w.reserved) // the records for the next segment are the last in the queue

@@ -1,5 +1,6 @@
 """Decode the independent SimAccel log channels without using the candidate."""
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import struct
 import time
 
@@ -46,7 +47,6 @@ def tagged(directory):
 class Dense:
     def __init__(self):
         self.items = []
-
         self.index = {}
 
     def add(self, value):
@@ -60,11 +60,11 @@ def decode(directory, clock, faults, epochs, status, capture_end_ms):
     tag_names = tagged(directory)
     tags, releases = Dense(), Dense()
     sequences = {}
-    close_causes = []
+    close_causes = []  # (time, cause, epoch that begins)
     for fault in faults:
         if fault["kind"] in {"RESET", "NODE_DOWN"}:
             close_causes.append((fault["detail"].get("device_ms", fault["started_ms"]),
-                                 "reset" if fault["kind"] == "RESET" else "wipe"))
+                                 "reset" if fault["kind"] == "RESET" else "wipe", str(fault["detail"].get("epoch"))))
     for inc, (stamp, seq, epoch, _seed, _model, lora, tag, _temp, _top, kind, flags) in records(
             directory, "seq-*.bin", b"SIMASEQ1", SEQ, 1):
         key = (inc, epoch, seq)
@@ -84,11 +84,12 @@ def decode(directory, clock, faults, epochs, status, capture_end_ms):
     for earlier, later in zip(epochs, epochs[1:]):
         if earlier["epoch"] != later["epoch"]:
             start, end = earlier["at_ms"], later["at_ms"]
-            if not any(start <= at <= end for at, _ in close_causes):
-                close_causes.append((end, "reset"))
+            if not any(start <= at <= end for at, _, _ in close_causes):
+                close_causes.append((end, "reset", str(later["epoch"])))
     for row in sequences.values():
-        for at, cause in sorted(close_causes):
-            if row[4] <= at and (row[5] is None or row[5] > at):
+        for at, cause, epoch in sorted(close_causes):
+            # A sequence of the epoch that begins can be open before the time of the cause is taken.
+            if row[1] != epoch and row[4] <= at and (row[5] is None or row[5] > at):
                 row[-2:] = [at, cause]
                 break
 
@@ -175,8 +176,8 @@ def capture(fleet, clock, faults, epochs, capture_end_ms):
 
 
 def active_counts(fleet, at_ns):
-    counts = {}
-    for node in DEVICES:
+    """Sequences of the trial's requests that are open at `at_ns`, by device."""
+    def count(node):
         fleet.rpc(node, "RotateLogs")
         stats = fleet.rpc(node, "GetAdminStats")["device"]
         current = int(stats["epoch"])
@@ -190,5 +191,7 @@ def active_counts(fleet, at_ns):
                 opened.add(seq)
             elif kind == 2:
                 opened.discard(seq)
-        counts[node] = len(opened)
-    return counts
+        return len(opened)
+
+    with ThreadPoolExecutor(max_workers=len(DEVICES)) as pool:
+        return dict(zip(DEVICES, pool.map(count, DEVICES)))

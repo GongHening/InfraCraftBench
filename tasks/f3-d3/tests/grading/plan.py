@@ -8,11 +8,21 @@ CASE_TIMEOUT = 600
 FAULT_EXTENSION = 120
 
 
-def job(seed=17, steps=61, policy="retry"):
+def job(seed=17, steps=61, policy="retry", interval=CHECKPOINT_INTERVAL, keep_last=3):
     return {"name": "gpt-" + str(seed), "tenant": "default", "team": "default",
             "script": "/opt/idd/train/train.py", "args": [], "world_size": 4,
-            "max_steps": steps, "seed": seed, "checkpoint": {"interval_steps": CHECKPOINT_INTERVAL, "keep_last": 3},
+            "max_steps": steps, "seed": seed, "checkpoint": {"interval_steps": interval, "keep_last": keep_last},
             "on_checkpoint_error": policy, "priority": 0, "data": "corpus-v1"}
+
+
+def signals(*points, kind="SIGKILL"):
+    """Signals to one job in the order of their delivery: (target, phase, step).
+
+    The target is a rank, `runner` for the controller daemon, or `nodes` for a loss of power on all nodes:
+    every process of the platform at once, /tmp, and what was never flushed to the shared volume."""
+    return [{"kind": kind, "target": "worker" if type(target) is int else target,
+             "rank": target if type(target) is int else None, "phase": phase, "trigger_step": trigger}
+            for target, phase, trigger in points]
 
 
 def cases():
@@ -22,28 +32,44 @@ def cases():
             config = job(seed, 61 if world == 4 else 41)
             config["world_size"] = world
             result.append({"id": f"single-{seed}-w{world}", "kind": "single", "job": config, "faults": []})
-        # Exercise both controller recovery during compute and worker recovery after
-        # a durable checkpoint containing the first evaluation's RNG state.
-        for index, target, phase, trigger in ((1, "runner", "step_compute", 19),
-                                              (6, "worker", "after_commit", 49)):
-            result.append({"id": f"kill-{seed}-{index}", "kind": "kill", "job": job(seed),
-                           "faults": [{"kind": "SIGKILL", "target": target,
-                                       "rank": 3 if target == "worker" else None, "phase": phase, "trigger_step": trigger, "point_index": index}]})
+        # The controller during compute; one rank during compute and then the controller while it starts the
+        # next cohort. Hold the fourth distinct launch target so a sequential launcher can make progress.
+        *kills, relaunch = signals(("runner", "step_compute", 19), (1, "step_compute", 45), ("runner", "relaunch", 45))
+        result.append({"id": f"kill-{seed}-1", "kind": "kill", "job": job(seed),
+                       "faults": [*kills, {**relaunch, "hold_order": 4}]})
+        # With one checkpoint to keep, around three publications: just after the directory got its name, after
+        # a commit that holds the first evaluation's RNG state, and between the last commit and the final model.
+        # The interval keeps the last two commits apart: the evaluator has to copy each one before it is deleted.
+        result.append({"id": f"kill-{seed}-6", "kind": "kill", "job": job(seed, interval=13, keep_last=1),
+                       "faults": signals((0, "published", 38), (3, "after_commit", 51), (0, "completion", 60))})
+        # Two losses of power: between two checkpoints, and when a checkpoint has its name but no flush of it.
+        # A second job is submitted right before the first one and cancelled between the two.
+        result.append({"id": f"power-{seed}", "kind": "power", "job": job(seed, interval=7, keep_last=2),
+                       "faults": signals(("nodes", "step_compute", 31), ("nodes", "published", 48))})
+        # The manifest of the only checkpoint first, which no longer parses then; later a shard of each
+        # of the two newest of three.
         result.append({"id": f"corrupt-{seed}-2", "kind": "corruption", "job": job(seed),
-                       "faults": [{"kind": "corrupt_then_kill", "trigger_step": 31,
-                                   "steps": [29, 19], "file": "optim.safetensors"}]})
+                       "faults": [{"kind": "corrupt_then_kill", "trigger_step": trigger, "steps": steps,
+                                   "file": name, "byte": byte}
+                                  for trigger, steps, name, byte in ((11, [9], "manifest.json", "first"),
+                                                                     (31, [29, 19], "optim.safetensors", "middle"))]})
         for policy in ("retry", "fail"):
             result.append({"id": f"enospc-{policy}-{seed}", "kind": "enospc_" + policy,
                            "job": job(seed, policy=policy),
                            "faults": [{"kind": "ENOSPC", "trigger_step": 19, "release_after_error_s": 5}],
                            "after_fault_actions": ["cancel_failed_rejected", "resume_failed"] if policy == "fail" else []})
-        result.append({"id": f"operations-{seed}", "kind": "operations", "job": job(seed), "faults": [],
+        # The volume fills up between two actions: cancel_blocked finds the ranks waiting to write the
+        # checkpoint again, with most of the retry interval still ahead.
+        result.append({"id": f"operations-{seed}", "kind": "operations", "job": job(seed),
+                       "faults": [{"kind": "ENOSPC", "trigger_step": 29, "release_after_error_s": 5}],
                        "actions": ["cancel_pending", "cancel_running", "cancel_again", "resume_cancelled",
-                                   "resume_running_rejected", "resume_succeeded_rejected",
-                                   "cancel_succeeded_rejected"]})
+                                   "resume_running_rejected", "cancel_blocked", "resume_blocked",
+                                   "resume_succeeded_rejected", "cancel_succeeded_rejected"]})
+        # Rank zero stops responding between the flush of a manifest and the publication; later it is killed
+        # while it writes a shard.
         result.append({"id": f"rank-kill-{seed}-0", "kind": "rank_kill", "job": job(seed),
-                       "faults": [{"kind": "SIGKILL", "target": "worker", "rank": 0,
-                                   "phase": "shard_write", "trigger_step": 59}]})
+                       "faults": [*signals((0, "before_publish", 39), kind="SIGSTOP"),
+                                  *signals((0, "shard_write", 59))]})
         for mode, hold, terminal in (("late", 45, "SUCCEEDED"), ("absent", 75, "FAILED"), ("capacity", 0, "FAILED")):
             config = job(seed)
             if mode == "capacity":

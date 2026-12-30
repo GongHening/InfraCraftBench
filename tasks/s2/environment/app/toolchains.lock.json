@@ -1,7 +1,5 @@
 {
   "schema": "infracraftbench-toolchains-v1",
-  "frozen_image": null,
-  "status": "declared-unpinned",
   "requirements": {"go": ">=1.23,<1.26", "rustc": ">=1.81,<2", "cc": "C11 and ar", "python": ">=3.11,<3.15", "node": ">=22,<25", "tsc": ">=5.6,<6"},
   "external": {"libsimaccel.so": "F2 C ABI 0.3", "libsimtok.so": "simtok 0.1", "simtok-v0.merges": "F2 canonical vocabulary"},
   "network_during_build": false,

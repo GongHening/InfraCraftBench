@@ -7,7 +7,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "python"), str(HERE / "grading")]
@@ -85,24 +85,65 @@ class CommandTests(CheckCase):
                 verify.check_read_body(self.evidence, command, body)
                 self.rejects(verify.check_read_body, self.evidence, command, broken)
 
-    def test_operations(self):
-        done = {"exit_code": 0, "stderr": "", "request_ns": 5, "settled_ns": 6, "live_worker_pids": []}
+
+class OperationTests(CheckCase):
+    def setUp(self):
+        super().setUp()
+        done = {"exit_code": 0, "stderr": "", "request_ns": 5, "settled_ns": 6, "live_worker_pids": [], "job": "j"}
         cancelled = {**done, "stdout": json.dumps({**JOB, "state": "CANCELLED"}), "observed_state": "CANCELLED"}
-        rows = [{"op": op, **cancelled} for op in ("cancel_pending", "cancel_running", "cancel_again")]
-        rows += [{"op": op, **failed_command(4, "INVALID_STATE")} for op in
-                 ("resume_running_rejected", "resume_succeeded_rejected", "cancel_succeeded_rejected")]
-        rows.append({"op": "resume_cancelled", **done, "stdout": json.dumps(JOB), "source_step": 9})
-        case = {"id": "operations-17", "job_id": "j", "operations": rows, "commits": [{"step": 9, "durable_ns": 1}]}
-        self.evidence.all_cases = lambda *kinds: [case]
-        verify.check_operations(self.evidence)
-        for op, changes in (("cancel_succeeded_rejected", {"exit_code": 0}),
-                            ("resume_cancelled", {"stdout": json.dumps({**JOB, "state": "CANCELLED"})}),
-                            ("cancel_running", {"stdout": '{"job_id": "j", "state": "CANCELLED"}'})):
-            changed = [{**row, **changes} if row["op"] == op else row for row in rows]
-            with self.subTest(op=op), patch.dict(case, operations=changed):
-                self.rejects(verify.check_operations, self.evidence)
-        with patch.dict(case, operations=[row for row in rows if row["op"] != "cancel_succeeded_rejected"]):
-            self.rejects(verify.check_operations, self.evidence, message="missing")
+        rejected = failed_command(4, "INVALID_STATE")
+        second = {**JOB, "job_id": "k", "name": "n-queued", "state": "PENDING", "attempt_id": None}
+        self.rows = [
+            {"op": "cancel_pending", **cancelled, "job": "k", "stdout": json.dumps({**second, "state": "CANCELLED"}),
+             "queued_submit": {"stdout": '{"job_id": "k", "state": "PENDING"}'}, "primary_status": {"value": JOB},
+             "queued_status": {"value": second, "live_worker_pids": []}},
+            {"op": "cancel_running", **cancelled}, {"op": "cancel_again", **cancelled},
+            {"op": "resume_cancelled", **done, "stdout": json.dumps(JOB), "source_step": 9},
+            {"op": "resume_running_rejected", **rejected},
+            {"op": "cancel_blocked", **cancelled, "request_ns": 25, "settled_ns": 26},
+            {"op": "resume_blocked", **done, "request_ns": 26, "stdout": json.dumps(JOB), "source_step": 19},
+            {"op": "resume_succeeded_rejected", **rejected}, {"op": "cancel_succeeded_rejected", **rejected}]
+        commits = [{"step": step, "durable_ns": at_ns, "interrupted": False, "removed_ns": None}
+                   for step, at_ns in ((9, 1), (19, 20))]
+        self.case = verify.Case(
+            id="operations-17", job_id="j", config={"name": "n"}, operations=self.rows, commits=commits, attempts=[],
+            stray_attempts=[], overlapping_worker_intervals=[],
+            status_history=[{"at_ns": 1, "value": JOB}, {"at_ns": 27, "value": {**JOB, "state": "SUCCEEDED"}}])
+
+    def check(self, **changes):
+        """Judge the actions with changed fields of some of them, or without those that are None."""
+        rows = [{**row, **changes.get(row["op"], {})} for row in self.rows if changes.get(row["op"], {}) is not None]
+        with patch.dict(self.case, operations=rows):
+            verify.operations(self.evidence, self.case)
+
+    def test_every_planned_action_is_judged(self):
+        self.check()
+        resumed = json.dumps({**JOB, "state": "CANCELLED"})
+        for op, changes in (("cancel_succeeded_rejected", {"exit_code": 0}), ("resume_cancelled", {"stdout": resumed}),
+                            ("cancel_running", {"stdout": '{"job_id": "j", "state": "CANCELLED"}'}),
+                            ("resume_blocked", {"source_step": 9}), ("cancel_blocked", {"settled_ns": 31 * S}),
+                            ("cancel_blocked", {"live_worker_pids": [7]})):
+            with self.subTest(op=op, changes=changes):
+                self.rejects(lambda: self.check(**{op: changes}))
+        with self.assertRaisesRegex(verify.MissingEvidence, "cancel_succeeded_rejected"):
+            self.check(cancel_succeeded_rejected=None)
+
+    def test_the_second_job_waits_without_a_rank(self):
+        row = self.rows[0]
+        running = {"value": {**row["queued_status"]["value"], "state": "RUNNING"}, "live_worker_pids": []}
+        started = {**row["queued_status"], "live_worker_pids": [7]}
+        for changes in ({"queued_status": running}, {"queued_status": started},
+                        {"queued_submit": {"stdout": '{"job_id": "k", "state": "RUNNING"}'}}, {"exit_code": 1},
+                        {"primary_status": {"value": {**JOB, "state": "CANCELLED"}}}):
+            with self.subTest(changes=changes):
+                self.rejects(lambda: self.check(cancel_pending=changes))
+        with patch.dict(self.case, stray_attempts=[{"pid": 1}]):
+            self.rejects(self.check, message="a rank was started")
+
+    def test_a_job_that_had_failed_cannot_be_cancelled(self):
+        self.case["status_history"].insert(1, {"at_ns": 24, "value": {**JOB, "state": "FAILED"}})
+        self.rejects(self.check)
+        self.check(cancel_blocked=failed_command(4, "INVALID_STATE"))
 
 
 class DeliverableTests(CheckCase):
@@ -170,45 +211,48 @@ class RecordTests(CheckCase):
         (self.root / "9/manifest.json").write_text("{}")
         digest = verify.sha256(self.root / "9/manifest.json")
         item = {"step": 9, "attempt_id": "b", "path": "/shared/ckpt/j/9", "manifest_sha256": digest}
-        case = {"id": "a", "commits": [{"step": 9, "attempt_id": "b", "sut_path": item["path"], "snapshot": "9"}],
+        commit = {"step": 9, "attempt_id": "b", "sut_path": item["path"], "snapshot": "9", "publish_ns": 1,
+                  "interrupted": False, "removed_ns": None, "first_listed_ns": None}
+        case = {"id": "a", "commits": [commit], "restore_reads": [],
                 "read_pairs": [{"command": "checkpoints", "http_body": {"items": [item]}}],
                 "events": [event(3, "checkpoint_committed", step=9, manifest_sha256=digest)]}
-        verify.check_checkpoint_records(self.evidence, case)
+        verify.checkpoint_records(self.evidence, case)
         for key in ("path", "manifest_sha256"):
             changed = deepcopy(case)
             changed["read_pairs"][0]["http_body"]["items"][0][key] = "other"
-            self.rejects(verify.check_checkpoint_records, self.evidence, changed, message="listed path")
-        self.rejects(verify.check_checkpoint_records, self.evidence, {**case, "events": []}, message="event of step 9")
+            self.rejects(verify.checkpoint_records, self.evidence, changed, message="listed path")
+        silent = {**case, "events": []}
+        self.rejects(verify.checkpoint_records, self.evidence, silent, message="event of step 9")
+        # A publication that a kill interrupted may be removed. Nothing refers to it then.
+        silent.update(commits=[{**commit, "interrupted": True, "removed_ns": 5}],
+                      read_pairs=[{"command": "checkpoints", "http_body": {"items": []}}])
+        verify.checkpoint_records(self.evidence, silent)
+        silent["restore_reads"] = [{"step": 9, "open_ns": 3}]
+        self.rejects(verify.checkpoint_records, self.evidence, silent, message="event of step 9")
 
     def test_corruption_events_precede_the_fallback(self):
         corrupt = event(1, "checkpoint_corrupt", step=19, reason="CHECKSUM_MISMATCH", path="/shared/ckpt/j/19")
         fallback = event(2, "recovery", from_step=9, next_step=10)
-        verify.check_corruption_events([corrupt, fallback], [19], 9)
+        verify.corruption_events([corrupt, fallback], [19], fallback["seq"])
         for rows in ([fallback], [corrupt], [{**corrupt, "seq": 3}, fallback],
                      [event(1, "checkpoint_corrupt", step=19, reason="CHECKSUM_MISMATCH"), fallback]):
             with self.subTest(rows=rows):
-                self.rejects(verify.check_corruption_events, rows, [19], 9)
-
-
-    def test_recovery_events(self):
-        case = {"kind": "kill", "faults": [{"attempt_id": "a"}], "recoveries": [
-            {"reason": "worker_killed", "source_step": 9, "first_step": 10, "attempt_id": "b"}]}
-        restart = event(1, "restart", "a", reason="worker_killed", previous_attempt_id="a")
-        recovery, commit = event(2, "recovery", from_step=9, next_step=10), event(3, "checkpoint_committed", step=19)
-        verify.check_recovery_events(case, [restart, recovery, commit])
-        for rows in ([recovery, commit], [restart, commit], [restart, {**recovery, "seq": 4}, commit],
-                     [event(1, "restart", "a", reason="worker_killed", previous_attempt_id="b"), recovery]):
-            with self.subTest(rows=rows):
-                self.rejects(verify.check_recovery_events, case, rows)
-        resumed = {"kind": "operations", "recoveries": []}
-        verify.check_recovery_events(resumed, [event(1, "resumed")])
-        self.rejects(verify.check_recovery_events, resumed, [], message="resumed")
+                self.rejects(verify.corruption_events, rows, [19], fallback["seq"])
 
     def test_job_directory_holds_nothing_else(self):
-        case = lambda kind, *names: {"kind": kind, "retention": {"entries": names}}
-        verify.check_job_directory(case("single", "9", "final.safetensors"))
-        verify.check_job_directory(case("corruption", "9", ".quarantine"))
-        self.rejects(verify.check_job_directory, case("single", "9", "registry.json"))
+        def case(kind, *names):
+            left = {"observed_ns": 11 * S, "last_commit_ns": S, "actual_steps": [9], "listed_steps": [9],
+                    "orphan_paths": [], "entries": names}
+            config = {"checkpoint": {"keep_last": 3}}
+            return {"kind": kind, "commits": [{"step": 9}], "config": config, "retention": left}
+
+        verify.check_retention(case("single", "9", "final.safetensors"))
+        verify.check_retention(case("corruption", "9", ".quarantine"))
+        self.rejects(verify.check_retention, case("single", "9", "registry.json"), message="other files")
+        early = case("single", "9")
+        early["retention"]["observed_ns"] = 10 * S
+        with self.assertRaisesRegex(verify.MissingEvidence, "too early"):
+            verify.check_retention(early)
 
     def test_failed_gang_event_names_the_code(self):
         plan = next(row for row in verify.cases() if row["id"] == "gang-absent-17")
@@ -220,10 +264,9 @@ class RecordTests(CheckCase):
                 "audit_path": "audit.jsonl", "events": [event(2, "failed", code="RENDEZVOUS_TIMEOUT")],
                 "faults": [{"kind": "hold_slot", "slot": 3, "mode": "absent", "trace_ref": "t", "running_ns": 0,
                             "release_ns": 75 * S}]}
-        self.evidence.all_cases = lambda *kinds: [case]
-        verify.check_gang(self.evidence)
+        verify.gang(self.evidence, case)
         with patch.dict(case, events=[event(2, "failed")]):
-            self.rejects(verify.check_gang, self.evidence, message="failed event")
+            self.rejects(verify.gang, self.evidence, case, message="failed event")
 
     def test_immutable_sources_need_an_observed_job(self):
         manifest = json.loads((HERE / "grading/contracts/task/immutable.json").read_text())["files"]
@@ -244,9 +287,17 @@ class TrialTests(CheckCase):
     """World size 2, the cut comes at step 11 and the newest checkpoint is that of step 9."""
 
     def rows(self, attempt, source, first, completed_ns):
-        return [{"at_ns": completed_ns + rank, "record": {
-            "event": "step_end", "attempt_id": attempt, "rank": rank, "step": first, "resumed_from_step": source,
-            "loss_hex": f"{first}{rank}", "loss_global_hex": "g", "lr_hex": "l", "sample_digest": "s"}} for rank in (0, 1)]
+        return [{"at_ns": when + rank, "record": {
+            "event": kind, "attempt_id": attempt, "rank": rank, "step": first, "resumed_from_step": source,
+            "loss_hex": f"{first}{rank}", "loss_global_hex": "g", "lr_hex": "l", "sample_digest": "s"}}
+            for kind, when in (("step_begin", completed_ns - S), ("step_end", completed_ns)) for rank in (0, 1)]
+
+    @staticmethod
+    def views(events, when):
+        def poll(index, at_ns):
+            return {"history": index, "request_ns": at_ns - 1, "at_ns": at_ns,
+                    "clock": {"wall_ns": at_ns, "mono_ns": at_ns, "uncertainty_ns": 0}}
+        return {"histories": [[], deepcopy(events)], "polls": [poll(0, S), poll(1, when)], "last_error": None}
 
     def setUp(self):
         super().setUp()
@@ -259,28 +310,33 @@ class TrialTests(CheckCase):
             "old_workers": [{"end_ns": 110 * S}, {"end_ns": 111 * S}],
             "attempts": [{"attempt_id": "b", "start_ns": 111 * S + rank} for rank in (0, 1)],
             "rows": self.rows("b", 9, 10, 130 * S),
-            "events": [event(4, "restart", "a", reason="worker_unavailable", previous_attempt_id="a")]}
+            "events": [event(3, "restart", "a", reason="worker_unavailable", previous_attempt_id="a"),
+                       event(4, "recovery", "b", from_step=9, next_step=10)]}
         self.reset = {
-            "mutations": [{"step": 9}], "resume": {"exit_code": 0},
+            "mutations": [{"step": 9}], "resume": {"exit_code": 0, "at_ns": 199 * S},
             "attempts": [{"attempt_id": "c", "start_ns": 200 * S + rank} for rank in (0, 1)],
             "rows": self.rows("c", None, 0, 210 * S),
             "events": [event(5, "checkpoint_corrupt", "c", step=9, reason="CHECKSUM_MISMATCH", path="p"),
                        event(6, "recovery", "c", from_step=None, next_step=0)]}
-        self.capture["recovery_trials"] = {"config": config, "partition": self.partition, "reset": self.reset}
+        for trial, at in ((self.partition, 120), (self.reset, 205)):
+            trial["events"][-1].update(job_id="j", timestamp_ms=at * 1000)
+            trial["recovery_event_views"] = self.views(trial["events"], at * S)
+        self.capture["recovery_trials"] = {"config": config, "job_id": "j", "partition": self.partition, "reset": self.reset}
 
     def test_partition(self):
         check = lambda: verify.check_partition_trial(self.evidence)
         check()
         late = [{**row, "start_ns": row["start_ns"] + 20 * S} for row in self.partition["attempts"]]
         wrong_loss = self.rows("b", 9, 10, 130 * S)
-        wrong_loss[1]["record"]["loss_hex"] = "other"
+        wrong_loss[-1]["record"]["loss_hex"] = "other"
         for message, changes in (("no new cohort", {"attempts": []}), ("limit 30s", {"attempts": late}),
                                  ("outlived", {"old_workers": [{"end_ns": 113 * S}]}),
                                  ("outlived", {"old_workers": [{}]}),
                                  ("every rank", {"rows": self.partition["rows"][:1]}),
                                  ("limit 90s", {"rows": self.rows("b", 9, 10, 191 * S)}),
                                  ("resumed from None", {"rows": self.rows("b", None, 0, 130 * S)}),
-                                 ("bitwise", {"rows": wrong_loss}), ("restart event", {"events": []})):
+                                 ("bitwise", {"rows": wrong_loss}), ("restart event", {"events": []}),
+                                 ("no recovery event", {"events": self.partition["events"][:1]})):
             with self.subTest(message=message), patch.dict(self.partition, changes):
                 self.rejects(check, message=message)
 
@@ -290,7 +346,8 @@ class TrialTests(CheckCase):
         for message, changes in (("rejected", {"resume": {"exit_code": 4}}),
                                  ("resumed from 9", {"rows": self.rows("c", 9, 10, 210 * S)}),
                                  ("no recovery event", {"events": self.reset["events"][:1]}),
-                                 ("checkpoint_corrupt", {"events": self.reset["events"][1:]})):
+                                 ("checkpoint_corrupt", {"events": self.reset["events"][1:],
+                                                         "recovery_event_views": self.views(self.reset["events"][1:], 205 * S)})):
             with self.subTest(message=message), patch.dict(self.reset, changes):
                 self.rejects(check, message=message)
 
@@ -305,16 +362,7 @@ class TrialDriverTests(unittest.TestCase):
     def test_every_committed_checkpoint_is_changed_before_the_resume(self):
         config = {"world_size": 1}
         audit = SimpleNamespace(lock=threading.Lock(), rows=[], attempts={})
-
-        class Cut:
-            failure = None
-
-            def __init__(self, *args):
-                self.thread = SimpleNamespace(join=lambda: None)
-                self.result = {"at_ns": trials.time.monotonic_ns(), "attempt_id": "a"}
-
-            __enter__ = lambda self: self
-            __exit__ = lambda self, *exc: None
+        cut = Mock(failure=None, results=[{"at_ns": trials.time.monotonic_ns(), "attempt_id": "a"}])
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -330,8 +378,9 @@ class TrialDriverTests(unittest.TestCase):
                 return {"at_ns": 1, "end_ns": 2, "exit_code": 0, "stdout": '{"job_id": "j"}', "stderr": ""}
 
             observed = {}
-            with patch.object(trials, "RecoveryFault", Cut), patch.object(trials, "stage_input"), \
-                    patch.object(trials, "wait_restored"), patch.object(trials, "http_all", return_value=[]):
+            with patch.object(trials, "Partition", return_value=cut), patch.object(trials, "stage_input"), \
+                    patch.object(trials, "wait_restored"), patch.object(trials, "http_all", return_value=[]), \
+                    patch.object(trials, "RecoveryEvents"):
                 trials.recovery_trials({"controller": SimpleNamespace(command=command)}, audit,
                                        SimpleNamespace(data=root), None, "http://c", root,
                                        {"job": config, "fault": {}, "trigger_seconds": 1}, observed)

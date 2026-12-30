@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the original F3-D2 reference plan on one Docker host."""
+"""Grade one F3-D2 submission, or the reference solution, on one Docker host."""
 from __future__ import annotations
 
 import argparse

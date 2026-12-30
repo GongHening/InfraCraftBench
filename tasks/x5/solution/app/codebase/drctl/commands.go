@@ -92,7 +92,7 @@ func responseCode(response *Response, err error) int {
 	}
 	if response.Status == 409 {
 		switch response.errorCode() {
-		case "EPOCH_MISMATCH", "PRIMARY_ALIVE", "RESYNC_INCOMPLETE", "SWITCHOVER_PRECONDITION":
+		case "CONFLICT", "EPOCH_MISMATCH", "PRIMARY_ALIVE", "RESYNC_INCOMPLETE", "SWITCHOVER_PRECONDITION":
 			return emit(response.JSON, exitRefused)
 		}
 	}
@@ -186,19 +186,22 @@ func transition(cfg *Config, args []string, name string) int {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for time.Now().Before(deadline) {
 		api.client.Timeout = min(cfg.timeout(), time.Until(deadline))
-		record, e := api.Get(path)
+		record, err := api.Get(path)
 		if time.Now().After(deadline) {
 			break
 		}
-		if code := responseCode(record, e); code != exitOK {
-			return code
-		}
-		last = record.JSON
-		if name == "failover" && last["role"] == "primary" || last["state"] == "COMPLETED" {
-			return emit(last, exitOK)
-		}
-		if last["state"] == "ABORTED" {
-			return emit(last, exitAborted)
+		// A poll that got no answer says nothing about the transfer, so only a definite one ends the wait.
+		if err == nil && record.Status < 500 {
+			if code := responseCode(record, nil); code != exitOK {
+				return code
+			}
+			last = record.JSON
+			if name == "failover" && last["role"] == "primary" || last["state"] == "COMPLETED" {
+				return emit(last, exitOK)
+			}
+			if last["state"] == "ABORTED" {
+				return emit(last, exitAborted)
+			}
 		}
 		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
 	}

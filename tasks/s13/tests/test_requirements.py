@@ -251,7 +251,7 @@ class PredicateTests(unittest.TestCase):
             calls = [dict(transport="sdk", tenant="t", key=str(i // 2), phase="billing-retry", abort_after_events=1,
                           finished_ms=0) for i in range(100)]
             v.run.update(calls=calls, probes=[], ledger_snapshots=[dict(label="final", exit_code=code, at_ms=0, rows=[])])
-            with patch.object(predicates, "_unit_bounds", lambda *args: None):
+            with patch.object(predicates, "unit_bounds", lambda *args: None):
                 predicates.billing(v)
 
         with self.assertRaisesRegex(Missing, "before settling"):
@@ -430,10 +430,16 @@ class GapTests(unittest.TestCase):
                    engine_starts=[dict(replica=f"r{kill}", at_ms=0, pid=5)],
                    faults=[dict(scope="main", kind="SIGKILL", target=f"r{kill}", signal=9, pid=5, started_ms=300000),
                            dict(scope="billing-retry", kind="SIGKILL", target="billing", signal=9, pid=6, started_ms=800000),
-                           dict(scope="durable-replay", kind="SIGKILL", target="router", signal=9, pid=7, started_ms=900000)],
-                   router_restarts=[{}],
+                           dict(scope="durable-replay", kind="SIGKILL", target="router", signal=9, pid=7, started_ms=900000),
+                           dict(scope="edge-recovery", kind="SIGKILL", target="billing", signal=9, pid=8, started_ms=910000, ended_ms=930000),
+                           dict(scope="edge-recovery", kind="SIGKILL", target="router", signal=9, pid=9, started_ms=920000),
+                           dict(scope="edge-recovery", kind="SIGKILL", target="router", signal=9, pid=12, started_ms=925000),
+                           dict(scope="control-recovery", kind="SIGKILL", target="controller", signal=9, pid=10, started_ms=940000),
+                           dict(scope="control-recovery", kind="SIGKILL", target="r1", signal=9, pid=11, started_ms=941000)],
+                   router_restarts=[dict(scope="durable-replay"), *[dict(scope="edge-recovery", status=200)] * 2],
                    control=[dict(label=label, sent_ms=at, ended_ms=at, status=0, response_body=None)
-                            for label, at in evidence.TRANSITIONS[plan]])
+                            for label, at in evidence.TRANSITIONS[plan]]
+                   + [dict(label=evidence.ENDING[plan], sent_ms=935000, ended_ms=935000, status=202, response_body=None)])
         return run
 
     def missing(self, run):
@@ -451,13 +457,40 @@ class GapTests(unittest.TestCase):
                          {"S13-MIX-001", "S13-ORC-001", "S13-PRV-001", "S13-TPL-001", "S13-PIN-001", "S13-MEM-001", "S13-BIL-001"})
         run = self.run_without()
         run["gaps"]["ledger"] = "export not observed"
-        self.assertEqual(self.missing(run), {"S13-BIL-001", "S13-NAM-001", "S13-RPL-001"})
+        self.assertEqual(self.missing(run), {"S13-BIL-001", "S13-NAM-001", "S13-RPL-001", "S13-BIL-003"})
         run = self.run_without()
         run["faults"].pop(1)
         self.assertEqual(self.missing(run), {"S13-BIL-001"})
         run = self.run_without()
         run["engine_starts"][0]["pid"] = 9
-        self.assertEqual(self.missing(run), {"S13-DRN-001", "S13-RST-001"})
+        self.assertEqual(self.missing(run), {"S13-DRN-001", "S13-RST-001", "S13-CTL-002"})
+
+    def test_recovery_evidence(self):
+        edge, control = {"S13-RTR-001", "S13-BIL-003"}, {"S13-CTL-002", "S13-BIL-001"}
+        self.assertEqual(self.missing(self.run_without("rec-cut")), edge)
+        self.assertEqual(self.missing(self.run_without("rec-final")), control)
+
+        def without(channel, scope, target=None):
+            run = self.run_without()
+            run[channel] = [row for row in run[channel] if (row["scope"], row.get("target")) != (scope, target)]
+            return self.missing(run)
+
+        self.assertEqual(without("faults", "edge-recovery", "router"), edge)
+        self.assertEqual(without("faults", "edge-recovery", "billing"), edge)
+        self.assertEqual(without("router_restarts", "edge-recovery"), edge)
+        self.assertEqual(without("faults", "control-recovery", "controller"), control)
+        # No engine is killed when no replica gives up the retired release. The check decides on the rollout.
+        self.assertEqual(without("faults", "control-recovery", "r1"), set())
+        # A router that is not ready after the first kill is not killed again. The check decides on what was seen.
+        run = self.run_without()
+        run["router_restarts"][1:] = [dict(scope="edge-recovery", status=503)]
+        run["faults"] = [f for f in run["faults"] if f["pid"] != 12]
+        self.assertEqual(self.missing(run), set())
+        # The evaluator kills nothing when the transition is refused. The check decides on the refusal.
+        run = self.run_without()
+        run["faults"] = [f for f in run["faults"] if f["scope"] != "control-recovery"]
+        run["control"][-1]["status"] = 409
+        self.assertEqual(self.missing(run), set())
 
     def test_slowdown_needs_coverage_and_not_every_sample(self):
         def validate(samples):
@@ -486,10 +519,9 @@ class GapTests(unittest.TestCase):
                                   pending=lambda: ["S13-RST-001", "S13-SLW-001"],
                                   record=lambda name, status, detail, seeds: results.rows.update(
                                       {name: {seed: state for seed, (state, _) in seeds.items()}}))
-        args = SimpleNamespace(topology_evidence="e", evidence_key_file="k")
         with patch.object(evidence, "load", lambda *a: {("canary-rollback", 130027): Missing("malformed run")}), \
                 patch.object(grader.simtok_ref, "Vocab", lambda merges: None):
-            grader.evaluate_evidence(results, args, "h", "m", {("canary-rollback", 130021): "deploy.sh up ended with status 1"})
+            grader.evaluate_evidence(results, "e", "k", "h", "m", {("canary-rollback", 130021): "deploy.sh up ended with status 1"})
         self.assertEqual(results.rows, {
             "S13-RST-001": {130021: "FAIL", 130027: "INCONCLUSIVE", 130043: "INCONCLUSIVE"},
             "S13-SLW-001": dict.fromkeys((130021, 130027, 130043), "INCONCLUSIVE")})

@@ -6,12 +6,14 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
 with patch.object(sys, "path", [str(Path(__file__).parent / "grading"), *sys.path]):
     import external
+    import performance
     import probes
     import sdk_migration
     from external import flip_replay_byte, shutdown
@@ -235,6 +237,130 @@ class Store:
             self.data[key] = fields["Value"], self.data.get(key, (b"", 0))[1] + 1
             return Reply(Version=self.data[key][1])
         return Reply(Value=self.data[key][0], Version=self.data[key][1]) if key in self.data else Reply("NOT_FOUND")
+
+
+class SnapshotRecoveryTest(unittest.TestCase):
+    def recover(self, *, lose=None, different_shard=False, premature=False, conflicts=0,
+                miss=False, dirty=False, missing_receipt=False):
+        probe = Store(shards((["n3", "n4", "n5"], "n3"), (["n1", "n2", "n3"], "n1")))
+        shard = probe.table()["shards"][-1]
+        storage = Mock(events=[])
+        held, signals, exited, cuts, publications = [], [], [], [], []
+        released = threading.Event()
+        transfers = []
+        old_put = probe.put
+
+        def put(key, value, expected=None):
+            if expected == 9:
+                return Reply("VERSION_MISMATCH")
+            return old_put(key, value)
+
+        def http(addr, path, method="GET", body=None, timeout=10):
+            self.assertTrue(path.endswith("?shard_id=s1"))
+            if "/snapshot?" in path:
+                self.assertEqual(addr, "h2:8000")
+                if publications:
+                    publications.append(addr)
+                    if len(publications) <= conflicts + 1:
+                        return 409, {}
+                    if premature:
+                        return 200, {"snapshot_index": "3"}
+                    if not miss:
+                        held.append(time.monotonic_ns())
+                        self.assertTrue(released.wait(3))
+                    raise ConnectionResetError("interrupted rename")
+                publications.append(addr)
+                return 200, {"snapshot_index": "2"}
+            if "/stats?" in path:
+                return 200, {"snapshot_index": "2" if publications else "0"}
+            if "/leader/transfer?" in path:
+                transfers.append((shard["leader"], body["id"]))
+                shard["leader"] = body["id"]
+            return 200, {"shard_id": "s1", "leader": shard["leader"], "commit_index": "2",
+                         "members": [{"id": node, "applied_index": "2"} for node in shard["replicas"]]}
+
+        def syscalls(role, after):
+            self.assertEqual(role, "n2")
+            path = "s0/temp" if different_shard else "s1/temp"
+            sync = dict(op="fsync", errno=0, path=path, t_ns=after + 1)
+            if len(publications) == 1:
+                return [sync, dict(sync, op="rename", t_ns=after + 2)]
+            return [sync, dict(sync, op="write", t_ns=after + 2)] if dirty else [sync]
+
+        def disk(role, action, body=None):
+            if action == "block":
+                self.assertEqual(role, "n2")
+                if body is not None:
+                    self.assertEqual(body["ops"], ["rename"])
+                    self.assertEqual(body["prior"]["ops"], ["fsync"])
+                    released.clear()
+                    held.clear()
+                return dict(active=True, hit=bool(held), path="s1/temp", op="rename",
+                            t_ns=held[0] if held else 0)
+            if action == "unblock":
+                self.assertEqual(body["abandon"], bool(signals) and not missing_receipt)
+                released.set()
+            elif action == "crash":
+                self.assertTrue(exited)
+                cuts.append(role)
+            else:
+                self.fail(f"unexpected disk action {action}")
+            return {}
+
+        def signal_voters(storage, roles):
+            self.assertTrue(held)
+            self.assertFalse(released.is_set())
+            signals.extend(roles)
+            return [] if missing_receipt else [{"signal": "KILL", "pid": 1} for _ in roles]
+
+        def stopped(storage, roles):
+            self.assertTrue(released.is_set())
+            self.assertEqual(signals, roles)
+            exited.extend(roles)
+
+        def restart(*args):
+            self.assertEqual(cuts, shard["replicas"])
+            shard["leader"] = "n3"
+            for key, (value, _) in list(probe.data.items()):
+                if value == lose:
+                    del probe.data[key]
+
+        storage.disk.side_effect = disk
+        storage.syscalls.side_effect = syscalls
+        probe.data_addr = lambda role, kind: external.data_endpoint(probe, role, kind)
+        probe.snapshot = probes.Probe.snapshot.__get__(probe)
+        with patch.object(probe, "put", put), patch("probes.http", http), \
+                patch("probes.snapshot_count", side_effect=[0, 1]), \
+                patch("external.signal_voters", side_effect=signal_voters), \
+                patch("external.stopped", side_effect=stopped), patch("external.restart_voters", side_effect=restart):
+            try:
+                external.durability(probe, storage, "snapshot_powerloss", 0)
+            finally:
+                if miss or dirty or premature or missing_receipt:
+                    self.assertEqual(cuts, [])
+                    self.assertTrue(released.is_set())
+        requests = [row["cut_request"] for row in storage.events if "cut_request" in row]
+        self.assertEqual([row["status"] for row in requests[:-1]], [409] * conflicts)
+        self.assertLessEqual(requests[-1]["start_ns"], requests[-1]["gate"]["t_ns"])
+        self.assertIn("interrupted", requests[-1])
+        self.assertEqual(transfers, [("n1", "n2"), ("n3", "n2")])
+        self.assertTrue(any("snapshot_io" in row for row in storage.events))
+
+    def test_publication_and_recovery_are_bound_to_the_same_shard_and_writer(self):
+        self.recover()
+        with self.assertRaisesRegex(AssertionError, "synced rename"):
+            self.recover(different_shard=True)
+        with self.assertRaisesRegex(AssertionError, "before publication"):
+            self.recover(premature=True)
+        for lost in (b"17:snapshot_powerloss:0", b"after-transfer", b"after-snapshot"):
+            with self.subTest(lost=lost), self.assertRaisesRegex(Violation, "lost acknowledged"):
+                self.recover(lose=lost)
+
+    def test_cut_retries_conflict_and_never_crashes_without_a_verified_stop(self):
+        self.recover(conflicts=1)
+        for missing in ("miss", "dirty", "missing_receipt"):
+            with self.subTest(missing=missing), self.assertRaises(Incomplete):
+                self.recover(**{missing: True})
 
 
 class DeploymentTest(unittest.TestCase):

@@ -35,6 +35,8 @@ Definitions:
   busy time per stage is the sum of its forward/backward compute intervals, and
   wall time runs from the end of the step before the window to the end of the last
   step in the window, where a step ends when the last of the four stages ends it.
+- Attempt numbers and counters cover the whole life of a job. A controller restart
+  does not reset them.
 - VmHWM is read from the stage process's `/proc/<pid>/status` and converted from
   kB to bytes (x 1024).
 
@@ -48,9 +50,9 @@ scrape with its own observations of the same moment:
 | heron_step_duration_seconds | audit-clock duration of the stage's step `heron_last_step` | 20% or 0.05 s, whichever is larger |
 | heron_pipeline_bubble_ratio | pipeline.md formula for the 10 steps ending at stage 0's `heron_last_step` | 0.05 absolute |
 | heron_stage_memory_peak_bytes | VmHWM sampled by the evaluator for the same process | 10% |
-| heron_stage_progress_age_seconds | for a SIGSTOP-frozen stage: time since the freeze | value >= elapsed - 5 s while frozen |
+| heron_stage_progress_age_seconds | for a SIGSTOP-frozen stage: time since the freeze | value >= elapsed - 2 s while frozen |
 | heron_last_committed_step | a published step or -1 before propagation | latest step by quiescence, no regression except during corruption recovery |
-| heron_restarts_total | automatic launches by cause at final quiescence | exact |
+| heron_restarts_total | `attempt_started` events after the first and `stage_replaced` events, by cause, at final quiescence | exact |
 | heron_job_state, heron_attempt | terminal state and number of attempts at final quiescence | exact |
 | heron_hang_detections_total | `hang_detected` events by reason at final quiescence | exact |
 | heron_checkpoint_commits_total | `checkpoint_committed` events at final quiescence | exact |

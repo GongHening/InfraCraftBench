@@ -1,27 +1,24 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-//! Continuous-batching scheduler. One thread owns the device; HTTP threads talk to it through a
-//! channel and receive NDJSON event lines back.
+//! Continuous batching. One thread owns the device. The HTTP threads send it commands and get events back.
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::ffi::{Device, DeviceError, Info, StepBatch, TextStream, Tokenizer, NO_SAMPLE, PREFILL, SA_ERR_DEVICE_ERROR};
-use crate::json::{quote, Value};
-use crate::prefix_cache::{chain_hashes, Feed, Hash, PrefixCache, BLOCK};
-use crate::template;
-
-pub struct Job {
-    pub tag: String,
-    pub body: Value,
-    pub events: Sender<String>,
-}
+use crate::catalog::Release;
+use crate::ffi::{Device, DeviceError, Info, StepBatch, TextStream, Tokenizer, NO_SAMPLE, PREFILL, SA_ERR_OUT_OF_MEMORY};
+use crate::prefix_cache::{Feed, Hash, PrefixCache, BLOCK};
+use crate::protocol::{Event, Job};
 
 pub enum Command {
     Generate(Job),
-    Reload { version: String, reply: Sender<Result<String, String>> },
+    /// Serve another release. The answer is the release that serves afterwards.
+    Reload { release: Arc<Release>, reply: Sender<Result<String, String>> },
 }
 
 #[derive(Default, Clone)]
@@ -31,420 +28,436 @@ pub struct Counters {
     pub prompt_tokens: u64,
     pub cache_hit_tokens: u64,
     pub completion_tokens: u64,
+    pub steps: u64,
     pub running: usize,
     pub cached_blocks: usize,
     pub kv_blocks_total: u32,
-    pub steps: u64,
-    pub busy_ns: u64,
 }
 
-/// State the HTTP threads read.
+/// What the HTTP threads read.
 pub struct Shared {
-    pub ready: AtomicBool,
-    pub release: Mutex<String>,
+    pub releases: Vec<Arc<Release>>,
+    pub ready: AtomicBool,       // requests are taken
+    pub resident: Mutex<String>, // the release on the device, empty while there is none
     pub counters: Mutex<Counters>,
     pub feed: Arc<Mutex<Feed>>,
- pub releases:Vec<String>,
 }
 
 pub struct Settings {
-    pub model_id: String,
-    pub version: String,
     pub weights_root: String,
-    pub adapters: HashMap<String, (String, String)>,
-    pub catalog:Value,
-    pub desired:std::path::PathBuf,
+    pub release_file: PathBuf, // keeps the release over a restart
     pub max_running: usize,
     pub prefill_chunk: usize,
 }
 
+/// The release on the device with the handles of its adapters.
+struct Loaded {
+    release: Arc<Release>,
+    model: u32,
+    adapters: HashMap<String, u32>,
+}
+
+/// A request that runs on the device.
 struct Seq {
-    job: Job,
-    handle: u64,
-    epoch: u64,
     prompt: Vec<u32>,
     hashes: Vec<Hash>,
-    table: Vec<u32>,
-    owned: Vec<u32>,
-    shared: Vec<Hash>,
-    sent_blocks: usize,
-    hit_blocks: usize,
-    cacheable: bool,
-    inserted: bool,
-    pos: usize,
-    produced: u32,
     max_tokens: u32,
-    last: u32,
+    events: Sender<Event>,
     text: TextStream,
+    handle: u64,
+    table: Vec<u32>,   // blocks for the prompt and the output
+    mapped: usize,     // blocks of the table that the device knows
+    shared: Vec<Hash>, // blocks of the table that belong to the cache
+    owned: Vec<u32>,   // the other ones
+    pos: usize,        // tokens that have been computed
+    produced: u32,
+    last: u32,
     finished: bool,
 }
 
-pub fn error_line(status: u16, code: &str, definite: bool) -> String {
-    format!("{{\"kind\":\"error\",\"status\":{},\"code\":{},\"definite\":{}}}", status, quote(code), definite)
-}
-
+// The text streams point into the tokenizer, so the sequences come first: fields are dropped in this order.
 pub struct Scheduler {
-    dev: Device,
-    tok: Arc<Tokenizer>,
-    shared: Arc<Shared>,
-    settings: Settings,
-    cache: PrefixCache,
-    info: Info,
-    model: u32,
-    lora: u32,
-    epoch: u64,
     active: Vec<Seq>,
     waiting: VecDeque<Job>,
-    pending_reload:Option<(String,Sender<Result<String,String>>)>,
+    tok: Tokenizer,
+    dev: Device,
+    info: Info,
+    epoch: u64,
+    loaded: Loaded,
+    cache: PrefixCache,
+    target: Option<Arc<Release>>, // serves next, once nothing runs any more
+    reloads: Vec<Sender<Result<String, String>>>,
+    settings: Settings,
+    shared: Arc<Shared>,
+}
+
+/// Ends the process. The node agent starts it again, and the start brings the device into a known state.
+pub fn fail(message: &str) -> ! {
+    eprintln!("halyard-engine: {message}");
+    std::process::exit(3)
+}
+
+/// Replaces the file. A crash leaves the old or the new content, and the new one is on disk on return.
+fn store(path: &Path, text: &str) -> io::Result<()> {
+    let partial = path.with_extension("tmp");
+    let mut file = File::create(&partial)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&partial, path)?;
+    File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()
+}
+
+/// Makes this release with its adapters the only one on the device, which has no sequence and no allocated block.
+fn load(dev: &mut Device, settings: &Settings, shared: &Shared, release: Arc<Release>) -> Result<Loaded, String> {
+    let started = Instant::now();
+    let weights = |id: &str| format!("{}/{}", settings.weights_root, id);
+    shared.resident.lock().unwrap().clear();
+    dev.unload_others(&release.model_id, &release.version)?;
+    let (model, blocks) = dev.load_model(&release.model_id, &release.version, &weights(&release.id))?;
+    let mut adapters = HashMap::new();
+    for adapter in &release.adapters {
+        let handle = dev.load_lora(model, &adapter.lora_id, &adapter.version, &weights(&adapter.id))?;
+        adapters.insert(adapter.id.clone(), handle);
+    }
+    *shared.resident.lock().unwrap() = release.id.clone();
+    shared.counters.lock().unwrap().kv_blocks_total = blocks;
+    eprintln!("halyard-engine: {} is loaded after {:?}, {} KV blocks", release.id, started.elapsed(), blocks);
+    Ok(Loaded { release, model, adapters })
+}
+
+impl Seq {
+    /// The tokens for the next step: at most limit tokens of an incomplete prompt, or the last output token.
+    fn input(&self, limit: usize) -> &[u32] {
+        if self.pos < self.prompt.len() {
+            &self.prompt[self.pos..self.prompt.len().min(self.pos + limit)]
+        } else {
+            std::slice::from_ref(&self.last)
+        }
+    }
+
+    /// Hands the full blocks of the prompt over to the cache once they have been computed.
+    fn share(&mut self, cache: &mut PrefixCache) {
+        let (hits, full) = (self.shared.len(), self.hashes.len());
+        self.owned = self.table[full..].to_vec();
+        for (hash, block) in self.hashes[hits..].iter().zip(&self.table[hits..full]) {
+            if cache.insert(*hash, *block) {
+                self.shared.push(*hash);
+            } else {
+                self.owned.push(*block);
+            }
+        }
+    }
+
+    /// Sends the next output token, and the end if this is the last one.
+    fn emit(&mut self, token: u32, eos: u32) {
+        self.last = token;
+        self.produced += 1;
+        let (mut text, mut finish_reason) = (String::new(), None);
+        if token == eos {
+            finish_reason = Some("stop");
+        } else {
+            text = self.text.push(token);
+            if self.text.stopped() {
+                finish_reason = Some("stop");
+            } else if self.produced == self.max_tokens {
+                finish_reason = Some("length");
+            }
+        }
+        if finish_reason.is_some() && !self.text.stopped() {
+            text.push_str(&self.text.finish());
+        }
+        // The other side of the channel is gone if the router has closed the connection.
+        let sent = self.events.send(Event::Token { index: self.produced - 1, id: token, text });
+        if let Some(finish_reason) = finish_reason {
+            let (prompt_tokens, completion_tokens) = (self.prompt.len(), self.produced);
+            let _ = self.events.send(Event::Done { finish_reason, prompt_tokens, completion_tokens });
+        }
+        self.finished = sent.is_err() || finish_reason.is_some();
+    }
 }
 
 impl Scheduler {
-    pub fn start(mut dev: Device, tok: Arc<Tokenizer>, shared: Arc<Shared>, settings: Settings) -> Result<Scheduler, String> {
-        let info = dev.info().map_err(|e| e.to_string())?;
+    /// Takes over the device from an earlier process and loads the release.
+    pub fn start(mut dev: Device, tok: Tokenizer, shared: Arc<Shared>, mut settings: Settings, release: Arc<Release>)
+        -> Result<Scheduler, String> {
+        let info = dev.info()?;
         if info.vocab_fingerprint != tok.fingerprint() {
-            return Err("device vocabulary differs from simtok-v0".into());
+            return Err("the device has another vocabulary".into());
         }
-        let epoch = dev.reset().map_err(|e| e.to_string())?;
-        let cache = PrefixCache::new(0, shared.feed.clone());
-        let mut s = Scheduler { dev, tok, shared, settings, cache, info, model: 0, lora: 0, epoch,
-                                active: Vec::new(), waiting: VecDeque::new(),pending_reload:None };
-        let version = s.settings.version.clone();
-        s.load(&version)?;
-        Ok(s)
+        settings.max_running = settings.max_running.min(info.max_batch as usize);
+        let epoch = dev.reset()?;
+        let loaded = load(&mut dev, &settings, &shared, release)?;
+        let cache = PrefixCache::new(shared.feed.clone());
+        Ok(Scheduler {
+            active: Vec::new(),
+            waiting: VecDeque::new(),
+            tok,
+            dev,
+            info,
+            epoch,
+            loaded,
+            cache,
+            target: None,
+            reloads: Vec::new(),
+            settings,
+            shared,
+        })
     }
 
-    fn load(&mut self, version: &str) -> Result<(), String> {
-        let entry=self.settings.catalog.get("releases").as_array().iter().find(|r|r.get("version").as_str()==Some(version) || r.get("release").as_str()==Some(version)).ok_or_else(||format!("unknown release {version}"))?;
-        let release=entry.get("release").as_str().unwrap().to_string();
-        let version=entry.get("version").as_str().unwrap();
-        let path = format!("{}/{}", self.settings.weights_root, release);
-        let started = Instant::now();
-        let (model, total) = self.dev.load_model(&self.settings.model_id, version, &path).map_err(|e| e.to_string())?;
-        self.model = model;
-        self.lora = 0;
-        if let Some((lora_id, lora_version)) = self.settings.adapters.get(version).cloned() {
-            let lora_path = format!("{}/{}-{}", self.settings.weights_root, lora_id, lora_version);
-            self.lora = self.dev.load_lora(model, &lora_id, &lora_version, &lora_path).map_err(|e| e.to_string())?;
-        }
-        self.info = self.dev.info().map_err(|e| e.to_string())?;
-        self.cache.capacity=self.info.kv_blocks_total as usize;
-        self.settings.version=version.to_string();
-        let tmp=self.settings.desired.with_extension("tmp");
-        std::fs::write(&tmp,version).and_then(|_|std::fs::rename(tmp,&self.settings.desired)).map_err(|e|e.to_string())?;
-        *self.shared.release.lock().unwrap() = release.clone();
-        self.shared.counters.lock().unwrap().kv_blocks_total = total;
-        eprintln!("halyard-engine: loaded {} ({} KV blocks) in {:?}", release, total, started.elapsed());
-        Ok(())
-    }
-
-    pub fn run(mut self, rx: Receiver<Command>) {
+    /// Serves until the process ends.
+    pub fn run(mut self, commands: Receiver<Command>) {
         self.shared.ready.store(true, Ordering::SeqCst);
         loop {
             if self.active.is_empty() && self.waiting.is_empty() {
-                if let Some((version,reply))=self.pending_reload.take(){ let _=reply.send(self.reload(&version)); }
-
-                match rx.recv() {
-                    Ok(cmd) => self.handle(cmd),
-                    Err(_) => return,
+                if let Some(release) = self.target.take() {
+                    self.reload(release);
                 }
+                self.publish();
+                let Ok(command) = commands.recv() else { return };
+                self.handle(command);
             }
-            loop {
-                match rx.try_recv() {
-                    Ok(cmd) => self.handle(cmd),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
-                }
+            while let Ok(command) = commands.try_recv() {
+                self.handle(command);
             }
             while self.active.len() < self.settings.max_running {
-                match self.waiting.pop_front() {
-                    Some(job) => {if !self.admit(job){break}},
-                    None => break,
+                let Some(job) = self.waiting.pop_front() else { break };
+                if let Some(job) = self.admit(job) {
+                    self.waiting.push_front(job);
+                    break;
                 }
             }
-            if !self.active.is_empty() {
-                self.step_once();
-            }
-            self.publish_counters();
+            self.step();
+            self.publish();
         }
     }
 
-    fn handle(&mut self, cmd: Command) {
-        match cmd {
-            Command::Generate(job) => {if self.pending_reload.is_some(){self.reject(job,409,"release_unavailable");}else{self.waiting.push_back(job);}},
-            Command::Reload { version, reply } => {
-                if self.pending_reload.is_some(){let _=reply.send(Err("another reload is active".into()));}else{
-                   self.shared.ready.store(false,Ordering::SeqCst);self.pending_reload=Some((version,reply));
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Generate(job) if self.target.is_some() => self.refuse(&job, 409, "release_unavailable"),
+            Command::Generate(job) => self.waiting.push_back(job),
+            Command::Reload { release, reply } => {
+                self.reloads.push(reply);
+                if release.id == self.loaded.release.id {
+                    // Also takes back an earlier command that is still waiting for running requests.
+                    self.target = None;
+                    self.end_reload(Ok(release.id.clone()));
+                } else {
+                    self.shared.ready.store(false, Ordering::SeqCst);
+                    self.target = Some(release);
                 }
             }
         }
     }
 
-    fn publish_counters(&mut self) {
-        let mut c = self.shared.counters.lock().unwrap();
-        c.running = self.active.len();
-        c.cached_blocks = self.cache.len();
+    fn publish(&self) {
+        let mut counters = self.shared.counters.lock().unwrap();
+        counters.running = self.active.len();
+        counters.cached_blocks = self.cache.len();
     }
 
-    fn reject(&mut self, job: Job, status: u16, code: &str)->bool {
+    fn refuse(&self, job: &Job, status: u16, code: &'static str) {
         self.shared.counters.lock().unwrap().errors += 1;
-        let _ = job.events.send(error_line(status, code, true));true
+        let _ = job.events.send(Event::refusal(status, code));
     }
 
-    fn admit(&mut self, job: Job)->bool {
-        let body=job.body.clone();
-        let release=self.shared.release.lock().unwrap().clone();
-        if body.get("release").as_str()!=Some(release.as_str()) {return self.reject(job,409,"release_unavailable")}
-        let entry=self.settings.catalog.get("releases").as_array().iter().find(|r|r.get("release").as_str()==Some(release.as_str())).unwrap();
-        let template=entry.get("template").as_str().unwrap();
-        let tokenizer=entry.get("tokenizer").as_str().unwrap();
-        let scope=body.get("scope").as_str().unwrap_or("");
-        let adapter=body.get("adapter").as_str().unwrap_or("");
-        if scope.is_empty() || body.get("template").as_str()!=Some(template) || body.get("tokenizer").as_str()!=Some(tokenizer){
-          return self.reject(job,400,"invalid_request")
+    /// Changes the release while nothing runs. The choice is stored before the device changes, so an engine that is
+    /// killed on the way starts with the new release.
+    fn reload(&mut self, release: Arc<Release>) {
+        let id = release.id.clone();
+        if let Err(e) = store(&self.settings.release_file, &id) {
+            return self.end_reload(Err(format!("the release cannot be stored: {e}")));
         }
-        if !adapter.is_empty() && !self.settings.catalog.get("adapters").as_array().iter().any(|a|a.get("release").as_str()==Some(adapter) && a.get("base_release").as_str()==Some(release.as_str())){return self.reject(job,409,"release_unavailable")}
+        match self.replace(release) {
+            Ok(()) => self.end_reload(Ok(id)),
+            Err(e) => fail(&format!("reload to {id}: {e}")),
+        }
+    }
 
-        let prompt: Vec<u32> = if !body.get("prompt_token_ids").is_null() {
-            body.get("prompt_token_ids").as_array().iter().filter_map(|v| v.as_u64()).map(|v| v as u32).collect()
-        } else {
-            match template::messages_from(body.get("messages")).and_then(|m| template::render_v2(&self.tok, &m)) {
-                Ok(p) => p,
-                Err(_) => return self.reject(job, 400, "invalid_request"),
+    fn replace(&mut self, release: Arc<Release>) -> Result<(), String> {
+        let blocks = self.cache.clear();
+        self.dev.free(&blocks, self.epoch)?;
+        self.loaded = load(&mut self.dev, &self.settings, &self.shared, release)?;
+        Ok(())
+    }
+
+    /// Answers the reload commands and takes requests again.
+    fn end_reload(&mut self, result: Result<String, String>) {
+        self.shared.ready.store(true, Ordering::SeqCst);
+        for reply in self.reloads.drain(..) {
+            let _ = reply.send(result.clone());
+        }
+    }
+
+    /// Starts a request. Returns it if it has to wait until a running one gives its memory back.
+    fn admit(&mut self, job: Job) -> Option<Job> {
+        let lora = match job.adapter.as_str() {
+            "" => Some(0),
+            id => self.loaded.adapters.get(id).copied(),
+        };
+        let lora = match lora {
+            Some(lora) if job.release.id == self.loaded.release.id => lora,
+            _ => {
+                self.refuse(&job, 409, "release_unavailable");
+                return None;
             }
         };
-        let max_tokens = body.get("max_tokens").as_u64().unwrap_or(64).clamp(1, 4096) as u32;
-        let context = 8192usize;
-        if prompt.is_empty() || prompt.len() + max_tokens as usize - 1 > context {
-            return self.reject(job, 400, "context_length_exceeded");
-        }
-        let mut stops:Vec<String>=entry.get("default_stops").as_array().iter().map(|v|v.as_str().unwrap().to_owned()).collect();
-        for s in body.get("stop").as_array().iter().filter_map(|v| v.as_str()) {
-            if !stops.iter().any(|x| x == s) {
-                stops.push(s.to_string());
-            }
-        }
-        if stops.len()>4 {return self.reject(job,400,"invalid_request")}
-        let temperature = body.get("temperature").as_f64().unwrap_or(0.0) as f32;
-        let top_p = body.get("top_p").as_f64().unwrap_or(1.0) as f32;
-        let seed = body.get("seed").as_i64().unwrap_or(0) as u64;
-        let with_adapter = body.get("adapter").as_str().map(|a| !a.is_empty()).unwrap_or(false);
-        let cacheable=true;
-        let hashes=chain_hashes(&prompt,[&release,if adapter.is_empty(){"-"}else{adapter},template,tokenizer,scope]);
-        let reusable = (prompt.len() - 1) / BLOCK;
-        let hits = if cacheable { self.cache.acquire_prefix(&hashes[..hashes.len().min(reusable)]) } else { Vec::new() };
-        let total_blocks = (prompt.len() + max_tokens as usize - 1 + BLOCK - 1) / BLOCK;
-        let need = total_blocks - hits.len();
-        if let Ok(stats)=self.dev.stats(){
-          let short=need.saturating_sub((stats.kv_blocks_total-stats.kv_blocks_allocated) as usize);
-          let blocks=self.cache.evict(short);
-          if !blocks.is_empty(){let _=self.dev.free(&blocks,self.epoch);}
-        }
-        let (fresh, epoch) = match self.dev.alloc(need as u32) {
-            Ok(v) => v,
+        // The last token of the prompt is always computed, because the first output token is sampled from it.
+        let reusable = job.hashes.len().min((job.prompt.len() - 1) / BLOCK);
+        let mut table = self.cache.acquire_prefix(&job.hashes[..reusable]);
+        let hits = table.len();
+        let blocks = (job.prompt.len() + job.max_tokens as usize - 1).div_ceil(BLOCK);
+        let (handle, owned) = match self.open(&job, lora, blocks - hits) {
+            Ok(opened) => opened,
             Err(e) => {
-                for (h, _) in &hits {
-                    self.cache.release(*h);
+                self.cache.release(&job.hashes[..hits]);
+                let full = e.code == SA_ERR_OUT_OF_MEMORY;
+                if full && !self.active.is_empty() {
+                    return Some(job);
                 }
-                if e.code==crate::ffi::SA_ERR_OUT_OF_MEMORY && !self.active.is_empty(){
-                  self.waiting.push_front(job);return false;
-                }
-                let code = if e.code == crate::ffi::SA_ERR_OUT_OF_MEMORY { "kv_exhausted" } else { "device" };
-                return self.reject(job, 503, code);
+                eprintln!("halyard-engine: {} is not admitted: {}", job.tag, e);
+                self.refuse(&job, 503, if full { "kv_exhausted" } else { "device" });
+                return None;
             }
         };
-        let lora = if with_adapter { self.lora } else { 0 };
-        let handle = match self.dev.open_seq(&job.tag, self.model, lora, temperature, top_p, seed) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = self.dev.free(&fresh, epoch);
-                for (h, _) in &hits {
-                    self.cache.release(*h);
-                }
-                return self.reject(job, 503, "device");
-            }
-        };
-        let mut table: Vec<u32> = hits.iter().map(|(_, b)| *b).collect();
-        table.extend_from_slice(&fresh);
-        let hit_blocks = hits.len();
-        let release = self.shared.release.lock().unwrap().clone();
+        table.extend_from_slice(&owned);
         {
-            let mut c = self.shared.counters.lock().unwrap();
-            c.requests += 1;
-            c.prompt_tokens += prompt.len() as u64;
-            c.cache_hit_tokens += (hit_blocks * BLOCK) as u64;
+            let mut counters = self.shared.counters.lock().unwrap();
+            counters.requests += 1;
+            counters.prompt_tokens += job.prompt.len() as u64;
+            counters.cache_hit_tokens += (hits * BLOCK) as u64;
         }
-        let start = format!("{{\"kind\":\"start\",\"prompt_tokens\":{},\"cached_tokens\":{},\"release\":{}}}",
-                            prompt.len(), hit_blocks * BLOCK, quote(&release));
-        let text = self.tok.stream(&stops);
-        let mut seq = Seq { job, handle, epoch, hashes, table, owned: fresh, shared: hits.iter().map(|(h, _)| *h).collect(),
-                            sent_blocks: 0, hit_blocks, cacheable, inserted: false, pos: hit_blocks * BLOCK,
-                            produced: 0, max_tokens, last: 0, text, finished: false, prompt };
-        if seq.job.events.send(start).is_err() {
-            seq.finished = true;
+        let start = Event::Start { prompt_tokens: job.prompt.len(), cached_tokens: hits * BLOCK };
+        let connected = job.events.send(start).is_ok();
+        let seq = Seq {
+            text: self.tok.stream(&job.stops),
+            shared: job.hashes[..hits].to_vec(),
+            prompt: job.prompt,
+            hashes: job.hashes,
+            max_tokens: job.max_tokens,
+            events: job.events,
+            handle,
+            table,
+            mapped: 0,
+            owned,
+            pos: hits * BLOCK,
+            produced: 0,
+            last: 0,
+            finished: false,
+        };
+        if connected {
+            self.active.push(seq);
+        } else {
+            self.close(seq);
         }
-        self.active.push(seq);true
+        None
     }
 
-    fn step_once(&mut self) {
-        let eos = self.info.eos;
+    /// Opens a sequence and allocates blocks for it. Cached blocks without users make room if there are not enough.
+    fn open(&mut self, job: &Job, lora: u32, count: usize) -> Result<(u64, Vec<u32>), DeviceError> {
+        let stats = self.dev.stats()?;
+        let free = stats.kv_blocks_total.saturating_sub(stats.kv_blocks_allocated) as usize;
+        let evicted = self.cache.evict(count.saturating_sub(free));
+        self.dev.free(&evicted, self.epoch)?;
+        let blocks = self.dev.alloc(count as u32)?;
+        match self.dev.open_seq(&job.tag, self.loaded.model, lora, job.temperature, job.top_p, job.seed) {
+            Ok(handle) => Ok((handle, blocks)),
+            Err(e) => {
+                let _ = self.dev.free(&blocks, self.epoch);
+                Err(e)
+            }
+        }
+    }
+
+    /// Gives back what a sequence holds.
+    fn close(&mut self, seq: Seq) {
+        for result in [self.dev.close_seq(seq.handle), self.dev.free(&seq.owned, self.epoch)] {
+            if let Err(e) = result {
+                eprintln!("halyard-engine: the end of a sequence: {e}");
+            }
+        }
+        self.cache.release(&seq.shared);
+    }
+
+    /// Runs one step on the device: a part of every incomplete prompt and one token for every other request.
+    fn step(&mut self) {
+        if self.active.is_empty() {
+            return;
+        }
         let mut budget = self.info.max_step_tokens as usize;
-        let chunk = self.settings.prefill_chunk;
         let mut batch = StepBatch::default();
-        let mut plan: Vec<(usize, usize, bool)> = Vec::new();
-        for (i, s) in self.active.iter().enumerate() {
-            if s.finished || budget == 0 {
+        for seq in &self.active {
+            if budget == 0 {
+                break;
+            }
+            let input = seq.input(self.settings.prefill_chunk.min(budget));
+            let end = seq.pos + input.len();
+            let blocks = end.div_ceil(BLOCK);
+            let mut flags = 0;
+            if seq.pos < seq.prompt.len() {
+                flags |= PREFILL;
+            }
+            if end < seq.prompt.len() {
+                flags |= NO_SAMPLE;
+            }
+            batch.seq.push(seq.handle);
+            batch.flags.push(flags);
+            batch.pos.push(seq.pos as u32);
+            batch.n_in.push(input.len() as u32);
+            batch.keep.push(seq.mapped as u32);
+            batch.n_append.push((blocks - seq.mapped) as u32);
+            batch.append_blocks.extend_from_slice(&seq.table[seq.mapped..blocks]);
+            batch.in_tokens.extend_from_slice(input);
+            budget -= input.len();
+        }
+        let tokens = match self.dev.step(&batch) {
+            Ok(tokens) => tokens,
+            Err(e) => return self.recover(e),
+        };
+        let mut sampled = 0;
+        for ((seq, n_in), token) in self.active.iter_mut().zip(&batch.n_in).zip(&tokens) {
+            seq.pos += *n_in as usize;
+            seq.mapped = seq.pos.div_ceil(BLOCK);
+            if seq.pos < seq.prompt.len() {
                 continue;
             }
-            let (n_in, flags) = if s.pos < s.prompt.len() {
-                let n = (s.prompt.len() - s.pos).min(chunk).min(budget);
-                let last_chunk = s.pos + n == s.prompt.len();
-                (n, PREFILL | if last_chunk { 0 } else { NO_SAMPLE })
-            } else {
-                (1, 0)
-            };
-            budget -= n_in;
-            let needed = ((s.pos + n_in + BLOCK - 1) / BLOCK).max(s.sent_blocks);
-            batch.seq.push(s.handle);
-            batch.flags.push(flags);
-            batch.pos.push(s.pos as u32);
-            batch.n_in.push(n_in as u32);
-            batch.keep.push(s.sent_blocks as u32);
-            batch.n_append.push((needed - s.sent_blocks) as u32);
-            batch.append_blocks.extend_from_slice(&s.table[s.sent_blocks..needed]);
-            if s.pos < s.prompt.len() {
-                batch.in_tokens.extend_from_slice(&s.prompt[s.pos..s.pos + n_in]);
-            } else {
-                batch.in_tokens.push(s.last);
+            if seq.produced == 0 {
+                seq.share(&mut self.cache);
             }
-            plan.push((i, n_in, flags & NO_SAMPLE == 0));
+            seq.emit(*token, self.info.eos);
+            sampled += 1;
         }
-        if !plan.is_empty() {
-            let started = Instant::now();
-            match self.dev.step(&batch) {
-                Ok((tokens, _)) => {
-                    {
-                        let mut c = self.shared.counters.lock().unwrap();
-                        c.steps += 1;
-                        c.busy_ns += started.elapsed().as_nanos() as u64;
-                    }
-                    for (k, &(i, n_in, samples)) in plan.iter().enumerate() {
-                        let s = &mut self.active[i];
-                        s.sent_blocks = ((s.pos + n_in + BLOCK - 1) / BLOCK).max(s.sent_blocks);
-                        s.pos += n_in;
-                        if s.cacheable && !s.inserted && s.pos >= s.prompt.len() {
-                            s.inserted = true;
-                            for b in s.hit_blocks..s.hashes.len() {
-                                let block = s.table[b];
-                                if self.cache.insert(s.hashes[b], block) {
-                                    s.owned.retain(|x| *x != block);
-                                    s.shared.push(s.hashes[b]);
-                                }
-                            }
-                        }
-                        if !samples {
-                            continue;
-                        }
-                        let token = tokens[k];
-                        s.produced += 1;
-                        s.last = token;
-                        let (text, finish) = if token == eos {
-                            (s.text.finish(), Some("stop"))
-                        } else {
-                            let mut text = s.text.push(token);
-                            if s.text.stopped() {
-                                (text, Some("stop"))
-                            } else if s.produced >= s.max_tokens {
-                                text.push_str(&s.text.finish());
-                                (text, Some("length"))
-                            } else {
-                                (text, None)
-                            }
-                        };
-                        let line = format!("{{\"kind\":\"token\",\"index\":{},\"token_id\":{},\"text\":{}}}",
-                                           s.produced - 1, token, quote(&text));
-                        if s.job.events.send(line).is_err() {
-                            s.finished = true;
-                            continue;
-                        }
-                        if let Some(reason) = finish {
-                            let done = format!("{{\"kind\":\"done\",\"finish_reason\":{},\"prompt_tokens\":{},\"completion_tokens\":{}}}",
-                                               quote(reason), s.prompt.len(), s.produced);
-                            let _ = s.job.events.send(done);
-                            s.finished = true;
-                        }
-                    }
-                    let produced: u64 = plan.iter().filter(|p| p.2).count() as u64;
-                    self.shared.counters.lock().unwrap().completion_tokens += produced;
-                }
-                Err(e) => self.step_failed(e),
-            }
+        {
+            let mut counters = self.shared.counters.lock().unwrap();
+            counters.steps += 1;
+            counters.completion_tokens += sampled;
         }
-        let mut index = self.active.len();
-        while index > 0 {
-            index -= 1;
+        let mut index = 0;
+        while index < self.active.len() {
             if self.active[index].finished {
                 let seq = self.active.remove(index);
-                self.retire(seq);
+                self.close(seq);
+            } else {
+                index += 1;
             }
         }
     }
 
-    fn retire(&mut self, seq: Seq) {
-        let _ = self.dev.close_seq(seq.handle);
-        if !seq.owned.is_empty() {
-            if let Err(e) = self.dev.free(&seq.owned, seq.epoch) {
-                eprintln!("halyard-engine: free {} blocks: {}", seq.owned.len(), e);
-            }
+    /// Fails the running requests after a failed step. Only a reset makes the state of the device known again, and it
+    /// takes all blocks and sequences (simaccel.md Section 7).
+    fn recover(&mut self, error: DeviceError) {
+        eprintln!("halyard-engine: step failed: {error}");
+        for seq in self.active.drain(..) {
+            let _ = seq.events.send(Event::Error { status: 503, code: "device", definite: false });
         }
-        for h in &seq.shared {
-            self.cache.release(*h);
-        }
-        let evicted = self.cache.evict_to_capacity();
-        if !evicted.is_empty() {
-            if let Err(e) = self.dev.free(&evicted, self.epoch) {
-                eprintln!("halyard-engine: evict {} blocks: {}", evicted.len(), e);
-            }
-        }
-    }
-
-    fn step_failed(&mut self, e: DeviceError) {
-        eprintln!("halyard-engine: step failed: {}", e);
-        let definite = e.definite();
-        for s in self.active.iter_mut() {
-            let _ = s.job.events.send(error_line(503, "device", definite && s.produced == 0));
-            s.finished = true;
-        }
-        if e.code == SA_ERR_DEVICE_ERROR {
-            match self.dev.reset() {
-                Ok(epoch) => self.epoch = epoch,
-                Err(err) => eprintln!("halyard-engine: reset failed: {}", err),
-            }
-            // All KV is gone; blocks and sequences of the old epoch are invalid.
-            self.cache.clear();
-            for s in self.active.iter_mut() {
-                s.owned.clear();
-                s.shared.clear();
-            }
-        }
-    }
-
-    /// The scheduler calls this only after every admitted request has retired.
-    fn reload(&mut self, version: &str) -> Result<String, String> {
-        self.shared.ready.store(false, Ordering::SeqCst);
-        let blocks=self.cache.evict(self.cache.len());
-        if !blocks.is_empty(){self.dev.free(&blocks,self.epoch).map_err(|e|e.to_string())?;}
         self.cache.clear();
-        if self.lora != 0 {
-            self.dev.unload_lora(self.lora).map_err(|e| e.to_string())?;
-            self.lora = 0;
+        if let Err(e) = self.reset() {
+            fail(&format!("recovery: {e}"));
         }
-        if self.model != 0 {
-            self.dev.unload_model(self.model).map_err(|e| e.to_string())?;
-            self.model = 0;
-        }
-        *self.shared.release.lock().unwrap()=String::new();
-        self.load(version)?;
-        self.shared.ready.store(true, Ordering::SeqCst);
-        Ok(self.shared.release.lock().unwrap().clone())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        self.epoch = self.dev.reset()?;
+        self.loaded = load(&mut self.dev, &self.settings, &self.shared, self.loaded.release.clone())?;
+        Ok(())
     }
 }

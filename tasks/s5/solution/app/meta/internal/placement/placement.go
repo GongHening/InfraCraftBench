@@ -5,6 +5,7 @@ package placement
 
 import (
 	"errors"
+	"slices"
 	"sort"
 
 	"tidewater/meta/internal/config"
@@ -43,31 +44,27 @@ func sortByUse(list []Candidate) {
 
 // Replicas picks three nodes on three different racks, least used first.
 func Replicas(cands []Candidate, exclude map[string]bool) ([]string, error) {
-	byRack := map[string][]Candidate{}
-	for _, c := range cands {
-		if !exclude[c.ID] {
-			byRack[c.Rack] = append(byRack[c.Rack], c)
-		}
-	}
-	racks := make([]string, 0, len(byRack))
-	for r, list := range byRack {
-		sortByUse(list)
-		byRack[r] = list
-		racks = append(racks, r)
-	}
-	if len(racks) < 3 {
-		return nil, ErrNoCapacity
-	}
-	sort.Slice(racks, func(i, j int) bool {
-		a, b := byRack[racks[i]][0], byRack[racks[j]][0]
-		if a.Used != b.Used {
-			return a.Used < b.Used
-		}
-		return racks[i] < racks[j]
-	})
+	usable := slices.DeleteFunc(slices.Clone(cands), func(c Candidate) bool { return exclude[c.ID] })
+	return Complete(usable, nil)
+}
+
+// Complete keeps the nodes of an earlier choice that are still candidates and replaces the
+// others, so that the result is three nodes on three different racks.
+func Complete(cands []Candidate, keep []string) ([]string, error) {
+	list := slices.Clone(cands)
+	sortByUse(list)
+	racks := map[string]bool{}
 	out := make([]string, 0, 3)
-	for _, r := range racks[:3] {
-		out = append(out, byRack[r][0].ID)
+	for _, kept := range []bool{true, false} {
+		for _, c := range list {
+			if len(out) < 3 && !racks[c.Rack] && slices.Contains(keep, c.ID) == kept {
+				racks[c.Rack] = true
+				out = append(out, c.ID)
+			}
+		}
+	}
+	if len(out) < 3 {
+		return nil, ErrNoCapacity
 	}
 	return out, nil
 }

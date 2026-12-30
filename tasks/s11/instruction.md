@@ -6,7 +6,8 @@ You maintain Fennel, a monolithic inference service (`README.md`). Implement the
 move the KV of long prompts between devices with `ExportKV`/`ImportKV`, survive link and device
 faults, and keep the public API, the outputs, the usage and the billing exactly as they are.
 Migrate a live stream off a slow decoder while it keeps generating, even when the first
-destination loses its link during the copy (Section 4.12).
+destination loses its link during the copy, and end the migration when its client leaves
+(Section 4.12).
 Every requirement is listed with its level and observable in `task/requirements.json`.
 Pass all required correctness checks. Every graded check runs once with one fixed seed, and its
 result is the result of that run. For each measured latency in Section 4.9, achieve at least 95% of

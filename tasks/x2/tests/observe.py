@@ -1,9 +1,8 @@
-"""Translate independent device and Docker observations into the frozen X2 input formats."""
+"""Read the device logs as one record per sequence."""
 from collections import Counter
 import ctypes
 import json
 import struct
-import time
 
 from common import InfraError
 
@@ -35,7 +34,12 @@ def sequences(directory, role, releases):
             elif line and not line.startswith("#"):
                 tag_id, value = line.split("\t", 1)
                 tags[incarnation, int(tag_id)] = value
-    tokens = Counter((inc, row[3], row[2]) for inc, row in records(directory, "tok", b"SIMATOK1", 2, TOKEN_LAYOUT))
+    tokens, last_token = Counter(), {}
+    for inc, row in records(directory, "tok", b"SIMATOK1", 2, TOKEN_LAYOUT):
+        _, produced, sequence, epoch = row[:4]
+        key = inc, epoch, sequence
+        tokens[key] += 1
+        last_token[key] = max(produced, last_token.get(key, 0))
     opened, closed = {}, {}
     for inc, row in records(directory, "seq", b"SIMASEQ1", 1, SEQ_LAYOUT):
         timestamp, sequence, epoch, seed, release, _, tag_id, temp, top, kind, flags = row
@@ -46,7 +50,7 @@ def sequences(directory, role, releases):
         else:
             closed[key] = timestamp
     for key, row in sorted(opened.items()):
-        row.update(closed_ns=closed.get(key), tokens=tokens[key], completed=key in closed,
+        row.update(closed_ns=closed.get(key), tokens=tokens[key], last_token_ns=last_token.get(key), completed=key in closed,
                    model=releases.get(row["model_release"]))
         yield row
 
@@ -70,29 +74,3 @@ def capture_devices(cluster):
             raise InfraError(f"{worker} device log is unhealthy")
         rows.extend(sequences(cluster.path / f"device-{worker}", worker, releases))
     return rows
-
-
-def capture_containers(cluster):
-    data = cluster.snapshot()
-    result = []
-    for role, info in data.items():
-        labels = info["Config"]["Labels"]
-        _, kind, _, shard, _, _ = cluster.plan[role]
-        settings = info["HostConfig"]
-        resources = dict(requests={"cpu": "50m", "memory": "32Mi"},
-                         limits={"cpu": f"{settings['NanoCpus'] // 1000000}m",
-                                 "memory": str(settings["Memory"])})
-        security = dict(runAsNonRoot=info["Config"]["User"] == "1000:1000",
-                        allowPrivilegeEscalation="no-new-privileges" not in settings["SecurityOpt"],
-                        capabilities={"drop": settings["CapDrop"]})
-        result.append(dict(name=role, uid=info["Id"], node=labels["org.infracraftbench.x2.worker"],
-                           phase="Running" if info["State"]["Running"] else "Stopped",
-                           labels={"app.kubernetes.io/part-of":"quarry","quarry.io/role":kind,
-                                   **({"quarry.io/shard":str(shard)} if shard is not None else {})},
-                           host_network=settings["NetworkMode"] == "host", host_pid=settings["PidMode"] == "host",
-                           host_ipc=settings["IpcMode"] == "host", volumes=[],
-                           containers=[dict(name="service", image=info["Config"]["Image"],
-                                            image_digest=info["Image"], restart_count=info["RestartCount"],
-                                            ready=info["State"]["Running"], resources=resources,
-                                            security_context=security)]))
-    return dict(t_ns=time.monotonic_ns(), pods=result)

@@ -34,7 +34,10 @@ class Journal:
         directory.mkdir(parents=True, exist_ok=True)
         self.blobs = directory / "blobs"
         self.blobs.mkdir(exist_ok=True)
+        for unfinished in self.blobs.glob(".incoming-*"):    # left by a killed predecessor
+            unfinished.unlink(missing_ok=True)
         self.lock = threading.RLock()
+        self.grown = threading.Event()    # wakes the publisher after a commit
         self.alias_receipts = None
         self.db = sqlite3.connect(directory / "journal.sqlite3", check_same_thread=False, isolation_level=None)
         self.db.executescript("""
@@ -50,12 +53,8 @@ class Journal:
                 value BLOB, PRIMARY KEY (tenant, space, key, version));
             CREATE INDEX IF NOT EXISTS changes_at ON changes(tenant, space, key, pos DESC);
             CREATE TABLE IF NOT EXISTS orphans (id TEXT PRIMARY KEY, event BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS uploads (
-                id TEXT PRIMARY KEY, tenant TEXT NOT NULL, ns TEXT NOT NULL, key TEXT NOT NULL, born REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS parts (
-                id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE, n INTEGER NOT NULL,
-                sha TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (id, n));
-            CREATE TABLE IF NOT EXISTS epochs (epoch TEXT PRIMARY KEY, holder TEXT NOT NULL, head TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS epochs (epoch INTEGER PRIMARY KEY, holder TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS switchover_views (id TEXT PRIMARY KEY, value BLOB NOT NULL);
         """)
 
     @contextmanager
@@ -69,6 +68,26 @@ class Journal:
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 raise
+        self.grown.set()
+
+    @contextmanager
+    def mutation(self, lease, expected_epoch=None):
+        """A transaction whose changes may be acknowledged to a client once the block has been left.
+
+        The lock outlives the transaction: a switchover starts to drain under the same lock, so it comes
+        either before the mutation, which is then refused, or after the mutation is known to be safe.
+        """
+        with self.lock:
+            with self.transaction():
+                epoch = lease.guard(expected_epoch)
+                yield epoch
+                lease.guard(epoch)
+            try:
+                lease.guard(epoch)
+            except APIError as error:
+                # The lease ended while the commit reached the disk. The peer may own the next epoch
+                # already, so this region cannot tell what will become of the mutation.
+                raise APIError("UNAVAILABLE") from error
 
     def close(self):
         self.db.close()
@@ -122,7 +141,19 @@ class Journal:
 
     def oldest_age(self, confirmed):
         row = self.db.execute("SELECT born_ns FROM events WHERE pos>? ORDER BY pos LIMIT 1", (confirmed,)).fetchone()
-        return max(0, time.monotonic_ns() - row[0]) // 1_000_000 if row else 0
+        return self.age_ms(row[0]) if row else 0
+
+    def value_age(self, tenant, space, key):
+        """How long this region has held the current value. No clock of another region is involved."""
+        row = self.db.execute("""
+            SELECT born_ns FROM events WHERE pos=(SELECT MAX(pos) FROM changes WHERE tenant=? AND space=? AND key=?)
+        """, (tenant, space, key)).fetchone()
+        return self.age_ms(row[0]) if row else 0
+
+    @staticmethod
+    def age_ms(born_ns):
+        # The monotonic clock starts again when the host does, so an old stamp can lie ahead of it.
+        return max(0, time.monotonic_ns() - born_ns) // 1_000_000
 
     def get(self, tenant, space, key, version=None):
         prefix = "SELECT value FROM changes WHERE tenant=? AND space=? AND key=?"
@@ -159,7 +190,15 @@ class Journal:
 
     def remember_epoch(self, epoch, holder):
         with self.transaction():
-            self.db.execute("INSERT OR IGNORE INTO epochs VALUES (?,?,?)", (str(epoch), holder, self.head()[1]))
+            self.db.execute("INSERT OR IGNORE INTO epochs VALUES (?,?)", (epoch, holder))
+
+    def epoch_holder(self, epoch):
+        row = self.db.execute("SELECT holder FROM epochs WHERE epoch=?", (epoch,)).fetchone()
+        return row[0] if row else None
+
+    def last_epoch(self):
+        """The newest epoch this region has ever learned of, with its holder."""
+        return self.db.execute("SELECT epoch,holder FROM epochs ORDER BY epoch DESC LIMIT 1").fetchone() or (0, None)
 
     def make_event(self, epoch, tenant, idem, fingerprint, status, response, changes, blobs, traceparent):
         pos, previous = self.head()
@@ -225,15 +264,13 @@ class Journal:
         return record
 
     def commit(self, lease, tenant, idem, fingerprint, traceparent, prepare, expected_epoch=None):
-        with self.transaction():
-            epoch = lease.guard(expected_epoch)
+        with self.mutation(lease, expected_epoch) as epoch:
             record = self.replay(tenant, idem, fingerprint)
             if record is not None:
                 return record, True
             status, response, changes, blobs = prepare(epoch)
             event = self.make_event(epoch, tenant, idem, fingerprint, status, response, changes, blobs, traceparent)
             self.append(event)
-            lease.guard(epoch)
             return event, False
 
     def truncate(self, common, expected):

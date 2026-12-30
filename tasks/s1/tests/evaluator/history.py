@@ -1,7 +1,8 @@
-"""Bounded exact linearizability search, including uncertain session outcomes.
+"""Bounded exact linearizability search under the KV-session model.
 
-No timeout is accepted as success. Production admission still requires independent
-comparison against the benchmark's reference model and calibrated unknown rates.
+The outcome of an unanswered mutation is unknown: it may take effect at any time after
+its call began, also long after its caller gave up, or never. A search that runs out of
+time is no verdict and is never accepted as success.
 """
 import re
 import time
@@ -15,20 +16,19 @@ class SearchTimeout(Unknown):
     pass
 
 
+def uncertain(event):
+    """Whether the caller never learned the outcome."""
+    return event["status"] == "info" or event["status"] == "error" and not event["definite"]
+
+
 def step(state, event):
+    """The states that one operation can leave behind. For an uncertain mutation, only those of its effect."""
     value, version, deleted, saved = state
     sessions = dict(saved)
     op = event["op"].removeprefix("object_")
     status, code = event["status"], event.get("code")
-    if status == "info" or (status == "error" and not event["definite"]):
-        yield state
-        if op == "get":
-            return
-        # An ambiguous mutation may have committed. Validate its possible effect
-        # using the same transition without constraining the absent response.
-        possible = dict(event, status="ok", version=None)
-        yield from step(state, possible)
-        return
+    if uncertain(event):
+        event, status = dict(event, version=None), "ok"
     if op == "get":
         if status == "ok" and not deleted and event.get("value_hash") == value and int(event["version"]) == version:
             yield state
@@ -64,14 +64,19 @@ def step(state, event):
 
 def group_linearizable(events, initial, timeout):
     deadline = time.monotonic() + timeout
-    count = len(events)
+    # An unanswered read observed nothing and changed nothing.
+    events = [event for event in events
+              if not (uncertain(event) and event["op"].removeprefix("object_") == "get")]
+    answered = sum(1 << index for index, event in enumerate(events) if not uncertain(event))
     predecessors = []
     for i, event in enumerate(events):
         mask = 0
         for j, other in enumerate(events):
-            if i != j and other["return"] <= event["invoke"]:
+            # Only an answer ends a call. What was not answered can still take effect later.
+            if i != j and answered >> j & 1 and other["return"] <= event["invoke"]:
                 mask |= 1 << j
         predecessors.append(mask)
+    order = sorted(range(len(events)), key=lambda index: (not answered >> index & 1, events[index]["return"]))
     keys = sorted({event["key"] for event in events})
     positions = {key: index for index, key in enumerate(keys)}
     start = tuple((initial[key].get("value_hash"), int(initial[key].get("version", "0")),
@@ -81,23 +86,26 @@ def group_linearizable(events, initial, timeout):
     def visit(remaining, records, sessions):
         if time.monotonic() > deadline:
             raise SearchTimeout("linearizability search timeout")
-        if remaining == 0:
-            return True
+        if not remaining & answered:
+            return True     # whatever is left was never answered and need not have happened
         cache = (remaining, records, sessions)
         if cache in failed:
             return False
-        for index, event in enumerate(events):
+        for index in order:
             if not remaining & (1 << index) or predecessors[index] & remaining:
                 continue
-            position = positions[event["key"]]
-            for next_state in step((*records[position], sessions), event):
+            position = positions[events[index]["key"]]
+            state = (*records[position], sessions)
+            for next_state in step(state, events[index]):
+                if next_state == state and not answered >> index & 1:
+                    continue    # an unanswered call matters only through its effect
                 next_records = records[:position] + (next_state[:3],) + records[position+1:]
                 if visit(remaining ^ (1 << index), next_records, next_state[3]):
                     return True
         failed.add(cache)
         return False
 
-    return visit((1 << count) - 1, start, ())
+    return visit((1 << len(events)) - 1, start, ())
 
 
 def check_history(events, initial):

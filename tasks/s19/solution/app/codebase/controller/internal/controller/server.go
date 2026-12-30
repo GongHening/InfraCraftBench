@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"heron/internal/agentapi"
+	"heron/internal/events"
 	"heron/internal/spec"
 	"heron/internal/store"
 )
@@ -44,6 +45,9 @@ func (c *Controller) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", c.handleMetrics)
 	mux.HandleFunc("GET /healthz", c.handleHealth)
 	mux.HandleFunc("GET /readyz", c.handleReady)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "unknown path")
+	})
 	return mux
 }
 
@@ -60,9 +64,10 @@ func (c *Controller) view(job store.Job) jobView {
 	if latest, ok := c.latestCheckpoint(job); ok {
 		step = latest
 	}
-	return jobView{"job_id": job.ID, "name": job.Spec.Name, "api_version": job.Spec.APIVersion, "state": job.State,
-		"spec": job.Spec.Normalized(), "attempt": job.Attempt, "attempt_id": attempt, "automatic_launches": job.Restarts,
-		"failure_reason": reason, "last_committed_step": step, "created_unix_ms": job.CreatedUnixMs, "updated_unix_ms": job.UpdatedUnixMs}
+	return jobView{"job_id": job.ID, "name": job.Spec.Name, "api_version": job.Spec.APIVersion,
+		"spec": job.Spec.Normalized(), "state": job.State, "failure_reason": reason,
+		"attempt": job.Attempt, "attempt_id": attempt, "automatic_launches": max(0, job.Attempt-1),
+		"last_committed_step": step, "created_unix_ms": job.CreatedUnixMs, "updated_unix_ms": job.UpdatedUnixMs}
 }
 
 func (c *Controller) handleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +86,6 @@ func (c *Controller) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
 		return
 	}
-	c.events.Append(job.ID, "", "job_submitted", map[string]any{"name": job.Spec.Name})
 	c.poke()
 	writeJSON(w, http.StatusCreated, map[string]any{"job_id": job.ID, "state": job.State})
 }
@@ -131,7 +135,7 @@ func (c *Controller) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "after/limit out of range")
 		return
 	}
-	page, next := c.events.Page(id, offset, limit)
+	page, next := events.Page(c.jobs.Events(id), offset, limit)
 	var nextOffset any
 	if next >= 0 {
 		nextOffset = next
@@ -168,13 +172,16 @@ func (c *Controller) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
 		return
 	}
-	c.HandleReport(report)
+	if !c.HandleReport(report) {
+		writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "report has had no effect yet, repeat it")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (c *Controller) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	c.metrics.Write(w, c.jobs.List(), c.latestCheckpoint, c.events)
+	_ = c.metrics.Write(w, c.jobs.List(), c.latestCheckpoint, c.jobs.Events)
 }
 
 func (c *Controller) handleHealth(w http.ResponseWriter, r *http.Request) {

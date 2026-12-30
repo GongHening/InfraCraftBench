@@ -86,7 +86,7 @@ def _member_workload(ctx, replace=False):
         finally:
             load.finish()
     load.assert_availability(int(request_at * 1e9), int(caught * 1e9))
-    availability(ctx, current, "membership-recovered", healed["t_mono_ns"] / 1e9 + 10)
+    availability(ctx, current, "membership-recovered", healed["t_mono_ns"] / 1e9 + 10, check_reads=True)
     fixture.replay()
     ledger.verify()
     load.check()
@@ -124,7 +124,7 @@ def rolling_restart(ctx):
                 hold_until(event["t_mono_ns"] / 1e9 + 7)
                 ctx.fault("node_up", target)
                 healed = ctx.fault("heal_all")
-                availability(ctx, members, "rolling-" + str(i), healed["t_mono_ns"] / 1e9 + 10)
+                availability(ctx, members, "rolling-" + str(i), healed["t_mono_ns"] / 1e9 + 10, check_reads=True)
                 # This is a scheduling precondition for the next fault, not an
                 # invented catch-up deadline for a member with retained logs.
                 def ready():
@@ -238,7 +238,7 @@ def snapshot_catchup_and_space(ctx):
             healed = ctx.fault("heal_all")
         finally:
             load.finish()
-    availability(ctx, members, "snapshot-recovered", healed["t_mono_ns"] / 1e9 + 10)
+    availability(ctx, members, "snapshot-recovered", healed["t_mono_ns"] / 1e9 + 10, check_reads=True)
     fixture.replay(nodes=[target])
     ledger.verify()
     load.check()

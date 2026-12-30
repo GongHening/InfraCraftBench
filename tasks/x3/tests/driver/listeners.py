@@ -6,7 +6,6 @@ import base64
 import http.client
 import json
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time

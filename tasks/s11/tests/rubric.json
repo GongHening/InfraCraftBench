@@ -14,7 +14,7 @@
     },
     {
       "name": "Output equivalence and device attribution",
-      "points": 16,
+      "points": 14,
       "checks": [
         "S11-EQ-001",
         "S11-EQ-002",
@@ -24,7 +24,7 @@
     },
     {
       "name": "Role pairing and KV transfer",
-      "points": 16,
+      "points": 14,
       "checks": [
         "S11-PAIR-001",
         "S11-PAIR-002",
@@ -36,20 +36,22 @@
     },
     {
       "name": "Stream resumption after faults, cancellation and migration",
-      "points": 20,
+      "points": 26,
       "checks": [
         "S11-FLT-001",
         "S11-FLT-002",
         "S11-FLT-003",
         "S11-FLT-004",
+        "S11-FLT-006",
         "S11-CAN-001",
         "S11-LEAK-001",
-        "S11-MIG-001"
+        "S11-MIG-001",
+        "S11-MIG-002"
       ]
     },
     {
       "name": "Billing, observability and performance load",
-      "points": 10,
+      "points": 9,
       "checks": [
         "S11-PERF-001",
         "S11-PERF-002",
@@ -60,7 +62,7 @@
     },
     {
       "name": "Online configuration switching",
-      "points": 10,
+      "points": 9,
       "checks": [
         "S11-CFG-001",
         "S11-CFG-002",

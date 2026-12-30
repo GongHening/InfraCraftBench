@@ -21,7 +21,8 @@ import (
 // fakeDev is a SimAccel device in memory: the calls the engine makes, with the semantics of the card and strict about what the real
 // device checks (columns, flags, positions, blocks, tables). Like the real device it never clears a block, and a sampled token
 // depends on everything the sequence reads through its block table, so an engine that gets a table, a position or an input token
-// wrong gets other tokens than the flat reference (refTokens).
+// wrong gets other tokens than the flat reference (refTokens). One thing it refuses that the real device allows: to write to a block
+// that is in the tables of two open sequences. Such a block has a prompt beginning that both read, or was given away too early.
 type fakeDev struct {
 	t *testing.T
 
@@ -36,6 +37,7 @@ type fakeDev struct {
 	eos             uint32
 	eosEvery        uint64 // the chain samples EOS with probability 1/eosEvery (0: never)
 	vocabFP         uint64
+	latency         *pb.LatencyParams
 	core            string
 	major           uint32
 	resetDropsModel bool
@@ -56,24 +58,23 @@ type fakeDev struct {
 	content     map[uint32][]uint64
 	seqs        map[uint64]*fseq
 	nextSeq     uint64
-	produced    map[string]int // tokens sampled per request tag
-	forced      map[string][]uint32
+	slow        float64             // the factor of a SLOW fault; 0: there is none
+	produced    map[string]int      // tokens sampled per request tag
+	forced      map[string][]uint32 // the first tokens that the sequences of a tag sample, instead of those of the chain
+	firstPos    map[string]int      // per tag, the pos_last of its first token; it outlives the sequences
 	stepsTotal  int
 	resets      int
 	calls       []fcall
-	faultOn     map[string]int // op -> nth call that faults the device
-	oomOn       map[int]bool   // nth AllocBlocks that answers OUT_OF_MEMORY
-	busyOn      map[int]bool   // nth Step that answers BUSY (not carried out)
-	loseReplyOn map[int]bool   // nth Step that is carried out but whose reply is lost (UNAVAILABLE)
-	failOn      map[string]map[int]error
+	faultOn     map[string]int           // op -> nth call that faults the device
+	busyOn      map[int]bool             // nth Step that answers BUSY (not carried out)
+	loseReplyOn map[int]bool             // nth Step that is carried out but whose reply is lost (UNAVAILABLE)
+	failOn      map[string]map[int]error // op -> nth call that answers this error (not carried out)
 }
 
 type fseq struct {
-	tag       string
-	sampling  *pb.Sampling
-	table     []uint32
-	first     int // pos_last of the first token that the sequence sampled (known once it has)
-	haveFirst bool
+	tag      string
+	sampling *pb.Sampling
+	table    []uint32
 }
 
 // fcall records one call, with a copy of what the engine sent.
@@ -81,20 +82,21 @@ type fcall struct {
 	op      string
 	n       int
 	step    *pb.StepRequest
+	tags    []string // of the entries of a Step
 	seqs    []uint64
 	blocks  []uint32
 	specs   []*pb.SeqSpec
 	alloc   uint32
 	epochIn uint64
-	err     error
 }
 
 func newFake(t *testing.T) *fakeDev {
 	return &fakeDev{
 		t: t, blockTokens: 16, poolBlocks: 1344, maxBatch: 1024, maxStepTokens: 8192, maxOpenSeqs: 4096, maxContext: 8192,
 		maxBlocksPerSeq: 512, eos: 2, vocabFP: 0x819c0d4ed7d64999, core: "simaccel-core/v0", epoch: 1000, nextSeq: 1 << 32,
+		latency: &pb.LatencyParams{C0Ns: 8.68e6, C1NsPerToken: 57700, C2NsPerPair: 4.25, C3NsPerSeq: 57700, C4NsPerCtx: 284},
 		opCount: map[string]int{}, allocated: map[uint32]bool{}, content: map[uint32][]uint64{}, seqs: map[uint64]*fseq{},
-		produced: map[string]int{}, forced: map[string][]uint32{}, faultOn: map[string]int{}, oomOn: map[int]bool{},
+		produced: map[string]int{}, forced: map[string][]uint32{}, firstPos: map[string]int{}, faultOn: map[string]int{},
 		busyOn: map[int]bool{}, loseReplyOn: map[int]bool{}, failOn: map[string]map[int]error{},
 	}
 }
@@ -158,20 +160,8 @@ func (d *fakeDev) faultNow() {
 	d.faulted = true
 }
 
-// Fault makes the device fault at its next call (any call but GetDeviceInfo, GetStats, Reset).
-func (d *fakeDev) Fault() {
-	d.mu.Lock()
-	d.faultOn["*"] = 1 << 30
-	d.mu.Unlock()
-}
-
 // gate runs the generic checks of a call that the device refuses when faulted; the lock is held.
 func (d *fakeDev) gate(op string, n int) error {
-	if d.faultOn["*"] != 0 && op != "GetDeviceInfo" && op != "GetStats" && op != "Reset" {
-		delete(d.faultOn, "*")
-		d.faultNow()
-		return appError(op, pb.Code_DEVICE_ERROR, pb.Reason_REASON_INJECTED_FAULT, -1, "injected")
-	}
 	if nth, ok := d.faultOn[op]; ok && nth == n {
 		d.faultNow()
 		return appError(op, pb.Code_DEVICE_ERROR, pb.Reason_REASON_INJECTED_FAULT, -1, "injected")
@@ -193,7 +183,8 @@ func (d *fakeDev) info() *pb.GetDeviceInfoResponse {
 		st = pb.DeviceState_DEVICE_STATE_FAULTED
 	}
 	mi := &pb.ModelInfo{Model: 1, ModelId: "sim-7b", Version: "v1", MaxContext: uint32(d.maxContext),
-		MaxBlocksPerSeq: uint32(d.maxBlocksPerSeq), LoadTimeNs: 6_750_000_000, TStepMaxNs: 3_000_000_000, KvBytesPerToken: 524288}
+		MaxBlocksPerSeq: uint32(d.maxBlocksPerSeq), LoadTimeNs: 6_750_000_000, TStepMaxNs: 3_000_000_000, KvBytesPerToken: 524288,
+		Latency: d.latency}
 	r := &pb.GetDeviceInfoResponse{
 		Status: &pb.Status{}, InterfaceVersion: &pb.Version{Major: d.major, Minor: 3}, CoreSemantics: d.core, State: st, Epoch: d.epoch,
 		BlockTokens: uint32(d.blockTokens), TimeScale: 1, EosToken: d.eos, VocabFingerprint: d.vocabFP, VocabSize: 32768,
@@ -250,7 +241,7 @@ func (d *fakeDev) AllocBlocks(ctx context.Context, n uint32) (*pb.AllocBlocksRes
 	if n == 0 {
 		return nil, appError("AllocBlocks", pb.Code_INVALID_ARGUMENT, pb.Reason_REASON_BAD_COUNT, -1, "n = 0")
 	}
-	if d.oomOn[k] || int(n) > len(d.free) {
+	if int(n) > len(d.free) {
 		return &pb.AllocBlocksResponse{Status: &pb.Status{}, BlocksFree: uint32(len(d.free)), Epoch: d.epoch},
 			appError("AllocBlocks", pb.Code_OUT_OF_MEMORY, pb.Reason_REASON_NO_FREE_BLOCKS, -1, "")
 	}
@@ -479,7 +470,13 @@ func (d *fakeDev) Step(ctx context.Context, req *pb.StepRequest) (*pb.StepRespon
 	if err := d.gate("Step", k); err != nil {
 		return nil, err
 	}
-	d.record(fcall{op: "Step", n: k, step: proto.Clone(req).(*pb.StepRequest)})
+	c := fcall{op: "Step", n: k, step: proto.Clone(req).(*pb.StepRequest)}
+	for _, h := range req.Seq {
+		if s := d.seqs[h]; s != nil {
+			c.tags = append(c.tags, s.tag)
+		}
+	}
+	d.record(c)
 	if d.busyOn[k] {
 		return nil, appError("Step", pb.Code_BUSY, pb.Reason_REASON_STEP_IN_FLIGHT, -1, "")
 	}
@@ -521,12 +518,11 @@ func (d *fakeDev) runStep(r *pb.StepRequest) (*pb.StepResponse, error) {
 	seen := map[uint64]bool{}
 	offIn, offApp := 0, 0
 	type work struct {
-		s    *fseq
-		in   []uint32
-		app  []uint32
-		keep int
-		pos  int
-		flag uint32
+		s     *fseq
+		in    []uint32
+		table []uint32 // of the sequence, once the Step has changed it
+		pos   int
+		flag  uint32
 	}
 	ws := make([]work, n)
 	for i := 0; i < n; i++ {
@@ -580,13 +576,34 @@ func (d *fakeDev) runStep(r *pb.StepRequest) (*pb.StepResponse, error) {
 		}
 		offIn += nin
 		offApp += len(app)
-		ws[i] = work{s: s, in: in, app: app, keep: keep, pos: pos, flag: fl}
+		ws[i] = work{s: s, in: in, table: append(append([]uint32(nil), s.table[:keep]...), app...), pos: pos, flag: fl}
+	}
+	readers := map[uint32]int{} // how many sequences have the block in their table
+	for h, s := range d.seqs {
+		if !seen[h] {
+			for _, b := range s.table {
+				readers[b]++
+			}
+		}
+	}
+	for _, w := range ws {
+		for _, b := range w.table {
+			readers[b]++
+		}
+	}
+	for i, w := range ws {
+		for k := w.pos / d.blockTokens; k <= (w.pos+len(w.in)-1)/d.blockTokens; k++ {
+			if readers[w.table[k]] > 1 {
+				return nil, bad(pb.Reason_REASON_DUPLICATE_BLOCK, i)
+			}
+		}
 	}
 	// carry out: tables first, then the entries in index order
-	resp := &pb.StepResponse{Status: &pb.Status{}, Token: make([]uint32, n), StepId: uint64(d.stepsTotal + 1), Epoch: d.epoch}
+	resp := &pb.StepResponse{Status: &pb.Status{}, Token: make([]uint32, n), StepId: uint64(d.stepsTotal + 1), Epoch: d.epoch,
+		TStepNs: uint64(d.stepTime(r) * max(d.slow, 1))}
 	for i := range ws {
 		w := &ws[i]
-		w.s.table = append(append([]uint32(nil), w.s.table[:w.keep]...), w.app...)
+		w.s.table = w.table
 		var prev, agg uint64
 		for p := 0; p < w.pos; p++ { // everything before the first input position, read through the table
 			v := d.slotAt(w.s.table, p)
@@ -606,12 +623,14 @@ func (d *fakeDev) runStep(r *pb.StepRequest) (*pb.StepResponse, error) {
 				seed = w.s.sampling.Seed
 			}
 			tok := chainToken(prev, agg, seed, d.eosEvery, d.eos)
-			posLast := w.pos + len(w.in) - 1
-			if !w.s.haveFirst {
-				w.s.first, w.s.haveFirst = posLast, true
-			}
-			if f := d.forced[w.s.tag]; posLast-w.s.first < len(f) {
-				tok = f[posLast-w.s.first]
+			if f := d.forced[w.s.tag]; f != nil {
+				posLast := w.pos + len(w.in) - 1
+				if _, known := d.firstPos[w.s.tag]; !known {
+					d.firstPos[w.s.tag] = posLast
+				}
+				if i := posLast - d.firstPos[w.s.tag]; i < len(f) {
+					tok = f[i]
+				}
 			}
 			resp.Token[i] = tok
 			d.produced[w.s.tag]++
@@ -619,6 +638,23 @@ func (d *fakeDev) runStep(r *pb.StepRequest) (*pb.StepResponse, error) {
 	}
 	d.stepsTotal++
 	return resp, nil
+}
+
+// stepTime is the time that the latency model gives for a Step (simaccel.md Section 4), in ns.
+func (d *fakeDev) stepTime(r *pb.StepRequest) float64 {
+	var prefillTokens, prefillPairs, prefillPrefix, decodeSeqs, decodeCtx float64
+	for i := range r.Seq {
+		n, pos := float64(r.NIn[i]), float64(r.Pos[i])
+		if r.Flags[i]&1 != 0 {
+			prefillTokens += n
+			prefillPairs += n*pos + n*(n+1)/2
+			prefillPrefix += pos
+		} else {
+			decodeSeqs++
+			decodeCtx += pos + 1
+		}
+	}
+	return 8.68e6 + 57700*(prefillTokens+decodeSeqs) + 4.25*prefillPairs + 284*(decodeCtx+prefillPrefix)
 }
 
 // refTokens is the flat reference: the tokens that a sequence with this prompt and seed samples, whatever the engine does with
@@ -679,15 +715,22 @@ func (d *fakeDev) producedFor(tag string) int {
 	return d.produced[tag]
 }
 
+// stepCalls returns the Step calls in order.
+func (d *fakeDev) stepCalls() []fcall {
+	var out []fcall
+	for _, c := range d.callList() {
+		if c.op == "Step" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // steps returns the Step requests in order.
 func (d *fakeDev) steps() []*pb.StepRequest {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	var out []*pb.StepRequest
-	for _, c := range d.calls {
-		if c.op == "Step" && c.step != nil {
-			out = append(out, c.step)
-		}
+	for _, c := range d.stepCalls() {
+		out = append(out, c.step)
 	}
 	return out
 }
@@ -695,10 +738,12 @@ func (d *fakeDev) steps() []*pb.StepRequest {
 // ---- an observer that records ----
 
 type obsRec struct {
-	tokens atomic.Int64
-	qdepth atomic.Int64
-	kv     atomic.Int64
-	qmax   atomic.Int64
+	tokens    atomic.Int64
+	qdepth    atomic.Int64
+	kv        atomic.Int64
+	qmax      atomic.Int64
+	preempted atomic.Int64
+	hits      atomic.Int64
 }
 
 func (o *obsRec) TokensGenerated(n int) { o.tokens.Add(int64(n)) }
@@ -712,6 +757,8 @@ func (o *obsRec) SetQueueDepth(n int) {
 	}
 }
 func (o *obsRec) SetKVBlocksUsed(n int) { o.kv.Store(int64(n)) }
+func (o *obsRec) Preempted()            { o.preempted.Add(1) }
+func (o *obsRec) PrefixHit(tokens int)  { o.hits.Add(int64(tokens)) }
 
 var _ shared.EngineObserver = (*obsRec)(nil)
 
@@ -736,10 +783,68 @@ func (d *fakeDev) FaultNow() {
 	d.faultNow()
 }
 
+func (d *fakeDev) setSlow(factor float64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.slow = factor
+}
+
 func (d *fakeDev) setForced(tag string, toks ...uint32) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.forced[tag] = toks
+}
+
+// openings lists the tags of every OpenSeq call that a healthy device got, in order.
+func (d *fakeDev) openings() [][]string {
+	var out [][]string
+	for _, c := range d.callList() {
+		if c.op == "OpenSeq" {
+			var tags []string
+			for _, s := range c.specs {
+				tags = append(tags, s.RequestTag)
+			}
+			out = append(out, tags)
+		}
+	}
+	return out
+}
+
+// entry is a Step entry, with the block table that its sequence has during the Step.
+type entry struct {
+	step  int // the number of the Step, from 1
+	tag   string
+	flags uint32
+	pos   int
+	n     int // input tokens
+	table []uint32
+}
+
+// entries lists the entries of all Steps in order, except for those of a Step that met a fault. It is for tests in which the device
+// refuses no Step.
+func (d *fakeDev) entries() []entry {
+	var out []entry
+	tables := map[uint64][]uint32{}
+	for k, c := range d.stepCalls() {
+		app := c.step.AppendBlocks
+		for i, h := range c.step.Seq {
+			tables[h] = append(append([]uint32(nil), tables[h][:c.step.Keep[i]]...), app[:c.step.NAppend[i]]...)
+			app = app[c.step.NAppend[i]:]
+			out = append(out, entry{k + 1, c.tags[i], c.step.Flags[i], int(c.step.Pos[i]), int(c.step.NIn[i]), tables[h]})
+		}
+	}
+	return out
+}
+
+// prefilled adds up the input tokens of the PREFILL entries of all Steps.
+func (d *fakeDev) prefilled() int {
+	n := 0
+	for _, en := range d.entries() {
+		if en.flags&flagPrefill != 0 {
+			n += en.n
+		}
+	}
+	return n
 }
 
 // stepsWithSeq counts the Step requests that include the sequence.
@@ -760,12 +865,6 @@ func (d *fakeDev) injectFault(op string, nth int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.faultOn[op] = nth
-}
-
-func (d *fakeDev) injectOOM(nth int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.oomOn[nth] = true
 }
 
 func (d *fakeDev) resetCount() int {

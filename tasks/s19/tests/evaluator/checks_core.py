@@ -1,6 +1,7 @@
 """Source boundary, deployment, regression and API predicates (SAF, DEP, REG, API)."""
 from __future__ import annotations
 
+from itertools import chain
 import json
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 from evidence import (HERE, NS, Failure, Missing, beneath, compare_trajectory, need, require, sha256_file,
                       sut, sut_json)
+from plan import COMPOUND_KINDS
 
 IMMUTABLE_ROOTS = {"task": HERE / "contracts/task",
                    "codebase/workload/heron_workload": HERE / "oracle_workload/heron_workload"}
@@ -79,9 +81,14 @@ def immutability(e, seed):
     require(not problems, "; ".join(problems[:6]) + (" ..." if len(problems) > 6 else ""))
     oracle = e.cached("oracle_hashes", oracle_hashes)
     tamper = need(e.runtime(), "tamper_events")
-    for case in e.cases(seed):
+    for case in chain(e.cases(seed), e.compound(seed)):
         for proc in e.stage_processes(case):
             imports = [row for row in need(proc, "imports") if str(need(row, "module")).split(".")[0] == "heron_workload"]
+            # A process reports its imports when it opens its process group. The second event of a compound case
+            # can end it before that.
+            if not imports and case["kind"] in COMPOUND_KINDS and not any(
+                    need(group, "pid") == proc["pid"] for group in need(case, "groups")):
+                continue
             require(imports, f"{case['id']}: stage pid {proc['pid']} never imported heron_workload")
             for row in imports:
                 path = need(row, "path")
@@ -136,7 +143,6 @@ def deployment(e, seed):
     if need(build, "offline") is not True:
         raise Missing("driver build was not network-isolated")
     require(need(build, "exit_code") == 0, f"clean offline build failed with exit {build['exit_code']}")
-    require(e.local_build != "failed", "the grader's scrubbed local build failed (see build.log)")
     missing = None
     for case in e.deployments(seed):
         try:

@@ -13,13 +13,12 @@ import os
 from pathlib import Path
 import threading
 from queue import SimpleQueue
-import time
 import traceback
 
-from paced_baseline import RESPONSE_LIMIT_S, Clock, attach_oracle, b64, chat
+from paced_client import RESPONSE_LIMIT_S, Clock, attach_oracle, b64, chat
 from cluster import Cluster, http, install_shutdown_handlers
 from deadline import pin_cpu
-from devices import collect, elapsed, stats
+from devices import collect, drawn_seeds, elapsed, stats
 from faults import Faults
 import evidence
 from cbtools.runtime import InfraError
@@ -109,7 +108,10 @@ def prepare_boundary_probes(cluster, schedule):
             if len(oracle["token_ids"]) < 2:
                 continue
             if oracle["token_events"][0]:
-                body["stop"] = [oracle["token_events"][0] + "☃"]
+                stop = oracle["token_events"][0] + "☃"
+                if len(stop.encode()) > 32:  # The longest tokens leave no room in a stop string.
+                    continue
+                body["stop"] = [stop]
                 attach_oracle(cluster, sample)
                 oracle = sample["oracle"]
             _, _, held = textstream.replay(oracle["token_ids"], [bytes.fromhex(t) for t in oracle["token_bytes_hex"]],
@@ -117,6 +119,27 @@ def prepare_boundary_probes(cluster, schedule):
             if len(held) > 1 and held[0]:
                 call["body"] = body
                 break
+
+
+class ClientCloses:
+    """The closes of clients that leave when the fault controller, which also waits the delay, says so."""
+
+    def __init__(self):
+        self.pending = {}
+
+    def arm(self, tag, _delay, close):
+        self.pending[tag] = close
+
+    def disarm(self, tag):
+        self.pending.pop(tag, None)
+
+    def fire(self, tag):
+        close = self.pending.get(tag)
+        if close is not None:
+            close()
+
+    def close(self):
+        self.pending.clear()
 
 
 class ExportWatch:
@@ -301,7 +324,7 @@ class Capture:
                             "status": row["status"], "body_b64": row["body_b64"]})
         return {"records": captures, "reports": reports}
 
-    def run_phase(self, name, schedule, start, exports=None):
+    def run_phase(self, name, schedule, start, closes=None):
         clock = self.clock
         address = self.ep["llm"][0]
         budget_ends = clock.now() + EXISTING_PHASE_MS
@@ -330,7 +353,7 @@ class Capture:
                 else:
                     due = start + call["offset_ms"]
                     clock.wait(due-30)
-                    jobs.append(pool.submit(chat, clock, address, call, token, due, exports, contacts=self.contacts))
+                    jobs.append(pool.submit(chat, clock, address, call, token, due, closes, contacts=self.contacts))
             calls = [job.result() for job in jobs]
         self.last_call = max(call["ended_ms"] for call in calls)
         self.phases.append({"name": name, "start_ms": start, "end_ms": self.last_call})
@@ -394,25 +417,32 @@ def run_plan(args, config, capture, faults, schedule, deployment):
         if calls[0]["kind"] == "existing":
             start = max(start, clock.now())
         print(f"{args.plan}/{args.seed}: {name} has {len(calls)} calls", flush=True)
-        exports = None
+        closes = None
         if args.plan == "cancel":
             config_status = capture.config("poll")
             serving = json.loads(evidence.b64(config_status["body_b64"]))
             prefill = next(d["node"] for d in serving["devices"] if d["role"] == "prefill")
-            exports = ExportWatch(clock, cluster.devices[prefill])
+            closes = ExportWatch(clock, cluster.devices[prefill])
+        elif args.plan == "decode-migrate":
+            closes = ClientCloses()
+
         def apply_actions():
             if calls[0]["kind"] == "existing":
                 return
             if args.plan == "decode-migrate":
-                probe, = (call for call in calls if call["kind"] == "migration")
-                recovery = min(c["offset_ms"] for c in calls if c["kind"] != "migration")
-                faults.migrate(start, plan["faults"], probe["id"], recovery)
+                leading, second = (call for call in calls if call["kind"] == "migration")
+                recovery = min(call["offset_ms"] for call in calls if call["kind"] != "migration")
+                slow, cut, again = plan["faults"]
+                faults.migrate(start, (slow, cut), leading["id"], recovery)
+                faults.abandon(start + second["offset_ms"], again, second, closes)
                 return
             if args.plan == "ratio":
                 clock.wait(start + plan["noop_at_ms"])
                 capture.config("noop", "PUT", json.dumps(DISAGG).encode())
             for spec in phase.get("faults", plan.get("faults", ())):
-                faults.inject(start, spec)
+                decoding = [call["id"] for call in calls if call["kind"] == "fault-probe"
+                            and 0 < spec["start_ms"] - call["offset_ms"] < 5000]
+                faults.inject(start, spec, tags=decoding)
             if args.plan == "ratio":
                 capture.ratio_probes(start, plan)
 
@@ -420,14 +450,14 @@ def run_plan(args, config, capture, faults, schedule, deployment):
                                 initargs=(config["client_cpus"][1],)) as actions:
             changes = actions.submit(apply_actions)
             try:
-                capture.run_phase(name, calls, start, exports)
+                capture.run_phase(name, calls, start, closes)
                 wire = [call for call in capture.calls if call["phase"] == name]
                 (cluster.archive / f"wire-{name}.json").write_bytes(evidence.canonical(wire) + b"\n")
                 with capture.stage("faults"):
                     changes.result()
             finally:
-                if exports is not None:
-                    exports.close()
+                if closes is not None:
+                    closes.close()
         capture.point(f"quiesce:{name}:end")
 
 
@@ -464,9 +494,15 @@ def observe_plan(args, config, cluster, clock, schedule, deployment, run, stage)
             traceback.print_exc()  # The record stays empty: only the check of deploy.sh down reads it.
     with stage("calls"):
         valid = {call["id"] for call in schedule if call["expect"] == "valid" or call["case"] == "duplicate-id"}
+        drawn = drawn_seeds(run["devices"])
         for call in capture.calls:
-            if call["id"] in valid:
-                attach_oracle(cluster, call)
+            if call["id"] not in valid:
+                continue
+            body = call["body"]
+            if "devices" in stage.problems and body.get("seed") is None and body.get("temperature") != 0:
+                raise RuntimeError("no device record shows the seed that was drawn for " + call["id"])
+            # A request without any sequence has failed, whatever its seed.
+            attach_oracle(cluster, call, drawn.get(call["id"], 0))
     run.update(phases=capture.phases, calls=capture.calls, config_ops=capture.ops, metrics=capture.metrics,
                quiesce=capture.quiesce)
 

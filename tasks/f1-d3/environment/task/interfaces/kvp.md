@@ -111,6 +111,14 @@ applied only if ExpectedVersion equals the key's match version (1.1). Consequenc
   response arrives and completing no later than t − 50 ms after the PUT was issued sees the key; a GET
   issued at least t + 100 ms after the PUT's response arrives does not see it (unless another write
   of the key intervened).
+- The expiry takes effect at one instant for all operations (REQ-F1-SEM-012), which lies between
+  t − 50 ms after the PUT was issued and t + 100 ms after its response arrived. Up to that instant the
+  key is live for GET, for SCAN, and for the condition and the result of a PUT or DELETE; from then on it
+  is tombstoned for all of them. Only the bytes of its value may count a little longer (1.7).
+- A write that finds the key expired is a write of a tombstoned key like any other, and what it stores
+  is not affected by the expiry of the earlier value.
+- The expiry time does not move when the server restarts. A key that expires while no server runs is
+  tombstoned from that time on, with its version (REQ-F1-SEM-006).
 
 ### 1.6 SCAN
 <a id="scan"></a>
@@ -138,8 +146,9 @@ Cursor (empty for the first page).
     once with its current version and value;
   - a key that is not live when the first page is requested and is not written during the scan
     does not appear;
-  - a key written or deleted during the scan may or may not appear; if it appears, it carries a
-    version and value that the key had at some point during the scan.
+  - a key that is written or deleted, or that expires, during the scan may or may not appear; if it
+    appears, it carries a version and the value of that version, with which it was live at some point
+    during the scan (REQ-F1-SEM-013).
 
 ### 1.7 Capacity and used bytes
 <a id="capacity"></a>
@@ -157,11 +166,15 @@ The deployment configures a capacity C in bytes (`config.capacity_bytes` in the 
   when the tombstone is reclaimed.
 - When a key expires, its value's bytes stop counting no later than 1000 ms after the expiry time.
 - NO_SPACE is definite. Clients retry only after space has been freed.
+- The check of a PUT and the change of `used` are one atomic step (REQ-F1-RES-005). Writes that are in
+  flight at the same time are answered as if they were executed one after the other in some order, and a
+  PUT that is rejected does not count at any time, not even while it is being checked.
 - After space on a full data volume has been freed, a new PUT or DELETE is answered with NO_SPACE as
   long as the server still cannot make it durable. At the latest 10000 ms after the space was freed,
   new PUT and DELETE requests are answered with OK, each within 500 ms (REQ-F1-DUR-003).
-- Where a requirement speaks of the disk space that files occupy or hold (REQ-F1-SNP-001), it
-  means allocated disk blocks (`st_blocks` × 512 bytes), a file with two or more hard links counted once.
+- Where a requirement speaks of the disk space that files occupy (REQ-F1-SNP-001, REQ-F1-SNP-006,
+  REQ-F1-SNP-007), it means allocated disk blocks (`st_blocks` × 512 bytes), a file with two or more
+  hard links counted once.
 
 Example with C = 100: PUT k1 (2-byte key, 40-byte value) → used 42. PUT k2 (2, 50) → 94. PUT k3 (2, 5)
 → NO_SPACE (would be 101). DELETE k2 → used 44 (k2's tombstone keeps 2 bytes). PUT k3 (2, 5) → 51.
@@ -179,6 +192,22 @@ STATS returns, at the moment it is executed:
 
 The admin endpoint `/admin/v1/stats` and the gauges in `observability.md` report the
 same quantities.
+
+### 1.9 Durability
+<a id="durability"></a>
+
+- With `config.sync` = `always` (`deploy.md` Section 3), the OK response to a PUT or DELETE means that the
+  write is durable (REQ-F1-DUR-002), and no response shows a write that is not (REQ-F1-DUR-007). While the
+  PUT of one client is in flight, another client that reads the key gets the earlier version, or gets
+  the new one once a power loss cannot undo it any more. The same applies to a condition that fails because
+  of a write in flight, to a PUT that is rejected because of the bytes that writes in flight have added, and
+  to the numbers of STATS.
+- A slow fsync delays the responses that depend on it, and no others: clients can still connect, and can read
+  every key that no write in flight concerns (REQ-F1-DUR-008).
+- With `config.sync` = `batch`, responses may show writes that a power loss within the next 1000 ms can
+  still undo (REQ-F1-DUR-006).
+- What clients can read after a restart is durable with either value: a second crash or a power loss does
+  not take it back (REQ-F1-REC-005).
 
 ## 2. Transport and framing
 <a id="framing"></a>
@@ -254,8 +283,8 @@ uses an operation requiring such a capability, is answered with UNSUPPORTED and 
   between reads, so the backlog may pass 16 MiB by at most one frame. A server MAY stop reading
   earlier. It must not close the connection or answer with an error because of the
   backlog; it resumes reading once the backlog drains. While connections are held back this way, the
-  server answers a PING on any other connection within 1000 ms, and the resident set size of the server
-  processes grows by at most 18 MiB per held-back connection plus 64 MiB.
+  requests on all other connections are served without waiting for them, a PING within 1000 ms, and the
+  resident set size of the server processes grows by at most 18 MiB per held-back connection plus 64 MiB.
 
 ### 3.4 When the server closes a connection
 
@@ -267,7 +296,7 @@ uses an operation requiring such a capability, is answered with UNSUPPORTED and 
 | Length leaves fewer than 14 bytes for the header | none required | close |
 | Magic is not 0x4B56 | MAY send BAD_REQUEST | close |
 | Header + Body exceeds 2097152 bytes | FRAME_TOO_LARGE, with the request's RequestId and Opcode \| 0x80, sent after reading the 14-byte header | close without reading the body |
-| The server is shutting down (SIGTERM) | responses to all fully received requests (those whose bytes the server process has read) | close |
+| The server is shutting down (SIGTERM) | responses to all fully received requests (those whose bytes the server process has read), as far as the client takes them in time (REQ-F1-OPS-002) | close |
 
 In every other case, including all other errors, the connection stays open.
 
@@ -422,8 +451,8 @@ Every error response (Status other than OK) has the body `Status, Message (bytes
 | KEY_TOO_LARGE | 5 | yes | no | see 3.4 | Fix the request. | Key longer than 1024 bytes. |
 | VALUE_TOO_LARGE | 6 | yes | no | see 3.4 | Fix the request. | Value longer than 1 MiB. |
 | UNSUPPORTED | 7 | yes | no | see 3.4 | The capability or operation is not available. | Unknown opcode; a flag or operation whose capability was not granted on this connection; a first HELLO with no common protocol version (this one closes the connection). |
-| OVERLOADED | 8 | yes | yes | see 3.4 | Back off with jitter, then retry. | The server shed the request before executing it because its own queues reached their limits. The grader's functional tests run at a load far below the workload rates of Section 7 (REQ-F1-SLO-001), so they never see it. |
-| NO_SPACE | 9 | yes | no | see 3.4 | Retry only after space has been freed; back off. | The write would exceed the capacity budget (D2: memory accounting; D3: also the disk is full). |
+| OVERLOADED | 8 | yes | yes | see 3.4 | Back off with jitter, then retry. | The server shed the request before executing it because its own queues reached their limits. The grader accepts it for PUT, DELETE and SCAN in its tests with many requests at once (those of REQ-F1-SEM-012, REQ-F1-RES-004, REQ-F1-RES-005 and REQ-F1-SNP-005, the 200,000 PUTs of REQ-F1-ROB-004, and the PUTs of REQ-F1-DUR-008, but not its SCANs); a write that has to succeed is sent again after about 100 ms. Do not rely on this in any other test. |
+| NO_SPACE | 9 | yes | no | see 3.4 | Retry only after space has been freed; back off. | The write would make the used bytes exceed the capacity (1.7), or it cannot be made durable because the data volume is full (REQ-F1-DUR-003). |
 | INTERNAL | 10 | **no (indefinite)** | no | see 3.4 | Surface to the caller. | Unexpected server-side failure. |
 | UNAVAILABLE | 11 | **no (indefinite)** | see retry rule | see 3.4 | See the retry rule (Section 5). | The server cannot serve the request right now (for example, recovery has not finished). |
 

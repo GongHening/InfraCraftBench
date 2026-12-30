@@ -25,7 +25,7 @@ The release layout mirrors the weight-directory and `MANIFEST.json` conventions 
 the benchmark's SimAccel device simulator (canonical JSON, per-file SHA-256), but
 this task does not use SimAccel and defines its own v2 chunk manifest.
 
-The compact service uses scaled release sizes and synthetic link shaping.
+Release sizes and synthetic link speeds are scaled to fit all roles on one host.
 The thresholds and fault plans are uncalibrated. The repository license
 applies to this material. No affiliation with any company or project
 mentioned above is implied.

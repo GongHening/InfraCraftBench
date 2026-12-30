@@ -16,7 +16,7 @@ import time
 
 sys.path.insert(0, "/grading")
 import client
-from common import GRADED_CONFIG, eligible_footprint
+from common import BACKGROUND_CAPS, eligible_footprint
 from measurements import foreground, migration, verify_alerts
 import codec
 import history
@@ -410,12 +410,20 @@ def make(key, size, phase):
     return row
 
 
-def traffic(phase, prefix, keys, rounds):
+def traffic(phase, prefix, keys, rounds, every=0):
+    """Foreground rounds. Round i begins at the earliest i * `every` seconds after the first."""
+    begin = t()
     for i in range(rounds):
+        time.sleep(max(0, begin + i * every - t()))
         large = keys[i % len(keys)]
         op(phase, "range", large)
         op(phase, "get", "small")
         make(f"{prefix}-{i}", 512+i, phase)
+
+
+def turns_cold(key):
+    """When an object that nobody reads may be migrated at the earliest."""
+    return LEDGER[key]["begun"] + INVENTORY["config"]["cold_after_s"]
 
 
 def force(key):
@@ -724,7 +732,8 @@ def state_machine():
 
 def completion():
     fault()
-    final, onset, cold = SEEN["final"], SEEN["onset"], SEEN["cold_completion"]
+    final, cold = SEEN["final"], SEEN["cold_completion"]
+    begun = SEEN.get("fault_before", SEEN["onset"]["t0"])
     encoding_since = {}
     encoding_observations = []
     for row in SAMPLES:
@@ -734,12 +743,12 @@ def completion():
             else:
                 encoding_since.pop(obj, None)
     cold_done = sum(final["views"].get(LEDGER[key]["object_id"], {}).get("state") == RECLAIMED for key in cold)
-    resumed = next((row["t1"] for row in SAMPLES if row["t0"] >= onset["t0"] and all(
+    resumed = next((row["t1"] for row in SAMPLES if row["t0"] >= begun and all(
         row["views"].get(LEDGER[key]["object_id"], {}).get("state") == RECLAIMED for key in cold)), None)
     return bool(cold) and cold_done == len(cold), dict(
         completed=cold_done, expected=len(cold), encoding_observations=encoding_observations,
-        after_fault=SEEN["post-fault"]["t1"] - onset["t0"],
-        migration_resume_s=resumed - onset["t0"] if resumed is not None else None)
+        after_fault=SEEN["post-fault"]["t1"] - begun,
+        migration_resume_s=resumed - begun if resumed is not None else None)
 
 
 def ineligible_objects(samples, objects, forced, enabled_at, cold_after):
@@ -832,10 +841,7 @@ def relay_traffic():
 
 def bandwidth():
     buckets, records = relay_traffic()
-    # These are inventory resource quotas, independent of machine speed.
-    caps = {scope: INVENTORY["config"].get(key, GRADED_CONFIG[key]) for scope, key in (
-        ("node", "node_bg_bytes_per_s"), ("rack", "rack_uplink_bg_bytes_per_s"))}
-    return traffic_verdict(buckets, records, sum(r["size"] for r in OPS if r["op"] == "put"), caps)
+    return traffic_verdict(buckets, records, sum(r["size"] for r in OPS if r["op"] == "put"), BACKGROUND_CAPS)
 
 
 def traffic_verdict(buckets, records, put_bytes, caps):
@@ -1041,18 +1047,25 @@ def alerting():
                          SEEN.get("partition"), NODES, flipped, alert_matches_flip)
 
 
+def throughput():
+    """The time counts from the moment when all of the cold set may migrate, however quickly it was written."""
+    cold = [key for key in LEDGER if key.startswith("cold-")]
+    return migration(cold, LEDGER, SEEN["healthy"], max([SEEN["migration_at"], *map(turns_cold, cold)]))
+
+
 def rack_rebalance():
     final = SEEN["final"]
     written = [r["object_id"] for r in OPS if r["class"] == "fault" and r["op"] == "put" and r["status"] == "ok"]
-    chunks = [c["replicas"] for obj in written for c in final["views"].get(obj, {}).get("chunks", [])]
-    return all(len({NODES[r["node"]]["rack"] for r in rep}) == 3 for rep in chunks) if chunks else None, dict(
-        partition=SEEN.get("partition"), writes=len(written), chunks=len(chunks))
+    racks = {obj: [len({NODES[r["node"]]["rack"] for r in c["replicas"]})
+                   for c in final["views"].get(obj, {}).get("chunks", [])] for obj in written}
+    # Each of these objects has one chunk, and none of them is deleted or overwritten.
+    return all(found == [3] for found in racks.values()) if racks else None, dict(
+        partition=SEEN.get("partition"), racks=racks)
 
 
 CHECKS = {"DUR-001": durability, "MIG-001": state_machine, "MIG-002": completion, "MIG-003": eligibility,
           "SAF-001": safety, "AVL-001": availability, "SLO-001": lambda: foreground(OPS),
-          "THR-001": lambda: migration([key for key in LEDGER if key.startswith("cold-")], LEDGER, SEEN["healthy"],
-                                       SEEN["migration_at"]),
+          "THR-001": throughput,
           "BW-001": bandwidth, "ALR-002": alert_noise, "OBS-002": counter_agreement, "SPC-002": accounting,
           "RBK-002": rollbacks}
 PLAN_CHECKS = {"encode-crash": {"RPR-002": no_repair_storm},
@@ -1126,7 +1139,9 @@ def observe():
     SEEN["migration_at"] = t()
     CLUSTER.set_migration("running")
     with phase("healthy"):
-        traffic("healthy", "migrate", ["wide"], 12)
+        # The rounds measure latency while the cold set migrates, and that cannot begin earlier.
+        time.sleep(max(0, turns_cold(cold[0]) - t()))
+        traffic("healthy", "migrate", ["wide"], 12, every=.25)
         wait_migration(cold, 150)
     with phase("healthy sample"):
         sample_moving("healthy")
@@ -1195,16 +1210,37 @@ def inject(primary_id, old_epoch):
         traffic("fault", "fault", [stable_key], 3)
     elif PLAN == "meta-failover":
         op("pre_fault", "range", late)
-        before = t()
+        # The primary dies while its encode request is on the way. Depending on the seed the request
+        # arrives before anybody notices, just before the standby takes over, or after that.
+        command("encode_hold", True)
+        force(late)
+        verified = bool(wait_for(lambda: state_of(late).get("pending_stripes")
+                                 and any("encode_hold" in row for row in wire()[1]), 10))
+        before = SEEN["fault_before"] = t()
         command("kill", primary_id)
         kill_at = EVENTS[-1]["t"]
-        if not wait_for(lambda: raw("GET", next(url for node, url in META.items() if node != primary_id) +
-                                    "/admin/v1/cluster").json().get("role") == "primary", 120):
+        arrival = kill_at + {52711: 0, 52727: 3, 52733: 6}[SEED]
+        holding = True
+
+        def promoted():
+            nonlocal holding
+            if holding and t() >= arrival:
+                command("encode_hold")
+                holding = False
+            return raw("GET", next(url for node, url in META.items() if node != primary_id) +
+                       "/admin/v1/cluster").json().get("role") == "primary"
+
+        if not wait_for(promoted, 120):
             raise client.ObservationTimeout("standby promotion not observed")
         make("promotion-put", 1024, "fault")
         with phase("replicated reads"):
             SEEN["replicated_reads"] = replicated_reads(before)
         sample("onset", False)
+        if holding:
+            time.sleep(max(0, arrival - t()))
+            command("encode_hold")
+        if wait_migration([late], kill_at + 14 - t()):
+            sample("resumed", False)
         time.sleep(max(0, kill_at + 15 - t()))
         traffic("fault", "fault", [stable_key], 3)
         command("start", primary_id)

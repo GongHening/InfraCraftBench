@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -120,12 +121,7 @@ func (m *Monitor) scan() {
 	}
 	for report := range results {
 		for _, damage := range report.damage {
-			switch damage.Kind {
-			case "replica":
-				m.repairReplica(damage.ObjectID, damage.ChunkIndex, report.node, true, epoch)
-			case "fragment":
-				m.repairFragment(damage.ObjectID, damage.Stripe, damage.Generation, damage.Position, report.node, true, epoch)
-			}
+			m.repairDamage(report.node, damage, epoch)
 		}
 	}
 	m.core.AtRisk.Store(affected)
@@ -274,6 +270,38 @@ func (m *Monitor) alert(event, status string, details map[string]any) {
 	}
 }
 
+// repairDamage rebuilds a damaged container in place if the layout names it, and removes it
+// if nothing does. The damaged chunk of an upload waits for the commit, and that of an
+// unfinished restore or move for its publication.
+func (m *Monitor) repairDamage(node string, damage chunkclient.Corruption, epoch uint64) {
+	obj, exists := m.core.State.Object(damage.ObjectID)
+	switch {
+	case !exists && !m.core.State.Forgotten(damage.ObjectID):
+	case !exists || !obj.Live || !wanted(obj, node, damage):
+		if err := m.core.Chunks.Discard(node, damage, epoch); err != nil {
+			log.Printf("discarding a damaged container on %s: %v", node, err)
+		}
+	case damage.Kind == "replica":
+		m.repairReplica(obj.ID, damage.ChunkIndex, node, true, epoch)
+	default:
+		m.repairFragment(obj.ID, damage.Stripe, damage.Generation, damage.Position, node, true, epoch)
+	}
+}
+
+// wanted reports whether the layout or a plan names the location.
+func wanted(obj *state.Object, node string, damage chunkclient.Corruption) bool {
+	if damage.Kind != "replica" {
+		return slices.ContainsFunc(obj.Stripes, func(stripe state.Stripe) bool {
+			return stripe.Index == damage.Stripe && stripe.Generation == damage.Generation &&
+				slices.Index(stripe.Nodes, node) == damage.Position
+		})
+	}
+	index, move := int(damage.ChunkIndex), obj.PendingMove
+	return index < len(obj.Chunks) && slices.Contains(obj.Chunks[index].Replicas, node) ||
+		index < len(obj.RestoreReplicas) && slices.Contains(obj.RestoreReplicas[index], node) ||
+		move != nil && move.Index == damage.ChunkIndex && move.Target == node
+}
+
 func (m *Monitor) repairReplica(id uint64, index uint32, node string, scrub bool, epoch uint64) {
 	release := m.core.Maintain(id)
 	defer release()
@@ -317,7 +345,7 @@ func (m *Monitor) copyReplica(obj *state.Object, chunk state.Chunk, avoid, targe
 	}
 	request := chunkclient.RepairRequest{
 		ReplicaCycle: obj.ReplicaCycle,
-		ObjectID: strconv.FormatUint(obj.ID, 10), ObjectSize: strconv.FormatUint(obj.Size, 10),
+		ObjectID:     strconv.FormatUint(obj.ID, 10), ObjectSize: strconv.FormatUint(obj.Size, 10),
 		Index: chunk.Index, Length: chunk.Length, CRC32C: chunk.CRC32C,
 		Target: chunkclient.Source{Node: target, URL: url}, Class: class,
 	}

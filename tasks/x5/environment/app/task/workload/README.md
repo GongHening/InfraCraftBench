@@ -20,4 +20,5 @@ check consistent-prefix visibility. Inference requests follow route documents (`
 implemented by the evaluator itself); during a device fault, stale-route requests go directly to the faulted region's
 gateway. Billing patterns repeat some requests in the same
 region (replay) or in the other region (cross-region retry) with the same body and `Idempotency-Key` and a new
-`X-IDD-Request-Id`.
+`X-IDD-Request-Id`. A client whose platform was killed repeats its unanswered request in the same region with the same
+`X-IDD-Request-Id` as well.

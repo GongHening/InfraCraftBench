@@ -11,7 +11,7 @@ from limiter import capture_pairs
 from probes_run import PHASES
 
 
-FULL_PHASES = tuple(phase for phase in PHASES if phase != 'billing-replay-and-restart') + ('billing-replay-and-restart',)
+FULL_PHASES = PHASES
 
 
 def jsonl(path):
@@ -89,12 +89,9 @@ def from_capture(facility, out, seed, plan, origin_ns, capture_begin_ns, capture
     root = out / 'subtrials'
     for phase in FULL_PHASES:
         calls.extend(read(root / phase / 'logical-calls.json'))
-        fault_path = root / phase / 'fault.json'
+        fault_path = root / phase / 'faults.json'
         if fault_path.is_file():
-            faults.append(read(fault_path))
-    partitions = root / 'live-continuation/partitions.json'
-    if partitions.is_file():
-        faults.extend(read(partitions))
+            faults.extend(read(fault_path))
     billing = {'usage_reports': [], 'ledger_snapshots': [], 'settlement_replays': []}
     observations = root / 'billing-replay-and-restart/billing-observations.json'
     if observations.is_file():
@@ -113,6 +110,7 @@ def from_capture(facility, out, seed, plan, origin_ns, capture_begin_ns, capture
         # wire and logical call channels and cannot establish the pair predicate.
         if len(attempts) >= 2:
             pairs.append({'first': attempts[0]['id'], 'second': attempts[1]['id']})
+    legacy_path = out / 'legacy-ledger.json'
     launch = facility.deployment
     run = {'plan': plan, 'seed': seed, 'duration_ms': duration_ms, 'epoch_ms': epoch_ms,
            'clock_offset_error_ms': clock_error, 'capture_begin_ms': (capture_begin_ns - origin_ns) / 1e6,
@@ -129,6 +127,7 @@ def from_capture(facility, out, seed, plan, origin_ns, capture_begin_ns, capture
            'device_errors': [row for d in devices.values() for row in d['native_errors']],
            'device_counters': [d['counters'] for d in devices.values()],
            'usage_queries': billing['usage_reports'], 'ledger_snapshots': billing['ledger_snapshots'],
+           'legacy_ledger': read(legacy_path) if legacy_path.is_file() else [],
            'settlement_replays': billing['settlement_replays'], 'retry_after_pairs': pairs}
     run['channel_seals'] = {
         name: {'records': len(run[name]), 'sha256': hashlib.sha256(evidence.canonical(run[name])).hexdigest(),

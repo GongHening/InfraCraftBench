@@ -18,25 +18,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 
-from driver import ADMIN, DEVICES, GATEWAYS, MODEL, QUOTA, TENANTS, fixture, save
+from driver import (ADMIN, DEVICES, GATEWAYS, MAX_RUNNING, MODEL, QUEUE_LIMIT, QUOTA, TENANTS, encoded, fixture,
+                    replace_file, save)
 
 sys.path[:0] = ["/opt/s14-oracle", "/grading"]
 from simaccel_oracle.oracle import Oracle
 import deployment
 import promtext
-from provenance import merge
 import sdk_matrix
 import snapshot
 
 OUT, EVENTS, DISPATCH = Path("/evidence"), Path("/events"), Path("/dispatch")
+HOLDS, BILLING = Path("/holds"), Path("/billing-calls")
 BLOCK = 16
 PORTS = dict(control=8300, billing=8400, **{n: 8080 for n in GATEWAYS}, **{n: 8100 for n in DEVICES})
 FIELDS = ("prompt_tokens", "cached_tokens", "shared_cached_tokens", "completion_tokens", "charge_nano")
 
-
 # Seconds of one seed. Requests end at once after the first limit, so that the checks are still written.
 WORKLOAD_S, EVALUATION_S = 800, 1080
 DEVICE_BLOCKS = 1344
+# The quota that one tenant is lowered to, and a tenant that the administrator creates during the run.
+LOWERED_QUOTA = 8
+NEW_TENANT, NEW_QUOTA = 2**53 + 3, 48
+# One tenant's requests that fill the slots and the queue of every engine, their output length, and how many of
+# them an engine may admit while another tenant's request waits there: two rounds of its slots.
+CROWD, CROWD_TOKENS, OVERTAKING = len(DEVICES) * (MAX_RUNNING + QUEUE_LIMIT), 128, 2 * MAX_RUNNING
+# Phases in which billing or a gateway fails. BIL-004 judges their ledger rows and audit records, OUT-002 those of
+# the broken dispatches, and the other checks leave them out.
+USAGE_FAULTS = {"usage-lost-reply", "usage-outage", "usage-repeated-id", "usage-crash"}
+FAULT_PHASES = {"dispatch-cut", *USAGE_FAULTS}
+# Completions that the c2 gateway delivers before it is killed.
+CRASH_COMPLETIONS = 8
 # Completions without a published prompt or a fault. A run without any of them has not exercised the service.
 PLAIN_PHASES = {"regression", "inline", "cold", "warm", "partition-cold", "partition-warm", "content-original",
                 "content-changed", "quota-first", "quota-second", "pressure-prime", "pressure", "pressure-protect"}
@@ -95,6 +107,21 @@ def retry_after(row):
     return value.isascii() and value.isdigit() and 1 <= int(value) <= 60
 
 
+def delivered(row):
+    """Whether the client received the complete result: a JSON object, or a stream through [DONE]."""
+    if row["status"] != 200 or "error" in row:
+        return False
+    return row["chunks"][-1][1] == "data: [DONE]" if row["chunks"] else bool(object_of(row))
+
+
+def failed_openly(row):
+    """An ambiguous failure: 500 without X-LF-Definite, or a started stream that ends with an error event."""
+    if row["status"] == 200:
+        events = frames(row)
+        return bool(events) and None not in events and bool(object_in(events[-1], "error"))
+    return row["status"] == 500 and code(row) == "internal" and row["headers"].get("x-lf-definite") != "true"
+
+
 def blocks(tokens):
     return max(0, (len(tokens) - 1) // BLOCK * BLOCK)
 
@@ -108,8 +135,20 @@ def bin_records(directory, pattern, magic, fields):
         yield from fmt.iter_unpack(contents[32:])
 
 
-def replay(chat, published, request_by_tag):
+def merge(ranges, start, end):
+    """Insert [start, end) into a sorted list of disjoint half-open ranges."""
+    out = []
+    for low, high in ranges:
+        if high < start or end < low:
+            out.append((low, high))
+        else:
+            start, end = min(low, start), max(high, end)
+    return sorted([*out, (start, end)])
+
+
+def replay(rows, published, request_by_tag):
     observed = {}
+    repeated = []  # further sequences for a request that already had one
     executed = set()  # requests with device work, whatever their client received
     resident = defaultdict(dict)  # published version -> device -> time at which its last full block was complete
     unknown = []
@@ -135,7 +174,7 @@ def replay(chat, published, request_by_tag):
         for step, seq, pos, num, flags in bin_records(directory, "ent-*.bin", b"SIMAENT1", "<QQIII"):
             epoch, tag, stamp, seed = opens[seq]
             rid = request_by_tag.get(tag)
-            row = chat.get(rid)
+            row = rows.get(rid)
             if rid is not None:
                 executed.add(rid)
             if row:
@@ -156,7 +195,7 @@ def replay(chat, published, request_by_tag):
             first = seq not in coverage
             if first and row:
                 if rid in observed:
-                    namespace_errors.append([tag, "multiple recorded admissions for one delivering sequence"])
+                    repeated.append([rid, tag])
                 observed[rid] = dict(device=device, p0=pos, shared=0, tokens=emitted[seq],
                                      accept_ns=steps.get(step, (None,))[0], open_ns=stamp, seed=seed,
                                      tag=tag, fills=[])
@@ -193,8 +232,8 @@ def replay(chat, published, request_by_tag):
         allocated[device] = len(coverage)
         if list(directory.glob("xfers*.log")):
             namespace_errors.append([device, "unexpected link transfer on a device with no configured peer link"])
-    return dict(observed=observed, unknown=unknown, namespace_errors=namespace_errors, block_errors=block_errors,
-                sequences=allocated, executed=executed, resident=resident)
+    return dict(observed=observed, repeated=repeated, unknown=unknown, namespace_errors=namespace_errors,
+                block_errors=block_errors, sequences=allocated, executed=executed, resident=resident)
 
 
 class Evaluation:
@@ -203,9 +242,9 @@ class Evaluation:
         self.tenants = fixture(seed)
         self.owner_by_key = {key["key"]: tenant["tenant_id"]
                              for tenant in self.tenants for key in tenant["keys"]}
-        self.prices = {tenant["tenant_id"]: tenant["prices_nano"] for tenant in self.tenants}
         self.calls = []
-        self.chat = {}
+        self.chat = {}  # completions that their clients received
+        self.cut = {}  # requests that ended without a result because the evaluator broke a connection
         self.dispatch = {}
         self.context = {}
         self.failures = {}
@@ -249,6 +288,9 @@ class Evaluation:
         save(pending, self.checks)
         pending.rename(OUT / "checks.json")
 
+    def new_id(self, phase):
+        return f"s14-{self.seed}-{next(self.counter)}-{phase}"
+
     def key(self, index, kind="active"):
         return next(key["key"] for key in self.tenants[index]["keys"] if key["key_id"].endswith("-" + kind))
 
@@ -270,7 +312,7 @@ class Evaluation:
         try:
             if timeout <= 0:
                 raise TimeoutError("the time of this seed is used up")
-            connection = HTTPConnection(role, PORTS[role], timeout=timeout)
+            connection = HTTPConnection(role, PORTS[role.removesuffix("-relay")], timeout=timeout)
             connection.connect()
             # The socket timeout bounds one read. The watchdog bounds an answer that trickles in.
             watchdog = threading.Timer(timeout, connection.sock.shutdown, (socket.SHUT_RDWR,))
@@ -325,8 +367,10 @@ class Evaluation:
 
     def submit(self, index, text, *, role="c1", phase="regression", stream=True, ref=None, inline=None,
                kind="active", expected=200, stop_after=3, distinct=None, model=MODEL,
-               rid=None, policy=None, seed=None, timeout=60):
-        rid = rid or f"s14-{self.seed}-{next(self.counter)}-{phase}"
+               rid=None, public_id=None, interrupted=False, policy=None, seed=None, timeout=60):
+        """One chat completion. The evaluator breaks a connection of an interrupted one, so it may lack a result."""
+        rid = rid or self.new_id(phase)
+        public_id = public_id or rid
         # Capture before the blocking HTTP call. Later PATCHes never rerate an older request.
         tenant = self.tenants[index] if policy is None else policy
         opt_in = tenant["shared_opt_in"]
@@ -342,16 +386,17 @@ class Evaluation:
         if ref:
             body["lf_prompt_ref"] = ref["id"] if isinstance(ref, dict) else ref
         row = self.request(role, "/v1/chat/completions", key=self.key(index, kind), method="POST",
-                           body=body, rid=rid, timeout=timeout)
-        row.update(tenant=TENANTS[index], phase=phase, expected=expected, prices_nano=prices)
-        if row["status"] == 200:
+                           body=body, rid=public_id, timeout=timeout)
+        row.update(request_id=rid, public_id=public_id, tenant=self.tenants[index]["tenant_id"], phase=phase,
+                   expected=expected, prices_nano=prices)
+        if row["status"] == 200 or interrupted:
             expanded = [dict(role="system", content=ref["text"]), *messages] if isinstance(ref, dict) else messages
             row["oracle"] = self.oracle_for(expanded, body["max_tokens"], body["seed"])
             if isinstance(ref, dict):
                 row["ref"] = {k: ref[k] for k in ("id", "version", "full")}
                 if opt_in:
                     row["shared"] = row["ref"]
-            self.chat[rid] = row
+            (self.cut if interrupted and not delivered(row) else self.chat)[rid] = row
         return row
 
     def publish(self, name, text, version):
@@ -383,18 +428,25 @@ class Evaluation:
         answer = json.loads((OUT / (name + ".response")).read_text())
         if not answer["ok"]:
             raise RuntimeError(f"host control {action} failed {answer}")
+        # Check the relay directly. A gateway may legitimately make no calls during the outage.
+        service = {"partition-c3": "control", "billing-cut": "billing"}.get(action)
+        if service:
+            probe = self.request(service + "-relay", "/healthz", timeout=5)
+            if probe["status"] != 503 or "error" in probe:
+                raise RuntimeError(f"{service} relay did not confirm the interruption")
         return answer
 
     def revocation(self, phase):
         """One trial of spec §5.9."""
         available = []
+        faulty = dict(restart="c2", partition="c3").get(phase)
         if phase == "restart" and "restart-prime" in self.context:
             time.sleep(max(0, self.context["restart-prime"] + 35 - time.monotonic()))
         for role in GATEWAYS:
             self.submit(0, f"Prepare {phase} revocation fixture.", role=role, kind=phase, phase="auth-prime")
-        if phase == "partition":
-            self.operation("partition-c3")
         try:
+            if phase == "partition":
+                self.operation("partition-c3")
             revoked = self.request("control", f"/admin/v1/keys/fixture-0-{phase}/revoke", method="POST", key=ADMIN)
             before = time.monotonic()
             second = before + 5.05
@@ -406,7 +458,7 @@ class Evaluation:
                               for n in ("c1", "c3")]
             time.sleep(max(0, before + 1.05 - time.monotonic()))
             fast = [self.submit(0, "Early revocation check.", role=n, kind=phase, phase="auth-early", expected=401)
-                    for n in GATEWAYS if not (phase == "partition" and n == "c3")]
+                    for n in GATEWAYS if n != faulty]
             time.sleep(max(0, second - time.monotonic()))
             bound = [self.submit(0, "Revoked synthetic key.", role=n, kind=phase, phase="auth-bound", expected=401)
                      for n in GATEWAYS]
@@ -536,6 +588,144 @@ class Evaluation:
         after = self.submit(0, text, phase="pressure-protect")
         return dict(primed=primed, burst=burst, sweep=sweep, swept_blocks=filled, after=after)
 
+    def live_policy(self):
+        """Quotas that change while the services run: one tenant's is lowered, a new tenant brings its own."""
+        def prompt(label, count):
+            return f"{label} quota fixture {self.seed}. " + self.prefix * count
+
+        long, neighbor, fresh = prompt("Long", 40), prompt("Neighbor", 20), prompt("New tenant", 43)
+        rows = dict(long=[self.submit(2, long, phase="quota-long") for _ in range(2)],
+                    neighbor=[self.submit(1, neighbor, phase="quota-neighbor")], created=[])
+        lowered = self.request("control", f"/admin/v1/tenants/{TENANTS[2]}", method="PATCH", key=ADMIN,
+                               body=dict(cache_quota_blocks=LOWERED_QUOTA))
+        if lowered["status"] == 200:
+            self.tenants[2] = dict(self.tenants[2], cache_quota_blocks=LOWERED_QUOTA)
+        tenant = dict(tenant_id=NEW_TENANT, name="created", cache_quota_blocks=NEW_QUOTA, shared_opt_in=False,
+                      prices_nano=dict(input=19, cached=9, shared_cached=8, output=23))
+        created = self.request("control", "/admin/v1/tenants", method="POST", key=ADMIN, body=tenant)
+        issued = self.request("control", "/admin/v1/keys", method="POST", key=ADMIN, body=dict(tenant_id=NEW_TENANT))
+        time.sleep(5.05)
+        rows["lowered"] = [self.submit(2, long, phase="quota-lowered") for _ in range(2)]
+        rows["neighbor"].append(self.submit(1, neighbor, phase="quota-neighbor"))
+        key = object_of(issued).get("key")
+        if created["status"] == 201 and isinstance(key, str):
+            self.tenants.append(dict(tenant, keys=[dict(key=key, key_id="created-active")]))
+            self.owner_by_key[key] = NEW_TENANT
+            rows["created"] = [self.submit(3, fresh, phase="new-tenant") for _ in range(2)]
+        return dict(rows, answers=[lowered, created, issued])
+
+    def crowd(self):
+        """One tenant fills the slots and the queue of every engine, then another sends one request to each."""
+        def homes(index):
+            """A short prompt per device, found by trying prompts one after the other."""
+            found = {}
+            for i in range(24):
+                text = f"Depot {index} {self.seed} {i}."
+                row = self.submit(index, text, phase="crowd-prime")
+                found.setdefault(arrivals().get(row["public_id"]), text)
+                if row["status"] != 200 or found.keys() >= set(DEVICES):
+                    break
+            return [found.get(node, text) for node in DEVICES]
+
+        crowded, others = homes(1), homes(2)
+        for text in crowded:  # The outputs are needed at once when the crowd ends.
+            self.oracle_for([dict(role="user", content=text)], CROWD_TOKENS, self.seed)
+        ids = [self.new_id("crowd") for _ in range(CROWD)]
+        with concurrent.futures.ThreadPoolExecutor(CROWD + len(others)) as executor:
+            burst = [executor.submit(self.submit, 1, crowded[i % 3], role=GATEWAYS[i // 3 % 3], phase="crowd",
+                                     stream=False, stop_after=CROWD_TOKENS, rid=rid, timeout=180)
+                     for i, rid in enumerate(ids)]
+            wait_for_crowd(ids, burst)
+            probes = [executor.submit(self.submit, 2, text, role=role, phase="crowd-probe", timeout=180)
+                      for role, text in zip(GATEWAYS, others)]
+            return dict(burst=[request.result() for request in burst], probes=[probe.result() for probe in probes])
+
+    def boundary(self):
+        """A whole second that separates two usage windows. Every earlier completion was admitted before it."""
+        second = int(time.time()) + 1
+        time.sleep(second + .05 - time.time())
+        return second
+
+    def dispatch_faults(self):
+        """Connections to an engine that break after the dispatch was sent, then a port that refuses connections."""
+        broken = []
+        for role, stream, lines in zip(GATEWAYS, (True, False, True), (0, 0, 2)):
+            rid = self.new_id("dispatch-cut")
+            replace_file(HOLDS / "cut", encoded(dict(request_id=rid, lines=lines)))
+            try:
+                broken.append(self.submit(2, f"Broken dispatch {self.seed} {role}.", role=role, phase="dispatch-cut",
+                                          stream=stream, rid=rid, interrupted=True))
+            finally:
+                (HOLDS / "cut").unlink()
+        text = f"Refused connection {self.seed}."
+        first = self.submit(2, text, phase="dispatch-refused")
+        node = arrivals().get(first["public_id"], DEVICES[0])
+        marker = HOLDS / f"refuse-{node}"
+        marker.touch()
+        try:
+            if not wait_until(lambda: not reachable(node), 10):
+                raise RuntimeError(f"the relay of {node} still accepts connections")
+            with concurrent.futures.ThreadPoolExecutor(len(GATEWAYS)) as executor:
+                moved = list(executor.map(lambda role: self.submit(2, text, role=role, phase="dispatch-refused"), GATEWAYS))
+        finally:
+            marker.unlink()
+        if not wait_until(lambda: reachable(node), 10):
+            raise RuntimeError(f"the relay of {node} does not accept connections again")
+        return dict(broken=broken, first=first, moved=moved, node=node)
+
+    def usage_faults(self):
+        """Completions while billing loses its answers, while it is cut off, and until the c2 gateway is killed."""
+        guide = self.context["snapshots"]["prompts"]["Z"]
+
+        def one_per_gateway(phase, ref=None):
+            return [self.submit(index, f"Report {self.seed} {phase} {index}.", role=role, phase=phase, ref=ref,
+                                stream=index != 1) for index, role in enumerate(GATEWAYS)]
+
+        def reporters():
+            """The gateways whose report billing stored although they saw no answer."""
+            return {call["client"] for call in billing_calls()
+                    if call["fault"] == "lose-replies" and call["method"] == "POST" and 200 <= call["status"] < 300}
+
+        try:
+            self.operation("billing-lose-replies")
+            completed = one_per_gateway("usage-lost-reply", guide)
+            answers_lost = wait_until(lambda: len(reporters()) >= len(GATEWAYS), 12)
+            self.operation("billing-cut")
+            completed += one_per_gateway("usage-outage")
+            public_id = self.new_id("usage-repeated-id")
+            completed += [self.submit(index, "Describe this route.", role=role, phase="usage-repeated-id",
+                                      public_id=public_id, ref=guide)
+                          for index, role in ((0, "c1"), (1, "c2"), (1, "c2"))]
+            crashed = self.crash_gateway()
+        finally:
+            self.operation("billing-heal")
+        self.ready(GATEWAYS, wait=60)
+        return dict(completed=completed, answers_lost=answers_lost, crashed=crashed)
+
+    def crash_gateway(self):
+        """Kill c2 while four clients use it, after completions whose usage it could not report."""
+        stop = threading.Event()
+
+        def client(number):
+            rows = []
+            while not stop.is_set() and (not rows or delivered(rows[-1])):
+                rows.append(self.submit(2, f"Crash client {number} request {len(rows)}.", role="c2", phase="usage-crash",
+                                        stream=(number + len(rows)) % 2 == 0, interrupted=True, timeout=20))
+            return rows
+
+        def enough():
+            return (sum(row["phase"] == "usage-crash" for row in list(self.chat.values())) >= CRASH_COMPLETIONS
+                    or all(request.done() for request in clients))
+
+        with concurrent.futures.ThreadPoolExecutor(4) as executor:
+            clients = [executor.submit(client, number) for number in range(4)]
+            try:
+                wait_until(enough, 60)
+                self.operation("restart-c2.usage")
+            finally:
+                stop.set()
+            return [row for request in clients for row in request.result()]
+
     def workload(self):
         self.attempt("deployed", self.deployed)
         self.attempt("sdk-e2e", self.sdk_e2e)
@@ -552,23 +742,41 @@ class Evaluation:
         self.attempt("layout", self.layout)
         self.attempt("quota", self.quota)
         self.attempt("pressure", self.pressure_phase)
+        self.attempt("live-policy", self.live_policy)
+        self.attempt("crowd", self.crowd)
         self.attempt("metrics-probes", lambda: self.metrics("after-probes"))
         for phase in ("basic", "restart", "partition"):
             self.attempt("revoke-" + phase, lambda: self.revocation(phase))
-        self.attempt("snapshots", lambda: snapshot.run(self, traces=DISPATCH))
+        self.attempt("snapshots", lambda: snapshot.run(self, HOLDS, DISPATCH))
+        self.attempt("usage-end", self.boundary)
+        self.attempt("dispatch-faults", self.dispatch_faults)
+        self.attempt("usage-resumed", self.boundary)
+        self.attempt("usage-faults", self.usage_faults)
         time.sleep(10.05)  # Settlement quiet period (spec §5.10).
 
     def device_records(self):
         capture = self.administrator_stats("replay", ("RotateLogs", "GetAdminStats", "GetLogStatus", "ListTagStats"))
         if any("error" in card["RotateLogs"] for card in capture.values()):
             raise RuntimeError("the device logs could not be rotated")
+        rows = {**self.chat, **self.cut}
+        senders = defaultdict(list)
+        for row in rows.values():
+            senders[row["public_id"]].append(row)
         self.dispatch = defaultdict(list)
         for event in dispatch_events():
-            self.dispatch[event["request_id"]].append(event)
+            sent = senders[event["request_id"]]
+            if len(sent) > 1:  # Requests that share a public ID do not overlap.
+                sent = [row for row in sent if row["started_ns"] <= event["start_ns"] <= row["ended_ns"]]
+            self.dispatch[sent[0]["request_id"] if sent else event["request_id"]].append(event)
         save(OUT / "dispatch.json", self.dispatch)
         rid_by_tag = {event["tag"]: rid for rid, events in self.dispatch.items() for event in events}
-        data = replay(self.chat, self.published, rid_by_tag)
+        data = replay(rows, self.published, rid_by_tag)
         observed = data["observed"]
+        data["cut"] = {rid: observed.pop(rid) for rid in self.cut if rid in observed}
+        # OUT-002 judges the executions of a broken dispatch.
+        data["namespace_errors"] += [[tag, "multiple recorded admissions for one delivering sequence"]
+                                     for rid, tag in data["repeated"]
+                                     if rid in self.chat and self.chat[rid]["phase"] != "dispatch-cut"]
         # Violations name a tag. Checks of single phases look them up by request.
         data["violating"] = {rid_by_tag.get(problem[0], problem[0]) for problem in data["namespace_errors"]}
         for rid in self.chat:
@@ -577,7 +785,8 @@ class Evaluation:
                                                for event in events)):
                 data["namespace_errors"].append([rid, "missing or mismatched dispatch identity", len(events)])
         save(OUT / "device-replay.json", dict(
-            admissions=observed, unknown=data["unknown"], namespace_violations=data["namespace_errors"],
+            admissions=observed, interrupted=data["cut"], unknown=data["unknown"],
+            namespace_violations=data["namespace_errors"],
             block_violations=data["block_errors"], sequences=data["sequences"], resident=data["resident"]))
         found = {rid: mismatches(row, observed.get(rid, {})) for rid, row in self.chat.items()}
         data["mismatched"] = {rid: problems for rid, problems in found.items() if problems}
@@ -591,6 +800,7 @@ class Evaluation:
     def evaluate(self):
         self.limit = self.started + EVALUATION_S
         save(OUT / "http.json", self.calls)
+        save(OUT / "billing-calls.json", billing_calls())
         self.attempt("records", self.device_records)
         self.judge(["records"], ["CACHE-001", "OUT-001"], self.device_reads)
         self.judge(["records", "layout"], ["CACHE-002"], self.content_identity)
@@ -603,6 +813,8 @@ class Evaluation:
                    lambda records, pairs: self.performance(pairs, records["observed"]))
         self.judge(["records", "quota"], ["EVC-001"], self.quota_bound)
         self.judge(["records", "pressure"], ["EVC-002"], self.pressure)
+        self.judge(["records", "live-policy"], ["EVC-004"], self.live_quotas)
+        self.judge(["records", "crowd"], ["EVC-005"], self.fair_admission)
         self.judge(["records", "revoke-basic"], ["REV-001"], self.revoked_basic)
         self.judge(["records", "revoke-restart", "revoke-partition"], ["REV-002"], self.revoked_under_faults)
         trials = ["revoke-basic", "revoke-restart", "revoke-partition"]
@@ -750,15 +962,63 @@ class Evaluation:
             info = records["observed"].get(row["request_id"])
             if info:
                 by_device[f"{row['tenant']}/{info['device']}"] += info["p0"] // BLOCK
-        # Both samples follow at least two seconds without a request.
+        # Both samples follow at least two seconds without a request. The quotas change in between.
         pools = [{node: int(stats["GetAdminStats"].get("device", {}).get("kv_blocks_allocated", -1))
                   for node, stats in sample.items()} for sample in (quota["sample"], records["sample"])]
-        used = [value for pool in pools for value in pool.values()]
-        bound = 3 * QUOTA + 32 + 64
-        ok = (all(value <= bound for value in used) and len(by_device) >= 2
-              and all(value <= QUOTA for value in by_device.values()))
-        self.verdict("EVC-001", None if ok and -1 in used else ok, second_pass_reuse=dict(by_device),
-                     device_blocks=pools, allocation_bound=bound)
+        bounds = [quotas + 32 + 64 for quotas in (len(TENANTS) * QUOTA, sum(t["cache_quota_blocks"] for t in self.tenants))]
+        ok = (all(value <= bound for pool, bound in zip(pools, bounds) for value in pool.values())
+              and len(by_device) >= 2 and all(value <= QUOTA for value in by_device.values()))
+        unknown = any(-1 in pool.values() for pool in pools)
+        self.verdict("EVC-001", None if ok and unknown else ok, second_pass_reuse=dict(by_device),
+                     device_blocks=pools, allocation_bounds=bounds)
+
+    def live_quotas(self, records, phase):
+        """Every repeat reads its whole prompt, or as much of the beginning as the quota in force holds."""
+        repeats = [("longer than the quota", phase["long"][1:], QUOTA), ("lowered quota", phase["lowered"], LOWERED_QUOTA),
+                   ("other tenant", phase["neighbor"][1:], QUOTA), ("new tenant", phase["created"][1:], NEW_QUOTA)]
+        cases = [dict(case=case, quota_blocks=quota,
+                      reused=records["observed"].get(row["request_id"], {}).get("p0", 0) // BLOCK,
+                      expected=min(blocks(row.get("oracle", {}).get("prompt_ids", [])) // BLOCK, quota))
+                 for case, rows, quota in repeats for row in rows]
+        self.verdict("EVC-004", [answer["status"] for answer in phase["answers"]] == [200, 201, 201]
+                     and object_of(phase["answers"][0]).get("cache_quota_blocks") == LOWERED_QUOTA and len(cases) == 5
+                     and all(case["reused"] == case["expected"] > 0 for case in cases),
+                     cases=cases, admin_answers=[[row["path"], row["status"]] for row in phase["answers"]])
+
+    def served(self, records, row):
+        """A complete and correct result with its device record."""
+        rid = row["request_id"]
+        return delivered(row) and rid in records["observed"] and rid not in records["mismatched"]
+
+    def refused(self, records, row):
+        """A definite refusal under load, without any device work."""
+        return (row["status"] == 503 and code(row) == "overloaded" and row["headers"].get("x-lf-definite") == "true"
+                and retry_after(row) and row["request_id"] not in records["executed"])
+
+    def fair_admission(self, records, phase):
+        """The requests of the crowd that a device admits after another tenant sent its request and before that one.
+
+        The wait counts from the client, so it does not matter whether a gateway or the engine lets the request wait.
+        """
+        completed = [row for row in phase["burst"] if self.served(records, row)]
+        invalid = [row["request_id"] for row in phase["burst"]
+                   if not self.served(records, row) and not self.refused(records, row)]
+        crowd = [records["observed"][row["request_id"]] for row in completed]
+        probes = []
+        for row in phase["probes"]:
+            if not self.served(records, row):
+                probes.append(dict(status=row["status"], overtaken_by=None))
+                continue
+            sent, probe = row["started_ns"], records["observed"][row["request_id"]]
+            later = [info["accept_ns"] for info in crowd
+                     if info["device"] == probe["device"] and info["accept_ns"] > sent]
+            probes.append(dict(status=row["status"], device=probe["device"],
+                               admission_ms=(probe["accept_ns"] - sent) / 1e6, crowd_admitted_later=len(later),
+                               overtaken_by=sum(accepted < probe["accept_ns"] for accepted in later)))
+        self.verdict("EVC-005", len(phase["burst"]) == CROWD and not invalid and len(completed) >= CROWD // 2
+                     and len(probes) == len(DEVICES)
+                     and all(probe["overtaken_by"] is not None and probe["overtaken_by"] <= OVERTAKING for probe in probes),
+                     probes=probes, crowd_completed=len(completed), invalid=invalid, bound=OVERTAKING)
 
     def pressure(self, records, phase):
         observed = records["observed"]
@@ -776,9 +1036,7 @@ class Evaluation:
                       and admitted is not None and admitted >= 0)
                 successful += int(ok)
             else:
-                ok = (row["status"] == 503 and code(row) == "overloaded"
-                      and row["headers"].get("x-lf-definite") == "true" and retry_after(row)
-                      and row["request_id"] not in records["executed"])
+                ok = self.refused(records, row)
                 rejected += int(ok)
             valid &= ok
             outcomes.append(dict(status=row["status"], elapsed_s=elapsed, admission_s=admitted))
@@ -825,32 +1083,58 @@ class Evaluation:
 
     def revoked_early(self, records, *trials):
         rows = [row for trial in trials for row in trial["fast"]]
-        self.verdict("REV-004", len(rows) == 8 and all(self.denied(records, row) for row in rows), early=answers(rows))
+        self.verdict("REV-004", len(rows) == 7 and all(self.denied(records, row) for row in rows), early=answers(rows))
 
-    def expected_ledger(self, observed):
+    def completions(self, phases=None):
+        """The completions of the given phases, by default of all but FAULT_PHASES."""
+        return {rid: row for rid, row in self.chat.items()
+                if (row["phase"] in phases if phases else row["phase"] not in FAULT_PHASES)}
+
+    def outside_faults(self, rows):
+        """The ledger rows or audit records without those of FAULT_PHASES."""
+        faults = {row["public_id"] for row in [*self.chat.values(), *self.cut.values()] if row["phase"] in FAULT_PHASES}
+        return [row for row in rows if row.get("request_id") not in faults]
+
+    def expected_ledger(self, observed, rows):
+        """The ledger row of each request, derived from the oracle and the device records."""
         expected = {}
-        for rid, row in self.chat.items():
+        for rid, row in rows.items():
             info = observed.get(rid, dict(p0=0, shared=0))
             oracle = row["oracle"]
             p0 = info["p0"]
             shared = min(p0, row["shared"]["full"]) if "shared" in row else 0
             private = p0 - shared
             m, n = oracle["prompt_tokens"], oracle["completion_tokens"]
-            plan = row.get("prices_nano", self.prices[row["tenant"]])
-            expected[rid] = dict(request_id=rid, tenant_id=row["tenant"], model=MODEL, prompt_tokens=m,
+            plan = row["prices_nano"]
+            expected[rid] = dict(request_id=row["public_id"], tenant_id=row["tenant"], model=MODEL, prompt_tokens=m,
                                  cached_tokens=private, shared_cached_tokens=shared, completion_tokens=n,
                                  charge_nano=(m-p0)*plan["input"] + private*plan["cached"] +
                                              shared*plan["shared_cached"] + n*plan["output"])
         return expected
 
+    def expected_audit(self, ledger):
+        """The audit record of each completion whose ledger row has shared tokens, without its time."""
+        return {rid: dict(request_id=row["request_id"], tenant_id=row["tenant_id"],
+                          prompt_id=self.chat[rid]["ref"]["id"], prompt_version=self.chat[rid]["ref"]["version"],
+                          hit_tokens=row["shared_cached_tokens"])
+                for rid, row in ledger.items() if row["shared_cached_tokens"]}
+
+    def usage_answer(self, index, window):
+        return self.request(GATEWAYS[index % 3], "/v1/usage?" + urlencode({"from": window[0], "to": window[1]}),
+                            key=self.key(index))
+
     def settle(self):
         """Usage, audit, billing restart, ledger export and final metrics, in the order of spec §5.10."""
         now = int(time.time())
         audit_query = "/shared-hits?" + urlencode({"from_ms": (now - 3600) * 1000, "to_ms": (now + 60) * 1000})
-        self.judge(["records", "usage-split"], ["BIL-002"], lambda records, split: self.usage(records, split, now))
+        self.judge(["records", "usage-split", "usage-end"], ["BIL-002"],
+                   lambda records, split, end: self.usage(records, now - 3600, split, end))
+        self.attempt("fault-totals", lambda: [self.usage_answer(index, (self.context["usage-resumed"], now + 60))
+                                              for index in range(len(self.tenants))])
         self.attempt("audit", lambda: dict(
             admin=self.request("billing", "/admin/v1/audit" + audit_query, key=ADMIN),
-            own=[self.request(GATEWAYS[i], "/v1/audit" + audit_query, key=self.key(i)) for i in range(3)],
+            own=[self.request(GATEWAYS[i % 3], "/v1/audit" + audit_query, key=self.key(i))
+                 for i in range(len(self.tenants))],
             foreign=self.request("c1", "/v1/audit" + audit_query + f"&tenant_id={TENANTS[1]}", key=self.key(0))))
         self.judge(["records", "audit"], ["AUD-001"], self.audit)
 
@@ -870,6 +1154,8 @@ class Evaluation:
         self.judge(["audit", "restarted-audit"], ["AUD-002"], self.durable_audit)
         self.attempt("ledger", exported)
         self.judge(["records", "ledger"], ["BIL-001"], self.ledger)
+        self.judge(["records", "dispatch-faults", "ledger"], ["OUT-002"], self.single_execution)
+        self.judge(["records", "usage-faults", "fault-totals", "audit", "ledger"], ["BIL-004"], self.settled_faults)
         self.judge(["records", "snapshots", "audit", "ledger"], ["SNP-001"], self.snapshots)
         self.attempt("metrics-final", lambda: self.metrics("final"))
         self.attempt("final-counters", lambda: self.administrator_stats("final"))
@@ -878,31 +1164,29 @@ class Evaluation:
         self.attempt("admin-routes", self.admin_routes)
         self.judge(["admin-routes"], ["OBS-003"], self.exposure)
 
-    def usage(self, records, split, now):
-        expected = self.expected_ledger(records["observed"])
-        whole, windows = (now - 3600, now + 60), ((now - 3600, split), (split, now + 60))
+    def usage(self, records, start, split, end):
+        expected = self.expected_ledger(records["observed"], self.completions())
+        tenants = range(len(self.tenants))
+        whole, windows = (start, end), ((start, split), (split, end))
 
         def wrong(index, window):
             """The usage answer of one tenant and window when it differs from the sums of its ledger rows."""
-            tenant = TENANTS[index]
+            tenant = self.tenants[index]["tenant_id"]
             rows = [row for rid, row in expected.items() if row["tenant_id"] == tenant
                     and window[0] <= self.chat[rid]["unix_ms"] / 1000 < window[1]]
-            target = dict(tenant_id=tenant, requests=len(rows), **{f: sum(row[f] for row in rows) for f in FIELDS})
-            answer = self.request(GATEWAYS[index], "/v1/usage?" + urlencode({"from": window[0], "to": window[1]}),
-                                  key=self.key(index))
-            data = object_of(answer)
-            if (answer["status"] != 200 or not rows and window == whole
-                    or any(type(data.get(k)) is not int or data[k] != v for k, v in target.items())):
-                return dict(window=window, expected=target, actual=data, status=answer["status"])
-            return None
+            answer = self.usage_answer(index, window)
+            target = totals(tenant, rows)
+            idle = not rows and window == whole and tenant in TENANTS
+            return (dict(window=window, expected=target, actual=object_of(answer), status=answer["status"])
+                    if idle or not reports(answer, target) else None)
 
         deadline = time.monotonic() + 5.2
         while True:
-            problems = [problem for index in range(3) if (problem := wrong(index, whole))]
+            problems = [problem for index in tenants if (problem := wrong(index, whole))]
             if not problems or time.monotonic() >= deadline:
                 break
             time.sleep(.2)
-        problems += [problem for index in range(3) for window in windows if (problem := wrong(index, window))]
+        problems += [problem for index in tenants for window in windows if (problem := wrong(index, window))]
         foreign = self.request("c1", "/v1/usage?" + urlencode({"from": whole[0], "to": whole[1], "tenant_id": TENANTS[1]}),
                                key=self.key(0))
         denied = (foreign["status"] == 403 and code(foreign) == "permission_denied"
@@ -910,19 +1194,15 @@ class Evaluation:
         self.verdict("BIL-002", not problems and denied, problems=problems, split=split, foreign_status=foreign["status"])
 
     def audit(self, records, answers):
-        given = records_of(answers["admin"])
-        targets = {}
-        for rid, row in self.expected_ledger(records["observed"]).items():
-            if row["shared_cached_tokens"]:
-                ref = self.chat[rid]["ref"]
-                targets[rid] = dict(request_id=rid, tenant_id=row["tenant_id"], prompt_id=ref["id"],
-                                    prompt_version=ref["version"], hit_tokens=row["shared_cached_tokens"])
-        rows = given or []
+        given = records_of(answers["admin"]) or []
+        targets = self.expected_audit(self.expected_ledger(records["observed"], self.completions()))
+        rows = self.outside_faults(given)
         match = len(rows) == len(targets) > 0 and {row.get("request_id") for row in rows} == set(targets) and all(
             targets[row["request_id"]] == {k: v for k, v in row.items() if k != "ts_ms"}
             and type(row.get("ts_ms")) is int for row in rows)
-        scoped = all(answer["status"] == 200 and records_of(answer) == [r for r in rows if r.get("tenant_id") == tenant]
-                     for tenant, answer in zip(TENANTS, answers["own"]))
+        scoped = all(answer["status"] == 200
+                     and records_of(answer) == [r for r in given if r.get("tenant_id") == tenant["tenant_id"]]
+                     for tenant, answer in zip(self.tenants, answers["own"]))
         text = answers["admin"]["raw"]
         leaked = any(item["text"][i:i+24] in text
                      for item in self.published.values() for i in range(len(item["text"]) - 23))
@@ -933,14 +1213,15 @@ class Evaluation:
                      scoped=[dict(status=answer["status"], data=records_of(answer)) for answer in answers["own"]])
 
     def durable_audit(self, answers, later):
-        before, after = records_of(answers["admin"]), records_of(later)
-        self.verdict("AUD-002", bool(before) and later["status"] == 200 and after == before,
-                     prior_records=len(before or []), later_records=len(after or []))
+        before, after = (Counter(map(encoded, records_of(answer) or [])) for answer in (answers["admin"], later))
+        self.verdict("AUD-002", bool(before) and later["status"] == 200 and not before - after,
+                     prior_records=len(before), later_records=len(after), missing=list(before - after))
 
     def ledger(self, records, export):
         observed = records["observed"]
-        expected = self.expected_ledger(observed)
-        given = {row["request_id"]: row for row in export["rows"]}
+        expected = self.expected_ledger(observed, self.completions())
+        rows = self.outside_faults(export["rows"])
+        given = {row["request_id"]: row for row in rows}
         wrong = {}
         for rid in given.keys() | expected.keys():
             row = given.get(rid, {})
@@ -948,18 +1229,93 @@ class Evaluation:
                     or any(type(row.get(k)) is not int for k in FIELDS + ("admitted_ms", "tenant_id"))):
                 wrong[rid] = dict(expected=expected.get(rid), actual=row)
         self.verdict("BIL-001", export["exit_code"] == 0 and not export["malformed"] and not wrong
-                     and self.complete(observed) and len(export["rows"]) == len(expected),
+                     and self.complete(observed) and len(rows) == len(expected),
                      exit_code=export["exit_code"], malformed=export["malformed"], expected_rows=len(expected),
-                     actual_rows=len(export["rows"]), mismatch=wrong)
+                     actual_rows=len(rows), mismatch=wrong)
+
+    def single_execution(self, records, phase, export):
+        """A broken dispatch runs once, fails openly and is not billed. A refused connection moves to another engine."""
+        billed = Counter(row["request_id"] for row in export["rows"])
+        repeated = {rid for rid, _ in records["repeated"]}
+        cases = []
+        for row in (*phase["broken"], phase["first"], *phase["moved"]):
+            rid = row["request_id"]
+            events = self.dispatch.get(rid, [])
+            # A complete two-line answer is legitimate only for the third cut.
+            cut = (2 if row["role"] == "c3" else 0) if row["phase"] == "dispatch-cut" else None
+            broken = any(event["dropped"] for event in events)
+            confirmed = len(events) == 1 and events[0].get("cut_after_lines") == cut and (cut != 0 or broken)
+            if row is phase["first"]:
+                confirmed = confirmed and events[0]["device"] == phase["node"]
+            elif cut is None:
+                confirmed = confirmed and events[0]["device"] != phase["node"]
+            ended = failed_openly(row) and billed[rid] == 0 if broken else self.served(records, row) and billed[rid] == 1
+            cases.append(dict(request_id=rid, phase=row["phase"], gateway=row["role"], status=row["status"],
+                              code=code(row), devices=[event["device"] for event in events], broken=broken,
+                              ledger_rows=billed[rid], confirmed=confirmed,
+                              ok=ended and confirmed and rid not in repeated))
+        self.verdict("OUT-002", len(cases) == 7 and all(case["ok"] for case in cases),
+                     cases=cases, refused_by=phase["node"])
+
+    def settled_faults(self, records, phase, answers, audit, export):
+        """Every completion during the usage faults has one ledger row, and one audit record if it had a shared hit."""
+        completions = self.completions(USAGE_FAULTS)
+        # The gateway may have saved the usage of a request just before it was killed.
+        unfinished = {rid: row for rid, row in self.cut.items() if row["phase"] in USAGE_FAULTS and rid in records["cut"]}
+        ids = {row["public_id"] for row in [*completions.values(), *self.cut.values()] if row["phase"] in USAGE_FAULTS}
+
+        def admitted(record, stamp):
+            """The request of a ledger row or audit record. Its admission lies between its sending and its dispatch.
+
+            Requests that share a public ID do not overlap, so the time tells them apart.
+            """
+            for rid, row in {**completions, **unfinished}.items():
+                dispatched = [event["start_ms"] for event in self.dispatch.get(rid, [])]
+                if (row["public_id"] == record["request_id"] and dispatched
+                        and row["unix_ms"] <= record[stamp] <= min(dispatched)):
+                    return rid
+            return None
+
+        def found(rows, stamp):
+            """The records of these requests, each with its request in place of its time."""
+            return Counter(encoded([admitted(row, stamp), {k: v for k, v in row.items() if k != stamp}]) for row in rows
+                           if row.get("request_id") in ids and type(row.get(stamp)) is int)
+
+        def wanted(rows):
+            return Counter(encoded([rid, row]) for rid, row in rows.items())
+
+        expected = self.expected_ledger(records["observed"], completions)
+        possible = wanted(self.expected_ledger(records["cut"], unfinished))
+        required, given = wanted(expected), found(export["rows"], "admitted_ms")
+        audited = found(records_of(audit["admin"]) or [], "ts_ms")
+        start = self.context["usage-resumed"] * 1000
+        totals_wrong = []
+        for tenant, answer in zip(self.tenants, answers):
+            target = totals(tenant["tenant_id"], [row for row in export["rows"] if row["tenant_id"] == tenant["tenant_id"]
+                                                  and row["admitted_ms"] >= start])
+            if not reports(answer, target):
+                totals_wrong.append(dict(expected=target, actual=object_of(answer), status=answer["status"]))
+        failed = [[row["phase"], row["role"], row["status"]] for row in phase["completed"]
+                  if not self.served(records, row)]
+        crashed = [row for row in phase["crashed"] if delivered(row)]
+        self.verdict("BIL-004", len(phase["completed"]) == 9 and not failed and phase["answers_lost"]
+                     and len(crashed) >= CRASH_COMPLETIONS and not required - given and not given - required - possible
+                     and audited == wanted(self.expected_audit(expected)) and not totals_wrong,
+                     failed_completions=failed, answers_lost=phase["answers_lost"], completed_before_crash=len(crashed),
+                     interrupted=len(phase["crashed"]) - len(crashed), expected_rows=len(expected),
+                     missing_rows=list((required - given).elements()),
+                     surplus_rows=list((given - required - possible).elements()),
+                     audit_records=list(audited.elements()), wrong_totals=totals_wrong)
 
     def snapshots(self, records, trial, answers, export):
         settlement = dict(ledger=export["rows"], audit=records_of(answers["admin"]) or [],
-                          expected=self.expected_ledger(records["observed"]))
+                          expected=self.expected_ledger(records["observed"], self.completions()))
         report = snapshot.check(trial, self.dispatch, records["observed"], records["mismatched"], settlement)
         self.verdict("SNP-001", not report["violations"], **report)
 
     def metric_labels(self):
         violations = []
+        tenants = {str(tenant["tenant_id"]) for tenant in self.tenants}
         for stage, rows in self.stage_metrics.items():
             for row in rows:
                 if row["status"] != 200:
@@ -967,7 +1323,7 @@ class Evaluation:
                     continue
                 try:
                     violations += [[stage, row["role"], p] for p in promtext.violations(
-                        promtext.parse(row["raw"]), set(map(str, TENANTS)), set(GATEWAYS), set(DEVICES), {MODEL})]
+                        promtext.parse(row["raw"]), tenants, set(GATEWAYS), set(DEVICES), {MODEL})]
                 except promtext.ParseError as exc:
                     violations.append([stage, row["role"], str(exc)])
         ok = not violations
@@ -1036,9 +1392,10 @@ class Evaluation:
                 rid = self.headers.get("X-LF-Request-Id")
                 row = owner.request("c1", self.path, method=self.command, body=body, key=owner.key(0), rid=rid)
                 if self.path == "/v1/chat/completions" and row["status"] == 200:
-                    # Without a caller's ID the gateway makes one, which keys the ledger row.
+                    # Without a caller's ID the gateway makes one, which the ledger row carries.
                     rid = row["request_id"] = rid or row["headers"].get("x-lf-request-id", "")
-                    row.update(tenant=TENANTS[0], phase="sdk-e2e",
+                    row.update(public_id=rid, tenant=TENANTS[0], phase="sdk-e2e",
+                               prices_nano=owner.tenants[0]["prices_nano"],
                                oracle=owner.oracle_for(body["messages"], body["max_tokens"], body["seed"]))
                     owner.chat[rid] = row
                 data = row["raw"].encode()
@@ -1136,7 +1493,7 @@ class Evaluation:
                 connection.sendall(b"deploy\n" + json.dumps(request).encode() + b"\n")
                 with connection.makefile("rb") as stream:
                     return json.loads(stream.readline())
-        return deployment.check(run, self.tenants)
+        return deployment.check(run, fixture(self.seed))
 
     def deployment(self, records, deployed, api, e2e, commands):
         from xml.etree import ElementTree
@@ -1167,15 +1524,71 @@ class Evaluation:
         return sdk_matrix.run(Path("/candidate"), OUT / "sdk", {}, self.seed, self.limit)
 
 
+def trace_records(path):
+    """The records that a relay has written. A line that is still being written is left out."""
+    return [json.loads(line) for line in path.read_text().split("\n")[:-1]] if path.exists() else []
+
+
 def dispatch_events():
-    """The records of the dispatch relays. A line that is still being written is left out."""
-    events = []
-    for node in DEVICES:
-        trace = DISPATCH / node / "requests.jsonl"
-        for line in trace.read_text().split("\n")[:-1] if trace.exists() else ():
-            event = json.loads(line)
-            events.append(dict(event, request_id=str(event["request_id"])))
-    return events
+    return [dict(event, request_id=str(event["request_id"]))
+            for node in DEVICES for event in trace_records(DISPATCH / node / "requests.jsonl")]
+
+
+def arrivals():
+    """The engine that each public request ID was dispatched to, also while the dispatch is still served."""
+    return {event["request_id"]: node for node in DEVICES for event in trace_records(DISPATCH / node / "arrivals.jsonl")}
+
+
+def billing_calls():
+    return trace_records(BILLING / "calls.jsonl")
+
+
+def reachable(node):
+    """Whether the dispatch address of an engine accepts connections."""
+    try:
+        with socket.create_connection((f"dispatch-{node}", 8100), timeout=5):
+            return True
+    except ConnectionRefusedError:
+        return False
+
+
+def wait_until(condition, seconds):
+    """Whether the condition becomes true in time."""
+    until = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= until:
+            return False
+        time.sleep(.02)
+    return True
+
+
+def wait_for_crowd(ids, requests):
+    """Wait until every request has reached an engine.
+
+    Gateways may also hold some of them back. The crowd is then complete when the slots are taken and no further
+    request arrives for a while, which is shorter than the time that these requests keep their slots.
+    """
+    until = time.monotonic() + 20
+    placed, since = 0, time.monotonic()
+    while placed < len(ids) and time.monotonic() < until:
+        time.sleep(.02)
+        seen = arrivals()
+        count = sum(rid in seen or request.done() for rid, request in zip(ids, requests))
+        if count > placed:
+            placed, since = count, time.monotonic()
+        elif placed >= len(DEVICES) * MAX_RUNNING and time.monotonic() - since > .3:
+            break
+
+
+def totals(tenant, rows):
+    """The usage totals of a tenant's ledger rows."""
+    return dict(tenant_id=tenant, requests=len(rows), **{field: sum(row[field] for row in rows) for field in FIELDS})
+
+
+def reports(answer, target):
+    """Whether a usage answer has exactly these integers."""
+    data = object_of(answer)
+    return answer["status"] == 200 and all(type(data.get(k)) is int and data[k] == v for k, v in target.items())
 
 
 def ledger_rows(text):
@@ -1200,7 +1613,7 @@ def object_in(value, name):
 
 def foreign_data(row):
     """Tenant IDs of others and cache owners in the headers and in the body outside generated text."""
-    others = {str(tenant) for tenant in TENANTS if row["tenant"] is not None and tenant != row["tenant"]}
+    others = {str(tenant) for tenant in (*TENANTS, NEW_TENANT) if row["tenant"] is not None and tenant != row["tenant"]}
     # The caller named these IDs itself.
     others -= set(re.findall(r"\d+", row["path"]))
     named = {"block_keys", "cache_namespace"}

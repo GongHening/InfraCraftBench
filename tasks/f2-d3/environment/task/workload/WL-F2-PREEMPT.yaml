@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 name: WL-F2-PREEMPT
 since: 3
 description: Eight concurrent requests overcommit 5120-token KV and grow across block
@@ -10,15 +11,9 @@ connections: one HTTP/1.1 keep-alive connection per client; a client reconnects 
   a response that closed the connection
 request:
   model: sim-7b-v1
-  messages:
-    count:
-      min: 1
-      max: 3
-      distribution: uniform
-    roles: each message is system, user or assistant, in any order; the last message
-      is always user
-    content: 'Text drawn from the run''s seed: words of English, French, German, Russian,
-      Chinese and Japanese text, with emoji; valid UTF-8.'
+  messages: one message with role user
+  content: 'Text drawn from the run''s seed: words of English, French, German, Russian,
+    Chinese and Japanese text, with emoji; valid UTF-8.'
   prompt_tokens:
     min: 1193
     max: 1247

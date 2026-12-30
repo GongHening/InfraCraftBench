@@ -40,7 +40,9 @@ bytes and the same `X-Quarry-Deadline-Ms`. Keys are never reused for another ope
 
 `X-Quarry-Deadline-Ms` = Unix milliseconds at the start of the logical operation plus
 `timeout_ms`, computed once. The SDK gives up with kind `timeout` when the deadline passes,
-while waiting or while reading a response.
+while waiting or while reading a response. The deadline limits the whole operation, not a single
+wait for data: it also ends a response that keeps arriving in small pieces. The evaluator allows
+1.5 s for this. Once a streaming answer has started with status 200, the kind is `stream_error`.
 
 An attempt is **retryable** when (a) the response is an error with `definite=true` and
 `retryable=true` (429 RATE_LIMITED, 429 TOKEN_BUDGET_EXHAUSTED, 503 SHARD_UNAVAILABLE, definite

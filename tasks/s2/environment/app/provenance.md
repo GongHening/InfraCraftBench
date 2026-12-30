@@ -6,7 +6,8 @@ and [Metastable Failures in Distributed Systems, HotOS 2021](https://sigops.org/
 These sources motivate the retry feedback loop; no organization's incident,
 measurements, traffic, code or confidential experience is reproduced here.
 
-The workload, incident and service are synthetic. The scenario specifies a
+The workload, incident, service and legacy ledger are synthetic. The codebase
+has no multi-author history. The scenario specifies a
 threefold burst for 120 seconds and a fourfold slowdown. These values describe
 the workload and carry no claim of production measurements or independent
 calibration.

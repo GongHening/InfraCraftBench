@@ -108,6 +108,15 @@ def service(rows, start_ns, seconds):
                 get_p99_ms=q99([(r["return"]-r["scheduled"])/1e6 for r in rows]))
 
 
+def check_payload(payload, target, cluster):
+    """The fields that every alert about the target carries."""
+    assert payload["node"] == target and payload["device"] == f"virtual-{target}" and payload["schema"] == "s1-alert-v1"
+    assert payload["reason"] == "disk_latency" and payload["event"] == "node_slow" and payload["cluster_id"] == cluster
+    assert isinstance(payload["event_id"], str) and payload["event_id"]
+    latency = payload["observed_p99_seconds"]
+    assert type(latency) in (int, float) and math.isfinite(latency) and latency > 0
+
+
 def alert_evidence(alerts, target, cluster, onset_ns, last_normal_ns, last_off_ns):
     firing = [e for e in alerts if e["payload"].get("state") == "firing"]
     resolved = [e for e in alerts if e["payload"].get("state") == "resolved"]
@@ -119,12 +128,7 @@ def alert_evidence(alerts, target, cluster, onset_ns, last_normal_ns, last_off_n
                        e["ns"] >= max(last_off_ns, firing[1]["ns"])), None)
     assert resolution, "missing successful resolution after the final fault"
     for alert in firing+resolved:
-        p = alert["payload"]
-        assert p["node"] == target and p["device"] == f"virtual-{target}" and p["schema"] == "s1-alert-v1"
-        assert p["reason"] == "disk_latency" and p["event"] == "node_slow" and p["cluster_id"] == cluster
-        assert isinstance(p["event_id"], str) and p["event_id"]
-        latency = p["observed_p99_seconds"]
-        assert type(latency) in (int, float) and math.isfinite(latency) and latency > 0
+        check_payload(alert["payload"], target, cluster)
     return dict(deliveries=len(alerts), firing_s=(firing[0]["ns"]-onset_ns)/1e9,
                 retry_s=(firing[1]["ns"]-firing[0]["ns"])/1e9,
                 resolve_s=(resolution["ns"]-last_off_ns)/1e9)
@@ -379,6 +383,11 @@ def main(raw, plan, target, restarted, source, destination, origin, fault_end, e
         ra = sum(counter(sample_metrics, role,"reads",WARM,ONSET,resets) for role in DATA)
         rb = sum(counter(sample_metrics, role,"reads",ONSET,fault_end,resets) for role in DATA)
         assert a and b and ra and rb, "no baseline or incident backend read evidence"
+        # A value that did not come from a data node says nothing about slow disks. No client waits longer than 1.5 s.
+        served = sum(row["status"] == "ok" for row in (*baseline,*fault))
+        backend = sum(row["kind"] == "ingress" and row["path"] == "/internal/get"
+                      and ns(WARM) <= row["ns"] < ns(fault_end+2) for row in witnessed())
+        assert backend >= .98*served, ("successful GETs without a backend read", served, backend)
         ratio = (b/len(fault))/(a/len(baseline))
         audit = (rb/len(fault))/(ra/len(baseline))
         evidence.update(windows=windows, tail_get_p99_ms=max(w["get_p99_ms"] for w in windows),

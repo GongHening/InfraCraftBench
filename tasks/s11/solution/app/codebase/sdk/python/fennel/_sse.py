@@ -1,8 +1,12 @@
-"""Decode the event stream incrementally, across HTTP segment boundaries."""
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+"""Server-sent events of a chat completion stream, decoded across HTTP segment boundaries."""
+from __future__ import annotations
+
 import json
 
 
 def iter_events(response):
+    """Yields the JSON payload of every event until `[DONE]`."""
     line = bytearray()
     data = []
     after_cr = False

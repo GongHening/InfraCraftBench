@@ -13,7 +13,15 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S1-DET-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S1-ISO-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S1-CTL-001
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -38,6 +46,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S1-SAF-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S1-ORD-001
   status: not_done
   p_pass: 0.0
   evidence: []

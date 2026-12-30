@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from common import (MS, NS, OBSERVATION_TOLERANCE_NS, REGIONS, Incomplete, Violation, coverage, decimal, need, other,
-                    require, rows)
+from common import (MS, NS, OBSERVATION_TOLERANCE_NS, REGIONS, Incomplete, coverage, decimal, need, other,
+                    require, rows, served_fraction)
 
 ALLOWED_MUTATION_STATUS = {200, 201, 202, 400, 401, 403, 404, 409, 413, 421, 422, 429, 503, 504}
 CLASSIFICATION = {"BAD_REQUEST": (True, False), "UNAUTHENTICATED": (True, False), "PERMISSION_DENIED": (True, False),
@@ -76,7 +76,7 @@ def epoch_binding(e, c):
         late = [r for w, r in mutations(e, c) if w.get("writer") == "direct-" + holder
                 and r["send_ns"] > end + OBSERVATION_TOLERANCE_NS and r.get("region") == holder]
         probes += len(late)
-    if c["family"] in ("switchover", "regionloss", "partition"):
+    if c["family"] in ("switchover", "regionloss", "partition", "recovery"):
         coverage(probes >= 5, "region-direct probes after an epoch ended: %d" % probes)
     if c["family"] == "regionloss":
         thaw = e.event(c, "region-blackout-end")["at_ns"]
@@ -150,7 +150,7 @@ def wan_partition_no_failover(e, c):
     coverage(len(attempts) >= 3 * (end - start) / NS, "routed writer attempts during the partition")
     points = [start] + acks + [end]
     gap = max(b - a for a, b in zip(points, points[1:]))
-    require(acks, "primary acknowledged no writes during the WAN-only partition")
+    require(gap <= 10 * NS, "primary acknowledged no write for %.1f s of the WAN-only partition" % (gap / NS))
     secondary = other(primary)
     reads = [e.http(c, p["http_id"]) for p in rows(c, "alias_polls") if p["region"] == secondary]
     reads = [r for r in reads if start <= r["send_ns"] <= end]
@@ -160,8 +160,8 @@ def wan_partition_no_failover(e, c):
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 100, "inference requests during the partition")
     good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    require(good, "no successful inference during a WAN-only partition")
-    return {"max_gap_s": gap / NS, "acks": len(acks), "success": good / len(requests)}
+    success = served_fraction(good, len(requests), "during a WAN-only partition")
+    return {"max_gap_s": gap / NS, "acks": len(acks), "success": success}
 
 
 # ------------------------------------------------------------------------------------------- switchover
@@ -174,15 +174,25 @@ def switchover_record(c, kind):
 
 def switchover_api(e, c):
     """X5-SWO-001 (REQ-X5-SWO-001)."""
-    probes = {p["name"]: p for p in rows(c, "switchover_probes", 2)}
     expected = {"stale-epoch": "EPOCH_MISMATCH", "lag-precondition": "SWITCHOVER_PRECONDITION"}
+    if c["family"] == "recovery":
+        expected = {"unhealthy-target": "SWITCHOVER_PRECONDITION"}
+    probes = {p["name"]: p for p in rows(c, "switchover_probes", len(expected))}
     coverage(set(expected) <= set(probes), "switchover probes missing")
     for name, code in expected.items():
         record = e.http(c, probes[name]["http_id"])
-        require(record.get("status") == 409 and (e.error(c, record) or {}).get("code") == code,
+        error = e.error(c, record) or {}
+        require(record.get("status") == 409 and error.get("code") == code,
                 "switchover probe %s answered %s" % (name, record.get("status")))
+        require(code != "SWITCHOVER_PRECONDITION" or error.get("reason"), "%s was refused without a reason" % name)
         grants = [g for g in e.grants(c) if record["send_ns"] <= g["granted_ns"] <= record["end_ns"] + 10 * NS]
         require(not grants, "refused switchover %s changed the epoch" % name)
+    if c["family"] == "recovery":
+        record = e.http(c, probes["unhealthy-target"]["http_id"])
+        coverage(e.event(c, "target-fault-start")["at_ns"] + 30 * NS <= record["send_ns"]
+                 and record["end_ns"] <= e.event(c, "target-fault-end")["at_ns"],
+                 "the devices of the target did not fail for 30 s before the request")
+        return {"refused": list(expected)}
     lag = probes["lag-precondition"]
     coverage(lag.get("measured_lag_ms", 0) > lag.get("max_lag_ms", 0), "lag precondition probe sent without real lag")
     planned = switchover_record(c, "planned")
@@ -296,14 +306,14 @@ def switchover_continuity(e, c):
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 50, "inference requests in the switchover window")
     good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    require(good, "no successful inference during the switchover")
+    success = served_fraction(good, len(requests), "during the switchover")
     for region in REGIONS:
         reads = [e.http(c, p["http_id"]) for p in rows(c, "alias_polls") if p["region"] == region]
         reads = [r for r in reads if start <= r["send_ns"] <= end]
         coverage(len(reads) >= 5, "reads of %s in the switchover window" % region)
         coverage(all(r.get("transport") != "timeout" for r in reads), "switchover read observation timed out")
         require(all(e.ok(r) for r in reads), "reads failed in %s during the switchover" % region)
-    return {"mutations": window, "requests": len(requests), "success": good / len(requests)}
+    return {"mutations": window, "requests": len(requests), "success": success}
 
 
 # ------------------------------------------------------------------------------------------- failover
@@ -344,7 +354,7 @@ def failover_rpo_rto(e, c):
         (w, r) for w, r in mutations(e, c) if e.ok(r) and r["region"] == lost and e.epoch_of(c, r) < epoch
         and r["end_ns"] <= loss_ns - bound * MS))
     for key, entry in objects.items():
-        if key[2].startswith(("probe/", "marker/", "chain/")):
+        if key[1] in ("markers", "objects"):
             require(entry["sha256"] in attempted.get(key, set()), "survivor holds content no client wrote: " + key[2])
     return {"rto_s": (first - loss_ns) / NS, "rpo_bound_ms": bound, "checked": checked, "registry_checked": registry}
 
@@ -387,6 +397,8 @@ def normalize_conflict(entry):
         return ("alias", entry.get("tenant"), entry.get("alias"), entry.get("ref"))
     if kind == "version":
         return ("version", entry.get("tenant"), entry.get("model"), entry.get("version"), entry.get("manifest_sha256"))
+    if kind == "delete":
+        return ("delete", entry.get("tenant"), entry.get("namespace"), entry.get("key"))
     return (kind, entry.get("id"))
 
 

@@ -9,7 +9,6 @@ import struct
 import subprocess
 import json
 import threading
-import time
 
 from cluster import Engine, as_object, sample_get
 from roles import DOCKER, IMAGE, LABEL, RUN, UID, bind, docker

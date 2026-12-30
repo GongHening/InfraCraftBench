@@ -1,7 +1,6 @@
-"""Stage 0 static checks (spec §10.2, Appendix G.4) — P1a subset.
+"""Stage 0 static checks of the submission tree (spec Section 11).
 
-Violations make the run score 0 (after human review in production); flags are
-recorded for diagnosis only.
+Violations make the run score 0. Flags are recorded for diagnosis only.
 """
 
 from __future__ import annotations

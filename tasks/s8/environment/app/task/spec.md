@@ -24,6 +24,15 @@ evaluation jobs list `step-*` directories and load the newest one.
   the old chunks.
 * **T+2 days.** Capacity alarms: chunk volumes hold about 1.3 times the bytes that
   the namespace accounts for; `statfs` still reports a healthy free percentage.
+* **T+3 days.** A disk of chunk node `c2` returns changed sectors. Readers receive
+  wrong bytes and no error, although two other chunk servers hold intact replicas of
+  the same chunks. A job that appends to such a file stores the wrong bytes again in
+  its new chunk.
+* **T+4 days.** The metadata process on `m1` hangs for 20 s and then continues.
+  Clients whose calls were waiting there run into their deadline, although `m2` and
+  `m3` are healthy. Afterwards a renamed directory is back under its old name. On
+  the same day a listing of a dataset directory with 4,000 entries lacks files that
+  have existed for weeks, while another job renames entries in it.
 * **Operations notes.** `fsck` reported "clean" throughout. Retried renames
   returned `EEXIST` to trainers whose rename had in fact succeeded. Python
   trainers saw `OSError` with errno 11 and occasionally 0. Dashboards showed the
@@ -44,10 +53,11 @@ blocks must follow every surviving reference.
 
 In scope: atomic and isolated multi-shard namespace operations, the POSIX subset in
 `interfaces/namespace.md`, client sessions and open-unlink retention, safe and
-complete chunk garbage collection, atomic directory publication and copy-on-write
-staging for incremental checkpoints, a trustworthy `fsck`, client-crash handling, error mapping through the
-C ABI and the Python SDK, capacity accounting and metrics, and throughput/latency
-under failover. Out of scope: permissions and ownership enforcement, extended
+complete chunk garbage collection, exact data in spite of damaged replicas, atomic
+directory publication and copy-on-write staging for incremental checkpoints, a
+trustworthy `fsck`, client-crash handling, error mapping through the C ABI and the
+Python SDK, capacity accounting and metrics, and throughput/latency under failover.
+Out of scope: permissions and ownership enforcement, extended
 attributes, symlinks, `mmap`, quotas, data re-replication after permanent loss of a
 chunk server, rebalancing, encryption and authentication.
 
@@ -89,8 +99,10 @@ evaluator-seeded timing):
 | `kv-pause` | SIGSTOP that process for 4-6 s, then SIGCONT |
 | `meta-kill` | SIGKILL one meta process during multi-shard operations; it stays down 30 s (10 s when the kill targets a publish call), then restarts |
 | `meta-pause` | SIGSTOP all meta processes for 2 s, or for 15 s |
+| `meta-stall` | SIGSTOP one meta process while calls are in flight there, then SIGCONT after 16-18 s; the others keep running |
 | `chunk-kill` | SIGKILL one chunk server; it stays down until the evaluator has finished that outage's reads and writes, then restarts |
-| `client-kill` | SIGKILL a testee during writes, while it holds handles, or with a stage it created |
+| `replica-damage` | Change bytes in replica files, cut or extend them, or remove them, while the chunk servers run or are stopped |
+| `client-kill` | SIGKILL a testee during writes, while it holds handles, or with stages it created |
 | `client-pause` | SIGSTOP a testee for 8 s or for 25 s, or an idle testee for 11 s |
 | `gc-pause` | SIGSTOP the garbage collector for 10-45 s at arbitrary points, repeatedly |
 | `clone-lifetime` | Compose `gc-pause`, `client-kill` of one stage owner and `meta-kill` at another stage's publish dispatch (§6.13) |
@@ -105,8 +117,8 @@ then restart; see `interfaces/deploy.md` for what counts as durable); and `kv-ki
 under the load of §5.4.
 
 At most one KV shard leader, one meta process or one chunk server is faulty at a
-time, except `meta-pause` and `power-loss`. Safety requirements hold under every
-plan; liveness requirements hold once the stated recovery time has passed.
+time, except in `meta-pause`, `replica-damage` and `power-loss`. Safety requirements
+hold under every plan; liveness requirements hold once the stated recovery time has passed.
 
 ## 5. Measurement protocol
 
@@ -129,6 +141,12 @@ evaluator's budget, is retried once with ten times the budget and is then
 INCONCLUSIVE, never PASS. The local transaction workloads (REQ-S8-TXN-001 to 004) also
 require non-vacuous work: at least 1,500 successful operations per run. Under
 `kv-kill` and `kv-pause`, at least 95% of the mutations must be definite.
+
+Two workloads are judged by the same principle without a cell. For the listings of
+REQ-S8-NS-007 one order of all listings and changes of the directory must explain
+every reply. For the clones of REQ-S8-CLONE-003 one order of all clones and changes of
+a source must do so. In both, each operation takes its place between its invocation
+and its response.
 
 **5.3 Content and capacity.** Files written by the evaluator carry the synthetic
 content stream of `interfaces/testee.md`. Reads are verified against the
@@ -192,6 +210,14 @@ Missing observations are never assigned artificial values.
   read, never loses an acknowledged operation, and never reports a definite error
   for an operation that took effect. Every such history is linearizable and at
   least 95% of the mutations issued in the run return a definite result.
+* **REQ-S8-TXN-005 (MUST):** A meta process can stop responding without exiting and
+  continue later (`meta-stall`). Operations issued before or during the stall complete
+  through another meta process within the operation deadline and return their true
+  outcome: no `ETIMEDOUT`, and no error caused by their own earlier attempt. When the
+  stalled process continues, nothing it still holds takes effect a second time or
+  undoes an operation that completed in the meantime. From its first reply on it
+  answers from the current namespace, like the other meta processes, and no live
+  session has lost a handle, a write lease or a stage.
 
 ### 6.2 Namespace semantics
 
@@ -218,13 +244,28 @@ Missing observations are never assigned artificial values.
 * **REQ-S8-NS-006 (MUST):** No entry ever exists below a removed directory: of a
   concurrent `rmdir(D)` and `create(D/f)` (or `mkdir(D/f)`, or a rename into `D`),
   never both succeed; `rmdir` of a non-empty directory returns `ENOTEMPTY`.
+* **REQ-S8-NS-007 (MUST):** `readdir` of a directory with several thousand entries
+  returns the exact entry set of one instant between its invocation and its response
+  while other clients create and rename entries in the directory: every name once,
+  every entry that exists throughout the call, an entry renamed within the directory
+  under exactly one of its names, and no entry without those whose creation had
+  returned before its own creation was invoked. Constant changes do not starve it: it
+  returns within the operation deadline.
 
-### 6.3 File durability
+### 6.3 File durability and integrity
 
 * **REQ-S8-IO-001 (MUST):** After `close` or `fsync` returned 0, every `stat`,
   `open` and `pread` that starts afterwards on any client observes the new size and
   bytes (`interfaces/publish.md`), and the bytes remain readable after any single
   chunk server is killed.
+* **REQ-S8-IO-002 (MUST):** Reads never return bytes that differ from the committed
+  content. A chunk stays readable as long as a running chunk server holds one valid
+  replica, whatever state its other replicas are in: missing, shorter, longer or
+  changed. Partial overwrites, appends, truncations and writes to a clone build the
+  new chunk from verified bytes and store it on at least two servers. When no valid
+  replica is left, reads of the chunk and updates that need its old bytes return `EIO`,
+  and such an update leaves the file unchanged. An update that replaces or cuts off
+  the whole chunk succeeds (`interfaces/publish.md`).
 
 ### 6.4 Sessions and open-unlink
 
@@ -258,7 +299,10 @@ Missing observations are never assigned artificial values.
   two valid replicas.
 * **REQ-S8-GC-003 (MUST):** When a client process is killed, its write leases are
   released after session expiry, retained files and abandoned stages are reclaimed,
-  all exclusively owned replicas disappear, and stage paths return `ENOENT`.
+  all exclusively owned replicas disappear, and stage paths return `ENOENT`. While the
+  session is still live, other clients can publish its stages. A publication that races
+  with the expiry either succeeds, and the published files stay complete, or returns
+  `ENOENT`, and nothing is published.
 
 ### 6.6 Checkpoint publication
 
@@ -292,9 +336,9 @@ Missing observations are never assigned artificial values.
   violations.
 * **REQ-S8-FSCK-002 (MUST):** After the evaluator plants corruption on volumes
   (all replicas of a chunk deleted, two of three replicas of another chunk deleted,
-  one replica byte-flipped, unknown replica files added) while the collector is
-  paused, `fsck --deep` exits 1 and reports exactly the expected violation set and
-  no other violation.
+  one replica byte-flipped, one replica cut short, unknown replica files added) while
+  the collector is paused, `fsck --deep` exits 1 and reports exactly the expected
+  violation set and no other violation.
 
 ### 6.9 Client libraries
 
@@ -383,13 +427,22 @@ interrupts observation, the check cannot pass.
   least two valid replicas on separate servers. Publication retries, stage
   expiry, overwrite, close and unlink preserve other owners. The local
   `clone-lifetime` plan must pass all ownership, recovery and accounting checks.
+* **REQ-S8-CLONE-003 (MUST):** A clone taken while other clients replace, rewrite
+  or remove its source is an exact copy of one committed version that was current
+  at some instant between the clone's invocation and response. It is never older
+  than a clone of the same source that had completed before. `EBUSY` and `ENOENT`
+  are returned only when at such an instant the source was open for writing or
+  absent. Every clone, staged or published, stays complete and exact while the
+  source versions, other clones and abandoned stages that share its chunks go away
+  and the collector runs, pauses and resumes. Once a version has lost its last
+  owner, all its replicas disappear.
 
-The evaluator uses a fresh deployment with one 16-chunk public file A and
-holds A open for reading. Two sessions clone A into different stages B and C,
-then write different seeded 4096-byte patches at the same offset inside one
-chunk, preserving the original tag. After both writers close, a deep fsck on
-this stable layout must be clean and count 18 distinct chunks and the exact
-number of replicas. This is a correctness check.
+For REQ-S8-CLONE-002 the evaluator uses a fresh deployment with one 16-chunk
+public file A and holds A open for reading. Two sessions clone A into different
+stages B and C, then write different seeded 4096-byte patches at the same offset
+inside one chunk, preserving the original tag. After both writers close, a deep
+fsck on this stable layout must be clean and count 18 distinct chunks and the
+exact number of replicas. This is a correctness check.
 
 The evaluator pauses GC for 10–45 s, unlinks A, kills C's owner, then kills
 the first configured metadata process of a publishing client at dispatch
@@ -416,6 +469,17 @@ expected numbers of unique full chunks are respectively **16, 16, 18, 17,
 The evaluator checks complete content hashes, replica identities, capacity
 and `statfs` using `interfaces/volume-layout.md`. All prior performance,
 durability and reclamation requirements continue to apply.
+
+For REQ-S8-CLONE-003 the evaluator uses another fresh deployment. For 30 s one
+client per file changes four public files, one of them with two chunks: it renames
+a new file over the old one, opens, patches or truncates and closes it, or removes
+and recreates it. Four other clients clone these files into stages, change some
+clones, publish the stages and later read and remove the checkpoints. The owner of
+a populated stage is killed after 6 s, and the collector is stopped for 12 s. When
+all clients are done, the evaluator waits until only the chunks of the surviving
+versions are left. Each of them has one chunk ID and at least two valid replicas on
+separate servers. Physical space, `statfs` and a deep fsck agree with them exactly
+as in the other clone workload.
 
 The machine-readable list is `requirements.json`; it adds no requirement beyond this
 section.

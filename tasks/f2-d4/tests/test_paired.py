@@ -100,14 +100,16 @@ class MeasurementTests(unittest.TestCase):
             rows[-1].ended_ns = rows[-1].scheduled_ns + 120 * SEC + 1
         plan = [(i, r.body, r.tenant, []) for i, r in enumerate(rows)]
         ctx.chat = lambda body, **_: rows[int(body["messages"][0]["content"])]
-        ctx.verify = lambda r: wire.require(r.status == 200, "invalid response")
+        ctx.verify_many = lambda records: wire.require(all(r.status == 200 for r in records), "invalid response")
         ctx.tokens = lambda tag: [
             {"position": j, "produced_ns": stamp - (251 if bad_lag and tag == "0" else 1) * MS}
             for j, stamp in enumerate(rows[int(tag)].event_ns[1:-2])]
-        with patch("baseline.measure"), patch.object(workloads, "Workloads") as load, \
+        with patch("baseline.measure"), patch.object(inference, "admission") as admission, \
+                patch.object(workloads, "Workloads") as load, \
                 patch.object(workloads, "time", SimpleNamespace(monotonic_ns=lambda: SEC, monotonic=lambda: 100)):
             load.return_value.schedule.return_value = plan
             inference.objectives(ctx)
+        self.assertEqual(admission.call_count, int(number == 2))
         return ctx
 
     def test_original_bounds_are_diagnostic_and_warmup_only_affects_digest(self):
@@ -243,7 +245,7 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(ctx.notes["overload_phase"]["rejected_503"], 1)
         self.assertNotIn("performance_metrics", ctx.notes)
 
-    def test_earlystop_preserves_original_send_bound_and_kv_pressure(self):
+    def test_earlystop_times_from_complete_send_and_requires_kv_pressure(self):
         ctx = context("E2E-006")
         ctx.cluster = SimpleNamespace(topology={"devices": [{"kv_capacity_tokens": 21504}] * 3})
         ctx.tokens = lambda tag: [{"produced_ns": SEC + MS}]
@@ -251,9 +253,12 @@ class DiagnosticsTests(unittest.TestCase):
         for row in rows:
             row.body["max_tokens"] = 4096
         with patch.object(inference, "closed", return_value=rows):
+            inference.concurrent_work(ctx)
+            self.assertEqual(ctx.notes["earlystop_timing"]["max_after_send_ms"], 1000)
+            self.assertTrue(ctx.notes["earlystop_timing"]["absolute_pass"])
+            rows[0].event_ns[1] += 1
             with self.assertRaisesRegex(TestFailure, "EARLYSTOP"):
                 inference.concurrent_work(ctx)
-            self.assertEqual(ctx.notes["earlystop_timing"]["max_after_send_ms"], 1000)
             self.assertFalse(ctx.notes["earlystop_timing"]["absolute_pass"])
             rows.pop()
             with self.assertRaises(Inconclusive):

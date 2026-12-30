@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Small authored existing-API regression set; no incident thresholds here."""
+"""Regression tests of the public API. They do not cover the incident."""
 import argparse
 import json
 import os

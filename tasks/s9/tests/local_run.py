@@ -1,7 +1,8 @@
 """Start the local evaluator with a single offline participant for its loopback plans."""
+import hashlib
+import hmac
 import os
 from pathlib import Path
-import secrets
 import shlex
 import subprocess
 import sys
@@ -13,12 +14,13 @@ from cb_sandbox import participant
 
 driver = Path(__file__).resolve().parent
 engine = shlex.split(os.environ["CB_DOCKER"])
+# Release bytes, node roles and kill times of the local plans follow from this key.
 # The reducer runs as the invoking UID. A 0600 key created inside the
 # root-owned evaluator would be unreadable by a non-root reducer. Only
 # the work subdirectory is shared with the participant.
 fd = os.open(out / "local-corpus-key", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
 with os.fdopen(fd, "wb") as stream:
-    stream.write(secrets.token_bytes(32))
+    stream.write(hmac.digest(bytes.fromhex(os.environ["CB_S9_PAIR_SEED"]), b"local plans", hashlib.sha256))
 exchange = out / "work"
 exchange.mkdir()
 exchange.chmod(0o755)

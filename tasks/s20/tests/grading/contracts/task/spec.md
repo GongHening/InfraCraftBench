@@ -25,7 +25,11 @@ ranks, a data audit of a 1.2T-token run found (see `workload/incident.csv`):
 * samples produced by the Python fallback during an outage differed from the
   worker's samples for the same documents (normalization of accented,
   decomposed and compatibility characters, line separators, invalid bytes);
-* trainer steps stalled for tens of seconds whenever one data node was slow.
+* trainer steps stalled for tens of seconds whenever one data node was slow;
+* one data node with punctual heartbeats and health checks kept its shards for
+  hours, while its replies reached every trainer more than a second late;
+* after a storage fault had damaged the newest checkpoints, a job wrote new ones,
+  was restarted and found none of them.
 
 Legal and evaluation teams also need to answer "which documents were in step s"
 for any step, which the current system cannot do. They also need to publish
@@ -83,17 +87,22 @@ plans, which plan each source epoch uses and how v3 replaces v2 loader state.
   W-independent loader state (v2 for ordinary jobs, v3 with a revision) is
   stored in each training checkpoint and
   restorable at another world size.
+* **Checkpoints** (`checkpoint.md`): a directory that was damaged after its commit
+  is neither restored nor counted, and it never costs a committed checkpoint.
 * **APIs** (`worker-api.md`, `coordinator-api.md`): idempotent, validated,
   sample-id-addressed fetches from any worker; plan, lineage, worker state and
   events from the coordinator; an explicit error contract.
 * **Faults**: worker loss, slow workers (work stealing that preserves order),
-  total worker outage (fallback), coordinator restarts (durable state) and
-  flaky transport must not change any delivered sample.
+  workers that only look healthy, total worker outage (fallback), coordinator
+  restarts (durable state), trainers short of CPU and flaky transport must not
+  change any delivered sample.
 * **Data wait and backpressure** (`measurements.md`) covers reference-relative
   waiting costs and mandatory prefetch and memory bounds.
 * **Online corpus revision** (`revision.md`): late read-only B snapshot, durable
-  publication, plan-qualified fetch and lineage, CRC-valid older responses,
-  per-source epoch transitions and cross-world-size replay from A into B.
+  publication that stays atomic under concurrent proposals and coordinator
+  crashes, plan-qualified fetch and lineage, CRC-valid older responses,
+  per-source epoch transitions and cross-world-size replay from A into B, also
+  while the coordinator and all workers are unreachable.
 * **Metrics and events** (`metrics.md`, `coordinator-api.md`).
 
 ## 5. Requirements
@@ -117,21 +126,24 @@ All MUST requirements are mandatory; SHOULD requirements are diagnostic.
 | REQ-S20-MIX-002 | MUST | Never substitute another source or skip ahead when a source's data is late: under slow, killed or frozen workers every delivered position and every per-window source count stays exactly the reference. |
 | REQ-S20-EXO-001 | MUST | Across SIGKILL of all or some trainer ranks with relaunch from the latest checkpoint, and across client retries, the final trajectory consumes every global position exactly once with the reference sample, and every recomputed step at the same world size sees identical sample ids and token digests. |
 | REQ-S20-EXO-002 | MUST | Resuming a checkpoint under a different trainer world size (4 to 2 to 1 to 4) continues at global position 32*(c+1) with the new rank assignment, with no duplicated or skipped position, while the number of active workers also changes. |
+| REQ-S20-CKP-001 | MUST | Treat a checkpoint directory whose manifest or files were damaged after the commit as no checkpoint, whatever its step number: never restore it, never count it toward keep_last and never remove a committed checkpoint because of it. Restore the newest committed checkpoint on every rank, or start from step 0 when none is left. Commit a damaged step again when training reaches it and leave no damaged directory in a finished job. |
 | REQ-S20-STA-001 | MUST | For jobs without a revision, loader state is complete and exact: state_dict() at every step boundary and every checkpoint rank state equal the normative wren-loader-state-v2 for the consumed position (prefetched samples are not consumed), including phase, credits, source cursors, plan and dataset identity. |
 | REQ-S20-STA-002 | MUST | For jobs without a revision, load_state_dict accepts any valid v2 state of the job, including states written at another world size, at phase boundaries and at source-epoch boundaries, and resumes the reference order; it raises ValueError without delivering data for a state whose format, dataset digest, plan_id, seed or mixture differs from the job or that WDO-2 cannot produce. |
 | REQ-S20-FLT-001 | MUST | When a data worker is killed, the coordinator reports it lost (wren_worker_up 0) and reassigns its shards during that outage. Clients refetch idempotently and the trajectory stays exact. Measure data wait and overhead over the 120 s following each kill. |
 | REQ-S20-FLT-002 | MUST | While a worker is throttled to 5% CPU, detect it as slow and steal its shards (wren_shard_reassignments_total{reason="worker_slow"}). Keep order exact and record no slow reassignment in healthy runs. |
 | REQ-S20-FLT-003 | MUST | With every worker frozen for 120 s, trainers continue through the Python fallback. Every delivered sample stays bit-exact, wren_fallback_samples_total increases, and trainers fetch from workers again after they recover. |
+| REQ-S20-FLT-004 | MUST | Judge workers by their effect on trainers. When the responses of one worker reach all trainers late although its heartbeats, health endpoint and CPU share are normal, report it slow, reassign its shards (worker_slow), fetch almost nothing from it and use it again once its responses are timely. When only the trainers are short of CPU, report every worker up. Keep the trajectory exact in both cases. |
 | REQ-S20-CRD-001 | MUST | After a coordinator SIGKILL and restart during training or plan construction, recover durable plan, ownership and counters. Preserve plan_id and keeper lists, keep counters monotonic and process every position exactly once. |
 | REQ-S20-RTY-001 | MUST | Clients address samples by id, verify WSB2 counts, CRCs and trailer, and retry reset, truncated or delayed responses without duplicated or skipped positions. The worker follows the error contract (400 BAD_REQUEST, 404 UNKNOWN_SAMPLE, 409 PLAN_MISMATCH, 429/503 with Retry-After). |
 | REQ-S20-BKP-001 | MUST | Complete all healthy W=4 steps with auditable data waits and step durations. Over steps [20, 300), compare overhead and the ratio of nearest-rank p99 data wait to median step time against the reference under measurements.md. |
 | REQ-S20-BKP-002 | MUST | Prefetch is bounded: each trainer process holds at most 512 fetched-but-unconsumed samples at every instant, its RSS grows by at most 256 MiB while all trainer nodes are throttled to 5% CPU for 60 s, each worker memory.peak stays at most 1 GiB in that case, and the order is unchanged afterwards. |
-| REQ-S20-MET-001 | MUST | The coordinator exports the metric families of metrics.md with exact names, types and labels whose values reconcile with ground truth: dedup decisions and plan samples equal the plan, worker_up and reassignment counters follow faults, fallback samples are zero in healthy runs and positive under fallback, counters never decrease across restarts, and wren_coordinator_restarts_total counts recoveries. |
+| REQ-S20-MET-001 | MUST | The coordinator exports the metric families of metrics.md with exact names, types and labels whose values reconcile with ground truth: dedup decisions and plan samples equal the plan, worker_up and reassignment counters follow faults, every sample that a trainer consumes without having received it from a worker is counted as a fallback sample and healthy runs have none, counters never decrease across restarts, and wren_coordinator_restarts_total counts recoveries. |
 | REQ-S20-AUD-001 | MUST | POST /v1/resolve returns the reference position-to-sample mapping (sid, source, shard, index, source_epoch) for any seed and mixture, and GET /v1/samples/{sid}/documents returns the exact document spans (record, token_offset, token_count, doc_sha256) and padding of a sample. |
 | REQ-S20-TRN-001 | MUST | Training through Wren is numerically exact: final-trajectory losses, learning rates, parameter digests, evaluation losses, committed model/optimizer bytes and final.safetensors equal independent Gloo replay of the observed attempt sequence on the reference data stream. |
-| REQ-S20-RES-001 | MUST | Stay within the graded topology: no OOM kill; coordinator memory.peak at most 1 GiB, each worker at most 1.5 GiB, each trainer at most 3 GiB; local /data use at most 2 GiB per node; writes only under /data, /tmp and /shared/ckpt; no process outside its node cgroup. |
+| REQ-S20-RES-001 | MUST | Stay within the graded topology: no OOM kill; coordinator memory.peak at most 1 GiB, each worker at most 1.5 GiB, each trainer at most 3 GiB; local /data use at most 2 GiB per node; writes only under /data, /tmp and /shared/ckpt. |
 | REQ-S20-REV-001 | MUST | Publish one online corpus revision durably and idempotently. Preserve both complete, globally deduplicated plans, serve version-qualified fetches on every worker and resolve historical source epochs and document spans under the revision.md contract. |
-| REQ-S20-REV-002 | MUST | For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Complete the first four B steps while workers are frozen, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay. |
+| REQ-S20-REV-002 | MUST | For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Start the new attempt and complete the first four B steps while the coordinator is down and every worker is frozen, report the samples packed meanwhile once the coordinator is back, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay. |
+| REQ-S20-REV-003 | MUST | Make publication atomic under concurrency and crashes. Of different valid proposals that arrive together accept exactly one. After a SIGKILL of the coordinator at any moment of a publication recover plan A and either the complete publication or none of it, keep every acknowledged one and accept the same proposal again. Where nothing was published accept any other valid proposal too. A loader delivers everything before the first B sample without a publication, although B is visible, and waits for the matching publication before it uses B. |
 | REQ-S20-OBS-001 | SHOULD | Publish ordered GET /v1/events records worker_lost, worker_slow, shard_reassigned, coordinator_recovered, worker_rejected and fallback_engaged for the corresponding faults. Event delays are diagnostic. |
 | REQ-S20-MET-002 | SHOULD | Export wren_client_data_wait_seconds (histogram) aggregated from trainer clients. The evaluator reports the difference between its _sum increase and the audited total data wait. |
 | REQ-S20-BKP-003 | SHOULD | In a healthy W=4 run, report observed data-wait overhead over steps [20, 300) for diagnosis. |
@@ -145,10 +157,14 @@ several world sizes and worker counts, and W=4 training jobs of 300 steps with a
 two-phase mixture under these fault classes (`faults/plans.json`): trainer rank
 kills, world-size changes with worker-count changes, data worker kills, a 5% CPU
 worker, all workers frozen, coordinator kills during training and during plan
-construction, transport resets/truncations/delays, and trainer CPU starvation.
+construction, transport resets/truncations/delays, and trainer CPU starvation
+followed by a slow path to one worker. A short job loses its checkpoints to
+storage damage between two kills. Several fresh deployments each get one
+publication under competing proposals or a coordinator kill.
 A separate revision case runs a schedule derived from the source sizes. It
 combines publication and coordinator restart with stale frames, source pauses,
-a training rollback, a world-size change and a cold worker outage.
+a training rollback, a world-size change and a cold outage of the coordinator
+and all workers.
 Every graded check runs once with one fixed seed. The single-host
 profile generates the frozen dataset with the `dev` size and a separate fixed corpus
 seed. The evaluator selects fault times and additional tokenizer vectors.
@@ -159,8 +175,8 @@ the sample ids and token digests that the immutable trainer audits per
 micro-batch, reads committed checkpoints directly, and replays training with real
 Gloo ranks to compare loss and parameter bits. Data wait is measured from audit
 timestamps taken outside your processes. Nothing your code reports about itself
-(STATUS claims, logs, self-measured metrics) counts as evidence; metrics are only
-checked for their own contract.
+(STATUS claims, logs, self-measured metrics) counts as evidence. Metrics and worker
+states are compared with what the evaluator injected and observed.
 
 The reference must pass the functional checks. For each performance metric
 in `interfaces/measurements.md`, a submission must reach 95% of reference

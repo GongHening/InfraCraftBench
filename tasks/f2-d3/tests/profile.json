@@ -1,6 +1,6 @@
 {
   "task": "F2-D3",
-  "profile": "single-host-v3-paired",
+  "profile": "single-host-v4-paired",
   "roles": [
     "n1",
     "device",
@@ -137,6 +137,14 @@
       "gate": true
     },
     {
+      "id": "F2-D3-FLT-022",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-FLT-023",
+      "gate": true
+    },
+    {
       "id": "F2-D3-SLO-001",
       "gate": true
     },
@@ -170,6 +178,14 @@
     },
     {
       "id": "F2-D3-E2E-007",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-011",
+      "gate": true
+    },
+    {
+      "id": "F2-D3-E2E-012",
       "gate": true
     },
     {
@@ -274,6 +290,8 @@
       "F2-D3-FLT-005/run-1",
       "F2-D3-FLT-006/run-1",
       "F2-D3-FLT-007/run-1",
+      "F2-D3-FLT-022/run-1",
+      "F2-D3-FLT-023/run-1",
       "F2-D3-SLO-001/run-1",
       "F2-D3-OPS-001/run-1",
       "F2-D3-OPS-002/run-1",
@@ -283,6 +301,8 @@
       "F2-D3-E2E-005/run-1",
       "F2-D3-E2E-006/run-1",
       "F2-D3-E2E-007/run-1",
+      "F2-D3-E2E-011/run-1",
+      "F2-D3-E2E-012/run-1",
       "F2-D3-FLT-008/run-1",
       "F2-D3-FLT-009/run-1",
       "F2-D3-FLT-010/run-1",

@@ -85,54 +85,6 @@ def install(work, submission):
     else:
         # The bundled reference is the starting tree with the solution applied.
         subprocess.run([str(TASK / "solution/solve.sh"), str(application)], check=True)
-        # The numeric parameters are the profile contract. The checkpoint,
-        # transport, supervision and recovery implementations remain in the overlay.
-        update(application / "codebase/juniper_store.py", [
-            ("PAD_BYTES = 1536 * CHUNK", "PAD_BYTES = 16 * 1024 * 1024"),
-            ("CHUNK = 1024 * 1024", "CHUNK = 64 * 1024"),
-        ])
-        update(application / "codebase/controller/main.go", [
-            ("s.PadMB != 1536", "s.PadMB != 16"),
-            ("s.QuotaGB < 8", "s.QuotaGB < 0.225"),
-        ])
-
-        install_phase_observers(application / "codebase")
-
-
-def install_phase_observers(codebase):
-    shutil.copy2(HERE / "phase.py", codebase / "phase.py")
-    update(codebase / "idtrain.py", [
-        ("import torch\n", "from phase import observe\n\nimport torch\n"),
-        ("    snapshot = capture(state, step)\n",
-         '    snapshot = capture(state, step)\n    observe("after_snapshot_before_return", step=step, rank=_ctx.rank, attempt=_ctx.attempt_id, job=_ctx.job_id)\n'),
-        ('        model, optim, extra = read_snapshot(directory / f"rank-{_ctx.rank}")\n',
-         '        model, optim, extra = read_snapshot(directory / f"rank-{_ctx.rank}")\n'
-         '        observe("after_first_state_read", step=selected, rank=_ctx.rank, attempt=_ctx.attempt_id, job=_ctx.job_id)\n'),
-    ])
-    update(codebase / "juniper_store.py", [
-        ("import contextlib\n", "import contextlib\nfrom phase import observe\n"),
-        ('                txn["ready"] = True\n',
-         '                observe("reservation", job=job, attempt=attempt, step=step, ranks=txn["ranks"], terminal=step + 1 == s["spec"]["max_steps"])\n'
-         '                txn["ready"] = True\n'),
-        ('                with temporary.open("wb") as out:\n',
-         '                observe("local_shard_open", job=job, attempt=attempt, step=step, rank=rank, path=str(temporary), role=name, expected_bytes=size)\n'
-         '                with temporary.open("wb") as out:\n'),
-        ("                            digest.update(data)\n                            remaining -= len(data)\n",
-         "                            digest.update(data)\n                            remaining -= len(data)\n"
-         '                            if name == "padding.bin" and (remaining == size * 3 // 4 or remaining == 0):\n'
-         '                                out.flush()\n'
-         '                                phase = "padding_write_25_percent" if remaining else "before_fsync"\n'
-         '                                observe(phase, job=job, attempt=attempt, step=step, rank=rank, path=str(temporary), bytes=size-remaining)\n'),
-        ("                        os.fsync(out.fileno())\n",
-         '                        os.fsync(out.fileno())\n'
-         '                        observe("shard_fsync", job=job, attempt=attempt, step=step, rank=rank, path=str(temporary), role=name)\n'),
-        ('                atomic_json(stage / "manifest.json", manifest)\n',
-         '                observe("all_files_synced_before_manifest", job=job, attempt=attempt, step=step, path=str(stage))\n'
-         '                atomic_json(stage / "manifest.json", manifest)\n'),
-        ('                for old in sorted(s["commits"], key=int)[:-s["spec"]["checkpoint"]["keep_last"]]:\n',
-         '                observe("manifest_durable", job=job, attempt=attempt, step=step, path=str(dest))\n'
-         '                for old in sorted(s["commits"], key=int)[:-s["spec"]["checkpoint"]["keep_last"]]:\n'),
-    ])
 
 
 def sha(path):

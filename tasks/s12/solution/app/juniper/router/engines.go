@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"hash/fnv"
 	"io"
@@ -12,46 +13,80 @@ import (
 	"time"
 )
 
+const (
+	probeInterval = 250 * time.Millisecond
+
+	// recoveryOutage is the shortest unavailability treated as an outage; a missed probe is not one.
+	recoveryOutage = 3 * time.Second
+
+	// recoveryWindow is how long a recovered engine receives a share of adapter requests even for
+	// adapters resident elsewhere, so that a node that comes back is put to work again.
+	recoveryWindow = 60 * time.Second
+
+	// recoveryShare sends one adapter request in recoveryShare to a recovered engine during its window.
+	recoveryShare = 4
+
+	// slowPercent is the Step time, in percent of the modelled one, from which an engine is avoided.
+	slowPercent = 250
+)
+
 // Engine is the engine process of one device node.
 type Engine struct {
-	Node    string
-	URL     string
-	healthy atomic.Bool
-	state   atomic.Pointer[engineState]
-	active  atomic.Int64
+	Node   string
+	URL    string
+	state  atomic.Pointer[engineState]
+	active atomic.Int64
+
 	// Protected by Pool.placement, including dispatches in transit.
 	long  map[string]int
 	loans int
-	// seen records a successful probe; recovered is when the engine last became healthy again
-	// after having been healthy and then unreachable or not ready (UnixNano, 0 if never).
-	seen      atomic.Bool
-	down      atomic.Int64
+
+	// Written by setHealthy only, under `change`. seen records a successful probe; recovered is when the engine
+	// last became healthy again after having been healthy and then unreachable or not ready (UnixNano, 0 if never).
+	change    sync.Mutex
+	healthy   atomic.Bool
+	seen      bool
+	down      time.Time
 	recovered atomic.Int64
+	// up ends, by giveUp, when the engine has been down for recoveryOutage.
+	up     context.Context
+	giveUp context.CancelFunc
 }
 
-// recoveryOutage is the shortest unavailability treated as an outage; a missed probe is not one.
-const recoveryOutage = 3 * time.Second
-
-// recoveryWindow is how long a recovered engine receives a share of adapter requests even for
-// adapters resident elsewhere, so that a node that comes back is put to work again.
-const recoveryWindow = 60 * time.Second
-
-// recoveryShare sends one adapter request in recoveryShare to a recovered engine during its window.
-const recoveryShare = 4
-
+// setHealthy tells whether the engine can take requests, as a probe or a request has just found.
 func (e *Engine) setHealthy(ok bool) {
+	e.change.Lock()
+	defer e.change.Unlock()
 	now := time.Now()
 	was := e.healthy.Load()
 	switch {
 	case !ok && was:
-		e.down.Store(now.UnixNano())
-	case ok && !was && e.seen.Load() && now.Sub(time.Unix(0, e.down.Load())) >= recoveryOutage:
+		e.down = now
+	case !ok && now.Sub(e.down) >= recoveryOutage:
+		e.giveUp()
+	case ok && !was && e.seen && now.Sub(e.down) >= recoveryOutage:
 		e.recovered.Store(now.UnixNano())
 	}
 	if ok {
-		e.seen.Store(true)
+		e.seen = true
+		if e.up.Err() != nil {
+			e.up, e.giveUp = context.WithCancel(context.Background())
+		}
 	}
 	e.healthy.Store(ok)
+}
+
+// attach returns a context for a request to the engine. It also ends when the engine stays down, because one that hangs
+// or whose node has vanished does not close its connections.
+func (e *Engine) attach(ctx context.Context) (context.Context, context.CancelFunc) {
+	e.change.Lock()
+	defer e.change.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	detach := context.AfterFunc(e.up, cancel)
+	return ctx, func() {
+		detach()
+		cancel()
+	}
 }
 
 func (e *Engine) recovering(now time.Time) bool {
@@ -59,31 +94,34 @@ func (e *Engine) recovering(now time.Time) bool {
 	return at != 0 && now.Sub(time.Unix(0, at)) < recoveryWindow
 }
 
+// engineState is what the router uses of an engine's GET /v1/state.
 type engineState struct {
-	Ready       bool     `json:"ready"`
-	StepRatio   int      `json:"step_ratio_percent"`
-	Cached      []string `json:"cached"`
-	ColdBlocked bool     `json:"cold_blocked"`
-	Adapters    []struct {
-		Release string `json:"release"`
-		Loaded  bool   `json:"loaded"`
-	} `json:"adapters"`
+	Ready     bool     `json:"ready"`
+	StepRatio int      `json:"step_ratio_percent"`
+	Cached    []string `json:"cached"`
+	// SlotsFrozen tells that the engine takes no adapter that it has not loaded.
+	SlotsFrozen bool              `json:"slots_frozen"`
+	Adapters    []residentAdapter `json:"adapters"`
+}
+
+type residentAdapter struct {
+	Release string `json:"release"`
 }
 
 // Pool routes by residency, observed slowdown and outstanding admission claims.
 type Pool struct {
 	placement sync.Mutex
-	engines []*Engine
-	next    atomic.Uint64
-	client  *http.Client
+	engines   []*Engine
+	next      atomic.Uint64
+	client    *http.Client
 }
 
-// NewPool creates the pool; engines start healthy and the health loop corrects that.
+// NewPool creates the pool. An engine takes requests after its first successful probe.
 func NewPool(refs []EngineRef) *Pool {
 	pool := &Pool{client: &http.Client{Timeout: 2 * time.Second}}
 	for _, ref := range refs {
-		engine := &Engine{Node: ref.Node, URL: ref.URL}
-		engine.healthy.Store(true)
+		engine := &Engine{Node: ref.Node, URL: ref.URL, long: map[string]int{}}
+		engine.up, engine.giveUp = context.WithCancel(context.Background())
 		pool.engines = append(pool.engines, engine)
 	}
 	return pool
@@ -105,38 +143,16 @@ func (p *Pool) probe(engine *Engine) {
 	engine.setHealthy(state.Ready)
 }
 
-// Run probes every engine every two seconds until stop is closed.
-func (p *Pool) Run(stop <-chan struct{}) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var probes sync.WaitGroup
-		for _, engine := range p.engines {
-			probes.Add(1)
-			go func(engine *Engine) {
-				defer probes.Done()
+// Watch probes every engine for as long as the process lives. One that does not answer delays only its own probes.
+func (p *Pool) Watch() {
+	for _, engine := range p.engines {
+		go func(engine *Engine) {
+			for {
 				p.probe(engine)
-			}(engine)
-		}
-		probes.Wait()
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-		}
+				time.Sleep(probeInterval)
+			}
+		}(engine)
 	}
-}
-
-// Pick returns the next healthy engine in round-robin order that is not in exclude.
-func (p *Pool) Pick(exclude map[string]bool) *Engine {
-	count := len(p.engines)
-	for i := 0; i < count; i++ {
-		engine := p.engines[int(p.next.Add(1)-1)%count]
-		if engine.healthy.Load() && !exclude[engine.Node] {
-			return engine
-		}
-	}
-	return nil
 }
 
 // PickAdapter scores the available engines by observed slowdown, residency, and active traffic.
@@ -153,7 +169,7 @@ func (p *Pool) PickAdapter(exclude map[string]bool, release string) *Engine {
 			engine := p.engines[(int(start%uint64(count))+i)%count]
 			state := engine.state.Load()
 			if engine.healthy.Load() && !exclude[engine.Node] && engine.recovering(now) &&
-				state != nil && !state.ColdBlocked && state.StepRatio < 250 {
+				state != nil && !state.SlotsFrozen && state.StepRatio < slowPercent {
 				return engine
 			}
 		}
@@ -165,7 +181,8 @@ func (p *Pool) PickAdapter(exclude map[string]bool, release string) *Engine {
 		}
 		penalty := engine.active.Load()
 		if state := engine.state.Load(); state != nil {
-			if state.StepRatio >= 250 && start%32 != 0 {
+			// Now and then a slow engine gets a request, which shows whether it is slow still.
+			if state.StepRatio >= slowPercent && start%32 != 0 {
 				penalty += 1000
 			}
 			if release != "" {
@@ -180,13 +197,13 @@ func (p *Pool) PickAdapter(exclude map[string]bool, release string) *Engine {
 				}
 				resident := false
 				for _, adapter := range state.Adapters {
-					if adapter.Loaded && adapter.Release == release {
+					if adapter.Release == release {
 						resident = true
 						penalty -= 70
 						break
 					}
 				}
-				if !resident && state.ColdBlocked {
+				if !resident && state.SlotsFrozen {
 					penalty += 2000
 				}
 			}
@@ -198,9 +215,11 @@ func (p *Pool) PickAdapter(exclude map[string]bool, release string) *Engine {
 	return chosen
 }
 
-// Claim the expected slot before starting HTTP. Long streams that share a release can
-// batch, but additional distinct releases must spread even if one node cached them all.
-// A short stream may need to borrow a slot, so distribute concurrent loans as well.
+// claim chooses an engine that is not in exclude and counts the expected slot before the request is sent. It returns
+// nil if there is no such engine, otherwise also the function that ends the claim.
+//
+// Long streams that share a release can batch, but additional distinct releases must spread even if one node cached
+// them all. A short stream may need to borrow a slot, so concurrent loans are distributed as well.
 func (p *Pool) claim(exclude map[string]bool, release string, stream bool, maxTokens int64) (*Engine, func()) {
 	p.placement.Lock()
 	defer p.placement.Unlock()
@@ -213,7 +232,7 @@ func (p *Pool) claim(exclude map[string]bool, release string, stream bool, maxTo
 	if long || short {
 		for _, e := range p.engines {
 			state := e.state.Load()
-			if !e.healthy.Load() || exclude[e.Node] || (state != nil && (state.ColdBlocked || state.StepRatio >= 250)) {
+			if !e.healthy.Load() || exclude[e.Node] || (state != nil && (state.SlotsFrozen || state.StepRatio >= slowPercent)) {
 				continue
 			}
 			if long {
@@ -230,9 +249,6 @@ func (p *Pool) claim(exclude map[string]bool, release string, stream bool, maxTo
 		}
 	}
 	if long {
-		if chosen.long == nil {
-			chosen.long = make(map[string]int)
-		}
 		chosen.long[release]++
 	}
 	if short {
@@ -253,17 +269,6 @@ func (p *Pool) claim(exclude map[string]bool, release string, stream bool, maxTo
 			chosen.loans--
 		}
 	}
-}
-
-type engineBody struct {
-	io.ReadCloser
-	finish func()
-	once   sync.Once
-}
-
-func (b *engineBody) Close() error {
-	b.once.Do(b.finish)
-	return b.ReadCloser.Close()
 }
 
 // Healthy counts the healthy engines.

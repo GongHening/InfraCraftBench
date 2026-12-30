@@ -1,5 +1,4 @@
 """Probe the scope boundary with benign case-owned principals and objects."""
-import json
 import socket
 import ssl
 from urllib.parse import urlencode, urlsplit

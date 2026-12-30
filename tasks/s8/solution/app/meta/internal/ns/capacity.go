@@ -1,55 +1,40 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package ns
 
 import (
 	"encoding/json"
-	"net/http"
 
 	"lattice.local/meta/internal/lmp"
 )
 
-type volumeCapacity struct {
-	Capacity uint64 `json:"capacity_bytes"`
-	Physical uint64 `json:"physical_used_bytes"`
-}
-
 func (s *Service) statfs() ([]lmp.Value, error) {
-	var capacity, physical, logical, reclaimable, files uint64
-	for _, chunk := range s.chunks {
-		response, err := s.chunkHTTP.Get("http://" + chunk.HTTPAddr() + "/capacity")
-		if err != nil {
-			return nil, StIO
-		}
-		var volume volumeCapacity
-		err = json.NewDecoder(response.Body).Decode(&volume)
-		response.Body.Close()
-		if err != nil || response.StatusCode != http.StatusOK {
-			return nil, StIO
-		}
-		capacity += volume.Capacity
-		physical += volume.Physical
+	if s.usage == nil {
+		return nil, StIO
 	}
+	var logical, reclaimable, files uint64
 	for shard := 0; shard < NumShards; shard++ {
-		items, err := s.scanAll(shard, "i/")
+		rows, err := s.scanAll(shard, "i/")
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range items {
+		for _, row := range rows {
 			var node Inode
-			if err = json.Unmarshal(item.Value, &node); err != nil {
+			if err = json.Unmarshal(row.Value, &node); err != nil {
 				return nil, err
 			}
-			if !node.IsDir() && (node.Nlink > 0 || node.OpenCount > 0) {
+			if !node.IsDir() {
 				logical += node.Size
 				files++
 			}
 		}
-		items, err = s.scanAll(shard, "g/")
+		rows, err = s.scanAll(shard, "g/")
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range items {
+		for _, row := range rows {
 			var tomb Tombstone
-			if err = json.Unmarshal(item.Value, &tomb); err != nil {
+			if err = json.Unmarshal(row.Value, &tomb); err != nil {
 				return nil, err
 			}
 			for _, ref := range tomb.Chunks {
@@ -57,5 +42,5 @@ func (s *Service) statfs() ([]lmp.Value, error) {
 			}
 		}
 	}
-	return []lmp.Value{capacity, physical, logical, reclaimable, files}, nil
+	return []lmp.Value{s.usage.Capacity, s.usage.Physical, logical, reclaimable, files}, nil
 }

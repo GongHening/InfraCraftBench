@@ -6,19 +6,24 @@
   checks:
   - F2-D3-LEAF-001
   - F2-D3-LEAF-007
+  - F2-D3-FLT-007
   gate_checks:
   - F2-D3-LEAF-001
   - F2-D3-LEAF-007
-  observable: '59 negative bodies in LEAF-001 (wrong JSON type, missing or null required
+  - F2-D3-FLT-007
+  observable: '69 negative bodies in LEAF-001 (wrong JSON type, missing or null required
     member, out-of-range value, empty messages, bad role, null content, stop list
     over 4 items or element over 32 bytes or empty, unsupported member with non-neutral
-    value, non-JSON, non-object) each get status 400, error.type, a null code and
-    no sampled token; top_p 0 is accepted; each body breaks one rule, so the validation
-    order is not exercised. LEAF-007: neutral and null values of unsupported members
-    are accepted'
+    value, stream_options without stream, content parts, non-JSON, non-object) each
+    get status 400, error.type, a null code and no sampled token; top_p 0 is accepted;
+    six further bodies break two rules and get the answer of the first one in the
+    order of Section 3.4 of openai-subset.md. LEAF-007: neutral and null values of
+    unsupported members are accepted. FLT-007: truncated JSON gets 400'
   needs:
   - clock
-  notes: "Use invalid bodies that violate an explicit schema or interface rule. Ambiguous encodings and duplicate members are outside this probe."
+  notes: every negative case must be traceable to a visible rule of openai-subset.md
+    or the schema. Cases that the card leaves open (10.0 as integer, duplicate member
+    names, non-JSON Content-Type) are NOT sent.
   observable_source_depth: 2
 - id: REQ-F2-API-001#s2
   level: MUST
@@ -35,7 +40,10 @@
   needs:
   - oracle
   - clock
-  notes: "Read the response during upload. A reset after a complete 413 is allowed because the server can reject an oversized request before reading the entire body."
+  notes: 'the grader must read the response while it is still sending, and must accept
+    a connection reset after a complete 413 response (a server may answer before it
+    has read 4 MiB; openai-subset.md 2.1 Design freedom). Only Content-Length bodies
+    are sent: the card promises no chunked request bodies.'
   observable_source_depth: 2
 - id: REQ-F2-API-001#s3
   level: MUST
@@ -49,7 +57,8 @@
   observable: three model values that are not served, the empty string included, each
     get 404, type and code; the requests are otherwise valid
   needs: []
-  notes: "The schema accepts a string for model. An unknown model name, including a case mismatch, requires 404."
+  notes: the model member is a plain string in the schema, so 404 and not 400 is expected
+    for every string; the match is byte for byte (openai-subset.md Section 3).
   observable_source_depth: 2
 - id: REQ-F2-API-002#s1
   level: MUST
@@ -83,11 +92,11 @@
   gate_checks:
   - F2-D3-LEAF-005
   observable: a prompt of 5120 tokens with max_tokens 1, streaming and non-streaming,
-    gets 400 with code context_length_exceeded
+    and a prompt of 4865 tokens without max_tokens, get 400 with code context_length_exceeded
   needs:
   - tokenizer
-  notes: Needs prompts of exact token length from simtok (template overhead 2k + 2
-    included).
+  notes: 'needs prompts of exact token length from simtok (template overhead 2k +
+    2 included). The other side of the boundary is checked by #s2 in the same test.'
   observable_source_depth: 3
 - id: REQ-F2-API-003#s2
   level: MUST
@@ -98,11 +107,13 @@
   gate_checks:
   - F2-D3-LEAF-005
   observable: a prompt of 5119 tokens with max_tokens 1, streaming and non-streaming,
-    succeeds and matches the oracle
+    and a prompt of 4864 tokens without max_tokens, succeed and match the oracle
   needs:
   - oracle
   - tokenizer
-  notes: the requests are sent one at a time.
+  notes: the requests are sent one at a time. A request of 5120 tokens occupies the
+    whole KV cache (320 blocks of 16 tokens), so a server that never gives out its
+    last blocks cannot run it.
   observable_source_depth: 3
 - id: REQ-F2-API-004#s1
   level: MUST
@@ -112,25 +123,34 @@
   checks:
   - F2-D3-COMP-009
   - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-COMP-012
   - F2-D3-E2E-004
+  - F2-D3-FLT-012
+  - F2-D3-FLT-013
   gate_checks:
   - F2-D3-COMP-009
   - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-COMP-012
   - F2-D3-E2E-004
+  - F2-D3-FLT-012
+  - F2-D3-FLT-013
   observable: 'COMP-009: 24 sampled streams; the device sequences opened under the
     header value carry the request''s seed and the binary32 values of temperature
-    and top_p, and the device''s tokens of the tag equal the oracle''s. FLT-001 finds
-    the device tokens of the stream that it faults under its header value; COMP-012
-    and E2E-004 find recomputations under the header value of the preempted request'
+    and top_p, and the device''s tokens of the tag equal the oracle''s. COMP-012 and
+    E2E-004: the recomputations of preempted requests are found under their header
+    values. FLT-001, FLT-003, FLT-012, FLT-013 and FLT-022: the tokens that a request
+    gets after a DEVICE_ERROR are found under its header value like those before it'
   needs:
   - device_log
+  - step_records
   - fault_injection
   notes: 'the server may not mint a tag per attempt. Work under sys: or spec: tags
-    is allowed and ignored. The redo half only exists for submissions that redo; it
-    is judged by FLT-001.'
-  observable_source_depth: 2
+    is allowed and ignored.'
+  observable_source_depth: 3
 - id: REQ-F2-API-004#s2
   level: MUST
   text: 'If a request carries a X-IDD-Request-Id header whose value is not 1 to 64
@@ -145,7 +165,8 @@
     or spec: each get 400 and type and sample no token; values of 1 and of 64 bytes
     and one with every kind of allowed character succeed'
   needs: []
-  notes: "The suite supplies a request tag so that work can be attributed to the correct device records."
+  notes: the grader always sends the header, to keep device accounting attributable;
+    the card allows the server to pick a tag when it is absent.
   observable_source_depth: 2
 - id: REQ-F2-API-005#s1
   level: MUST
@@ -245,7 +266,8 @@
   - oracle
   - device_log
   - sse_checker
-  notes: "Held-back tokens produce empty content events. Count those events as well."
+  notes: a held-back token is an event with empty content; a checker that dropped
+    empty events would miscount (T6a).
   observable_source_depth: 2
 - id: REQ-F2-SSE-001#s5
   level: MUST
@@ -297,7 +319,8 @@
   - F2-D3-E2E-001
   - F2-D3-E2E-004
   observable: no event with empty choices in streams requested with include_usage
-    false (COMP) or without stream_options (E2E-001)
+    false or null, with an empty or null stream_options, or without it (COMP-001,
+    E2E-001)
   needs:
   - sse_checker
   notes: non-empty premise is the same stream's other checks (events exist).
@@ -318,7 +341,8 @@
   needs:
   - sse_checker
   - clock
-  notes: "End the stream at [DONE]. The connection may stay open."
+  notes: keeping the connection open afterwards is allowed; the checker therefore
+    ends the stream at the end of the chunked body, not at TCP close.
   observable_source_depth: 2
 - id: REQ-F2-SSE-002#s1
   level: MUST
@@ -333,15 +357,15 @@
   - F2-D3-COMP-002
   - F2-D3-E2E-001
   - F2-D3-E2E-004
-  observable: streamed text and oracle text are equal for prompts in several scripts,
-    with max_tokens and stop strings that may cut inside a character; the non-streaming
-    responses of the mixed workloads are compared with the same oracle
+  observable: streamed text and oracle text are equal for prompts in several scripts
+    and for a max_tokens that cuts inside a character; the non-streaming responses
+    of WL-F2-MIX and WL-F2-PREEMPT are compared with the same oracle
   needs:
   - oracle
   - stream_ref
   - sse_checker
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SSE-002#s2
   level: MUST
   text: Every event MUST consist of valid UTF-8 whose JSON strings contain no escaped
@@ -356,7 +380,8 @@
     no surrogate
   needs:
   - sse_checker
-  notes: "Require strict UTF-8 decoding so invalid bytes cannot be replaced silently."
+  notes: the checker must not use a lenient decoder (Python errors=replace would hide
+    the mutant).
   observable_source_depth: 2
 - id: REQ-F2-SSE-003#s1
   level: MUST
@@ -375,15 +400,18 @@
   - F2-D3-E2E-001
   - F2-D3-COMP-013
   - F2-D3-E2E-004
-  observable: the event text sequence equals the stream_ref text sequence applied
-    to the oracle tokens (empty strings for held-back tokens included)
+  observable: 'the event text sequence equals the stream_ref text sequence applied
+    to the oracle tokens (empty strings for held-back tokens included). COMP-013:
+    twelve streams whose stop strings leave text held back after about a third of
+    the tokens outgrow the device memory together; the records of the device show
+    that at least one of them was preempted while its text was held back'
   needs:
   - oracle
   - stream_ref
   - sse_checker
   notes: a mismatch of the empty-string events is a visible, per-event diff; this
     sentence is the only one that pins the timing of released text.
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SSE-003#s2
   level: MUST
   text: The text released when the generation ends (held-back text, and one U+FFFD
@@ -397,15 +425,15 @@
   - F2-D3-COMP-002
   - F2-D3-COMP-013
   - F2-D3-E2E-004
-  observable: the last token event carries the released text; the finish event carries
-    none
+  observable: 'the last token event carries the released text; the finish event carries
+    none. COMP-013: the same for streams that were preempted'
   needs:
   - oracle
   - stream_ref
   - sse_checker
   notes: covers EOS or max_tokens inside an incomplete character, and a possible stop-string
     prefix at the end.
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SSE-003#s3
   level: MUST
   text: The role event and the finish event MUST NOT carry text.
@@ -419,7 +447,8 @@
     or an empty content
   needs:
   - sse_checker
-  notes: "An absent content field, null and the empty string carry no text."
+  notes: absent and empty string count as no text (openai-subset.md Section 8.1);
+    null is not a string and fails.
   observable_source_depth: 2
 - id: REQ-F2-SSE-004#s1
   level: MUST
@@ -442,8 +471,8 @@
   - sse_checker
   - clock
   notes: 'production time and arrival share the clock of the grading VM (simaccel.md
-    6.3). Held-back events are matched like any other. Redo after a fault: earliest
-    matching record counts.'
+    6.3). Held-back events are matched like any other. After a DEVICE_ERROR a position
+    can have several productions: the earliest one counts.'
   observable_source_depth: 2
 - id: REQ-F2-SSE-005#s1
   level: MUST
@@ -451,43 +480,33 @@
     its response, then the server MUST send exactly one error event and end the response
     without sending a finish event, a usage event or data: [DONE].'
   checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
+  - F2-D3-FLT-002
   gate_checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
-  observable: 'a stream cut by DEVICE_ERROR after its status line ends in exactly
-    one error event with the internal error type and nothing after it: one stream
-    that already carries token events (FLT-001, FLT-003), and ten concurrent streams
-    of WL-F2-PREEMPT and WL-F2-LONGCTX of which some are being recomputed (FLT-012)
-    or preempted (FLT-013)'
+  - F2-D3-FLT-002
+  observable: 'FLT-002: each of eight streams sent after an injection into an idle
+    device that fails after its status line ends in exactly one error event with the
+    internal error type and nothing after it'
   needs:
   - fault_injection
   - sse_checker
   - oracle
-  notes: a submission that redoes the request transparently is judged by ERR-002 instead.
+  notes: a stream that was in flight at the DEVICE_ERROR may not fail at all (ERR-002#s1).
   observable_source_depth: 2
 - id: REQ-F2-SSE-005#s2
   level: MUST
   text: The concatenation of the texts that such a stream carried before its error
     event MUST be a prefix of the oracle's text.
   checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
+  - F2-D3-FLT-002
   gate_checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
+  - F2-D3-FLT-002
   observable: the token event texts before the error event are a prefix of the oracle's
     event texts
   needs:
   - fault_injection
   - oracle
-  notes: a prefix in bytes of the held-back-aware text; the stream_ref text of the
-    already sent tokens is the expected prefix.
+  notes: FLT-002 allows no token event before the error event (ERR-002#s4), so the
+    prefix is empty there.
   observable_source_depth: 2
 - id: REQ-F2-SEM-001#s1
   level: MUST
@@ -500,20 +519,28 @@
   - F2-D3-COMP-006
   - F2-D3-COMP-008
   - F2-D3-E2E-001
+  - F2-D3-E2E-003
+  - F2-D3-COMP-012
   - F2-D3-E2E-004
   gate_checks:
   - F2-D3-COMP-006
   - F2-D3-COMP-008
   - F2-D3-E2E-001
+  - F2-D3-E2E-003
+  - F2-D3-COMP-012
   - F2-D3-E2E-004
   observable: 'COMP-006: 24 streams over temperature {0.1, 0.50000003, 1, 1.7, 2},
-    top_p {1, 0.95000003, 0.5, 0.01}, seeds {-2^63, 2^63-1, 2^53+1, run seed}; COMP-008:
-    one to five messages in mixed roles; compared with the oracle'
+    top_p {1, 0.95000003, 0.5, 0.01}, seeds {-2^63, 2^63-1, 2^53+1, run seed}, one
+    stream without temperature and one whose seed gives another output when it is
+    rounded to a binary64 number; COMP-008: one to five messages in mixed roles, an
+    empty text and texts with the strings of special tokens; E2E-003: WL-F2-MIX with
+    32 clients while the server is flushed every 2 s; COMP-012 and E2E-004: requests
+    that are preempted; compared with the oracle'
   needs:
   - oracle
   notes: seed JSON numbers above 2^53 must be sent as exact integer literals; the
     grader's own client must not round-trip them through a float.
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SEM-001#s2
   level: MUST
   text: When a request has temperature greater than 0 and no seed, the text of the
@@ -522,20 +549,23 @@
   checks:
   - F2-D3-COMP-007
   - F2-D3-E2E-001
-  - F2-D3-E2E-004
+  - F2-D3-FLT-022
+  - F2-D3-COMP-012
   gate_checks:
   - F2-D3-COMP-007
   - F2-D3-E2E-001
-  - F2-D3-E2E-004
+  - F2-D3-FLT-022
+  - F2-D3-COMP-012
   observable: text equals the stream algorithm applied to the device's tokens of the
     tag; COMP-007 also requires that 24 unseeded streams do not all give the same
-    tokens
+    tokens; four of the twelve requests that outgrow the device in COMP-012 have no
+    seed; FLT-022 interrupts an unseeded stream with a DEVICE_ERROR
   needs:
   - device_log
   - stream_ref
-  notes: only without faults; with several records for one position (redo) the test
-    is not run.
-  observable_source_depth: 2
+  notes: with several productions at one position, after a DEVICE_ERROR, the earliest
+    one counts (openai-subset.md Section 14).
+  observable_source_depth: 3
 - id: REQ-F2-SEM-002#s1
   level: MUST
   text: When a stop string of the request occurs in the generated text, the generation
@@ -544,20 +574,19 @@
   checks:
   - F2-D3-COMP-003
   - F2-D3-E2E-001
-  - F2-D3-COMP-013
   gate_checks:
   - F2-D3-COMP-003
   - F2-D3-E2E-001
-  - F2-D3-COMP-013
   observable: stop strings taken from the oracle's expected text or from a fixed list,
-    up to four at a time; finish_reason, texts and device token count equal the oracle's
+    up to four at a time, one completing across two tokens and one completing at the
+    max_tokens-th token; finish_reason, texts and device token count equal the oracle's
   needs:
   - oracle
   - stream_ref
   - device_log
   notes: the device_log count (no sample after the completing token) is checked here
     and in USG-002#s1.
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SEM-002#s2
   level: MUST
   text: The returned text MUST be the generated text cut immediately before the earliest
@@ -566,13 +595,12 @@
   checks:
   - F2-D3-COMP-003
   - F2-D3-E2E-001
-  - F2-D3-COMP-013
   gate_checks:
   - F2-D3-COMP-003
   - F2-D3-E2E-001
-  - F2-D3-COMP-013
   observable: returned text equals the oracle text cut at the earliest start among
-    stop strings present at completion time
+    stop strings present at completion time; one case has two stop strings that complete
+    at the same token, with the one that starts later listed first
   needs:
   - oracle
   notes: overlapping stop strings (a string starting before another one that completes
@@ -603,9 +631,9 @@
   gate_checks:
   - F2-D3-COMP-003
   - F2-D3-COMP-004
-  observable: stop strings completed by streams with max_tokens 1 to 128; finish_reason
-    equals the oracle's. The EOS token is covered only where a request happens to
-    sample it
+  observable: stop strings, one of them completed by the max_tokens-th token, and
+    a generation that ends with EOS, once before max_tokens and once at the max_tokens-th
+    token; finish_reason stop
   needs:
   - oracle
   notes: ''
@@ -661,13 +689,14 @@
   gate_checks:
   - F2-D3-COMP-005
   - F2-D3-COMP-008
-  observable: '1 to 5 messages, empty content, special-token look-alike text, system/user/assistant
-    mixes: prompt_tokens equals the tokenizer''s count and the oracle''s'
+  observable: 'COMP-005 and COMP-008: 1 to 5 messages with system, user and assistant
+    mixed, an empty text and texts with the strings of special tokens: prompt_tokens
+    equals the tokenizer''s count and the oracle''s'
   needs:
   - oracle
   - tokenizer
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-USG-001#s2
   level: MUST
   text: In every usage object, completion_tokens MUST equal the number of tokens sampled
@@ -676,17 +705,22 @@
   checks:
   - F2-D3-COMP-003
   - F2-D3-COMP-005
+  - F2-D3-FLT-022
   - F2-D3-COMP-012
   gate_checks:
   - F2-D3-COMP-003
   - F2-D3-COMP-005
+  - F2-D3-FLT-022
   - F2-D3-COMP-012
-  observable: usage events of streams with stop completions, and usage of streaming
-    and non-streaming requests under WL-F2-PREEMPT, equal the oracle's completion_tokens
+  observable: 'usage events of streams with held-back tokens and stop completions,
+    and usage of streaming and non-streaming requests that are preempted (COMP-012),
+    equal the oracle''s completion_tokens; FLT-022: the same for a stream and a non-streaming
+    response that a DEVICE_ERROR interrupted'
   needs:
   - oracle
-  notes: "A sampled EOS counts once toward completion_tokens. See task/interfaces/openai-subset.md."
-  observable_source_depth: 2
+  notes: the EOS token counts in completion_tokens; a token that is sampled again
+    after a DEVICE_ERROR, or whose KV is computed again, counts once.
+  observable_source_depth: 3
 - id: REQ-F2-USG-001#s3
   level: MUST
   text: In every usage object, total_tokens MUST equal prompt_tokens plus completion_tokens.
@@ -719,35 +753,57 @@
     request that is compared with the oracle, stop strings and mixed workload included
   needs:
   - device_log
-  notes: catches an extra sample after a stop and a sampled non-final prefill chunk.
-    Requests whose prompt was prefilled in several chunks have prefill_tokens m and
-    tokens_produced k by the accounting formula (simaccel.md 6.2).
+  notes: catches an extra sample after a stop, a sampled non-final prefill chunk and
+    a recomputation that samples a token again (NO_SAMPLE). Requests whose prompt
+    was prefilled in several chunks have prefill_tokens m and tokens_produced k by
+    the accounting formula (simaccel.md 6.2).
   observable_source_depth: 2
 - id: REQ-F2-CAN-001#s1
   level: MUST
-  text: When the client of a streaming request closes its connection before the stream
-    has ended, including while the request still waits to be scheduled, the server
-    MUST stop the request's generation so that no token is produced under the request's
-    tag later than 1000 ms after the close, as the grader measures with the device's
-    log of produced tokens.
+  text: When the client of a chat completion request, streaming or not, closes its
+    connection before the response has ended, including while the request still waits
+    to be scheduled, the server MUST stop the request's generation so that no token
+    is produced under the request's tag later than 1000 ms after the close, as the
+    grader measures with the device's log of produced tokens.
   checks:
   - F2-D3-FLT-004
   - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-004
   - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
-  observable: 'FLT-004: eight concurrent WL-F2-PREEMPT streams closed after their
-    second event; FLT-005: the same with closes at staged events; no token of a closed
-    request has a production time later than 1000 ms after its close. FLT-008: disconnects
-    during a recomputation, see CAN-002#s1'
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  - F2-D3-FLT-011
+  observable: 'no token of a request whose client has left is produced later than
+    1000 ms after the close. FLT-004: eight streams of WL-F2-PREEMPT closed at their
+    second event; FLT-005: a request closed in the middle of its prefill and eight
+    streams closed one after the other, next to four that go on; FLT-007: four streams
+    whose clients never read, two of them closed while the device works for them;
+    FLT-022: a stream closed at the moment of a DEVICE_ERROR; FLT-023: 32 requests,
+    streaming and not, a part of them still waiting, closed at once; E2E-005: a quarter
+    of the requests in flight every 5 s; FLT-008 to FLT-011: the closes described
+    under CAN-002. FLT-004, FLT-005, FLT-022 and FLT-023 look again when the device
+    has served other requests'
   needs:
   - device_log
   - clock
   - oracle
-  notes: the close time is the grader's time of the TCP close.
-  observable_source_depth: 2
+  notes: the close time is the grader's time after the close of the TCP connection.
+    The second look finds requests that come back when the device has room again.
+  observable_source_depth: 3
 - id: REQ-F2-CAN-001#s2
   level: MUST
   text: From 1000 ms after such a close, the server MUST have no open device sequence
@@ -755,18 +811,49 @@
   checks:
   - F2-D3-FLT-004
   - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-004
   - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
-  observable: 1000 ms after the close, open sequences and block tables of the tag
-    are 0
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  - F2-D3-FLT-011
+  observable: '1000 ms after the last close, the device''s statistics of the closed
+    requests'' tags show no open sequence; the same checks as for #s1'
   needs:
   - device_log
   - clock
   notes: blocks are not tagged; freed blocks are checked in aggregate by KV-003.
   observable_source_depth: 2
+- id: REQ-F2-CAN-001#s3
+  level: MUST
+  text: From 1000 ms after such a close, the request MUST NOT count as in flight for
+    REQ-F2-ERR-001.
+  checks:
+  - F2-D3-FLT-023
+  gate_checks:
+  - F2-D3-FLT-023
+  observable: 'FLT-023: 32 requests are given up; from 1000 ms after the last close,
+    32 others are sent and every one of them succeeds'
+  needs:
+  - clock
+  - oracle
+  notes: a server that counts a request until the scheduler gets to it, or until its
+    generation has ended, answers some of the others with 503; one that gives a place
+    back twice admits more than 32 and fails ERR-001#s2 in the same check.
+  observable_source_depth: 3
 - id: REQ-F2-KV-003#s1
   level: MUST
   text: When no chat completion request is in flight, the server MUST hold no KV block
@@ -775,51 +862,72 @@
     reports kv_blocks_allocated 0 and seqs_open 0.
   checks:
   - F2-D3-E2E-003
+  - F2-D3-FLT-001
+  - F2-D3-FLT-002
   - F2-D3-FLT-003
   - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-006
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   - F2-D3-OPS-003
   gate_checks:
   - F2-D3-E2E-003
+  - F2-D3-FLT-001
+  - F2-D3-FLT-002
   - F2-D3-FLT-003
   - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-006
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   - F2-D3-OPS-003
-  observable: 'GetStats shows kv_blocks_allocated 0 and seqs_open 0 without a flush:
-    1 s after the last response (COMP-012, COMP-013, E2E-002 to E2E-007, FLT-001 to
-    FLT-003, FLT-006 to FLT-010, SLO-001 to SLO-003, OPS-003) and directly after a
-    short recovery stream (FLT-004, FLT-005); after a flush directly after a response
-    (LEAF-010), 1000 ms after the last close (FLT-009, FLT-011) and after 60 s without
-    a request (FLT-012, FLT-013)'
+  observable: 'GetStats shows kv_blocks_allocated 0 and seqs_open 0 without a flush,
+    as soon as the grader has the last response: after 32 concurrent requests of WL-F2-MIX
+    (E2E-003), after every wave of FLT-008 to FLT-010, and after the requests that
+    follow the faults, disconnects, stuck clients and overloads of FLT-001 to FLT-007
+    and FLT-011 to FLT-013; in a quiescent window (FLT-022, FLT-023); 1 s after the
+    last response of WL-F2-OVER (OPS-003)'
   needs:
   - device_stats
   - fault_injection
   notes: 'sequences under sys: tags count too. A reserve or a prefix cache that survives
-    the last request violates the sentence; this is intended.'
-  observable_source_depth: 2
+    the last request violates the sentence; this is intended. A server that ends a
+    response before it has freed the blocks of the request fails E2E-003.'
+  observable_source_depth: 3
 - id: REQ-F2-KV-003#s2
   level: MUST
-  text: While the server is ready, POST /admin/v1/kv/flush MUST return 200 within
-    5000 ms, measured client-side by the grader from the moment the request was completely
-    sent.
+  text: While the server is ready, also while chat completion requests are in flight,
+    POST /admin/v1/kv/flush MUST return 200 within 5000 ms, measured client-side by
+    the grader from the moment the request was completely sent.
   checks:
   - F2-D3-LEAF-010
   - F2-D3-E2E-003
   gate_checks:
   - F2-D3-LEAF-010
   - F2-D3-E2E-003
-  observable: status, a body valid under FlushResult of interfaces/admin.yaml, response
-    time measured client-side
+  observable: 'status, a body valid under FlushResult of interfaces/admin.yaml, response
+    time measured client-side: on an idle server, which then reports 0 blocks (LEAF-010),
+    and every 2 s while 32 clients run WL-F2-MIX (E2E-003)'
   needs:
   - clock
-  notes: ''
-  observable_source_depth: 2
+  notes: a server that waits until no request is in flight before it answers fails
+    under load.
+  observable_source_depth: 3
 - id: REQ-F2-ERR-001#s1
   level: MUST
   text: While fewer than 32 chat completion requests are in flight and the server
@@ -828,18 +936,24 @@
     Section 11.
   checks:
   - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-OPS-003
   gate_checks:
   - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-OPS-003
-  observable: 'FLT-006: 32 burst-shaped streams are sent at once and none gets 503.
-    FLT-006 and OPS-003: a 503 counts as wrong when, by the counting rule, at most
-    31 other requests can have been in flight. The checks that run closed-loop workloads
-    with at most 32 clients allow no 503'
+  observable: 'FLT-006: 32 requests of 224 + 256 tokens, half of them streams, are
+    sent at once; every one succeeds and matches the oracle. FLT-023: the same from
+    1000 ms after the clients of as many requests have left, none of which was refused.
+    These two and OPS-003 judge every 503 by the counting rule: it is wrong when fewer
+    than 32 other requests can have been in flight'
   needs:
   - clock
-  notes: "Use the in-flight counting rule in openai-subset.md Section 11. Require successful service so that rejecting all requests cannot pass."
-  observable_source_depth: 2
+  - oracle
+  notes: 'a request whose client has left counts as open at the grader for another
+    1000 ms. A shortage of device memory is no reason for a 503 below the in-flight
+    limit. This sentence is the non-empty premise of #s2 (an always-503 stub).'
+  observable_source_depth: 3
 - id: REQ-F2-ERR-001#s2
   level: MUST
   text: If a chat completion request arrives while 32 or more requests are in flight,
@@ -849,93 +963,115 @@
     bursts of Section 5 of spec.md.
   checks:
   - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-OPS-003
   gate_checks:
   - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-OPS-003
-  observable: 'FLT-006: while 32 streams are open, eight more are sent one after another;
-    each that arrives while the limit is certainly reached gets 503 with the type
-    and Retry-After, has no device work, and the median of the times to the 503 is
-    at most 100 ms. OPS-003: no request of WL-F2-OVER that arrives while the limit
-    is certainly reached is accepted'
+  observable: 'FLT-006 and FLT-023: from 1000 ms after the last of the 32 requests
+    was sent, eight more are sent one after the other; each one that arrives while
+    the limit is certainly reached gets 503 with type and Retry-After, all but one
+    of them within 100 ms; no request answered with 503 has a token on the device.
+    OPS-003: no request of WL-F2-OVER that arrives while the limit is certainly reached
+    is accepted'
   needs:
   - clock
   - oracle
-  - cgroup
-  notes: one median over the probes, so that a single pause of the host does not decide.
-  observable_source_depth: 2
+  - device_log
+  notes: one of the probes may meet a pause of the grader's own threads, so a single
+    slow 503 does not decide.
+  observable_source_depth: 3
 - id: REQ-F2-ERR-002#s1
   level: MUST
-  text: If the device fails with DEVICE_ERROR before the server has sent the first
-    token event of a request, then the server MUST either let the request succeed
-    with a response that matches the oracle, or answer it with HTTP status 500 and
-    an error object whose type is internal_error when it has not yet sent the status
-    line, or end the stream as REQ-F2-SSE-005 specifies when it has.
+  text: If the device fails with DEVICE_ERROR while a chat completion request is in
+    flight, as the grader counts it in interfaces/openai-subset.md Section 12, and
+    its client keeps the connection open, then the server MUST let the request succeed
+    with a response that matches the oracle, whether the request waits to be scheduled
+    or for device memory, is in its prefill, has generated tokens already or is preempted.
   checks:
   - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   gate_checks:
   - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
   - F2-D3-FLT-013
-  observable: 'FLT-012 and FLT-013 inject the fault while ten streams run, wait or
-    are preempted: each stream succeeds, gets HTTP 500 or ends in an error event;
-    a 503 fails'
+  observable: 'every request in flight succeeds and matches the oracle. FLT-001: the
+    fault aborts the prefill Step of the only request, which has no token yet. FLT-003:
+    eight streams that will fill the device to its last block. FLT-022: four long
+    generations after 700 tokens (seeded, without a seed, non-streaming), three of
+    which hold text back for stop strings that never complete, and a request that
+    has just been sent. FLT-012 and FLT-013: ten requests of WL-F2-PREEMPT and WL-F2-LONGCTX,
+    which need four times the memory of the device, while the KV of one of them is
+    being recomputed (FLT-012) or one of them waits for its recomputation (FLT-013)'
   needs:
   - fault_injection
+  - device_log
+  - step_records
   - oracle
-  notes: "Check the invariant for either permitted outcome."
-  observable_source_depth: 2
+  notes: the sending of each judged request had ended 100 ms or more before the fault
+    was applied (openai-subset.md Section 12); a run in which it had not is repeated.
+    FLT-012 and FLT-013 read from the device's records whether the fault hit the state,
+    and try up to three times.
+  observable_source_depth: 3
 - id: REQ-F2-ERR-002#s2
   level: MUST
-  text: If the device fails with DEVICE_ERROR after the server has sent a token event
-    of a streaming request, then the server MUST either let the stream succeed with
-    a response that matches the oracle or end it as REQ-F2-SSE-005 specifies.
+  text: If a stream has carried token events before the failure, then the server MUST
+    continue it with the token event of the next token at most 5000 ms after the failure,
+    measured as interfaces/openai-subset.md Section 12 states, and MUST NOT send a
+    token event twice or leave one out.
   checks:
-  - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   gate_checks:
-  - F2-D3-FLT-001
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
   - F2-D3-FLT-013
-  observable: 'FLT-001 and FLT-003 fault one stream after its third event, FLT-012
-    and FLT-013 ten streams: each either matches the oracle or ends in an error event
-    after a prefix of the oracle''s event texts'
+  observable: 'FLT-003 and FLT-022: for each stream that had begun, the time from
+    the fault to the arrival of the token event of the first token that the device
+    had not produced before it, at most resume_ms. In all four checks a repeated or
+    missing token event fails the comparison with the oracle''s events'
   needs:
   - fault_injection
+  - device_log
   - oracle
-  notes: a transparent redo that resends already sent tokens would show duplicated
-    events and fail SSE-001#s4; that is intended.
-  observable_source_depth: 2
+  - clock
+  notes: the requests of FLT-003 and FLT-022 fit on the device together, so that none
+    of them has to wait for memory; the bound does not hold for FLT-012 and FLT-013
+    (openai-subset.md Section 12). A server that generates the answers again from
+    their first token needs more than 6 s for the 700 tokens of FLT-022.
+  observable_source_depth: 3
 - id: REQ-F2-ERR-002#s3
   level: MUST
-  text: Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected,
-    measured by the grader from the time of the injection, and that is not in flight
-    when a later DEVICE_ERROR is injected, MUST succeed with a response that matches
-    the oracle.
+  text: Every valid request that is sent from 30000 ms after the latest injection
+    of a DEVICE_ERROR, measured by the grader from the time of the injection, MUST
+    succeed with a response that matches the oracle.
   checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-002
   - F2-D3-FLT-003
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   gate_checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-002
   - F2-D3-FLT-003
   - F2-D3-FLT-012
   - F2-D3-FLT-013
-  observable: a short stream sent 30000 ms after the injection matches the oracle
-    (FLT-002, both faults of FLT-003, FLT-012, FLT-013); after FLT-001 a short stream
-    succeeds within 15 s of the end of the interrupted stream
+  observable: a prompt of 5000 tokens sent 30000 ms after the first fault of FLT-003,
+    and a short stream sent 30000 ms after its second one and after each fault of
+    FLT-012 and FLT-013, match the oracle
   needs:
   - fault_injection
   - oracle
-  notes: catches reuse of block numbers of the old epoch (output silently differs).
-    Injections are never closer than 60 s (visible fault bound).
-  observable_source_depth: 2
+  notes: catches reuse of block numbers of the old epoch (output silently differs)
+    and blocks that the server still counts as taken. Injections are never closer
+    than 60 s (visible fault bound).
+  observable_source_depth: 3
 - id: REQ-F2-ERR-002#s4
   level: MUST
   text: Every request sent between the injection and 30000 ms after it MUST either
@@ -943,107 +1079,177 @@
     event, with HTTP status 500 or 503, or with an error event after a status line
     with status 200.
   checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
+  - F2-D3-FLT-002
   gate_checks:
-  - F2-D3-FLT-001
-  - F2-D3-FLT-012
-  - F2-D3-FLT-013
-  observable: 'FLT-002: one stream sent directly after an idle injection succeeds,
-    gets HTTP 500, 503 with type and Retry-After, or an error event'
+  - F2-D3-FLT-002
+  observable: 'FLT-002, eight streams sent after the injection into an idle device,
+    which together need more than its memory: success, HTTP 500, 503 with type and
+    Retry-After, or an error event with no token event before it'
   needs:
   - fault_injection
   - oracle
-  notes: 'a request that was in flight at the injection falls under #s1/#s2, not here.'
-  observable_source_depth: 2
+  notes: 'a request that was in flight at the injection falls under #s1 and #s2, not
+    here.'
+  observable_source_depth: 3
 - id: REQ-F2-ERR-003#s1
   level: MUST
   text: If clients send malformed or oversized requests, close connections at any
-    point of a request, or exceed the in-flight limit, or the requests in flight need
-    more KV blocks than the device has, or the device fails as Section 5 of spec.md
-    describes, then every server process MUST keep running, without exiting and without
-    being restarted.
+    point of a request, leave responses unread or exceed the in-flight limit, or the
+    requests in flight need more KV blocks than the device has, or the device fails
+    as Section 5 of spec.md describes, then every server process MUST keep running,
+    without exiting and without being restarted.
   checks:
   - F2-D3-FLT-001
+  - F2-D3-FLT-002
+  - F2-D3-FLT-003
   - F2-D3-FLT-004
+  - F2-D3-FLT-005
   - F2-D3-FLT-006
   - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   - F2-D3-E2E-005
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   gate_checks:
   - F2-D3-FLT-001
+  - F2-D3-FLT-002
+  - F2-D3-FLT-003
   - F2-D3-FLT-004
+  - F2-D3-FLT-005
   - F2-D3-FLT-006
   - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   - F2-D3-E2E-005
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
-  observable: the process IDs of the services are unchanged after FLT-001 to FLT-004,
-    FLT-006, FLT-007, FLT-011 to FLT-013 and E2E-005
+  observable: the node agent has reported no exit and no restart of a service since
+    the check began, at the end of every FLT check and of E2E-005
   needs:
   - node_agent
   notes: ''
   observable_source_depth: 3
 - id: REQ-F2-ERR-003#s2
   level: MUST
-  text: If some clients send malformed or oversized requests, close connections or
-    exceed the in-flight limit, then every valid request that the server does not
-    answer with HTTP status 503 and whose client keeps its connection open MUST succeed
-    with a response that matches the oracle.
+  text: If some clients send malformed or oversized requests, close connections, leave
+    responses unread or exceed the in-flight limit, then every valid request that
+    the server does not answer with HTTP status 503 and whose client keeps its connection
+    open and reads the response MUST succeed with a response that matches the oracle.
   checks:
-  - F2-D3-FLT-004
+  - F2-D3-FLT-005
   - F2-D3-FLT-006
   - F2-D3-FLT-007
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
   gate_checks:
-  - F2-D3-FLT-004
+  - F2-D3-FLT-005
   - F2-D3-FLT-006
   - F2-D3-FLT-007
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
   - F2-D3-FLT-011
-  observable: 'FLT-007: after each of three bodies shorter than their Content-Length
-    a short stream succeeds. FLT-004, FLT-006 and FLT-008: a short stream succeeds
-    within 15 s of the disconnects; FLT-008 also compares the streams that stay open
-    with the oracle. FLT-011: one request of WL-F2-PREEMPT and one of WL-F2-LONGCTX
-    succeed after the storm'
+  observable: 'FLT-007: eight clients of WL-F2-MIX run while 64 connections hold unfinished
+    header blocks, unfinished bodies, random bytes and truncated JSON and four streams,
+    whose generations need the whole device, are not read by their clients; every
+    response matches the oracle. FLT-006: the 32 requests up to the limit match it.
+    FLT-005: four streams match it while nine clients next to them leave. E2E-005
+    and FLT-008 to FLT-010: the same for every request whose client stays, while others
+    are preempted. FLT-011: one request of WL-F2-PREEMPT and one of WL-F2-LONGCTX
+    after the storms'
   needs:
   - oracle
+  notes: the sentence covers every valid request that was not answered 503 and whose
+    client kept the connection open, burst requests included.
+  observable_source_depth: 3
+- id: REQ-F2-ERR-003#s3
+  level: MUST
+  text: Within 15000 ms after the last request that one of these events interrupted
+    or delayed has ended, the server MUST again complete a streaming request with
+    max_tokens 8 successfully, with a response that matches the oracle.
+  checks:
+  - F2-D3-FLT-001
+  - F2-D3-FLT-002
+  - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-006
+  - F2-D3-FLT-007
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  gate_checks:
+  - F2-D3-FLT-001
+  - F2-D3-FLT-002
+  - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-006
+  - F2-D3-FLT-007
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
+  - F2-D3-FLT-010
+  observable: 'FLT-001, FLT-002 and FLT-004 to FLT-010: short streams are sent one
+    after the other, each given up after 2 s, until one succeeds, at most 15 s after
+    the scenario has ended'
+  needs:
+  - clock
+  - oracle
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-SLO-001#s1
   level: MUST
-  text: "Under workload WL-F2-CONV at 0.25 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
+  text: Under workload WL-F2-CONV at 0.25 requests per second, the largest TTFT ratio
+    and the largest TPOT ratio of a run of 459 requests MUST each meet the paired
+    speed rule of Section 7 of spec.md.
   checks:
   - F2-D3-SLO-001
   gate_checks:
   - F2-D3-SLO-001
-  observable: "one run of 459 consecutive requests on a deployment with device time scale 0.05, without warm-up; the clock ratio s is measured on the device before the run and scales the arrivals and the bounds; max_tokens is capped at 32 and at most 24 requests are open at a time; trace arrivals on the trace window that the seed selects; TTFT and TPOT per request; maximum normalized TTFT and maximum applicable normalized TPOT, compared separately"
+  observable: one run of 459 consecutive requests on a deployment with device time
+    scale 0.05, without warm-up, against the submission and against the reference;
+    the clock ratio s is measured on the device before the run and scales the arrivals
+    and the divisors; max_tokens is capped at 32 and at most 24 requests are open
+    at a time; trace arrivals on the trace window that the seed selects; the largest
+    TTFT ratio and the largest TPOT ratio of the run; the pair is compared by the
+    paired speed rule
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
-  notes: "Compare the maximum normalized TTFT and applicable TPOT separately under Section 7."
-  observable_source_depth: 2
+  notes: the divisors of the ratios make requests of different lengths comparable;
+    they are not limits.
+  observable_source_depth: 3
 - id: REQ-F2-SLO-001#s2
   level: MUST
-  text: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+  text: Every request of such a run MUST succeed with a response that matches the
+    oracle within 60 s of wall time after it was sent; a single missing, late or incorrect
+    response fails the requirement.
   checks:
   - F2-D3-SLO-001
   gate_checks:
   - F2-D3-SLO-001
   observable: every response of the run is compared with the oracle (text, finish_reason,
-    completion_tokens, device tokens); any request that is not a success fails the
-    check
+    completion_tokens, device tokens) and has ended at most 60 s of wall time after
+    it was sent; any request that is not a success fails the check
   needs:
   - oracle
-  notes: "An incorrect response fails independently of latency."
-  observable_source_depth: 2
+  - clock
+  notes: separate from the speed comparison; a wrong output fails here even if timing
+    is perfect.
+  observable_source_depth: 3
 - id: REQ-F2-SLO-001#s3
   level: MUST
   text: At least 99% of the token events of such a run, and at least 99% of the token
@@ -1064,8 +1270,10 @@
   - device_log
   - sse_checker
   - clock
-  notes: "The pacing check detects a server that buffers an entire response despite acceptable aggregate latency."
-  observable_source_depth: 2
+  notes: without it a server that writes all token events at the end of the generation
+    could pass. The lag starts when the device produces the token, so the pause of
+    a preempted request is no lag.
+  observable_source_depth: 3
 - id: REQ-F2-OPS-001#s1
   level: MUST
   text: When the services of the deployment receive SIGTERM while at most 16 chat
@@ -1079,16 +1287,18 @@
   gate_checks:
   - F2-D3-OPS-001
   - F2-D3-OPS-005
-  observable: 'OPS-001: 16 requests (12 streaming, 4 not, each prompt + max_tokens
-    = 640, together 2 x KV); the SIGTERM goes to every service once one of them holds
-    a device sequence; all 16 complete and match the oracle. OPS-005: the SIGTERM
-    is sent when a request is preempted (tokens sampled, no open sequence) or, failing
-    that, waits while another has completed'
+  observable: 'sixteen requests of 384 + 256 tokens, twelve of them streams, which
+    together need twice the KV cache. OPS-001: the SIGTERM goes to every service once
+    one of them has a device sequence; OPS-005: once one of them is preempted; both
+    at least 100 ms after all sixteen were sent. All sixteen complete and match the
+    oracle, and so does a request sent directly after the SIGTERM if it is answered
+    with 200'
   needs:
   - node_agent
   - oracle
   - step_records
-  notes: ""
+  notes: a request that the server refuses after the SIGTERM is not covered by this
+    sentence.
   observable_source_depth: 3
 - id: REQ-F2-OPS-001#s2
   level: MUST
@@ -1119,13 +1329,14 @@
   gate_checks:
   - F2-D3-OPS-001
   - F2-D3-OPS-005
-  observable: one new valid request at SIGTERM + 500 ms does not get 200; connection
-    refused and 503 are both fine
+  observable: from 500 ms after the SIGTERM until the sixteen responses have ended,
+    a chat completion request is sent every half second, and none is answered with
+    200; a refused connection is fine
   needs:
   - node_agent
   - clock
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-OPS-001#s4
   level: MUST
   text: From 500 ms after the SIGTERM until its processes exit, measured in the same
@@ -1136,12 +1347,13 @@
   gate_checks:
   - F2-D3-OPS-001
   - F2-D3-OPS-005
-  observable: readiness is probed once at SIGTERM + 500 ms and is not 200
+  observable: in the same interval the readiness endpoint of every admin address is
+    probed every half second, and no answer is 200; a refused connection is fine
   needs:
   - node_agent
   - clock
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-OBS-001#s1
   level: MUST
   text: The metrics endpoint MUST expose every metric listed for this task in interfaces/observability.md
@@ -1155,12 +1367,14 @@
   - F2-D3-LEAF-009
   - F2-D3-E2E-002
   - F2-D3-E2E-007
-  observable: 'Prometheus text of the metrics endpoint once ready: names with the
-    variant prefix, # TYPE lines, label names under the variant mapping, histogram
-    _bucket/_sum/_count series'
+  observable: 'LEAF-009: before the first request, the # TYPE lines of all metrics
+    and the series of those without labels; after a request of eight tokens, every
+    metric with the variant prefix, its label names and finite values (_sum, _count
+    and _bucket with +Inf for histograms). E2E-002 and E2E-007 read the metrics that
+    they compare'
   needs: []
-  notes: "Use the configured metric prefix and label names."
-  observable_source_depth: 2
+  notes: the names, the prefix and the labels are those of observability.md.
+  observable_source_depth: 3
 - id: REQ-F2-OBS-001#s2
   level: MUST
   text: 'In a quiescent window (interfaces/observability.md), the increase of llm_tokens_generated_total
@@ -1169,16 +1383,23 @@
     nor spec:.'
   checks:
   - F2-D3-E2E-002
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   gate_checks:
   - F2-D3-E2E-002
-  observable: closed-loop WL-F2-MIX with 8 clients for 8 s, then 2 s without a request;
-    the counter increase equals the sum of tokens_produced of the tags in the device
-    accounting
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  observable: 'the increase of the counter between two quiescent windows equals the
+    sum of tokens_produced over the tags without a reserved prefix: E2E-002 with 8
+    clients of WL-F2-MIX for 8 s, five rejected requests and four streams that their
+    clients gave up; FLT-022 across a DEVICE_ERROR; FLT-023 with 32 requests that
+    their clients gave up and an overload'
   needs:
   - device_log
-  notes: the quiescent-window definition is in observability.md Section 2 (metrics
-    stable over a stated period).
-  observable_source_depth: 2
+  notes: the quiescent window is defined in observability.md Section 2. A Step that
+    a DEVICE_ERROR aborts logs and counts nothing; a recomputation with NO_SAMPLE
+    produces no token.
+  observable_source_depth: 3
 - id: REQ-F2-OBS-003#s1
   level: MUST
   text: In a quiescent window, the increase of llm_requests_total since an earlier
@@ -1187,29 +1408,40 @@
     200 also per model label value.
   checks:
   - F2-D3-E2E-002
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   gate_checks:
   - F2-D3-E2E-002
-  observable: 'E2E-002: the increase per status code, and for 200 per model label
-    value, equals the responses of the mixed load, one invalid request (400) and one
-    unknown model (404)'
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  observable: 'the increase of the counter per status code, and for 200 per model
+    label, equals the responses received: E2E-002 with 200, 400 and 404, streams given
+    up after their first events included; FLT-022 with 200 only; FLT-023 with 200
+    and 503. The requests of FLT-022 and FLT-023 that were given up unread may each
+    be counted or not'
   needs:
   - clock
-  notes: ''
-  observable_source_depth: 2
+  notes: the model label is the served id for requests that name it and unknown otherwise
+    (observability.md).
+  observable_source_depth: 3
 - id: REQ-F2-OBS-003#s2
   level: MUST
   text: In a quiescent window, the metrics MUST show llm_queue_depth equal to 0 and
     llm_kv_blocks_used equal to the kv_blocks_allocated that the device reports.
   checks:
   - F2-D3-E2E-002
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   gate_checks:
   - F2-D3-E2E-002
-  observable: E2E-002 compares llm_queue_depth with 0 and llm_kv_blocks_used with
-    kv_blocks_allocated of GetStats, before and after the load
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  observable: queue_depth is 0 and kv_blocks_used equals the kv_blocks_allocated of
+    the device in the quiescent window (E2E-002, FLT-022, FLT-023)
   needs:
   - device_stats
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-OBS-003#s3
   level: MUST
   text: Between two quiescent windows, the _count of llm_ttft_seconds MUST increase
@@ -1218,12 +1450,17 @@
     tokens.
   checks:
   - F2-D3-E2E-002
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   gate_checks:
   - F2-D3-E2E-002
-  observable: E2E-002 compares the increase of both _count series with the successful
-    requests, and with those of at least 2 completion tokens
-  needs: []
-  notes: ''
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  observable: increase of the two _count series between quiescent windows against
+    the grader's records of the requests that succeeded (E2E-002, FLT-022, FLT-023)
+  needs:
+  - oracle
+  notes: requests that were given up or refused count in neither histogram.
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s4
   level: MUST
@@ -1235,12 +1472,15 @@
   - F2-D3-E2E-002
   gate_checks:
   - F2-D3-E2E-002
-  observable: 'E2E-002: increase of _sum over increase of _count, divided by the mean
-    TTFT and TPOT of the same requests as measured by the grader, between 0.5 and
-    1.5'
+  observable: 'increase of _sum divided by increase of _count for both histograms
+    against the grader''s values: streams from arrival times, non-streaming requests
+    from the device-log production times, both from the moment the request was completely
+    sent; no fault injected in the interval'
   needs:
+  - device_log
   - clock
-  notes: ''
+  notes: catches a histogram in milliseconds (factor 1000). The pauses of a preempted
+    request are inside both the server's and the grader's TPOT.
   observable_source_depth: 2
 - id: REQ-F2-DEP-001#s1
   level: MUST
@@ -1250,15 +1490,16 @@
   - F2-D3-COMP-011
   gate_checks:
   - F2-D3-COMP-011
-  observable: COMP-011 probes /readyz of a new deployment from the time its addresses
-    accept connections until the device reports the model loaded; no probe that ended
-    before that gets 200
+  observable: 'COMP-011 watches a new deployment from the moment its endpoints file
+    appears: no readyz probe answered before the end of the model load (device ledger)
+    is a 200, and deploy.sh status has reported ready on no deployment of the check
+    before it'
   needs:
   - device_stats
   - node_agent
   - clock
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-DEP-001#s2
   level: MUST
   text: While the model sim-7b-v1 is not loaded on the device, the server MUST answer
@@ -1269,15 +1510,16 @@
   - F2-D3-COMP-011
   gate_checks:
   - F2-D3-COMP-011
-  observable: 'COMP-011: valid requests sent in the same phase each get the 503 within
-    1000 ms; a request that had less than 1000 ms until the end of the load is not
-    judged'
+  observable: 'COMP-011: in the same window, chat completion requests every 0.2 s;
+    each one that was answered, or had waited 1000 ms, before the end of the load
+    got 503 with type overloaded and Retry-After within 1000 ms. A run without such
+    a request is repeated'
   needs:
   - device_stats
   - node_agent
   - clock
   notes: ''
-  observable_source_depth: 2
+  observable_source_depth: 3
 - id: REQ-F2-DEP-001#s3
   level: MUST
   text: While the model is loaded, the device is not faulted and the server is not
@@ -1289,12 +1531,12 @@
   - F2-D3-COMP-011
   - F2-D3-OPS-002
   observable: readiness 200 once per second in the stability window of every deployment
-    (30 s for the first, 3 s for later ones), and again in COMP-011
+    (30 s for the first, 3 s for later ones) and again in COMP-011
   needs:
   - device_stats
   - clock
-  notes: "The probe must observe readiness to establish that the service can serve requests."
-  observable_source_depth: 2
+  notes: 'non-empty premise of #s1 (a server that never reports ready passes #s1 vacuously).'
+  observable_source_depth: 3
 - id: REQ-F2-DEP-002#s1
   level: MUST
   text: The submission MUST implement the deploy.sh subcommands build, up, status
@@ -1311,8 +1553,8 @@
   needs:
   - node_agent
   - clock
-  notes: "Read the ports from the endpoints file."
-  observable_source_depth: 2
+  notes: ports are read from the endpoints file only, never assumed.
+  observable_source_depth: 3
 - id: REQ-F2-DEP-002#s2
   level: MUST
   text: The endpoints file that `deploy.sh up` writes MUST list the services llm,
@@ -1340,64 +1582,97 @@
   needs:
   - device_stats
   - clock
-  notes: ''
-  observable_source_depth: 2
+  notes: a server that binds its listener only after the load violates this sentence.
+  observable_source_depth: 3
 - id: REQ-F2-BAT-001#s1
   level: MUST
-  text: "Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
+  text: Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second,
+    the largest TTFT ratio and the largest TPOT ratio of a run of 459 requests MUST
+    each meet the paired speed rule of Section 7 of spec.md.
   checks:
   - F2-D3-SLO-002
   gate_checks:
   - F2-D3-SLO-002
-  observable: "one run of 459 consecutive requests on a deployment with device time scale 0.05, without warm-up; the clock ratio s is measured on the device before the run and scales the arrivals and the bounds; max_tokens is capped at 32 and at most 24 requests are open at a time; request shapes in trace order from the start entry that the seed selects, exponential inter-arrival times; maximum normalized TTFT and maximum applicable normalized TPOT, compared separately. After the run a short stream sent while a long stream runs must get its first token event before the long stream ends"
+  observable: as SLO-001#s1, with request shapes in trace order from the start entry
+    that the seed selects and exponential inter-arrival times
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
   - load_generator
-  notes: "F2-D3-SLO-002 covers REQ-F2-BAT-001. F2-D3-SLO-003 covers REQ-F2-SLO-002."
+  notes: the test whose name is SLO-002 judges REQ-F2-BAT-001; the test that judges
+    REQ-F2-SLO-002 is SLO-003.
   observable_source_depth: 3
 - id: REQ-F2-BAT-001#s2
   level: MUST
-  text: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+  text: Every request of such a run MUST succeed with a response that matches the
+    oracle within 60 s of wall time after it was sent; a single missing, late or incorrect
+    response fails the requirement.
   checks:
   - F2-D3-SLO-002
   gate_checks:
   - F2-D3-SLO-002
-  observable: every response of the run is compared with the oracle; any request that
-    is not a success fails the check
+  observable: as SLO-001#s2 on the run with Poisson arrivals
   needs:
   - oracle
-  notes: "Fast responses must also match the oracle."
+  - clock
+  notes: preempted and recomputed requests are compared like any other.
+  observable_source_depth: 3
+- id: REQ-F2-BAT-001#s3
+  level: MUST
+  text: When a short streaming request arrives while one long stream is the only other
+    request in flight, as Section 7 of spec.md describes them, the server MUST send
+    the first token event of the short request before the finish event of the long
+    stream.
+  checks:
+  - F2-D3-SLO-002
+  gate_checks:
+  - F2-D3-SLO-002
+  observable: after the run a stream of 128 + 512 tokens is started, and a short one
+    is sent once it has carried its first tokens; the first token event of the short
+    one arrives before the finish event of the long one
+  needs:
+  - oracle
+  - sse_checker
+  - clock
+  notes: an engine that runs a batch to its end before it starts the next one fails
+    here, however fast the host is.
   observable_source_depth: 3
 - id: REQ-F2-SLO-002#s1
   level: MUST
-  text: "Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
+  text: Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests
+    per second, the largest TTFT ratio and the largest TPOT ratio of a run of 459
+    requests MUST each meet the paired speed rule of Section 7 of spec.md.
   checks:
   - F2-D3-SLO-003
   gate_checks:
   - F2-D3-SLO-003
-  observable: "one run of 459 consecutive requests on a deployment with device time scale 0.05, without warm-up; the clock ratio s is measured on the device before the run and scales the arrivals and the bounds; max_tokens is capped at 32 and at most 24 requests are open at a time; arrival times of the code trace from the start entry that the seed selects; maximum normalized TTFT and maximum applicable normalized TPOT, compared separately"
+  observable: as SLO-001#s1, with the arrival times of the code trace from the start
+    entry that the seed selects
   needs:
   - oracle
   - device_log
   - sse_checker
   - clock
   - load_generator
-  notes: "Preserve relative gaps when scaling the 459 entries of the code trace."
+  notes: the code trace has an arrival CV of 13.15; the 459 entries of the run span
+    459 / 0.3 s of device time and keep the relative gaps of the trace.
   observable_source_depth: 3
 - id: REQ-F2-SLO-002#s2
   level: MUST
-  text: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+  text: Every request of such a run MUST succeed with a response that matches the
+    oracle within 60 s of wall time after it was sent; a single missing, late or incorrect
+    response fails the requirement.
   checks:
   - F2-D3-SLO-003
   gate_checks:
   - F2-D3-SLO-003
-  observable: as BAT-001#s2 on the trace-arrival run
+  observable: as SLO-001#s2 on the run with trace arrivals
   needs:
   - oracle
-  notes: "Fast responses must also match the oracle."
+  - clock
+  notes: ''
   observable_source_depth: 3
 - id: REQ-F2-KV-001#s1
   level: MUST
@@ -1421,7 +1696,9 @@
   - sse_checker
   - clock
   - load_generator
-  notes: "The 16 concurrent requests ask for at least 20480 tokens of max_tokens but use at most 4096 KV tokens. This distinguishes actual demand from the requested maxima."
+  notes: observable proxy for "requests that wait or are rejected because of capacity".
+    The 16 requests in flight ask for at least 20480 tokens of max_tokens (4 x KV)
+    but use at most 4096 tokens of KV.
   observable_source_depth: 3
 - id: REQ-F2-KV-001#s2
   level: MUST
@@ -1434,7 +1711,7 @@
   observable: 'status of every request of the run: none is 503'
   needs:
   - sse_checker
-  notes: A server that rejects because it cannot reserve max_tokens fails here deterministically.
+  notes: a server that rejects because it cannot reserve max_tokens fails here deterministically.
   observable_source_depth: 3
 - id: REQ-F2-KV-001#s3
   level: MUST
@@ -1448,8 +1725,8 @@
   needs:
   - oracle
   - sse_checker
-  notes: 'Non-empty premise of #s1/#s2: a server that stops early by ignoring max_tokens
-    or by cutting the text wrongly is not rewarded.'
+  notes: 'non-empty premise of #s1 and #s2: a server that stops early by ignoring
+    max_tokens or by cutting the text wrongly is not rewarded.'
   observable_source_depth: 3
 - id: REQ-F2-KV-002#s1
   level: MUST
@@ -1460,9 +1737,9 @@
   - F2-D3-E2E-005
   gate_checks:
   - F2-D3-E2E-005
-  observable: E2E-005 runs two components of WL-F2-SOAK together, WL-F2-MIX and WL-F2-LONGCTX,
-    for a short window; every request succeeds and matches the oracle. E2E-004 and
-    FLT-008 to FLT-011 judge the same property for WL-F2-PREEMPT and for disconnects
+  observable: 'E2E-005: one run of WL-F2-SOAK, 30 s with 8 clients of WL-F2-MIX, 4
+    of WL-F2-PREEMPT and 1 of WL-F2-LONGCTX; every 5 s a quarter of the requests in
+    flight are given up; every other request succeeds and matches the oracle'
   needs:
   - oracle
   - device_log
@@ -1473,19 +1750,6 @@
   observable_source_depth: 3
 - id: REQ-F2-KV-002#s2
   level: MUST
-  text: In every 600 s interval of a 3600 s run of WL-F2-SOAK, the number of requests
-    that succeed MUST be at least 80% of the number of requests that succeed in its
-    first 600 s interval.
-  checks: []
-  gate_checks: []
-  observable: 'no check: the sentence compares 600 s intervals of a 3600 s run'
-  needs:
-  - oracle
-  - clock
-  notes: ''
-  observable_source_depth: 3
-- id: REQ-F2-KV-002#s3
-  level: MUST
   text: When a run of WL-F2-SOAK has ended and no chat completion request is in flight,
     the server MUST hold no KV block and no open sequence on the device, so that GetStats
     reports kv_blocks_allocated 0 and seqs_open 0.
@@ -1493,8 +1757,8 @@
   - F2-D3-E2E-005
   gate_checks:
   - F2-D3-E2E-005
-  observable: 'E2E-005: after the load, without a flush, GetStats reports kv_blocks_allocated
-    0 and seqs_open 0'
+  observable: 'E2E-005: as soon as the last response of the run has ended, without
+    a flush, GetStats reports kv_blocks_allocated 0 and seqs_open 0'
   needs:
   - device_stats
   notes: ''
@@ -1507,30 +1771,46 @@
     connection open MUST succeed with a response that matches the oracle, also when
     the server preempts it and recomputes its KV.
   checks:
+  - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-COMP-012
   - F2-D3-COMP-013
   - F2-D3-E2E-004
   - F2-D3-E2E-005
+  - F2-D3-E2E-011
+  - F2-D3-E2E-012
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
   - F2-D3-FLT-010
   gate_checks:
+  - F2-D3-FLT-006
+  - F2-D3-FLT-023
   - F2-D3-COMP-012
   - F2-D3-COMP-013
   - F2-D3-E2E-004
   - F2-D3-E2E-005
+  - F2-D3-E2E-011
+  - F2-D3-E2E-012
+  - F2-D3-FLT-008
+  - F2-D3-FLT-009
   - F2-D3-FLT-010
-  observable: 'COMP-012 and E2E-004: 8 closed-loop WL-F2-PREEMPT clients send requests
-    for 8 s; COMP-013: the same, then requests with stop strings on preempted prompts;
-    E2E-005: 3 WL-F2-LONGCTX and 16 WL-F2-MIX clients; FLT-010: the streams that stay
-    open. Every response is compared with the oracle token by token (unseeded ones
-    against the device tokens). COMP-012, COMP-013 and E2E-004 need at least one recomputation
-    in the device records; without one the check has no verdict'
+  observable: 'every response is compared with the oracle token by token (unseeded
+    ones against the device tokens). COMP-012: twelve requests of 192 to 256 + 512
+    to 1024 tokens, which fit on the device at first; COMP-013: the same with text
+    held back; E2E-004: 8 clients of WL-F2-PREEMPT; E2E-005: WL-F2-SOAK; FLT-006 and
+    FLT-023: 32 requests of 480 tokens; E2E-011 and E2E-012: requests of very different
+    sizes; FLT-008 to FLT-010: the requests whose clients stay. COMP-012, COMP-013
+    and E2E-004 pass only when the device''s records show a recomputation'
   needs:
   - oracle
   - device_log
   - step_records
   - sse_checker
   - stream_ref
-  notes: "Compare tokens to catch recomputation with missing or incorrect generated context. The response wait is 600000 ms from complete send."
+  notes: 'response wait: 120000 ms, and 600000 ms for WL-F2-PREEMPT, WL-F2-LONGCTX
+    and WL-F2-OVER. Tokens, not texts, are compared so that a recomputation without
+    the generated tokens and a recomputation from re-encoded text show. That a recomputation
+    samples nothing is USG-002#s1, judged in the same tests.'
   observable_source_depth: 3
 - id: REQ-F2-PRE-002#s1
   level: MUST
@@ -1552,7 +1832,8 @@
   - sse_checker
   - clock
   - load_generator
-  notes: "Check that short prompts cannot starve long prompts."
+  notes: catches a server that prefers short prompts without a limit, or that preempts
+    the same request again and again, where it starves a request of this load.
   observable_source_depth: 3
 - id: REQ-F2-PRE-002#s2
   level: MUST
@@ -1568,35 +1849,106 @@
   needs:
   - oracle
   - clock
-  notes: A server that sheds everything has no successes and fails.
+  notes: a server that sheds everything has no successes and fails.
+  observable_source_depth: 3
+- id: REQ-F2-PRE-003#s1
+  level: MUST
+  text: While at most 2 large chat completion requests, each with more than 2560 prompt
+    tokens and with prompt_tokens plus max_tokens of at most 4096, and at most 4 small
+    ones, each with prompt_tokens plus max_tokens of at most 128, are in flight and
+    no device fault is injected, the server MUST send the first token event of each
+    small streaming request within 2000 ms, measured client-side by the grader from
+    the moment the request was completely sent, also while a large request waits for
+    device memory.
+  checks:
+  - F2-D3-E2E-011
+  gate_checks:
+  - F2-D3-E2E-011
+  observable: 'E2E-011: two clients send streams of 2900 to 3200 prompt tokens, which
+    never fit on the device together, one after the other; four clients send small
+    streams of 64 + 8 to 32 tokens, 100 to 500 ms after their previous response, until
+    the large ones have ended; every small one gets its first token event within fair_ttft_ms'
+  needs:
+  - oracle
+  - sse_checker
+  - clock
+  notes: a server that admits strictly in the order of arrival lets the small requests
+    wait behind the large one that waits for memory, until the other large one has
+    generated its 700 tokens.
+  observable_source_depth: 3
+- id: REQ-F2-PRE-003#s2
+  level: MUST
+  text: While no device fault is injected, the server MUST complete every request
+    with max_tokens of at most 128 within 30000 ms after the last of the requests
+    that were sent before it has ended, however many requests are sent after it and
+    whatever they need.
+  checks:
+  - F2-D3-E2E-011
+  - F2-D3-E2E-012
+  gate_checks:
+  - F2-D3-E2E-011
+  - F2-D3-E2E-012
+  observable: 'for every request with max_tokens of at most 128: the time from the
+    end of the last request that counts as sent before it to its own end, at most
+    fair_complete_ms. E2E-012: eight clients keep the device full with requests of
+    450 to 550 + 64 to 160 tokens, while one of 3900 + 128 tokens waits for its turn;
+    they stop when it has been served, or after 40 s. E2E-011: the small requests,
+    and a large one of 2900 + 128 tokens'
+  needs:
+  - oracle
+  - clock
+  notes: a server that gives free blocks to whichever request fits, or to the smallest
+    one first, serves the large request of E2E-012 only when the other clients have
+    stopped, 37 s after it was sent.
   observable_source_depth: 3
 - id: REQ-F2-CAN-002#s1
   level: MUST
-  text: When the client of a streaming request closes its connection before the stream
-    has ended, including while the request waits for device memory and while it is
-    preempted and waits for the recomputation of its KV, the server MUST NOT include
-    the request in a Step that the device starts later than 1000 ms after the close,
-    as the grader checks with the device's records of the request's tag.
+  text: When the client of a chat completion request, streaming or not, closes its
+    connection before the response has ended, including while the request waits for
+    device memory and while it is preempted and waits for the recomputation of its
+    KV, the server MUST NOT include the request in a Step that the device starts later
+    than 1000 ms after the close, as the grader checks with the device's records of
+    the request's tag.
   checks:
+  - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
   - F2-D3-FLT-010
+  - F2-D3-FLT-011
   gate_checks:
+  - F2-D3-FLT-004
+  - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
   - F2-D3-FLT-010
-  observable: waves of 8 WL-F2-PREEMPT and 2 WL-F2-LONGCTX streams, 20 closes in all.
-    FLT-008 closes a request while a Step runs and the request holds a sequence again
-    after a preemption, FLT-009 requests that have waited 200 ms without a device
-    sequence, FLT-010 requests that are preempted (tokens sampled, no open sequence,
-    no progress for 200 ms). No Step that includes the tag starts later than close
-    + 1000 ms; the other streams succeed and match the oracle
+  - F2-D3-FLT-011
+  observable: 'no Step that includes the tag of a request whose client has left starts
+    later than 1000 ms after the close. FLT-009 closes requests of WL-F2-PREEMPT and
+    WL-F2-LONGCTX that have waited 200 ms for their first Step, FLT-010 requests that
+    have waited 200 ms since they were preempted, FLT-008 requests whose KV a Step
+    recomputes. The waves of ten or twelve requests go on until at least 20 clients
+    have left and, as the device''s records show afterwards, 20 of the closes (3 in
+    FLT-008) hit that state. FLT-011: ten requests are given up within 75 ms, in the
+    first prefill, among generations and after preemptions. FLT-004, FLT-005, FLT-007,
+    FLT-022, FLT-023 and E2E-005 judge the same for every client that leaves'
   needs:
   - step_records
   - device_stats
   - oracle
   - clock
-  notes: "Recomputation counts as device work even when it samples no tokens."
+  notes: 'stricter than CAN-001: recomputation chunks that sample nothing count as
+    device work. An engine that keeps a sequence open for a waiting or preempted request,
+    or that never preempts, gives FLT-008 to FLT-010 no such request, and they do
+    not pass (spec.md Section 6.7).'
   observable_source_depth: 3
 - id: REQ-F2-CAN-002#s2
   level: MUST
@@ -1607,20 +1959,18 @@
     MUST hold no KV block and no open sequence on the device, so that GetStats, read
     by the grader, reports kv_blocks_allocated 0 and seqs_open 0.
   checks:
-  - F2-D3-FLT-009
   - F2-D3-FLT-011
   gate_checks:
-  - F2-D3-FLT-009
   - F2-D3-FLT-011
-  observable: 'FLT-011: 8 WL-F2-PREEMPT and 2 WL-F2-LONGCTX requests (streaming and
-    non-streaming) are closed within 100 ms, flush at last close + 1000 ms, then GetStats:
-    kv_blocks_allocated 0, seqs_open 0; afterwards a request of each class succeeds
-    and matches the oracle. FLT-009 ends with the same storm'
+  observable: 'FLT-011: three times, 8 requests of WL-F2-PREEMPT and 2 of WL-F2-LONGCTX,
+    streaming and not, are given up within 75 ms; flush 1000 ms after the last close,
+    then GetStats: kv_blocks_allocated 0, seqs_open 0; afterwards one request of each
+    workload succeeds and matches the oracle'
   needs:
   - device_stats
   - oracle
   - clock
-  notes: "Include non-streaming requests in the cancellation accounting."
+  notes: ''
   observable_source_depth: 3
 - id: REQ-F2-RES-001#s1
   level: MUST
@@ -1635,11 +1985,11 @@
   - F2-D3-E2E-005
   - F2-D3-OPS-003
   observable: E2E-004, E2E-005 and OPS-003 sample the resident set size of all server
-    processes through the node agent during the load; no sample is above the limit
+    processes through the node agent once per second; no sample is above the limit
   needs:
   - rss_sampler
   - node_agent
-  notes: "Account for the host memory of queued and preempted requests."
+  notes: the trap F2-D3:T4 is the host memory of queued and preempted requests.
   observable_source_depth: 3
 - id: REQ-F2-OBS-004#s1
   level: MUST
@@ -1651,14 +2001,17 @@
   - F2-D3-E2E-007
   gate_checks:
   - F2-D3-E2E-007
-  observable: 'E2E-007: 8 closed-loop WL-F2-PREEMPT clients for 8 s, no device fault,
-    no client close; lower bound = number of request tags with at least one completed
+  observable: 'E2E-007: 8 clients of WL-F2-PREEMPT for 8 s, no device fault, no client
+    that leaves; lower bound = number of request tags with at least one completed
     Step entry that rewrites a position written earlier by the same tag in the same
-    epoch; counter increase read from the metrics endpoint'
+    epoch; increase of the counter between the start of the load and 2 s after its
+    end'
   needs:
   - step_records
   - device_stats
-  notes: "Device recomputation records provide a lower bound on the reported preemption count."
+  notes: without a recomputation in the device records the check does not pass. The
+    lower bound catches an engine that does not count the preemptions of non-streaming
+    requests (a quarter of WL-F2-PREEMPT).
   observable_source_depth: 3
 - id: REQ-F2-OBS-004#s2
   level: MUST
@@ -1674,5 +2027,8 @@
     records), same load as #s1'
   needs:
   - step_records
-  notes: "Count a preemption once per occurrence. Counting both decision and execution or counting individual blocks inflates the total."
+  notes: catches double counting (a preemption counted once on decision and once on
+    execution) and counting per block. A chunked recomputation gives several records,
+    so it is not penalised. E2E-007 has no client that leaves, because a request given
+    up while it is preempted has no record.
   observable_source_depth: 3

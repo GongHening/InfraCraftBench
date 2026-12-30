@@ -78,12 +78,13 @@
     },
     "process": {
       "type": "object",
-      "required": ["pid", "node", "role", "start_ns", "end_ns", "exit_code", "exit_signal", "exe", "argv", "env",
-                   "imports", "vmhwm_samples", "trace_ref"],
+      "required": ["pid", "node", "role", "created_ns", "start_ns", "end_ns", "exit_code", "exit_signal", "exe", "argv",
+                   "env", "imports", "vmhwm_samples", "trace_ref"],
       "properties": {
         "pid": {"type": "integer", "minimum": 1}, "node": {"type": "string"},
         "role": {"enum": ["stage", "agent", "controller", "watchdog", "other"]},
-        "start_ns": {"$ref": "#/$defs/ns"}, "end_ns": {"type": ["integer", "null"]},
+        "created_ns": {"$ref": "#/$defs/ns"}, "start_ns": {"$ref": "#/$defs/ns"},
+        "end_ns": {"type": ["integer", "null"]},
         "exit_code": {"type": ["integer", "null"]}, "exit_signal": {"type": ["integer", "null"]},
         "exe": {"type": "string"}, "argv": {"type": "array", "items": {"type": "string"}},
         "env": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -107,13 +108,13 @@
       "required": ["id", "kind", "at_ns", "effective", "detail", "trace_ref"],
       "properties": {
         "id": {"type": "string"},
-        "kind": {"enum": ["SIGKILL", "SIGSTOP", "link_drop", "link_delay", "durability_hold", "byte_flip",
-                          "controller_kill", "management_delay", "api_cancel"]},
+        "kind": {"enum": ["SIGKILL", "SIGSTOP", "link_drop", "link_delay", "durability_hold", "byte_flip", "truncation",
+                          "controller_kill", "management_delay", "management_redelivery", "api_cancel"]},
         "stage": {"type": ["integer", "null"]}, "link": {"type": ["array", "null"]},
         "node": {"type": ["string", "null"]}, "pid": {"type": ["integer", "null"]},
         "attempt_id": {"type": ["string", "null"]}, "at_ns": {"$ref": "#/$defs/ns"},
         "release_ns": {"type": ["integer", "null"]}, "observed_step": {"type": ["integer", "null"]},
-        "checkpoint_step": {"type": ["integer", "null"]}, "delayed_packets": {"type": ["integer", "null"]},
+        "checkpoint_step": {"type": ["integer", "null"]}, "delayed_requests": {"type": "integer", "minimum": 0},
         "shared_extra_bytes": {"type": "integer", "minimum": 0},
         "effective": {"type": "boolean"}, "detail": {"type": "string"}, "trace_ref": {"type": "string"}
       }
@@ -173,8 +174,9 @@
         "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}},
         "audit_path": {"$ref": "#/$defs/relpath"}, "hooks_path": {"$ref": "#/$defs/relpath"},
         "p2p_path": {"$ref": "#/$defs/relpath"},
-        "p2p_observer": {"type": "object", "required": ["complete"],
-                         "properties": {"complete": {"type": "boolean"}, "reason": {"type": "string"}}},
+        "p2p_observer": {"type": "object", "required": ["complete", "conflicts"],
+                         "properties": {"complete": {"type": "boolean"},
+                                        "conflicts": {"type": "integer", "minimum": 0}}},
         "fs_path": {"$ref": "#/$defs/relpath"},
         "metrics_path": {"$ref": "#/$defs/relpath"},
         "status_history": {"type": "array", "items": {"$ref": "#/$defs/httpObservation"}},
@@ -206,12 +208,9 @@
                                                                     "pattern": "^shards/[0-9]{8}/[^/]+$"}},
                          "tmp_files": {"type": "array", "items": {"type": "string"}}}}},
         "memory": {"type": "array", "items": {
-          "type": "object", "required": ["node", "peak_bytes", "oom_kills", "source", "max_sample_gap_ms", "samples"],
+          "type": "object", "required": ["node", "peak_bytes", "oom_kills"],
           "properties": {"node": {"type": "string"}, "peak_bytes": {"type": "integer", "minimum": 0},
-                         "oom_kills": {"type": "integer", "minimum": 0},
-                         "source": {"enum": ["memory.peak", "sampled"]},
-                         "max_sample_gap_ms": {"type": "integer", "minimum": 0},
-                         "samples": {"type": "integer", "minimum": 0}}}},
+                         "oom_kills": {"type": "integer", "minimum": 0}}}},
         "faults": {"type": "array", "items": {"$ref": "#/$defs/fault"}}
       }
     },

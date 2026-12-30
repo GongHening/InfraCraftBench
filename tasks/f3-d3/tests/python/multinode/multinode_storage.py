@@ -13,6 +13,8 @@ from .multinode_sandbox import APP_UID, UID_BASE, run
 
 
 class PhaseGate:
+    """One operation of a shared-volume view that waits for the evaluator: one witness, one answer."""
+
     def __init__(self, link):
         self.link = link
         self.pending = False
@@ -39,15 +41,9 @@ class PhaseGate:
         self.enospc_active = enospc
         return time.monotonic_ns()
 
-    def rearm_scan(self):
-        if not self.pending or self.witness["op"] != "readdir":
-            raise RuntimeError("no pending directory scan")
-        self.link.sendall(b"\3")
-        self.pending = False
-
-    def disarm_scan(self):
+    def disarm(self):
         # The proxy consumes exactly one response for each witness. Queue a
-        # normal response even if this node has not reached its scan yet.
+        # normal response even if the operation has not been reached yet.
         if not self.retired:
             self.link.sendall(b"\1")
             self.retired = True
@@ -79,7 +75,7 @@ class SharedStorage:
         self.mount = self.location / "volume"
         self.data = self.mount / "data"
         self.proxies = {}
-        self.gates = {}
+        self.gates = []  # In the order of the planned faults; None for a fault that needs no gate.
 
     def __enter__(self):
         try:
@@ -117,7 +113,7 @@ class SharedStorage:
                 process.kill()
                 process.wait(timeout=2)
 
-    def add_proxy(self, node, *, gate=None):
+    def add_proxy(self, node, *, gates=()):
         if not node or node in self.proxies or Path(node).name != node or node in (".", ".."):
             raise ValueError("invalid or duplicate shared proxy node name")
         jail = self.location / node
@@ -133,20 +129,17 @@ class SharedStorage:
         log = self.clean.enter_context((self.location / (node + "-fuse.log")).open("xb"))
         with ExitStack() as spawn:
             command = [str(self.binary), "--jail", str(jail), "--debug"]
-            passed = ()
-            if gate:
+            passed = []
+            for gate in gates:
+                if gate is None:
+                    self.gates.append(None)
+                    continue
                 read, write = socket.socketpair()
                 self.clean.callback(read.close)
                 spawn.callback(write.close)
-                passed = (write.fileno(),)
-                command += ["--gate-fd", str(write.fileno()), "--gate-op", gate["op"], "--gate-path", gate["path"]]
-                if "min_offset" in gate:
-                    command += ["--gate-min-offset", str(gate["min_offset"])]
-                if "commit" in gate:
-                    command += ["--gate-commit", str(gate["commit"])]
-                if gate.get("payload"):
-                    command.append("--gate-payload")
-                self.gates[node] = PhaseGate(read)
+                passed.append(write.fileno())
+                command += ["--gate", json.dumps({"fd": write.fileno(), **gate})]
+                self.gates.append(PhaseGate(read))
             process = subprocess.Popen(command, pass_fds=passed, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.clean.callback(self._unmount, mount)
         self.clean.callback(self._stop, process)

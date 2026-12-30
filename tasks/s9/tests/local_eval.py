@@ -19,8 +19,9 @@ args = args.parse_args()
 sys.path.insert(0, str(args.grader))
 import cluster
 import grader
+import local_checks
 import scenarios
-from common import SEEDS
+from common import SEEDS, reduce, run_predicate
 
 UID_BASE = 23000
 case = threading.local()
@@ -152,10 +153,7 @@ args.out.mkdir(exist_ok=True)
 nonce = (args.out / "local-corpus-key").read_bytes()
 if len(nonce) != 32:
     raise ValueError("invalid private local corpus key")
-ctx = grader.Context(args.built, args.out, nonce)
-ctx.work = Path("/candidate")
-ctx.env = grader.scrubbed_env(ctx.work)
-ctx.build = str(args.built)
+ctx = grader.Context(args.built, Path("/candidate"), args.out, nonce)
 checks = json.loads((args.grader / "checks.json").read_text())
 definitions = {c["id"]: c for c in checks}
 rows = {}
@@ -165,7 +163,7 @@ def with_seeds(cid, per_seed):
     observations = [{"seed": s, "status": per_seed[s][0], "detail": per_seed[s][1]}
                     for s in definitions[cid]["seeds"]]
     rows[cid] = {"id": cid, "gate": definitions[cid]["gate"],
-                 "status": grader.reduce([s["status"] for s in observations]), "seeds": observations,
+                 "status": reduce([s["status"] for s in observations]), "seeds": observations,
                  "detail": "Authored local observations under local/."}
     (args.out / "checks.tmp").write_text(json.dumps(list(rows.values()), indent=2))
     (args.out / "checks.tmp").replace(args.out / "checks.json")
@@ -184,6 +182,6 @@ with ThreadPoolExecutor(max_workers=6) as pool:
             ctx.local[(seed, plan)] = {"plan": plan, "seed": seed, "infra": f"plan runner: {type(exc).__name__}: {exc}"}
         (args.out / "local-progress.json").write_text(json.dumps(sorted(f"{s}:{p}" for s, p in ctx.local)))
 for check in local:
-    predicate = getattr(grader.local_checks, grader.entry(check)[1])
-    per_seed = {seed: grader.run_predicate(predicate, ctx, seed) for seed in check["seeds"]}
+    predicate = getattr(local_checks, grader.entry(check)[1])
+    per_seed = {seed: run_predicate(predicate, ctx, seed) for seed in check["seeds"]}
     with_seeds(check["id"], per_seed)

@@ -1,34 +1,29 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Streaming XOR stripes for v3. Only coordinates, never repaired payloads, survive validation."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
-import os
 
-from .common import check
+from .common import check, read_block
 from .layout import BYTES, SECTIONS
 
 FORMAT = "osprey-ckpt-v3"
 SCHEME = "xor-v1"
-WINDOW = 8 * 1024 * 1024
+# Reading and hashing release the interpreter lock. Every node has two CPUs.
+READERS = 2
 
 
 def _width(entries):
     return max(entry["block_count"] for entry in entries)
 
 
-def _block(stream, offset, code="shard_size_mismatch"):
-    stream.seek(offset)
-    data = stream.read(BYTES)
-    check(len(data) == BYTES, code, str(stream.name))
-    # Sequential scans must not leave an entire multi-shard checkpoint in the worker's page cache.
-    boundary = (offset + BYTES) // WINDOW * WINDOW
-    if boundary > offset and hasattr(os, "posix_fadvise"):
-        os.posix_fadvise(stream.fileno(), boundary - WINDOW, WINDOW, os.POSIX_FADV_DONTNEED)
-    return data
-
-
 def _payload(stream, entry, index):
-    return _block(stream, 128 + 96 * entry["block_count"] + index * BYTES)
+    return read_block(stream, 128 + 96 * entry["block_count"] + index * BYTES)
+
+
+def _parity_value(stream, width, section, local):
+    data = read_block(stream, (section * width + local) * BYTES, "shard_checksum_mismatch")
+    return int.from_bytes(data, "little")
 
 
 @contextmanager
@@ -37,18 +32,18 @@ def _streams(directory, entries):
         yield [stack.enter_context((directory / e["file"]).open("rb")) for e in entries]
 
 
-def _stripe(streams, entries, section, local, skip=None):
-    # Short shards contribute zero at the end of a section, never the next section's first block.
-    for stream, entry in zip(streams, entries):
-        count = entry["block_count"]
-        if local < count and entry["rank"] != skip:
-            index = section * count + local
-            yield entry, index, _payload(stream, entry, index)
+def _members(streams, entries, section, local, skip=None):
+    """(stream, entry, index) of every shard with a block in this stripe.
+
+    A short shard contributes zero at the end of a section, never the next section's first block.
+    """
+    return [(stream, entry, section * entry["block_count"] + local) for stream, entry in zip(streams, entries)
+            if local < entry["block_count"] and entry["rank"] != skip]
 
 
-def _xor(stripe, value=0):
-    for _, _, data in stripe:
-        value ^= int.from_bytes(data, "little")
+def _xor(members, value=0):
+    for member in members:
+        value ^= int.from_bytes(_payload(*member), "little")
     return value.to_bytes(BYTES, "little")
 
 
@@ -57,7 +52,7 @@ def encode(directory, entries):
     with _streams(directory, entries) as streams:
         for section in range(len(SECTIONS)):
             for local in range(_width(entries)):
-                yield _xor(_stripe(streams, entries, section, local))
+                yield _xor(_members(streams, entries, section, local))
 
 
 def verify_file(directory, manifest):
@@ -70,13 +65,8 @@ def verify_file(directory, manifest):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for offset in range(0, size, BYTES):
-            digest.update(_block(stream, offset, code))
+            digest.update(read_block(stream, offset, code))
     check(digest.hexdigest() == entry["sha256"], code, entry["file"])
-
-
-def _parity_value(stream, width, section, local):
-    data = _block(stream, (section * width + local) * BYTES, "shard_checksum_mismatch")
-    return int.from_bytes(data, "little")
 
 
 def verify_stripes(directory, manifest, prefixes):
@@ -85,20 +75,30 @@ def verify_stripes(directory, manifest, prefixes):
     width = _width(entries)
     complete = [hashlib.sha256(prefix) for prefix in prefixes]
     code = "block_checksum_mismatch"
-    with _streams(directory, entries) as streams, (directory / manifest["parity"]["file"]).open("rb") as parity:
+
+    def load(member):
+        """One block, None if it is damaged. A good one also counts for the checksum of its whole shard."""
+        _, entry, index = member
+        start = 128 + 32 * index
+        expected = prefixes[entry["rank"]][start:start + 32]
+        data = _payload(*member)
+        if hashlib.sha256(data).digest() != expected:
+            return entry, expected, None
+        complete[entry["rank"]].update(data)
+        return entry, expected, data
+
+    with (_streams(directory, entries) as streams, (directory / manifest["parity"]["file"]).open("rb") as parity,
+          ThreadPoolExecutor(READERS) as pool):
         for section, name in enumerate(SECTIONS):
             for local in range(width):
                 missing = None
                 value = _parity_value(parity, width, section, local)
-                for entry, index, data in _stripe(streams, entries, section, local):
-                    rank = entry["rank"]
-                    start = 128 + 32 * index
-                    expected = prefixes[rank][start:start + 32]
-                    if hashlib.sha256(data).digest() != expected:
+                # A stripe has one block of each shard, so no two readers share a stream or a checksum.
+                for entry, expected, data in pool.map(load, _members(streams, entries, section, local)):
+                    if data is None:
                         check(missing is None, code, f"multiple erasures in {name} stripe {local}")
                         missing = entry, expected
                     else:
-                        complete[rank].update(data)
                         value ^= int.from_bytes(data, "little")
                 if missing is None:
                     check(value == 0, code, f"parity mismatch in {name} stripe {local}")
@@ -113,24 +113,9 @@ def verify_stripes(directory, manifest, prefixes):
     return sorted(repairs, key=lambda r: (SECTIONS.index(r["section"]), r["block"]))
 
 
-def blocks(directory, manifest, repairs, first, end):
-    """Read verified logical blocks in canonical order within a *target* ownership interval."""
+def rebuild(directory, manifest, section, local, rank):
+    """One block of a rank from the parity and the other blocks of its stripe. The caller checks the result."""
     entries = manifest["shards"]
-    width = _width(entries)
-    damaged = {(r["section"], r["block"]) for r in repairs}
     with _streams(directory, entries) as streams, (directory / manifest["parity"]["file"]).open("rb") as parity:
-        for section, name in enumerate(SECTIONS):
-            for stream, entry in zip(streams, entries):
-                begin, count = entry["first_block"], entry["block_count"]
-                for block in range(max(first, begin), min(end, begin + count)):
-                    local = block - begin
-                    index = section * count + local
-                    if (name, block) in damaged:
-                        value = _parity_value(parity, width, section, local)
-                        data = _xor(_stripe(streams, entries, section, local, skip=entry["rank"]), value)
-                        stream.seek(128 + index * 32)
-                        check(hashlib.sha256(data).digest() == stream.read(32),
-                              "block_checksum_mismatch", entry["file"])
-                    else:
-                        data = _payload(stream, entry, index)
-                    yield name, block, data
+        others = _members(streams, entries, section, local, skip=rank)
+        return _xor(others, _parity_value(parity, _width(entries), section, local))

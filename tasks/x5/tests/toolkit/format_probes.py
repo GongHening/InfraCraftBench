@@ -1,14 +1,9 @@
-#!/usr/bin/env python3
 """Probe malformed replication before the continuing workload starts."""
 from __future__ import annotations
 
-import argparse
 import json
-from pathlib import Path
 
-from capture import Artifacts
-from case_clients import Client, ObservationUnavailable, REGIONS
-from phase_plan import load_generator
+from case_clients import REGIONS, expect
 
 
 class FormatProbes:
@@ -37,10 +32,8 @@ class FormatProbes:
         key = self.generator.marker_key("format-probe", sequence)
         write, response, _ = self.client.write(self.primary, "alpha", "marker", "markers", key, data, "format-probe",
                                                idem=f"format-marker-{self.seed}-{sequence}")
-        if response["status"] != 200 or response["transport"] is not None:
-            raise ObservationUnavailable(f"format probe could not commit its marker: {response['id']}")
-        # A watchdog expiry leaves the observation incomplete, never an invented missing marker.
-        visible = [self.client.marker_until(self.secondary, "alpha", "markers", key, timeout_s=180)]
+        expect(response, 200, "the marker after a refused batch")
+        visible = self.client.marker_until(self.secondary, "alpha", "markers", key, timeout_s=180)
         self.sink.append("markers.jsonl", {"seq": sequence, "key": key, "write_id": write["id"], "visible": visible})
         return write["id"]
 
@@ -61,20 +54,3 @@ class FormatProbes:
                 self.sink.append("format_probes.jsonl", {
                     "name": name, "region": region, "http_id": probe["id"], "state_before": before,
                     "state_after": after, "marker_write_id": marker})
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--grading", required=True, type=Path)
-    parser.add_argument("--inventory", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--seed", required=True, type=int)
-    parser.add_argument("--primary", choices=REGIONS, default="east")
-    args = parser.parse_args()
-    args.out.mkdir(mode=0o700)
-    client = Client(Artifacts(args.out), json.loads(args.inventory.read_text()))
-    FormatProbes(client, load_generator(args.grading / "workload_gen.py"), args.seed, args.primary).run()
-
-
-if __name__ == "__main__":
-    main()

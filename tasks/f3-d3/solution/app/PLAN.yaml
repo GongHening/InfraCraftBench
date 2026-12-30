@@ -1,10 +1,47 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 task: F3-D3
 design:
-  controller: A supervised process persists the job queue, rank metrics, logs, events and checkpoint registry in SQLite on controller-local /data.
-  workers: Each supervised node agent owns a single subprocess slot and an output spool independent of controller restarts.
-  rendezvous: All ranks join a fresh TCP Gloo group for each attempt, with a nine-second collective timeout.
-  scheduling: The controller fences all old ranks and delayed launch requests before admitting a new cohort.
-  checkpoints: Rank zero gathers every rank's state and model/optimizer hashes, stages and flushes all files, checks live membership and renames the transaction into place.
-  recovery: Every rank verifies the complete source before loading its own state. Rank zero records corrupt sources, retention and ENOSPC transactions.
-  metrics: Publish rank-zero numerical metrics only after all ranks report a completed step. Keep each rank's duration and the latest cohort timing for throughput.
+  processes:
+    supervisor: One on every node. Restarts the runner of its node whenever it dies; holds no job state.
+    controller: The runner of the controller node. Job queue, cohorts, all records, read-only HTTP API, private control port. One job runs at a time.
+    agent: The runner of a worker node. Starts, watches and ends the one rank in its slot, as the controller asks.
+    rank: The immutable train.py with this repository's idtrain. Rank zero writes and publishes checkpoints and the final model.
+  state:
+    store: One SQLite file under $IDD_DATA_DIR/state of the controller. A transaction is flushed completely, the removal of its rollback journal included, before anyone can read it.
+    writers: The controller alone, also for what the ranks report to it. A rank changes something only while its attempt is the current one of a running job.
+    slot_record: On each worker, the highest number of an attempt that was launched or fenced there, and the process of its rank.
+    output: Each rank writes into two files on its worker. The controller copies them into the store, and knows of every record how much of the file it covers.
+    run_directory: Who supervisor and runner are and where the runner answers; under $IDD_TMP_DIR, needed by nobody after a reboot.
+  start_of_a_cohort:
+    - Begin the attempt in the store, with a number higher than that of any attempt before, together with the restart event of the one it replaces.
+    - Retry each launch until its agent reports the rank. Under its slot lock an agent starts a process only for a higher number. A duplicate launch starts nothing.
+    - The agent starts a process that waits on a pipe, records its boot, pid and start time, and lets it become the rank. If the agent dies first, the pipe ends and the process exits.
+    - The ranks wait until all of them are there and reach each other. Then they join a Gloo group with a time limit of 10 s, on a port that the attempt before did not use.
+    - A cohort that has not come together after 57 s is ended, and its job is FAILED.
+  checkpoint_transaction:
+    - Every rank takes a snapshot with the supplied state.capture. The ranks exchange their own states and the digests of their tensors; rank zero compares the digests and serializes its own tensors.
+    - It writes and fsyncs three shards and the manifest in a staging directory, then the directory itself.
+    - Before the rename, the controller records the pending step and attempt in SQLite and polls all agents to check that every rank is alive.
+    - Rank zero renames the staging directory to <job>/<step>. A second poll must find every rank alive after the rename. Only then can the controller clear the pending record.
+    - Rank zero fsyncs the job directory after that transaction. The controller records the commit and emits its event after the flush.
+    - The controller renames checkpoints that are no longer kept out of the committed names, deletes their files and forgets them. No rank goes on before that.
+  recovery:
+    lost_rank: A rank that was killed, that failed, or that has given no sign of life for 11 s. The sign comes from a thread of the training process, so a process that is stopped gives none.
+    killed_controller: The supervisor starts another one, which replaces the attempt that it finds.
+    power_loss: deploy.sh start brings up supervisors and runners; the job is still RUNNING in the store and goes the same way.
+    fencing: The controller rejects calls from the old cohort. Each agent ends its rank and durably fences the attempt number even if no launch arrived. The controller collects the remaining output before replacing the attempt.
+    cleanup: After fencing and before relaunch, discard any unconfirmed rename and flush its removal. Flush and verify any confirmed publication missing its commit record, remove staging files and finish retention.
+    restore: The controller checks the newest checkpoint and falls back in descending order. It reports and quarantines each damaged checkpoint before trying the next one. Every rank verifies all files of the selected checkpoint before it deserializes its own state.
+    events: A restart event naming the previous attempt is durable before the next launch. Before any rank can restore, the controller records the recovery event for that attempt, even when it resumes from the same step as an earlier attempt.
+  disk_full:
+    retry: Rank zero keeps the captured snapshot, waits 61 s after the failed write and writes it again, while the others wait for it; the final model is treated in the same way.
+    fail: The failed write and the end of the job are decided in one transaction, and the agents end the ranks. A resume continues from the newest valid checkpoint.
+selftest:
+  coverage: Check persistence, event order, stale launches, interrupted publication, retention and corruption. Use a controller and two workers on loopback for process kills, a stopped rank, cancellation and resume.
+  scope: The loopback ranks use a numeric stand-in. The self-test does not run PyTorch, simulate a whole-machine power cut or measure the distributed deadlines.
+limits:
+  - A training thread that hangs while its process still runs is found only when its peers give up waiting for it in a collective, and not at all in a job with one rank.
+  - While a worker node cannot be reached, a job that had a rank there does not go on; nobody could say whether that rank has ended.
+  - A job is FAILED when nine attempts in a row have been lost without a new step. Kills of the controller do not count.
+  - Job files are strict JSON or block mappings of plain YAML scalars; other YAML is rejected as INVALID_SPEC.
+  - A listing reads the bytes of a checkpoint again only when the kernel reports a changed file.

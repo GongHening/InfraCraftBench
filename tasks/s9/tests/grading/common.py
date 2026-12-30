@@ -15,7 +15,6 @@ CHUNK = 4 * 1024 * 1024
 # Local observation watchdog. Expiration means incomplete evidence.
 WATCHDOG_S = 600
 MODEL_LOCAL = "sim-local"
-STATES = ("PASS", "FAIL", "BLOCKED", "INCONCLUSIVE", "ERROR_INFRA", "VERIFIER_BUG")
 
 
 class Missing(Exception):

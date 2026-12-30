@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import unittest
 
-from score import NANO, Record, Unobserved, performance_metrics
+from score import FLOOR_NS, NANO, Record, Unobserved, performance_metrics
 
 
 class MeasurementTest(unittest.TestCase):
@@ -19,7 +19,9 @@ class MeasurementTest(unittest.TestCase):
                       "final": {"local": "x", "remote": "x", "tensor": "y"}}
         r.replay = {"final_param_sha256": "y"}
         r.complete = {("a", s): (NANO, (s+1)*NANO, s*NANO) for s in range(600)}
-        r.commits = [dict(step=s, attempt="a", at_ns=(s+1)*NANO) for s in range(49, 600, 50)]
+        r.steps = {("a", s): {("step_begin", rank): s*NANO for rank in range(4)} for s in range(600)}
+        # Each checkpoint becomes durable during the next step.
+        r.commits = [dict(step=s, attempt="a", at_ns=(s+1)*NANO + NANO//4) for s in range(49, 600, 50)]
         r.end = 750*NANO
         r.audit = []
         for rank in range(4):
@@ -32,13 +34,24 @@ class MeasurementTest(unittest.TestCase):
         r = self.record
         baseline = deepcopy(r)
         baseline.complete = {("b", s): (NANO//2, (s+1)*NANO//2, s*NANO//2) for s in range(600)}
-        self.assertEqual(r.pause(baseline)["p95_ns"], NANO//2)
+        # One slow window of eleven does not decide the measurement.
+        r.complete["a", 50] = (9*NANO, *r.complete["a", 50][1:])
+        report = r.pause(baseline)
+        self.assertEqual((report["windows"], report["overlapping"], report["median_ns"]), (11, 11, NANO//2))
         self.assertLess(r.ettr(), .95)
         self.assertTrue(r.full_trajectory())
         del r.commits[1]
-        self.assertNotIn("p95_ns", r.pause(baseline))
+        self.assertNotIn("median_ns", r.pause(baseline))
         del r.complete["a", 1]
         self.assertFalse(r.full_trajectory())
+
+    def test_a_checkpoint_overlaps_only_if_every_rank_has_begun_the_next_step(self):
+        r = self.record
+        self.assertEqual(r.pause(r)["overlapping"], 11)
+        r.steps["a", 50]["step_begin", 2] = r.commits[0]["at_ns"]
+        self.assertEqual(r.pause(r)["overlapping"], 10)
+        del r.steps["a", 100]["step_begin", 1]
+        self.assertEqual(r.pause(r)["overlapping"], 9)
 
     def test_slow_drain_and_recovery_still_require_exit_and_new_attempt(self):
         r = self.record
@@ -75,7 +88,7 @@ class MeasurementTest(unittest.TestCase):
 
     def test_slow_failure_still_requires_the_original_state(self):
         r = self.record
-        r.case.update(kind="io_fail", faults=[{"kind": "ENOSPC", "trigger_step": 15}])
+        r.case.update(kind="io_fail", faults=[{"kind": "ENOSPC", "target": "shared_volume", "trigger_step": 15}])
         r.observed["terminal"]["state"] = "FAILED"
         r.commits = [dict(step=7, files=[dict(path="m", local_sha256="x", remote_sha256="x")])]
         r.observed["retained_integrity"] = {"7": {"m": ["x", "x"]}}
@@ -145,7 +158,7 @@ class MeasurementTest(unittest.TestCase):
 
     def test_aggregates_only_real_measurements(self):
         seeds = [31, 73, 127]
-        pauses = {str(s): {"p95_ns": s*NANO} for s in seeds}
+        pauses = {str(s): {"median_ns": s*NANO} for s in seeds}
         ettr = {str(s): {"clean": s/200, "mixed": s/300} for s in seeds}
         cancel, fail, ack = (deepcopy(self.record) for _ in range(3))
         cancel.case.update(kind="cancel", expected_terminal="CANCELLED")
@@ -159,15 +172,23 @@ class MeasurementTest(unittest.TestCase):
         metrics = performance_metrics(cases, seeds, pauses, ettr)
         schema = json.loads(Path(__file__).with_name("performance.json").read_text())
         self.assertEqual(set(metrics), set(schema))
-        self.assertEqual(metrics, {"pause_p95_ns": 73*NANO, "clean_ettr": 73/200, "mixed_ettr": 73/300,
-                                   "cancel_max_ns": 100*NANO, "io_failure_max_ns": 70*NANO,
-                                   "ack_replacement_max_ns": 135*NANO, "drain_max_ns": 100*NANO,
-                                   "stop_max_ns": 12*NANO, "worker_recovery_max_ns": NANO})
+        self.assertEqual(metrics, {"pause_median_ns": 73*NANO, "clean_ettr": 73/200, "mixed_ettr": 73/300,
+                                   "cancel_median_ns": 100*NANO, "io_failure_median_ns": 70*NANO,
+                                   "ack_replacement_median_ns": 135*NANO, "drain_median_ns": 100*NANO,
+                                   "stop_median_ns": 12*NANO, "worker_recovery_median_ns": NANO})
+        # One slow call among several does not decide the measurement.
+        self.record.host[0]["duration_ns"] = 90*NANO
+        self.assertEqual(performance_metrics(cases, seeds, pauses, ettr)["stop_median_ns"], 12*NANO)
+        for record in cases:
+            record.host[0]["duration_ns"] = 1
+        fastest = performance_metrics(cases, seeds, {str(s): {"median_ns": 0} for s in seeds}, ettr)
+        self.assertEqual([fastest[name] for name in ("pause_median_ns", "stop_median_ns")],
+                         [FLOOR_NS[name] for name in ("pause_median_ns", "stop_median_ns")])
         del pauses["31"]
         ettr["31"]["mixed"] = float("nan")
         del ack.host[0]["duration_ns"]
         partial = performance_metrics(cases, seeds, pauses, ettr)
-        self.assertEqual(set(metrics) - set(partial), {"pause_p95_ns", "mixed_ettr", "stop_max_ns"})
+        self.assertEqual(set(metrics) - set(partial), {"pause_median_ns", "mixed_ettr", "stop_median_ns"})
 
 
 if __name__ == "__main__":

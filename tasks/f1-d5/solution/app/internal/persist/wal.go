@@ -1,7 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
 // Package persist is the reference write-ahead log, snapshotting and crash
-// recovery for crash-recovery tasks (F1-D3 and up).
+// recovery for the single-node store.
 //
 // WAL segments (wal-<firstLSN>.log, 64 MiB, preallocated and zero-filled: zerofill.go) hold batches:
 //

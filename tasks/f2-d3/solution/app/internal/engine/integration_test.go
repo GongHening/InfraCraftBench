@@ -2,9 +2,9 @@
 
 package engine
 
-// Integration tests: the engine on a real SimAccel daemon. They start the daemon binary named by $F2REF_DAEMON,
-// pinned to the CPUs of S3_TASKSET and niced, with the public dev
-// salt and no adapter slots, the socket under $S3_HOME/t/, and stop it by PID. They are skipped with -short and when the
+// Integration tests: the engine on a real SimAccel daemon. They start the daemon binary named by $F2REF_DAEMON with the model store
+// $F2REF_STORE, pinned to the CPUs $F2REF_CPUS and niced, with the public dev salt and no adapter slots, the socket under
+// $F2REF_HOME/t/, and stop it by PID; $F2_TASK is the directory of the task documents. They are skipped with -short and when the
 // environment is missing. Run them with:   go test -count=1 -run Integration ./internal/engine
 
 import (
@@ -47,9 +47,9 @@ func needLive(t *testing.T) liveEnv {
 	if testing.Short() {
 		t.Skip("integration test: skipped with -short")
 	}
-	e := liveEnv{os.Getenv("F2REF_DAEMON"), os.Getenv("F2REF_STORE"), os.Getenv("F2_TASK"), os.Getenv("S3_HOME"), os.Getenv("S3_TASKSET")}
+	e := liveEnv{os.Getenv("F2REF_DAEMON"), os.Getenv("F2REF_STORE"), os.Getenv("F2_TASK"), os.Getenv("F2REF_HOME"), os.Getenv("F2REF_CPUS")}
 	if e.daemon == "" || e.store == "" || e.task == "" || e.home == "" || e.cpus == "" {
-		t.Skip("integration test: F2REF_DAEMON, F2REF_STORE, F2_TASK, S3_HOME or S3_TASKSET is not set")
+		t.Skip("integration test: F2REF_DAEMON, F2REF_STORE, F2_TASK, F2REF_HOME or F2REF_CPUS is not set")
 	}
 	for _, p := range []string{e.daemon, e.store, filepath.Join(e.task, "interfaces", "simtok-v0.merges")} {
 		if _, err := os.Stat(p); err != nil {
@@ -117,7 +117,7 @@ func startLive(t *testing.T, e liveEnv, store string, args ...string) *liveDaemo
 	ready := filepath.Join(dir, "ready")
 	argv := []string{"-c", e.cpus, "nice", "-n", "15", e.daemon,
 		"--socket", d.sock, "--admin-socket", adm, "--vocab", filepath.Join(e.task, "interfaces", "simtok-v0.merges"),
-		"--models-root", store, "--salt-dev", "--lora-slots", "0", "--hbm-bytes", "24GiB", "--time-scale", "1.0",
+		"--models-root", store, "--salt-dev", "--lora-slots", "0", "--hbm-bytes", "16GiB", "--time-scale", "1.0",
 		"--cpuset", e.cpus, "--ready-file", ready, "--env-samples", "0", "--log-level", "warn"}
 	argv = append(argv, args...)
 	logf, err := os.Create(d.logPath)
@@ -390,7 +390,21 @@ func checkOracle(t *testing.T, c oracleCase, evs []shared.Event) {
 	}
 }
 
-// servable: the cases without an adapter (the D2 engine has no LoRA) for one model release.
+// checkRest waits until the engine rests and checks that it has given everything back by itself, and that its metrics say so.
+func (le *liveEngine) checkRest(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !le.Idle() || !le.parked.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the engine does not come to rest")
+		}
+	}
+	if st := le.deviceStats(t); st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 || le.obs.kv.Load() != 0 || le.obs.qdepth.Load() != 0 {
+		t.Fatalf("at rest the device holds %d blocks and %d sequences; llm_kv_blocks_used is %d and the queue depth %d",
+			st.KvBlocksAllocated, st.SeqsOpen, le.obs.kv.Load(), le.obs.qdepth.Load())
+	}
+}
+
+// servable: the cases without an adapter (the engine has no LoRA) for one model release.
 func servable(cases []oracleCase, model string) []oracleCase {
 	var out []oracleCase
 	for _, c := range cases {
@@ -408,16 +422,16 @@ func TestIntegrationStartupOnTheRealDevice(t *testing.T) {
 	d := sharedLive(t)
 	le := newLiveEngine(t, d, e, "sim-7b-v1", nil)
 	st := le.deviceStats(t)
-	if st.KvBlocksTotal != 1344 || st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 {
+	if st.KvBlocksTotal != 320 || st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 {
 		t.Fatalf("device stats after the start-up: %+v", st)
 	}
-	if le.ContextLimit() != 8192 || !le.Loaded() {
+	if le.ContextLimit() != 5120 || !le.Loaded() {
 		t.Fatalf("context limit %d loaded %v", le.ContextLimit(), le.Loaded())
 	}
 }
 
-// The oracle cases of the card's vectors for sim-7b-v1: one at a time, then all at once in one batch. The tokens, the text, the
-// finish reason and the number of tokens are those of the oracle; batch independence makes the second run give the same.
+// The oracle cases of the card's vectors for sim-7b-v1: one at a time, then all at once. The tokens, the text, the finish reason and
+// the number of tokens are those of the oracle; batch independence makes the second run give the same.
 func TestIntegrationOracleVectors(t *testing.T) {
 	e := needLive(t)
 	d := sharedLive(t)
@@ -451,24 +465,14 @@ func TestIntegrationOracleVectors(t *testing.T) {
 	if steps >= tokens {
 		t.Fatalf("%d Steps for %d tokens: the jobs were not batched", steps, tokens)
 	}
-	// at rest the gauge of the server is the figure of the device (the reserve counts on both sides) and the queue is empty
-	for deadline := time.Now().Add(5 * time.Second); !le.Idle() || !le.parked.Load(); {
-		if time.Now().After(deadline) {
-			t.Fatal("the engine does not come to rest")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if st := le.deviceStats(t); le.obs.kv.Load() != int64(st.KvBlocksAllocated) || st.SeqsOpen != 0 || le.obs.qdepth.Load() != 0 {
-		t.Fatalf("at rest: llm_kv_blocks_used %d, device %d blocks %d sequences, queue depth %d",
-			le.obs.kv.Load(), st.KvBlocksAllocated, st.SeqsOpen, le.obs.qdepth.Load())
-	}
-	if want := int64(0); le.obs.tokens.Load() < want || le.obs.tokens.Load() != int64(2*tokens) {
-		t.Fatalf("tokens generated %d, want %d", le.obs.tokens.Load(), 2*tokens)
+	le.checkRest(t)
+	if got := le.obs.tokens.Load(); got != int64(2*tokens) {
+		t.Fatalf("tokens generated %d, want %d", got, 2*tokens)
 	}
 	t.Logf("%d cases one at a time and together (%d Steps for %d tokens)", len(list), steps, tokens)
 }
 
-// The same cases on devices with other parameters: blocks of 32 tokens (672 blocks) and the other model releases of the vectors
+// The same cases on devices with other parameters: blocks of 32 tokens (160 blocks) and the other model releases of the vectors
 // (every device parameter comes from GetDeviceInfo, so the engine needs no change).
 func TestIntegrationOracleBlocks32(t *testing.T) {
 	e := needLive(t)
@@ -476,8 +480,8 @@ func TestIntegrationOracleBlocks32(t *testing.T) {
 	t.Cleanup(d.stop)
 	cases, _ := loadOracleCases(t, e)
 	le := newLiveEngine(t, d, e, "sim-7b-v1", nil)
-	if st := le.deviceStats(t); st.KvBlocksTotal != 672 {
-		t.Fatalf("%d blocks with 32-token blocks, want 672", st.KvBlocksTotal)
+	if st := le.deviceStats(t); st.KvBlocksTotal != 160 {
+		t.Fatalf("%d blocks with 32-token blocks, want 160", st.KvBlocksTotal)
 	}
 	for _, c := range servable(cases, "sim-7b-v1") {
 		h, err := le.Submit(c.job())
@@ -564,21 +568,14 @@ func TestIntegrationCardExamples(t *testing.T) {
 	}
 }
 
-// Sixteen jobs form one batch: their Steps carry sixteen entries, and the device produces exactly the tokens of each job.
+// Sixteen jobs that arrive together share every Step.
 func TestIntegrationSixteenInOneBatch(t *testing.T) {
 	e := needLive(t)
 	d := sharedLive(t)
-	le := newLiveEngine(t, d, e, "sim-7b-v1", func(c *Config) { c.FormWindow = 100 * time.Millisecond; c.IdlePoll = time.Hour })
-	deadline := time.Now().Add(5 * time.Second)
-	for !le.parked.Load() {
-		if time.Now().After(deadline) {
-			t.Fatal("the engine does not rest")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	le := newLiveEngine(t, d, e, "sim-7b-v1", nil)
 	st0 := le.deviceStats(t).StepsTotal
+	release := hold(t, le.Engine)
 	var hs []*shared.Handle
-	var js []*shared.Job
 	for i := 0; i < 16; i++ {
 		j := &shared.Job{Tag: fmt.Sprintf("sixteen-%d", i), Prompt: promptFor(fmt.Sprintf("p%d", i), 40+i), MaxTokens: 24,
 			Sampling: shared.Sampling{Temperature: 0.8, TopP: 0.9, Seed: uint64(1000 + i)}}
@@ -586,8 +583,9 @@ func TestIntegrationSixteenInOneBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		js, hs = append(js, j), append(hs, h)
+		hs = append(hs, h)
 	}
+	release()
 	for i, h := range hs {
 		evs := collectLive(t, h)
 		if len(evs) != 24 || evs[23].Finish != "length" {
@@ -598,12 +596,10 @@ func TestIntegrationSixteenInOneBatch(t *testing.T) {
 	if steps := le.deviceStats(t).StepsTotal - st0; steps != 24 {
 		t.Fatalf("%d Steps for sixteen jobs of 24 tokens in one batch, want 24", steps)
 	}
-	_ = js
 }
 
 // Real time (the model takes 6.75 s to load): a job that is cancelled in the middle of its generation, and one that is cancelled
-// during its prefill, leave no open sequence on the device within a second and produce no more tokens; a flush then releases
-// every block.
+// during its prefill, leave no open sequence on the device within a second and produce no more tokens, and no block stays behind.
 func TestIntegrationCancelFreesTheDevice(t *testing.T) {
 	e := needLive(t)
 	d := startLive(t, e, e.store) // time_scale 1.0 and the Steps wait for their modelled time
@@ -669,15 +665,7 @@ func TestIntegrationCancelFreesTheDevice(t *testing.T) {
 	le.Cancel(h2)
 	waitClosed("during the prefill", t1)
 	noMoreSteps("during the prefill")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if n, err := le.Flush(ctx); err != nil || n != 0 {
-		t.Fatalf("Flush: %d held, %v", n, err)
-	}
-	if st := le.deviceStats(t); st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 {
-		t.Fatalf("after the flush the device holds %d blocks and %d sequences", st.KvBlocksAllocated, st.SeqsOpen)
-	}
+	le.checkRest(t)
 }
 
 func TestIntegrationCloseEmptiesTheDevice(t *testing.T) {
@@ -707,13 +695,13 @@ func TestIntegrationCloseEmptiesTheDevice(t *testing.T) {
 	}
 }
 
-// Batch independence on the real device: every job of a random crowd gives the same events alone and in the crowd (the crowd
-// needs several batches, mixes prompts of 4 to 3500 tokens and chunks the long ones). A wrong table, position or input token would
-// change the tokens, and the device does not report it.
+// Batch independence on the real device: every job of a random crowd gives the same events alone and in the crowd, which mixes prompts
+// of 4 to 3500 tokens and needs several times the memory of the device, so that jobs wait, make room and write their KV again. A wrong
+// table, position or input token would change the tokens, and the device does not report it.
 func TestIntegrationBatchIndependence(t *testing.T) {
 	e := needLive(t)
 	d := sharedLive(t)
-	le := newLiveEngine(t, d, e, "sim-7b-v1", func(c *Config) { c.FormWindow = 20 * time.Millisecond })
+	le := newLiveEngine(t, d, e, "sim-7b-v1", nil)
 	rng := rand.New(rand.NewSource(7))
 	const n = 48
 	jobs := make([]*shared.Job, n)
@@ -729,6 +717,9 @@ func TestIntegrationBatchIndependence(t *testing.T) {
 		}
 		if rng.Intn(3) == 0 {
 			j.Stops = []string{string(rune('a'+rng.Intn(26))) + string(rune('a'+rng.Intn(26)))}
+		}
+		if i < 2 { // these two have room side by side when they start, and outgrow the device before they end
+			j.Prompt, j.MaxTokens, j.Stops = promptFor(j.Tag, 2400), 300, nil
 		}
 		jobs[i] = j
 	}
@@ -759,29 +750,19 @@ func TestIntegrationBatchIndependence(t *testing.T) {
 			}
 		}
 	}
-	for deadline := time.Now().Add(5 * time.Second); !le.Idle() || !le.parked.Load(); {
-		if time.Now().After(deadline) {
-			t.Fatal("the engine does not come to rest")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if n, err := le.Flush(ctx); err != nil || n != 0 {
-		t.Fatalf("Flush: %d held, %v", n, err)
-	}
-	if st := le.deviceStats(t); st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 {
-		t.Fatalf("the device holds %d blocks and %d sequences", st.KvBlocksAllocated, st.SeqsOpen)
+	le.checkRest(t)
+	if le.obs.preempted.Load() == 0 {
+		t.Fatal("no job was preempted: the crowd fits on the device")
 	}
 }
 
 // Random disconnects against the real device (Steps take no wall time here, so a cancel meets the engine in every phase): the jobs
-// that were not cancelled give the events they give alone, and when the traffic has ended the flush leaves no block and no
-// sequence on the device. A double release or a missed one would fail the FreeBlocks call (all or nothing) or leave a block behind.
+// that were not cancelled give the events they give alone, and when the traffic has ended no block and no sequence is left on the
+// device. A double release or a missed one would fail the FreeBlocks call (all or nothing) or leave a block behind.
 func TestIntegrationRandomCancels(t *testing.T) {
 	e := needLive(t)
 	d := sharedLive(t)
-	le := newLiveEngine(t, d, e, "sim-7b-v1", func(c *Config) { c.FormWindow = 2 * time.Millisecond })
+	le := newLiveEngine(t, d, e, "sim-7b-v1", nil)
 	rng := rand.New(rand.NewSource(11))
 	const n = 150
 	jobs := make([]*shared.Job, n)
@@ -834,21 +815,5 @@ func TestIntegrationRandomCancels(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	for deadline := time.Now().Add(5 * time.Second); !le.Idle() || !le.parked.Load(); {
-		if time.Now().After(deadline) {
-			t.Fatal("the engine does not come to rest")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if got, err := le.Flush(ctx); err != nil || got != 0 {
-		t.Fatalf("Flush: %d held, %v", got, err)
-	}
-	if st := le.deviceStats(t); st.KvBlocksAllocated != 0 || st.SeqsOpen != 0 {
-		t.Fatalf("the device holds %d blocks and %d sequences", st.KvBlocksAllocated, st.SeqsOpen)
-	}
-	if le.obs.qdepth.Load() != 0 || le.obs.kv.Load() != 0 {
-		t.Fatalf("queue depth %d, kv blocks used %d", le.obs.qdepth.Load(), le.obs.kv.Load())
-	}
+	le.checkRest(t)
 }

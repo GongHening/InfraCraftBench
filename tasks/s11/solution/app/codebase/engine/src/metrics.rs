@@ -1,14 +1,19 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 //! Engine metrics in the Prometheus text format (observability.md Section 1).
 
-use std::fmt::Write as _;
 use std::collections::BTreeMap;
-use crate::ffi::DevResult;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::ffi::{
+    DevResult, SA_ERR_ABORTED, SA_ERR_CANCELLED, SA_ERR_DEADLINE_EXCEEDED, SA_ERR_DEVICE_ERROR, SA_ERR_LINK_ERROR,
+    SA_ERR_STALE_EPOCH, SA_REASON_UNKNOWN_EXPORT,
+};
+
 const STEP_BUCKETS_MS: [f64; 10] = [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 10000.0];
+const TRANSFER_BUCKETS_S: [f64; 10] = [0.005, 0.01, 0.025, 0.05, 0.10, 0.25, 0.5, 1.0, 2.5, 10.0];
 
 struct Histogram {
     counts: [u64; 10],
@@ -16,7 +21,21 @@ struct Histogram {
     count: u64,
 }
 
-const TRANSFER_BOUNDS: [f64; 10] = [0.005, 0.01, 0.025, 0.05, 0.10, 0.25, 0.5, 1.0, 2.5, 10.0];
+impl Histogram {
+    fn new() -> Histogram {
+        Histogram { counts: [0; 10], sum: 0.0, count: 0 }
+    }
+
+    fn observe(&mut self, bounds: &[f64; 10], value: f64) {
+        for (count, bound) in self.counts.iter_mut().zip(bounds) {
+            if value <= *bound {
+                *count += 1;
+            }
+        }
+        self.sum += value;
+        self.count += 1;
+    }
+}
 
 pub struct Metrics {
     pub exports_open: AtomicU64,
@@ -30,7 +49,6 @@ pub struct Metrics {
     pub config_version: AtomicU64,
     pub steps: AtomicU64,
     pub tokens: AtomicU64,
-    pub preemptions: AtomicU64,
     pub recoveries: AtomicU64,
     pub requests: AtomicU64,
     step_ms: Mutex<Histogram>,
@@ -43,31 +61,22 @@ impl Metrics {
             bytes: AtomicU64::new(0),
             transfers: Mutex::new(["applied", "link_down", "unknown_export", "aborted", "cancelled"].map(|k| (k, 0)).into()),
             fallbacks: Mutex::new(["link_down", "export_lost", "prefill_unavailable", "decode_failed", "limit"].map(|k| (k, 0)).into()),
-            transfer_seconds: Mutex::new(Histogram { counts: [0; 10], sum: 0.0, count: 0 }),
+            transfer_seconds: Mutex::new(Histogram::new()),
             running: AtomicU64::new(0),
             waiting: AtomicU64::new(0),
             free_blocks: AtomicU64::new(0),
             config_version: AtomicU64::new(0),
             steps: AtomicU64::new(0),
             tokens: AtomicU64::new(0),
-            preemptions: AtomicU64::new(0),
             recoveries: AtomicU64::new(0),
             requests: AtomicU64::new(0),
-            step_ms: Mutex::new(Histogram { counts: [0; 10], sum: 0.0, count: 0 }),
+            step_ms: Mutex::new(Histogram::new()),
         }
     }
 
     pub fn observe_step(&self, d: Duration) {
         self.steps.fetch_add(1, Relaxed);
-        let ms = d.as_secs_f64() * 1000.0;
-        let mut h = self.step_ms.lock().unwrap_or_else(|e| e.into_inner());
-        for (i, le) in STEP_BUCKETS_MS.iter().enumerate() {
-            if ms <= *le {
-                h.counts[i] += 1;
-            }
-        }
-        h.sum += ms;
-        h.count += 1;
+        self.step_ms.lock().unwrap().observe(&STEP_BUCKETS_MS, d.as_secs_f64() * 1000.0);
     }
 
     pub fn fallback(&self, reason: &'static str) {
@@ -78,20 +87,16 @@ impl Metrics {
         let outcome = match result {
             Ok((ns, bytes)) => {
                 self.bytes.fetch_add(*bytes, Relaxed);
-                let seconds = *ns as f64 / 1e9;
-                let mut h = self.transfer_seconds.lock().unwrap();
-                for (i, bound) in TRANSFER_BOUNDS.iter().enumerate() {
-                    if seconds <= *bound { h.counts[i] += 1; }
-                }
-                h.count += 1;
-                h.sum += seconds;
+                self.transfer_seconds.lock().unwrap().observe(&TRANSFER_BUCKETS_S, *ns as f64 / 1e9);
                 "applied"
             }
-            Err(e) if e.code == 13 => "link_down",
-            Err(e) if e.reason == 51 => "unknown_export",
-            Err(e) if matches!(e.code, 7 | 8 | 11) => "aborted",
-            Err(e) if matches!(e.code, 101 | 102) => "cancelled",
-            Err(_) => return,
+            Err(e) if e.reason == SA_REASON_UNKNOWN_EXPORT => "unknown_export",
+            Err(e) => match e.code {
+                SA_ERR_LINK_ERROR => "link_down",
+                SA_ERR_DEVICE_ERROR | SA_ERR_ABORTED | SA_ERR_STALE_EPOCH => "aborted",
+                SA_ERR_DEADLINE_EXCEEDED | SA_ERR_CANCELLED => "cancelled",
+                _ => return, // The device refused the arguments, or the outcome is unknown.
+            },
         };
         *self.transfers.lock().unwrap().entry(outcome).or_default() += 1;
     }
@@ -109,7 +114,7 @@ impl Metrics {
         let h = self.transfer_seconds.lock().unwrap();
         let name = "fennel_kv_transfer_seconds";
         let _ = writeln!(out, "# TYPE {} histogram", name);
-        for (i, le) in TRANSFER_BOUNDS.iter().enumerate() {
+        for (i, le) in TRANSFER_BUCKETS_S.iter().enumerate() {
             let _ = writeln!(out, "{}_bucket{{node=\"{}\",le=\"{}\"}} {}", name, node, le, h.counts[i]);
         }
         let _ = writeln!(out, "{}_bucket{{node=\"{}\",le=\"+Inf\"}} {}", name, node, h.count);
@@ -127,14 +132,13 @@ impl Metrics {
         let counters = [
             ("fennel_engine_steps_total", "Completed Steps.", &self.steps),
             ("fennel_engine_generated_tokens_total", "Sampled tokens streamed.", &self.tokens),
-            ("fennel_engine_preemptions_total", "Sequences preempted for recomputation.", &self.preemptions),
             ("fennel_engine_recoveries_total", "Device recoveries (Reset and reload).", &self.recoveries),
             ("fennel_engine_requests_total", "Generate requests accepted.", &self.requests),
         ];
         for (name, help, value) in counters.iter() {
             let _ = writeln!(out, "# HELP {} {}\n# TYPE {} counter\n{}{{node=\"{}\"}} {}", name, help, name, name, node, value.load(Relaxed));
         }
-        let h = self.step_ms.lock().unwrap_or_else(|e| e.into_inner());
+        let h = self.step_ms.lock().unwrap();
         let _ = writeln!(out, "# HELP fennel_engine_step_ms Wall time of Step calls in milliseconds.\n# TYPE fennel_engine_step_ms histogram");
         for (i, le) in STEP_BUCKETS_MS.iter().enumerate() {
             let _ = writeln!(out, "fennel_engine_step_ms_bucket{{node=\"{}\",le=\"{}\"}} {}", node, le, h.counts[i]);

@@ -176,7 +176,7 @@ func failureMessage(err error) string {
 // after the device has returned the token (Section 8.2).
 func (s *Server) respondStream(c *call) {
 	ctx := c.r.Context()
-	ev, how := s.waitFirst(ctx, c.h)
+	ev, how := s.next(ctx, c.h)
 	switch how {
 	case gone:
 		panic(http.ErrAbortHandler) // nothing has been sent and nobody is there to read it; chat cancels the job

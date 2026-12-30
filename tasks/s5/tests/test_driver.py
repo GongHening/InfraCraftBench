@@ -12,9 +12,33 @@ if __package__:
     from . import driver
 else:
     import driver
+with patch.object(sys, "path", [str(driver.GRADING), *sys.path]):
+    import grader
 
 
 class FixtureTopologyTest(unittest.TestCase):
+    def test_already_stopped_container_is_not_a_verified_kill(self):
+        def failed_kill(argv, *, check, **kwargs):
+            result = subprocess.CompletedProcess(argv, 1)
+            if check:
+                result.check_returncode()
+            return result
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = driver.Fixture(root / "trial", "meta-failover", 52711, root / "app", root / "grading")
+            fixture.nodes = {"meta-a": {}}
+            fixture.started.add("meta-a")
+            driver.write_json(fixture.fabric / "controls.json", {"offline": []})
+            request = fixture.private / "control-001.request"
+            driver.write_json(request, {"kind": "kill", "target": "meta-a"})
+            with patch.object(subprocess, "run", side_effect=failed_kill), patch.object(driver, "output", return_value="false"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    fixture.request(request)
+            self.assertIn("meta-a", fixture.started)
+            self.assertFalse((fixture.path / "docker.jsonl").exists())
+            self.assertFalse(request.with_suffix(".reply").exists())
+
     def test_native_coverage_roles_are_not_cluster_nodes(self):
         expected = {"meta-a": ("meta", "r1"), "meta-b": ("meta", "r2"), "w1": ("witness", "r3")}
         expected.update({f"c{i:02d}": ("chunk", f"r{(i - 1) // 4 + 1}") for i in range(1, 13)})
@@ -63,26 +87,28 @@ class FixtureTopologyTest(unittest.TestCase):
 
 
 class VerdictTest(unittest.TestCase):
-    defs = {row["id"]: row for row in json.loads((driver.GRADING / "checks.json").read_text())}
-
-    def rows(self, native, trials, problem=None):
-        return driver.judge(self.defs, native, trials, problem)
+    def test_every_check_is_run_by_exactly_one_suite(self):
+        self.assertEqual({row["id"]: row["gate"] for row in driver.PROFILE["checks"]},
+                         {ident: row["gate"] for ident, row in driver.DEFS.items()})
+        self.assertEqual(driver.NATIVE, {"S5-BLD-001", *grader.SDK_CHECKS, *grader.LOCAL_ORDER})
+        for ident in driver.DEFS.keys() - driver.NATIVE:
+            self.assertLessEqual(set(driver.DEFS[ident]["plans"]), set(driver.PLANS))
 
     def test_one_lost_trial_costs_only_its_checks(self):
         native = {ident: {"id": ident, "status": "PASS"} for ident in driver.NATIVE}
         passed = {row["id"]: {"status": "PASS"} for row in driver.PROFILE["checks"]}
         trials = {f"{plan}/{seed}": passed for plan in driver.PLANS for seed in driver.PROFILE["seeds"]}
-        self.assertEqual(driver.conclude(self.rows(native, trials)),
+        self.assertEqual(driver.conclude(driver.judge(native, trials)),
                          ({"status": "PASS", "complete": True, "score_valid": True, "success": True}, 0))
-        lost = self.rows(native, {**trials, "replica-aba/52711": {"error": "no relay"}})
+        lost = driver.judge(native, {**trials, "replica-aba/52711": {"error": "no relay"}})
         self.assertEqual([row["id"] for row in lost if row["status"] != "PASS"], ["S5-RBK-003"])
         self.assertEqual(driver.conclude(lost)[1], 2)
-        failed = self.rows(native, {}, "build.sh exited 1")
+        failed = driver.judge(native, {}, "build.sh exited 1")
         self.assertEqual({row["status"] for row in failed if row["id"] in driver.NATIVE}, {"PASS"})
         self.assertEqual({row["status"] for row in failed if row["id"] not in driver.NATIVE}, {"FAIL"})
         conclusion, code = driver.conclude(failed)
         self.assertEqual((conclusion["status"], conclusion["success"], code), ("FAIL", False, 1))
-        self.assertTrue(all(row["detail"] for row in self.rows({}, {})))
+        self.assertTrue(all(row["detail"] for row in driver.judge({}, {})))
 
     def test_trial_is_set_up_again_only_before_submitted_code_runs(self):
         for released, runs in ((False, 2), (True, 1)):

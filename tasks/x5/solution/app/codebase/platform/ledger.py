@@ -31,10 +31,10 @@ class Ledger:
         self.journal.db.executescript("""
             CREATE TABLE IF NOT EXISTS usage_events (
                 region TEXT NOT NULL, seq INTEGER NOT NULL, tenant TEXT NOT NULL, unit TEXT NOT NULL,
-                kind TEXT NOT NULL, data BLOB NOT NULL,
+                kind TEXT NOT NULL, prompt INTEGER NOT NULL, completion INTEGER NOT NULL, data BLOB NOT NULL,
                 PRIMARY KEY(region,seq), UNIQUE(region,tenant,unit,kind)
             );
-            CREATE INDEX IF NOT EXISTS usage_tenant ON usage_events(tenant,kind);
+            CREATE INDEX IF NOT EXISTS usage_tenant ON usage_events(tenant,kind,region,unit,prompt,completion);
         """)
 
     def highest(self, region):
@@ -66,9 +66,13 @@ class Ledger:
             raise APIError("BAD_BATCH")
         if event["tenant"] not in self.limits or event["kind"] not in ("execution", "credit"):
             raise APIError("BAD_BATCH")
-        row = self.journal.db.execute("INSERT OR IGNORE INTO usage_events VALUES (?,?,?,?,?,?)",
+        tokens = (0, 0)
+        if event["kind"] == "execution":
+            usage = event["data"]["body"]["usage"]
+            tokens = usage["prompt_tokens"], usage["completion_tokens"]
+        row = self.journal.db.execute("INSERT OR IGNORE INTO usage_events VALUES (?,?,?,?,?,?,?,?)",
                                       (origin, event["seq"], event["tenant"], event["unit"], event["kind"],
-                                       encoded(event["data"])))
+                                       *tokens, encoded(event["data"])))
         if row.rowcount:
             # Coalesce bursts and let a borrower use its grant before balancing again.
             self.rebalance_after[event["tenant"]] = time.monotonic() + 1.
@@ -123,18 +127,16 @@ class Ledger:
             self.stop.wait(0.25)
 
     def totals(self, tenant):
-        # The stable tie-break selects exactly one completed execution when both regions ran a unit.
-        result = {name: [0, 0, 0] for name in REGIONS}
-        counted = set()
-        for region, unit, raw in self.journal.db.execute("""
-            SELECT region,unit,data FROM usage_events WHERE tenant=? AND kind='execution' ORDER BY region,seq
+        """Units, prompt and completion tokens per region. A unit that both regions ran counts in east only."""
+        result = {name: (0, 0, 0) for name in REGIONS}
+        for region, *sums in self.journal.db.execute("""
+            SELECT region, COUNT(*), SUM(prompt), SUM(completion) FROM usage_events AS run
+            WHERE tenant=? AND kind='execution' AND (region='east' OR NOT EXISTS (
+                SELECT 1 FROM usage_events AS twin
+                WHERE twin.region='east' AND twin.tenant=run.tenant AND twin.unit=run.unit AND twin.kind='execution'))
+            GROUP BY region
         """, (tenant,)):
-            if unit not in counted:
-                counted.add(unit)
-                usage = json.loads(raw)["body"]["usage"]
-                result[region][0] += 1
-                result[region][1] += usage["prompt_tokens"]
-                result[region][2] += usage["completion_tokens"]
+            result[region] = tuple(sums)
         return result
 
     def quota(self, tenant):
@@ -198,7 +200,7 @@ class Ledger:
                 if replay is not None:
                     return replay
                 if (tenant, unit) in self.reserved:
-                    raise APIError("CONFLICT")
+                    raise APIError("CONFLICT", retry_after_ms=200)    # the original is still being served
                 if self.available(tenant) >= amount:
                     self.reserved[(tenant, unit)] = amount
                     return None

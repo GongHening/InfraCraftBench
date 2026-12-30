@@ -18,12 +18,12 @@ def case_matrix():
             job["max_steps"] //= 5
             job["checkpoint"]["interval_steps"] //= 5
         job["state_pad_mb"] = 16
-        job["ckpt_quota_gb"] = {8.0: .225, 16.0: .350}[job["ckpt_quota_gb"]]
+        job["ckpt_quota_gb"] = {8.0: .225, 12.0: .350, 16.0: .350}[job["ckpt_quota_gb"]]
         for fault in case["faults"]:
             if compact:
-                fault["trigger_step"] //= 5
-                if "checkpoint_step" in fault:
-                    fault["checkpoint_step"] //= 5
+                for step in ("trigger_step", "checkpoint_step", "release_step"):
+                    if fault.get(step) is not None:
+                        fault[step] //= 5
                 if "duration_seconds" in fault:
                     fault["duration_seconds"] = max(2, fault["duration_seconds"] / 5)
         case["timeout_seconds"] = 180 if compact else 480

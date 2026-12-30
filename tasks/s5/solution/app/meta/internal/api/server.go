@@ -26,11 +26,14 @@ import (
 const (
 	maxKeyBytes  = 1024
 	maxSize      = uint64(1) << 40
-	maxBodyBytes = 1 << 20
+	maxBodyBytes = 16 << 20 // a commit lists up to maxSize/4 MiB chunks
 )
 
-var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-var crcPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
+var (
+	uploadTokenPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	requestTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
+	crcPattern          = regexp.MustCompile(`^[0-9a-f]{8}$`)
+)
 
 // errAlreadyDone ends a Mutate build without writing a record.
 var errAlreadyDone = errors.New("already done")
@@ -102,9 +105,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
-		h.migrationStatus(w)
+		cluster.WriteJSON(w, http.StatusOK, h.migrationStatus())
 	case path == "/admin/v1/migration" && get:
-		h.migrationStatus(w)
+		h.answer(w, http.StatusOK, func() (any, error) { return h.migrationStatus(), nil })
 	case path == "/admin/v1/space" && get:
 		h.space(w, r)
 	case path == "/admin/v1/layouts" && get:
@@ -118,6 +121,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "INVALID_ARGUMENT", Message: "no such endpoint: " + r.Method + " " + path, Definite: true})
 	}
+}
+
+// answer replies with what build reads from the state of the primary. This process can be
+// suspended while another member takes over, so the reply counts only if the same term still
+// holds after it was built.
+func (h *Handler) answer(w http.ResponseWriter, status int, build func() (any, error)) {
+	role, epoch, _ := h.core.Role()
+	var reply any
+	err := cluster.ErrNotPrimary
+	if role == "primary" {
+		reply, err = build()
+		if role, now, _ := h.core.Role(); role != "primary" || now != epoch {
+			err = cluster.ErrNotPrimary
+		}
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	cluster.WriteJSON(w, status, reply)
 }
 
 func invalid(msg string) *cluster.APIError {
@@ -153,7 +176,7 @@ func validKey(key string) bool {
 
 func (h *Handler) healthz(w http.ResponseWriter) {
 	role, _, _ := h.core.Role()
-	cluster.WriteJSON(w, http.StatusOK, map[string]any{"ready": role != "candidate", "role": role})
+	cluster.WriteJSON(w, http.StatusOK, map[string]any{"ready": h.core.Ready(), "role": role})
 }
 
 type heartbeatBody struct {
@@ -227,7 +250,7 @@ func (h *Handler) beginUpload(w http.ResponseWriter, r *http.Request) {
 	case !validKey(req.Key):
 		h.fail(w, invalid("invalid key"))
 		return
-	case req.Token == "" || !tokenPattern.MatchString(req.Token):
+	case !uploadTokenPattern.MatchString(req.Token):
 		h.fail(w, invalid("invalid upload_token"))
 		return
 	case size > maxSize:
@@ -335,28 +358,18 @@ func (h *Handler) commit(w http.ResponseWriter, r *http.Request, rawID string) {
 }
 
 func (h *Handler) getKey(w http.ResponseWriter, key string) {
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	if !validKey(key) {
-		h.fail(w, invalid("invalid key"))
-		return
-	}
-	entry, ok := h.core.State.Key(key)
-	if !ok || entry.Deleted {
-		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such key", Definite: true,
-			Extra: map[string]any{"version": u64(entry.Version)}})
-		return
-	}
-	obj, ok := h.core.State.Object(entry.ObjectID)
-	if !ok {
-		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "object collected", Definite: true,
-			Extra: map[string]any{"version": u64(entry.Version)}})
-		return
-	}
-	h.core.Touch(obj.ID)
-	cluster.WriteJSON(w, http.StatusOK, h.view(obj))
+	h.answer(w, http.StatusOK, func() (any, error) {
+		if !validKey(key) {
+			return nil, invalid("invalid key")
+		}
+		obj, version := h.core.State.Current(key)
+		if obj == nil {
+			return nil, &cluster.APIError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such key", Definite: true,
+				Extra: map[string]any{"version": u64(version)}}
+		}
+		h.core.Touch(obj.ID)
+		return h.view(obj), nil
+	})
 }
 
 type deleteReply struct {
@@ -370,6 +383,10 @@ func (h *Handler) deleteKey(w http.ResponseWriter, r *http.Request, key string) 
 		return
 	}
 	token := r.Header.Get("x-tide-request-token")
+	if !requestTokenPattern.MatchString(token) {
+		h.fail(w, invalid("invalid x-tide-request-token"))
+		return
+	}
 	var reply deleteReply
 	_, err := h.core.Mutate(state.RecDelete, func() (any, error) {
 		if token != "" {
@@ -393,40 +410,28 @@ func (h *Handler) deleteKey(w http.ResponseWriter, r *http.Request, key string) 
 }
 
 func (h *Handler) objectLayout(w http.ResponseWriter, rawID string, admin bool) {
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	id, err := strconv.ParseUint(rawID, 10, 64)
-	if err != nil {
-		h.fail(w, invalid("bad object id"))
-		return
-	}
-	obj, ok := h.core.State.Object(id)
-	if !ok {
-		cluster.WriteError(w, &cluster.APIError{Status: http.StatusNotFound, Code: "OBJECT_GONE", Message: "unknown object", Definite: true})
-		return
-	}
-	if admin {
-		cluster.WriteJSON(w, http.StatusOK, h.adminView(obj))
-		return
-	}
-	cluster.WriteJSON(w, http.StatusOK, h.view(obj))
+	h.answer(w, http.StatusOK, func() (any, error) {
+		id, err := strconv.ParseUint(rawID, 10, 64)
+		if err != nil {
+			return nil, invalid("bad object id")
+		}
+		obj, ok := h.core.State.Object(id)
+		if !ok {
+			return nil, &cluster.APIError{Status: http.StatusNotFound, Code: "OBJECT_GONE", Message: "unknown object", Definite: true}
+		}
+		if admin {
+			return h.adminView(obj), nil
+		}
+		return h.view(obj), nil
+	})
 }
 
 func (h *Handler) forceMigrate(w http.ResponseWriter, rawID string) {
-	id, err := strconv.ParseUint(rawID, 10, 64)
-	if err != nil {
-		h.fail(w, invalid("bad object id"))
-		return
-	}
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	if err := h.migrate(id); err != nil {
-		h.fail(w, err)
-		return
-	}
-	cluster.WriteJSON(w, http.StatusAccepted, map[string]any{"object_id": u64(id), "state": state.Replicated})
+	h.answer(w, http.StatusAccepted, func() (any, error) {
+		id, err := strconv.ParseUint(rawID, 10, 64)
+		if err != nil {
+			return nil, invalid("bad object id")
+		}
+		return map[string]any{"object_id": u64(id), "state": state.Replicated}, h.migrate(id)
+	})
 }

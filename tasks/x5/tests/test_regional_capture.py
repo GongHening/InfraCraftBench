@@ -321,7 +321,7 @@ class TrafficTests(unittest.TestCase):
 
                 def visible():
                     self.assertEqual(rates, [4_000_000, 50_000_000])
-                    return {"region": "west"}
+                    return [{"region": "west"}]
 
                 case.driver.control.side_effect = change
                 case.client.write.return_value = (dict(id="marker", key="marker"), dict(status=200), b"")
@@ -458,8 +458,12 @@ class TrafficTests(unittest.TestCase):
             self.assertEqual(reduce(switchover_continuity, e, c)["status"], "FAIL")
             c["requests"][-1]["scheduled_ns"] = end + 1
             self.assertEqual(reduce(switchover_continuity, e, c)["status"], "INCONCLUSIVE")
-            c["requests"][-1].update(scheduled_ns=end, attempt_http_ids=[0])
-            self.assertEqual(reduce(switchover_continuity, e, c)["detail"]["success"], .02)
+            c["requests"][-1]["scheduled_ns"] = end
+            for request in c["requests"][11:]:
+                request["attempt_http_ids"] = [0]
+            self.assertEqual(reduce(switchover_continuity, e, c)["status"], "FAIL")
+            c["requests"][10]["attempt_http_ids"] = [0]
+            self.assertEqual(reduce(switchover_continuity, e, c)["detail"]["success"], .8)
             # A send inside the window counts even when it finishes later.
             records["late"] = dict(send_ns=end, end_ns=end + NS, status=200)
             c["alias_polls"].append(dict(region="west", http_id="late"))

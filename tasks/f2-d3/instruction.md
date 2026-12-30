@@ -12,7 +12,7 @@ environment is graded.
 ## Single-host grading
 
 The in-flight limit is **32** chat completion requests.
-The overload probe opens up to **40** requests. See `/task/single-host-params.json`.
+The overload probe opens up to **40** requests.
 
 The build has no network or package mirror. Include your dependencies in the submission.
 For Go, `/workspace/vendor/modules.txt` lists the supplied modules. If you use this tree,

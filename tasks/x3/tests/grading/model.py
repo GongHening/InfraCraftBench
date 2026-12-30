@@ -29,19 +29,6 @@ def require(condition, message):
         raise Violation(message)
 
 
-def need(mapping, key, what=None):
-    if not isinstance(mapping, dict) or key not in mapping:
-        raise Incomplete("missing evidence field: " + (what or key))
-    return mapping[key]
-
-
-def rows(mapping, key, minimum=1):
-    value = need(mapping, key)
-    if not isinstance(value, list) or len(value) < minimum:
-        raise Incomplete("insufficient observations: %s (%d required)" % (key, minimum))
-    return value
-
-
 def strict_json(data):
     """Parse JSON bytes rejecting duplicate keys and non-finite numbers."""
     def pairs(items):
@@ -57,9 +44,3 @@ def strict_json(data):
     if isinstance(data, (bytes, bytearray)):
         data = bytes(data).decode("utf-8")
     return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
-
-
-def integer_literals_exact(data: bytes, field: str, expected: int) -> bool:
-    """True when a JSON text contains `"field":<expected>` as an integer literal (no float, no quotes)."""
-    text = bytes(data).decode("utf-8", "replace").replace(" ", "")
-    return ('"%s":%d' % (field, expected)) in text

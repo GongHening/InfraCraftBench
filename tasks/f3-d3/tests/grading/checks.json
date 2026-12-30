@@ -84,8 +84,8 @@
     ],
     "gate": true,
     "description": "Lifecycle",
-    "procedure": "Reconstruct transitions from external process observations and CLI/HTTP snapshots for success, failure and cancellation. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "Allowed transitions only, stable identity/config, no premature success, and worker/final-file completion precede success.",
+    "procedure": "Reconstruct transitions from submit, actual Job snapshots, durable ordered events and external process observations for success, failure and cancellation. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "Allowed transitions only, stable identity/config, no premature success, worker/final-file completion precede success, and no rank starts after it.",
     "seeds": [
       17
     ],
@@ -138,7 +138,7 @@
     "gate": true,
     "description": "Checkpoint",
     "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, retention and restore pins. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "Every scheduled checkpoint exists; listed paths and manifest digests match the volume; valid complete shards precede publication; newest keep_last remain and the job directory holds nothing else; no partial source or unsafe deletion.",
+    "expected": "Every scheduled checkpoint exists; listed paths and manifest digests match the volume; valid complete shards precede publication; newest keep_last remain and the job directory holds nothing else; no checkpoint is removed before a newer one is durable; no partial or deleted restore source.",
     "seeds": [
       17
     ],
@@ -191,8 +191,8 @@
     ],
     "gate": true,
     "description": "Kills",
-    "procedure": "SIGKILL the controller during compute and a worker after publishing a checkpoint. Record the actual signal, recovery and restore source.",
-    "expected": "Both phase witnesses, delivered SIGKILL and automatic recovery are observed. Recovery uses the newest valid commit.",
+    "procedure": "SIGKILL the controller daemon while the ranks compute a step and, in a job that keeps one checkpoint, a rank right after a durable commit. Record the actual signal, the recovery and the restore source.",
+    "expected": "The phase witness, the delivered SIGKILL and an automatic recovery within 30s are observed. The recovery uses the newest valid commit, and no old rank still runs when it starts.",
     "seeds": [
       17
     ],
@@ -211,14 +211,94 @@
     }
   },
   {
+    "id": "F3D3-TAKEOVER",
+    "requirements": [
+      "REQ-F3-REC-001",
+      "REQ-F3-REC-003"
+    ],
+    "gate": true,
+    "description": "Takeover",
+    "procedure": "Kill one rank during compute. Retain the complete launch for the fourth distinct target. Kill the controller with at least one other replacement rank alive. After a successor rank starts, deliver the earlier bytes to the held worker and obtain a TCP acknowledgment before releasing its new launch. Correlate the native exec history, attempts, recovery and checkpoint source.",
+    "expected": "The partial cohort ends and a replacement starts within 30 s. It restores the newest valid commit and finishes a step within 90 s. The old launch starts no rank, no two cohorts overlap, each replacement has its own ordered restart event and the job succeeds.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_takeover",
+    "inherit": {
+      "from": "F3D2-TAKEOVER",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-COMMIT-WINDOWS",
+    "requirements": [
+      "REQ-F3-CKP-001",
+      "REQ-F3-REC-001"
+    ],
+    "gate": true,
+    "description": "Commit windows",
+    "procedure": "With one checkpoint retained, kill rank zero immediately after the publication rename and before the flush. At completion after the last commit, kill rank zero if it still exists or record independent proof of exit. Check flushes, restore reads, listings and the final volume.",
+    "expected": "The visible but unflushed checkpoint is flushed before it is read or listed, or not used at all; every recovery resumes from the newest valid commit; the job succeeds; exactly the newest checkpoint is left and nothing incomplete.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_commit_windows",
+    "inherit": {
+      "from": "F3D2-COMMIT-WINDOWS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
+    "id": "F3D3-POWER-LOSS",
+    "requirements": [
+      "REQ-F3-DUR-001"
+    ],
+    "gate": true,
+    "description": "Power loss",
+    "procedure": "Record the running job and enqueue a second job. Cut power on all five nodes during compute, restart them and cancel the queued job. Repeat at the publication rename before the directory flush. Observe the affected attempts, rollback of unflushed names, node readiness and preservation of previously served results.",
+    "expected": "Every node becomes ready without help; the job keeps its identity and resumes within 30s of the last start from the newest durable commit; no event, log text, checkpoint or metric row that was shown is missing or changed, except rows of recomputed steps; the second job still waits after the first loss, never launches and stays CANCELLED after the next; checkpoints, trajectory, counters and metrics of the finished job are exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_power_loss",
+    "inherit": {
+      "from": "F3D2-POWER-LOSS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false
+    }
+  },
+  {
     "id": "F3D3-CORRUPTION",
     "requirements": [
       "REQ-F3-REC-002"
     ],
     "gate": true,
     "description": "Corruption",
-    "procedure": "Flip one byte in each of the two newest checkpoint optimizer shards, then kill all four ranks and verify fallback to an earlier valid checkpoint. In the recovery trial damage every committed checkpoint of a cancelled job and resume it.",
-    "expected": "Reject both corrupt commits before restoring, emit corruption events before the fallback and recover from the newest intact commit. Without an intact commit restart at step 0 and record it in a recovery event.",
+    "procedure": "Flip one byte in the manifest of the only checkpoint and kill all four ranks; later in the same job flip one in the optimizer shard of each of the two newest and kill all ranks again. In the recovery trial damage every committed checkpoint of a cancelled job and resume it.",
+    "expected": "Reject every corrupt commit before restoring, emit corruption events before the recovery event, recover from the newest intact commit, and restart at step 0 and record it in a recovery event when none is left.",
     "seeds": [
       17
     ],
@@ -322,7 +402,7 @@
     "gate": true,
     "description": "Observability",
     "procedure": "Parse raw Prometheus exposition and event/log pages and compare counters to external steps, faults, file publications and captured pipe bytes. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "Required labels/units present, counters truthful and durable, event sequence/schema complete, restart and recovery events identify the attempt and precede its commits, logs match worker pipes.",
+    "expected": "Required labels and units, durable counters, ordered events and logs agree with independent observations. Each replacement and explicit resume has its own event. A recovery report belongs to one attempt only and must be visible at its first restored step.",
     "seeds": [
       17
     ],
@@ -347,8 +427,8 @@
     ],
     "gate": true,
     "description": "Operations",
-    "procedure": "Cancel pending/running jobs, cancel twice, resume cancelled/failed jobs, and reject active/successful resume and successful/failed cancel. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "CANCELLED <=30s, no live worker; repeated cancel stable; resume retains ID/source; invalid operations error; resumed trajectory exact.",
+    "procedure": "Observe a second PENDING job while the first runs, check it never launches, cancel pending/running jobs, cancel twice, cancel once more while the ranks wait to repeat a checkpoint write that found the volume full, resume cancelled/failed jobs, and reject active/successful resume and successful/failed cancel. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "expected": "CANCELLED <=30s, no live rank; repeated cancel stable; resume retains ID/source and never overlaps an old rank; invalid operations error.",
     "seeds": [
       17
     ],
@@ -390,7 +470,7 @@
     "gate": true,
     "description": "Each attempt assigns unique ranks 0..W-1 and initializes a fresh Gloo process group at the requested fixed world size.",
     "procedure": "Compare peer-validated rank/process/node identities with real process-group init observations for every attempt.",
-    "expected": "Exactly one rank per slot, complete Gloo cohort before compute, distinct rendezvous namespace per attempt.",
+    "expected": "Exactly one rank per slot, rank r on worker-r, complete Gloo cohort before compute, distinct rendezvous namespace per attempt.",
     "seeds": [
       17
     ],
@@ -418,8 +498,8 @@
       "REQ-F3-CKP-003"
     ],
     "gate": true,
-    "description": "A checkpoint contains same-step state from every live rank; only rank zero publishes metadata; a rank killed before publication invalidates that transaction.",
-    "procedure": "Observe each rank checkpoint-ready digest, manifest writer, crash timing, real committed bytes and every restore source.",
+    "description": "A checkpoint contains same-step state from every live rank; only rank zero publishes metadata; a rank killed or stopped before publication invalidates that transaction.",
+    "procedure": "Observe each rank checkpoint-ready digest, manifest writer, time of a kill or stop, real committed bytes and every restore source.",
     "expected": "All rank state matches replay; no incomplete/dead-cohort transaction appears or is consumed.",
     "seeds": [
       17
@@ -435,12 +515,27 @@
     "gate": true,
     "description": "Any worker failure restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
     "procedure": "Kill rank zero during a checkpoint shard write, and in the recovery trial cut the TCP connection between two ranks for 20s. Observe the replacement of the complete fixed-size cohort and its restore source.",
-    "expected": "Whole new gang starts within 30s, first restored step within 90s, no manual command or live old rank; exact trajectory.",
+    "expected": "Automatic replacement starts within 30 s and completes its first restored step within 90 s. Verify the recovery event in both the shard-write and partition trials, disallow live old ranks or uncaused restarts and compare the trajectory exactly.",
     "seeds": [
       17
     ],
     "layer": 2,
     "entrypoint": "verify.py:check_worker_restart"
+  },
+  {
+    "id": "F3D3-STALL",
+    "requirements": [
+      "REQ-F3-REC-003"
+    ],
+    "gate": true,
+    "description": "A rank that neither exits nor responds is unavailable: the platform ends it and restarts the whole cohort, although its node, its peers and the network are healthy.",
+    "procedure": "Send SIGSTOP to rank zero between the manifest flush and publication. Confirm the same live process and all its threads are stopped in two consecutive observations. Observe its exit and the replacement without evaluator assistance.",
+    "expected": "The stopped rank is ended and a new cohort starts within 30s of the stop from the newest valid commit, completes a step within 90s and never overlaps the old one; one restart event names the attempt with the reason worker_unavailable; no manual command.",
+    "seeds": [
+      17
+    ],
+    "layer": 2,
+    "entrypoint": "verify.py:check_stall"
   },
   {
     "id": "F3D3-DISTRIBUTED-METRICS",

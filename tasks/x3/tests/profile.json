@@ -1,6 +1,6 @@
 {
   "task": "X3",
-  "profile": "single-host-v7",
+  "profile": "single-host-v8",
   "seeds": [
     29
   ],
@@ -51,6 +51,10 @@
       "gate": true
     },
     {
+      "id": "X3-JOB-004",
+      "gate": true
+    },
+    {
       "id": "X3-VER-001",
       "gate": true
     },
@@ -87,6 +91,14 @@
       "gate": true
     },
     {
+      "id": "X3-RWD-002",
+      "gate": true
+    },
+    {
+      "id": "X3-RWD-003",
+      "gate": true
+    },
+    {
       "id": "X3-WSY-001",
       "gate": true
     },
@@ -99,11 +111,19 @@
       "gate": true
     },
     {
+      "id": "X3-CKP-002",
+      "gate": true
+    },
+    {
       "id": "X3-REP-001",
       "gate": true
     },
     {
       "id": "X3-REP-002",
+      "gate": true
+    },
+    {
+      "id": "X3-REP-003",
       "gate": true
     },
     {

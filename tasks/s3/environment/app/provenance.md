@@ -1,7 +1,8 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Provenance and realism limits
 
-Juniper, the incident timeline and the fault plans are synthetic.\n`task/workload/incident.csv` describes
+Juniper, the incident timeline and the fault plans are synthetic.
+`task/workload/incident.csv` describes
 qualitative synthetic incident stages and explicitly has no measured timings.
 
 The primary sources are

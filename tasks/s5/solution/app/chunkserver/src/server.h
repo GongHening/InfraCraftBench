@@ -42,6 +42,7 @@ class ChunkServer {
   Response reconstruct_fragment(const json::Value& body, uint64_t want, uint64_t offset,
                                 uint64_t length, const std::string& checksum, const std::string& traffic_class = "");
   Response restore(const Request& req);
+  Response discard(const Request& req);
   Response metrics();
   Response storage_inventory();
   Response corruption_inventory();
@@ -51,6 +52,7 @@ class ChunkServer {
   static void lower_background_priority();
   void background_count(const std::string& traffic_class, uint64_t incoming, uint64_t outgoing);
   void corruption(const std::string& path, const Header& header);
+  void corruption_resolved(const std::string& path);
   void scrub_alert(const std::string& details, const std::string& event);
 
   bool fetch_chunk(uint64_t object_id, const json::Value& chunk, std::string* data, std::string* error);

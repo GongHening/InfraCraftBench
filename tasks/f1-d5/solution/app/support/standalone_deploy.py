@@ -13,8 +13,7 @@ from kvp import Schema, connect
 def build_server(path):
     env = dict(os.environ, GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local")
     subprocess.run(
-        ["go", "build", "-trimpath", "-ldflags", "-X main.releaseVersion=1",
-         "-o", str(path), "./cmd/shardkv"],
+        ["go", "build", "-trimpath", "-o", str(path), "./cmd/shardkv"],
         cwd=ROOT, env=env, check=True,
     )
 

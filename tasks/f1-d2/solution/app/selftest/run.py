@@ -3,16 +3,19 @@
 """Reference self-test: black-box checks through the endpoints file, JUnit XML out (stdlib only)."""
 
 import argparse
+import itertools
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -187,6 +190,26 @@ def _(e):
         eq(c.get(k).status, "OK", "persistent after PUT without TTL")
 
 
+@case("sem.Ttl", "one_instant_for_all_operations")
+def _(e):
+    p = e.key("instant") + b"/"
+    keys = [p + b"%02d" % i for i in range(20)]
+    with e.conn() as c, e.conn() as d:
+        for k in keys:
+            c.put(k, b"old", ttl_ms=300)
+        deadline = time.monotonic() + 2
+        for k in keys:
+            while c.get(k).ok:
+                assert time.monotonic() < deadline, "a key did not expire"
+            # One client has seen the key expired, so it is expired for every other one.
+            eq(d.scan(k, k + b"\x00", 1)["Entries"], [], "SCAN of an expired key")
+            eq(d.put(k, b"new", expected=1).status, "VERSION_MISMATCH", "PUT if the expired version")
+            eq(d.put(k, b"new", expected=0)["Version"], 2, "PUT if absent")
+        time.sleep(0.5)
+        for k in keys:
+            eq(c.get(k)["Value"], b"new", "written after the expiry")
+
+
 @case("sem.Scan", "order_and_pages")
 def _(e):
     p = e.key("scan") + b"/"
@@ -211,6 +234,35 @@ def _(e):
         eq([x["Key"] for x in r2["Entries"]], [p + b"2", p + b"3"], "continued elsewhere")
 
 
+@case("sem.Scan", "entries_beside_a_writer")
+def _(e):
+    p = e.key("beside") + b"/"
+    keys = [p + b"%02d" % i for i in range(50)]
+    stop = threading.Event()
+
+    def write():
+        with e.conn() as c:
+            for n in itertools.count(1):
+                if stop.is_set():
+                    return
+                c.pipeline([("PUT", {"Key": k, "Value": b"%d" % n}, ()) for k in keys])
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    newest = 0
+    try:
+        with e.conn() as c:
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                for x in c.scan(p, p + b"\xff", 50)["Entries"]:
+                    eq(x["Value"], b"%d" % x["Version"], "the value of a version")
+                    newest = max(newest, x["Version"])
+    finally:
+        stop.set()
+        writer.join()
+    assert newest > 1, "no SCAN ran beside the writer"
+
+
 @case("sem.Concurrency", "linearizable")
 def _(e):
     if not (shutil.which("idload") and shutil.which("idcheck")):
@@ -227,6 +279,32 @@ def _(e):
         eq(res["result"], "Ok", "linearizability")
 
 
+@case("res.Capacity", "concurrent_puts_fill_it_exactly")
+def _(e):
+    p = e.key("race") + b"/"
+    block, size = 500_000, 4096                 # bytes of a key with its value
+    blocks = []
+    racing = [[p + b"%d-%02d" % (n, i) for i in range(64)] for n in range(8)]
+
+    def put(keys):
+        with e.conn() as c:
+            return sum(r.ok for r in c.pipeline([("PUT", {"Key": k, "Value": bytes(size - len(k))}, ()) for k in keys]))
+
+    with e.conn() as c:
+        def free():
+            s = c.stats()
+            return s["CapacityBytes"] - s["UsedBytes"]
+
+        while free() > 2 * block:
+            blocks.append(p + b"block-%05d" % len(blocks))
+            eq(c.put(blocks[-1], bytes(block - len(blocks[-1]))).status, "OK", "filling the store")
+        fit = free() // size                    # fewer than the 512 that compete for the space
+        with ThreadPoolExecutor(len(racing)) as pool:
+            eq(sum(pool.map(put, racing)), fit, "PUTs accepted")
+        for k in sum(racing, blocks):
+            c.delete(k)
+
+
 @case("res.Capacity", "no_space_and_recovery")
 def _(e):
     with e.conn() as c:
@@ -239,6 +317,26 @@ def _(e):
         for i in range(n):
             c.delete(p + b"%06d" % i)
         eq(c.put(p + b"y", v).status, "OK", "space recovered")
+
+
+@case("rob.Expiry", "many_keys_at_once")
+def _(e):
+    p, other = e.key("many") + b"/", e.key("other")
+    with e.conn() as c, e.conn() as d:
+        c.put(other, b"v")
+        moment = time.monotonic() + 5
+        for n in range(0, 20_000, 100):
+            ttl_ms = max(1, int(1000 * (moment - time.monotonic())))
+            rs = c.pipeline([("PUT", {"Key": p + b"%05d" % i, "Value": b"v" * 64, "TtlMs": ttl_ms}, ("TTL",))
+                             for i in range(n, n + 100)])
+            assert all(r.ok for r in rs), "PUTs with a TTL"
+        longest = 0.0
+        while time.monotonic() < moment + 1:
+            t0 = time.monotonic()
+            eq(d.get(other).status, "OK", "GET of another key")
+            longest = max(longest, time.monotonic() - t0)
+        assert longest < 0.1, f"a GET of another key waited {1000 * longest:.0f} ms"
+        eq(d.scan(p, p + b"\xff", 1000)["Entries"], [], "SCAN of the expired keys")
 
 
 @case("obs.Metrics", "required_series")

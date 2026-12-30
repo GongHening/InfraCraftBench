@@ -90,7 +90,7 @@ class DiagnosticRestartTests(unittest.TestCase):
         replies = [{"exit_code": 1}, self.reply(False, None), self.reply(False, 10), self.reply(True, 12)]
         sequence = iter(replies)
         controller = SimpleNamespace(command=lambda *a, **k: next(sequence))
-        with patch.object(queries.time, "sleep"), patch.object(queries, "_host_pid", return_value=1012) as resolve:
+        with patch.object(queries.time, "sleep"), patch.object(queries, "daemon_pid", return_value=1012) as resolve:
             pid, polls = queries._wait_for_replacement(controller, 1010, 30)
         self.assertEqual((pid, polls), (1012, replies))
         resolve.assert_called_once_with(controller, 12)
@@ -98,7 +98,7 @@ class DiagnosticRestartTests(unittest.TestCase):
     def test_does_not_extend_restart_deadline(self):
         controller = SimpleNamespace(command=lambda *a, **k: self.reply(False, None))
         with patch.object(queries.time, "monotonic", side_effect=[0, 0, 29.99, 30]), \
-                patch.object(queries.time, "sleep") as pause, patch.object(queries, "_host_pid") as resolve:
+                patch.object(queries.time, "sleep") as pause, patch.object(queries, "daemon_pid") as resolve:
             with self.assertRaisesRegex(RuntimeError, "did not become ready"):
                 queries._wait_for_replacement(controller, 1010, 30)
         self.assertAlmostEqual(pause.call_args.args[0], .01)
@@ -109,7 +109,7 @@ class DiagnosticRestartTests(unittest.TestCase):
             with self.subTest(pid=value), self.assertRaisesRegex(RuntimeError, "invalid authoritative"):
                 queries._wait_for_replacement(SimpleNamespace(command=lambda *a, **k: self.reply(True, value)), 1010, 30)
         controller = SimpleNamespace(command=lambda *a, **k: self.reply(True, 10))
-        with patch.object(queries, "_host_pid", return_value=1010), self.assertRaisesRegex(RuntimeError, "retained"):
+        with patch.object(queries, "daemon_pid", return_value=1010), self.assertRaisesRegex(RuntimeError, "retained"):
             queries._wait_for_replacement(controller, 1010, 30)
 
 
@@ -244,7 +244,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(capture["probe_errors"][0]["id"], "loader-0")
         self.assertEqual(capture["deployment"]["readiness"], ["original"])
         self.assertEqual((args.canonical_workload / "train.py").read_bytes(), training)
-        self.assertEqual(len(self.plan["cases"]), 13)
+        self.assertEqual(self.plan, request())
         with self.assertRaisesRegex(verify.MissingEvidence, "2/3.*loader-0.*HTTP 400"):
             verify.loader_evidence(capture)
 
@@ -300,11 +300,15 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(sockets.local_store([client], host), (None, None))
         self.assertEqual(sockets.local_store([server, client, server], host), (None, None))
 
+    def network(self):
+        network = object.__new__(sandbox.Network)
+        network.names, network.addresses, network.tag = {"worker-3": "ns"}, {"controller": "198.18.0.2"}, "test"
+        return network
+
     def test_slot_hold_matches_endpoint_and_counts_only_its_rule(self):
-        network = SimpleNamespace(names={"worker-3": "ns"}, addresses={"controller": "198.18.0.2"}, tag="test")
         counters = '[90:122] -A INPUT --comment "unrelated"\n[7:990] -A INPUT --comment "test-hold-worker-3"'
         with patch.object(sandbox, "run", return_value=SimpleNamespace(stdout=counters)):
-            release = sandbox.Network.hold_launch(network, "worker-3", 8000, False)
+            release = self.network().hold_launch("worker-3", 8000, False)
         self.assertEqual(release["dropped_packets"], 7)
         match = release["rule"][release["rule"].index("--string") + 1]
         for verb in ("PUT", "POST", "GET"):

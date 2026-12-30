@@ -1,205 +1,138 @@
-# F2-D4: INF-3, an inference cluster with a prefix cache, cache-aware routing and API-key tenants
+# F2-D4 · Inference serving across three replicas
 
-[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [`binary-v3` and `paired-v2`](../../docs/scoring.md)
+[Task configuration](task.toml) · [Checks and seeds](tests/profile.json) · [Rubric](tests/rubric.json) · [Scoring](../../docs/scoring.md)
 
-Run `./icb grade --task F2-D4 --out NEW_DIR` from the repository root to grade the reference.
-Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
+Run `./icb grade --task F2-D4 --out NEW_DIR` from the repository root for the reference.
+Add `--submission DIR` to evaluate a submission. See [grading](../../docs/grading.md) for host options,
+the output layout and the meaning of the exit codes.
 
-## Task
+## Task and reference
 
-The agent turns the inference service into a cluster, called INF-3 in the task documents. The cluster has four nodes: n1, n2 and n3 each have one accelerator, and n4 has none. The accelerators are simulated and are called SimAccel: device daemons, run by the grader, that hold the model weights and the KV cache, execute prefill and decode in batches, and sample each token deterministically from the sequence contents. Each device has 24 GiB of device memory. A separate reference program (called the oracle in the task documents) can compute the exact output due for any request.
+The agent builds a multi-tenant chat completion service on four nodes. Nodes n1, n2 and n3 each have
+one SimAccel device with 24 GiB of simulated device memory. Node n4 has no device. Requests can
+share prompt prefixes and can outlive the replica that started them. The service must preserve the
+sampled token sequence, tenant and request tag, enforce admission limits and expose health, usage and
+cache accounting. The task starts from public contracts and tools. There is no planted server defect.
 
-Requests from the various teams arrive through one logical entry point, and each request carries an API key that identifies its team (called a tenant in the task documents). The cluster must reuse the KV cache of identical prompt prefixes across requests, and send a request to the replica that has its prefix cached unless that replica is busy. A very long prompt must not hold up streams that are already producing output while it is in prefill. When a node goes offline, a process is killed or a device slows down, unaffected requests must continue to be served. All requirements of the previous level, INF-2, remain: output that matches the oracle token for token, exact usage counts, continuous batching and preemption, rejection of new requests once the number of in-flight requests exceeds the limit, no device memory leak after faults and disconnects, health checks, readiness checks, Prometheus metrics, graceful shutdown and scripted deployment.
+[The statement](instruction.md) points to [the specification](environment/task/spec.md),
+[interfaces](environment/task/interfaces/), [workloads](environment/task/workload/) and
+[the requirement list](environment/task/reqs.yaml). The agent sees these documents under `/task` and
+works in `/workspace`. Variant `p000` has 52 requirements, 51 MUST and one SHOULD. The list assigns
+28 to depth 2, ten to depth 3 and fourteen to depth 4. The deliverables include `deploy.sh`,
+`selftest.sh` and `STATUS.yaml`. Self-assessments do not establish a passing result.
 
-The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 48 requirements (47 MUST, 1 SHOULD), listed in `environment/task/reqs.yaml`; 28 come from level 2 of the ladder, 9 from level 3, and 11 are new at this level. The agent delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
+[solve.sh](solution/solve.sh) installs the Go implementation in [solution/app](solution/app/).
+[deployctl.py](solution/app/deploy/deployctl.py) reads the inventory and publishes the endpoint file.
+The reference places `f2ref-gateway` on the node without a device and `f2ref-worker` on each device node.
+This placement is a design choice. The grader discovers the submission's endpoints, service groups and
+actual device work. It does not infer routing from the reference process names.
 
-This task is level 4 of the F2 inference ladder; the previous level is F2-D3. The task statement and the grading files are written for variant p000. A variant is one set of values for the replaceable settings: the in-flight limit, the metric prefix, the request header names, the error type names and the reserved ports. Grading uses only the p000 set.
+The gateway tracks replica load and cached prefixes. Workers batch prefill and decode, share cache
+blocks and recompute evicted work. A replacement worker replays the original sampling context and
+generated prefix so the gateway can continue a stream at the next token. Expired dispatches must
+be discarded when a paused worker returns. A rolling restart drains one node while the other
+addresses remain live. A global shutdown drains the deployment. The reference self-tests can consume
+external fault observations. Their local stream checks cannot certify device attribution or exit codes.
 
-## Layout
+## Execution
 
-| Path | Contents |
-| --- | --- |
-| `instruction.md` | The task statement, the only copy in the repository. The paths written in it and in the task documents are `/task/...` (documents) and `/workspace` (working directory). |
-| `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
-| `environment/Dockerfile` | The image of the agent's working environment. It is based on the published build image, with the task documents in `/task`; the working directory is `/workspace`, and `/app` is a symbolic link to it. The working directory comes with a `vendor/` directory already in place (see "Go modules"). |
-| `environment/task/` | The task documents, 42 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, `models.yaml` and `tenants.yaml`; 22 files under `interfaces/`, which are interface descriptions, JSON schemas, the SimAccel proto and header files, and the tokenizer's vocabulary and test vectors; 10 workload definitions and a description under `workload/`; and the public tests under `public_tests/`. The grader reads this directory too. |
-| `solution/solve.sh`, `solution/app/` | The Go reference solution: one inference process `f2ref-server` per device, a gateway `f2ref-gateway` on n4, and the deployment script `deploy/cluster.py`. `solution/app/` is the complete reference solution except for the `vendor/` directory (see "Go modules"); `solve.sh` copies it to the target directory. |
-| `tests/test.sh` | The adapter's entry point. The adapter is this task's own grader, started by the supervisor in the grader image. |
-| `tests/evaluate.py` | The evaluation program: assembles the grading package and the reference solution, calls the native grader and writes the verdicts. The grading package is the set of files the native grader reads during grading: the check plan, the parameters and the thresholds, plus the task statement and the task documents. The native grader is the program that deploys the submission and runs the checks one by one. The evaluation program runs as root directly in the adapter's environment; there is no separate evaluator container. |
-| `tests/cluster.py` | The container implementation of the four-node cluster: the internal network, the node, deployer and device containers, how a node is taken offline, and the sampling of each node's memory use. |
-| `tests/corpus.py` | Generates the three trace files used in grading (see "Single-host checks"). |
-| `tests/baseline.py` | Measures the time of serial prefill directly on the same devices and records it in the checks' observations. |
-| `tests/native_grader/` | The task's executor, cluster, submission checks and device control. The `f2/` subpackage implements the inference checks. |
-| `tests/tools/watch.go` | The source of the observation program `f2-phase-watch`, which reads the counters of a given request every millisecond through the device's admin socket. It is compiled on the spot during grading. |
-| `tests/profile.json` | The profile (roles, seeds, checks, coverage rules). |
-| `tests/package/` | The part of the grading package that the agent does not see, 9 files. The grader reads `tests/tests.yaml` (the check plan), `tests/params.json` (variant values, the thresholds and durations in `calibration`, hidden markers), `tests/metrics.yaml` (metric definitions), `hidden/contract_constants.yaml` (a copy of the thresholds with the same values as `calibration`; the native grader loads it, but no check uses it) and `environment/manifest.yaml`. The grader does not read the other 4 files; they are kept unchanged with the grading package (see "Checks"). |
+1. [tests/test.sh](tests/test.sh) stages the node agent, runtime tools and SimAccel from
+   [infrastructure](../../infrastructure/), prepares the model data and compiles the phase observer
+   in [tools/watch.go](tests/tools/watch.go). The observer reads per-request counters through the
+   device's administration socket. The grader owns that socket and the independent oracle.
+2. [evaluate.py](tests/evaluate.py) assembles the public and private materials, writes
+   `resolved-profile.json` and prepares the three synthetic traces with [corpus.py](tests/corpus.py).
+   For a reference run it also assembles the reference and its offline Go modules.
+3. [The native grader](tests/native_grader/grade.py) stages the submission and runs
+   `bash ./deploy.sh build` in the offline build container. [cluster.py](tests/cluster.py)
+   creates a fresh deployment per case on an internal Docker network. The deployer calls the
+   submission's inventory-based deployment commands. Each node runs `idnode` and its own service
+   processes. The three simulator daemons are isolated in separate containers. Each device node
+   sees only its own device socket.
+4. [The registry](tests/native_grader/f2/registry.py) maps each planned ID to a checker. It loads
+   the API, inference, metrics, operations, fairness, prefix and replica modules directly. The grader
+   correlates request and event times, the oracle, the device token and Step logs, tag counters,
+   node-agent service histories and resource samples. A reported cache hit or readiness flag alone
+   cannot establish the corresponding outcome.
 
-## Grading
+## Coverage and evidence
 
-### Same-host performance comparison
+Profile `single-host-v2-paired` has 77 cases and 77 checks. All 76 mandatory checks contribute
+to the [rubric](tests/rubric.json). `F2-D4-LEAF-008` diagnoses the SHOULD rule for unpaired
+surrogates. Each check has one case named `<check-id>:<seed>`. Its seed is 1000 plus the CRC-32 of
+the check ID modulo 997. Each planned case needs its own observation.
 
-`SLO-001` to `SLO-004` measure conversations, Poisson code, trace code and shared prefixes. In each run, the time to first token (TTFT) and the time per output token (TPOT) are normalized by each request's length budget, and the maximum of each is compared separately. If the output has fewer than 16 tokens, only TTFT counts. `SLO-005` compares the p99 of the event intervals of the short requests in the mixed long and short run, which makes 9 comparisons in all. The anti-buffering limit on the time from device output to client, the hit rate and the replica load requirements are still judged separately. Every comparison requires submission value × 0.95 ≤ reference value.
-
-The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO item is eligible for comparison, it runs the complete reference implementation once, sequentially on the same host, and compares the eligible items according to the [metric list](tests/performance.json). A failure in another, independent check does not remove an item's eligibility. Each ID counts once at its assigned weight, and the hard requirements and the corresponding same-host comparison must all pass. Absolute speed targets are diagnostic only. The adapter's record is in `.bench/native-result.json`; the final score is read from `tests` in the outer `result.json`.
-
-### How to run
-
-Run `./icb grade --task F2-D4 --out NEW_DIR [--submission DIR]`. For usage, exit codes and host requirements see the [grader entry point](../../docs/grading.md). The supervisor starts the adapter as `tests/test.sh --repo <checkout> --out <empty-dir> [--submission <submission>]`.
-
-The launcher uses the `f2-d4-kit` and `f2-vendor` entries in [assets/catalog.toml](../../assets/catalog.toml) and the task defaults in `task.toml` to set these variables.
-
-- `CB_F2_NATIVE_CACHE` points to the prebuilt files in the kit, which comes from the asset image `f2-d4-native-kit-v11-20261203-2a0dc554` (an asset image only holds files and is never run; the launcher unpacks it next to the output directory). They are the node tools such as the node agent `idnode`; the four SimAccel programs (the daemon `simaccel-daemon`, the control program `simaccel-control`, the model repository generator `simaccel-mkstore` and the device interconnect service `simfabric`); the library used by the oracle; the device client library; and the tokenizer library. Without this variable, the adapter builds these files on the spot in the build container, with network access (see "Recipes for the kit and the images").
-- `CB_F2_PYTHON` points to the Python environment in the kit, which runs the evaluation program. The environment has PyYAML and jsonschema. The launcher creates a symbolic link to `/usr/bin/python3.10` under the kit's `python/bin/` as the interpreter, so the adapter's environment must have that interpreter. Without this variable, `python3` is used.
-- `CB_F2_VENDOR` points to the Go module directory, which comes from the asset image `f2-vendor-30596c1c`. It is needed for grading both the reference solution and a submission, because every grading uses it to compile the observation program (see "Go modules").
-- `CB_F2_SCRATCH_ROOT` is the parent of the directory that holds the device sockets; `task.toml` sets it to `/var/tmp` (see "Host requirements").
-
-`task.toml` selects `build` and `native-node` from [images/catalog.toml](../../images/catalog.toml). The launcher reuses local aliases `infracraftbench-build:dev` and `infracraftbench-node:dev`, creating missing ones from `toolchain-1f02c236` and `native-node-b7920a9e`, respectively.
-
-Three more variables are for maintainers only. `CB_F2_WORK_ROOT` names the parent of the working directory. `CB_F2_BOOTSTRAP_TESTS` gives a set of check IDs; only those checks run, each with only its first seed. `CB_F2_REPLAY_CASES` points to a JSON file containing a set of cases (`<check-id>:<seed>`, which must be in `coverage.case_ids` of `profile.json`); only those cases are rerun. The results of the latter two kinds of run are not valid grades.
-
-### What the adapter does
-
-`tests/test.sh` does the following in order:
-
-1. Create the output directory; if it already contains `result.json`, exit with 2. Steps 2 to 8 verify the host and the evaluation assets and do not read the submission. If any of them fails, the adapter exits with 3 without writing `result.json`, and the last line of output says what is missing.
-2. Confirm that the directory `CB_F2_VENDOR` points to contains `modules.txt`; exit with 3 if the variable is not set or the directory is wrong.
-3. Create the working directory (with a name like `f2d4.XXXXXX`, next to the output directory or under `CB_F2_WORK_ROOT`) and the directory for the device sockets (with a name like `s.XXXXXX`, under `CB_F2_SCRATCH_ROOT` or next to the output directory). Exit with 3 if the path of the latter is longer than 52 characters.
-4. Stage the native tool sources, runtime library, Makefile and SimAccel in `source/infrastructure/`. Copy `tools/watch.go` to the daemon's `cmd/f2-phase-watch` and stage the Go dependencies in `source/vendor`. The evaluator imports `tests/native_grader/` directly.
-5. When `CB_F2_NATIVE_CACHE` is set, copy the prebuilt files from the kit to where they belong in the staging directory under the current layout: `idnode` to `infrastructure/build/bin/`, and the four groups of SimAccel build products to `daemon/bin`, `oracle/build`, `simtok/build` and `client/build` under `infrastructure/simaccel`. The directory names inside the kit differ from the current layout; those names appear only in this step of `tests/test.sh`.
-6. Start the build container (role `preflight`). If there are no prebuilt files, first run `make -C infrastructure build-idnode build-simaccel` in the container, which has network access in this case; if there are, skip this step, and the container has no network. Then link `source/vendor` as the `vendor` directory of the daemon module and compile `f2-phase-watch` offline with `go build -mod=vendor`; the product goes under `daemon/bin`. The output is written to `runtime-build.log`.
-7. Run `python -m cbtools runtime --out <work-dir>/runtime` (`infrastructure/cbtools/runtime/prepare.py`) to assemble the runtime directory: put the device client library, tokenizer library, header files, proto, Python bindings, vocabulary and Go stub code into `runtime/shared/`, generate the model repository `runtime/models/` with `simaccel-mkstore`, and write `runtime/manifest.json`, which holds the SHA-256 of these files and of each binary. The output is written to `runtime-assemble.log`.
-8. Start the evaluation program `evaluate.py`. If the caller is not root it is started through `sudo -n`, because the evaluation program owns the node agents' directories and the devices' admin sockets. If the evaluation program is killed after it has started grading the submission, `tests/test.sh` uses `evaluate.py --report` to write `result.json` from the checks already recorded.
-
-`evaluate.py` does the following. Steps 1 to 6 and the first item of step 7 only verify the host, the evaluation assets and the grading package, and exit with 3 on failure:
-
-1. Verify the host: available CPUs, CPU instruction set, memory and writable space (see "Host requirements").
-2. Assemble the grading package `<work-dir>/package`: copy `tests/package/`, copy `environment/task/` to `package/task/`, copy `instruction.md` in as well, then set all file modes to 0644 and directory modes to 0755.
-3. Verify that the check plan in the grading package agrees with `profile.json`: the check IDs and whether each is required are the same item by item. Stop if they do not agree.
-4. Write the profile, the thresholds and limits from the grading package, and the whole check plan to `resolved-profile.json` in the output directory.
-5. Generate the three trace files and their manifest in `<work-dir>/corpus` with `corpus.py`.
-6. When grading the reference solution, run `solution/solve.sh` and copy the directory `CB_F2_VENDOR` points to as `reference/vendor/`. Check that `limits` in `params.json` match the scoring package. Write the digest of the source used for the build and the number of files to `reference.json`.
-7. Run the native grader (`Grader` in `tests/native_grader/grade.py`), with output under `native/`:
-   - Verify the host requirements: the CPU partition, whether the `idnode` and SimAccel binaries are all present, and whether the two images exist. Verify every file in the runtime directory against `runtime/manifest.json`.
-   - Scan the submission statically. Each of the following is a violation, in which case no check passes: a hidden marker from `tests/params.json` appears in a file, a symbolic link points outside the submission, there is a special file such as a device file, a single file exceeds 100 MB, or the total exceeds 2 GB.
-   - Copy the submission to `native/app` and run `bash ./deploy.sh build` in the build container (role `build`), with a time limit of 45 minutes. If the build fails, no check passes.
-   - Deploy. Create an internal Docker network labeled with this run, start three device containers and verify the startup attestation of each (the evaluation program uses the oracle to compute a set of expected values from this deployment's salt and hands them to the device; at startup the device compares them with the values it computes itself, and the evaluation program reads the result of the comparison and stops on a mismatch). Start four node containers and one deployer container, run `deploy.sh up`, and call `deploy.sh status` every 2 seconds until it reports ready. Then confirm through the devices' admin interfaces that all three devices have loaded the model, and observe for a short period (1 second) that the service does not exit or restart and the readiness endpoint keeps returning 200. An unsuccessful deployment affects only the check that needed it; if the deployments of the first three checks are all unsuccessful, the remaining checks are not deployed and none of them passes.
-   - Run the checks one by one in the order leaf, comp, sub, e2e, flt, slo, ops, writing the ledger to `native/tests.json` after each one.
-8. Compare the native grader's ledger with the profile and write `result.json`.
-
-The sampling salt is 16 bytes and determines the tokens the devices sample. In a paired run, the trusted side derives it from the pair's private random condition, so that both sides of the same case use the same sampling conditions. It is passed to the device daemon through a file descriptor and is not visible to the agent's containers; the evaluation program gives the same salt to the oracle to compute the expected output.
-
-### Containers and roles
-
-Every container carries the labels `org.infracraftbench.run=<run-id>` and `org.infracraftbench.role=<role>`. The profile declares ten roles.
-
-| Role | Image | Description |
-| --- | --- | --- |
-| `preflight` | Build image | One per run. Runs as the caller's UID with 6 CPUs, 8 GiB of memory and a process limit of 256. It mounts the staging directory and a Go cache directory. It has no network when there are prebuilt files. |
-| `build` | Build image | One per run; runs the submission's `deploy.sh build`. It runs as UID 1000 when the evaluation program is root. It has no network, a read-only root filesystem, 8 CPUs, 16 GiB of memory, a process limit of 512 and a 4 GiB tmpfs at `/tmp`. A copy of the submission is mounted at `/opt/app`, and `shared/` of the runtime directory is mounted read-only at `/opt/infracraftbench`. |
-| `device-n1`, `device-n2`, `device-n3` | Node image | The daemons `simaccel-daemon` of the three simulated accelerators. They have no network and a read-only root filesystem, with all capabilities dropped and new privileges barred; each is pinned to one CPU, with a memory limit of 2 GiB and a process limit of 64. They mount the directory for the sockets and the event log, the salt file, the directory of the daemon's binary, the vocabulary and the model repository; the last four are read-only. The devices' memory size comes from `environment/task/topology.yaml`. |
-| `n1`, `n2`, `n3`, `n4` | Node image | The nodes where the service under test runs. The node agent `idnode` runs as root with only the three capabilities SETUID, SETGID and KILL; the services it starts run as UID 1000. The root filesystem is read-only and new privileges are barred. Each node is pinned to 2 CPUs, with a memory limit of 4 GiB (no swap) and a process limit of 256. Only `/data` (the node's own directory), `/tmp` (a 256 MiB tmpfs) and `/var/log/idd` are writable. The built submission is mounted read-only at `/opt/app`, `shared/` of the runtime directory read-only at `/opt/infracraftbench`, and the model repository read-only at `/models`; on n1, n2 and n3 the node's own device socket directory is mounted read-only at `/run/idd`, and n4 has none. |
-| `deployer` | Node image | Runs `deploy.sh up`, `status` and `down` as UID 1000. It is on the same network as the four nodes and can see the built submission and the deployment directory (it reads the inventory `inventory.json` and writes `endpoints.json`); `/tmp` is a 64 MiB tmpfs. |
-
-Each deployment creates a new set of three device containers, four node containers and the deployer container. All 70 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run. The node-offline check also starts an idle container in place of the deleted node container; its role label is the name of that node.
-
-### Checks
-
-The check plan is `tests/package/tests/tests.yaml`. It has 70 checks, of which 69 are required. The one that is not required is `F2-D4-LEAF-008`, which corresponds to the SHOULD requirement. By the `suite` field:
-
-| suite | Checks | Contents |
+| Suite | Checks | Principal evidence |
 | --- | ---: | --- |
-| leaf | 13 | Interface behavior of single requests: request validation, the request body limit, unknown models, the format of non-streaming responses, the context-length boundary, the request ID header, unknown members, unpaired surrogates (LEAF-008), whether the metrics are complete, the flush endpoint, API key authentication, the order of the validations, and the KV view and cluster-wide flush. |
-| comp | 17 | Output semantics: the SSE event sequence, held-back text, stop strings, `finish_reason`, usage, sampling that matches the oracle, sampling without a seed, the chat template, the correspondence between request labels and device records, the origin and order of tokens, the readiness state from `deploy.sh up` until the model finishes loading, request pairs that force preemption, held-back bytes and stop-string prefixes across preemption, correctness of shared prefixes, reuse on an idle cluster, cancellation and preemption on shared blocks, and the new metrics and request counts. |
-| sub | 1 | The number of addresses of each service and the balance of requests across replicas (SUB-001). |
-| e2e | 8 | A mixed concurrent workload, metric values that agree with the device records, no device memory leak after the workload, a preemption workload, a long-context workload, clients that stop early (E2E-006), preemption counts, and multiple entry addresses. |
-| flt | 19 | The device fault DEVICE_ERROR (under load, while idle, twice in a row, during recomputation, while a request is preempted, on a cache hit), client disconnects at each stage (a whole batch, by stage, during recomputation, while waiting for device memory, while preempted), a cancellation storm, overload, misbehaving clients, a node going offline, a process being killed, the device state after a replica restarts, and a device slowing down. |
-| slo | 5 | The latency targets under five workloads: the conversation trace, the code trace (with Poisson arrivals and with arrivals from the trace), the prefix workload, and the mixed long and short workload. |
-| ops | 7 | Draining requests before exit on SIGTERM (OPS-001 and OPS-006, both of which send SIGTERM one by one to all services on the four nodes), the deployment contract, overload and recovery, the memory of each node, the cache hit rate, and the KV view. |
+| LEAF | 13 | HTTP validation, authentication order, response shape, metrics, cache state and flush |
+| COMP | 18 | Tokenization, sampling, streaming, usage, preemption, shared prefixes and device work |
+| SUB | 2 | Replica balance and first-token latency under memory pressure |
+| E2E | 10 | Mixed and sustained traffic, cancellation, resource recovery, progress and metrics |
+| FLT | 22 | Device errors, disruptive clients, node loss, process kills, slowdowns, pauses and restart |
+| SLO | 5 | Paired conversation, code, prefix and long-context measurements, with correctness gates |
+| OPS | 7 | Deployment, shutdown, overload, memory, prefix use and cluster cache views |
 
-The name of each check is in the plan's `title` field. The `entry` of every check is `cb_f2:run`, which looks up the implementing function in the grading library by check ID. The function name is recorded in the `implementation_entry` field, and the modules are `api.py` (13 checks), `inference.py` (32 checks) and `operations.py` (25 checks) under `tests/native_grader/f2/`. Verdicts rest on three kinds of observation: the HTTP responses, the device daemons' event logs and counters, and the expected output that the oracle computes from this deployment's salt.
+[The plan](tests/package/tests/tests.yaml) links each check to sentences of the public requirements.
+The [sentence index](tests/package/hidden/reqs.sentences.yaml), [evidence descriptions](tests/package/hidden/requirements.yaml)
+and [trace table](tests/package/hidden/trace.csv) provide the reverse lookup.
+[Metadata](tests/package/hidden/meta.yaml) records interactions across components.
+[Parameters](tests/package/tests/params.json) contain workload settings and limits.
+The following observations depend on both client and device evidence.
 
-`tests/native_grader/grade.py` inherits from `Grader` in `tests/native_grader/run.py` and specifies this task's build resources, cluster, deployment wait times, seed replay and memory sampling.
+| Requirement | Checks | What the grader observes |
+| --- | --- | --- |
+| PRE-003 | SUB-002, E2E-011 | Small streams start within two seconds while long prompts compete for space. A bounded generation finishes within 30 seconds of its last predecessor ending, even as new requests arrive. |
+| PFX-004 | COMP-016, E2E-012 | A cohort of 24 requests shares a prefix. The device prefill total includes disconnected clients. Every connected stream must start within five seconds and match the oracle. |
+| RTR-005 | FLT-022, FLT-023 | A stream active on the stopped node makes progress on a peer. New short streams meet their deadline. After resumption the grader examines Step starts, including steps without sampling, for work that must stay on the peer. |
+| RTR-006 | FLT-024 | Every service group on one active device node gets SIGTERM. Check each exit code and 20-second budget, the redeployment, the other endpoints' in-flight and new requests, and their token gaps. |
 
-Several other fields in the check plan point to content defined elsewhere. `reqs` has the form `REQ-F2-API-001#s1`, where `#s1` means sentence 1 of that requirement; the older sentence-by-sentence record is in `tests/package/hidden/reqs.sentences.yaml` and `tests/package/hidden/requirements.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes; the constraints are listed in `tests/package/hidden/meta.yaml`. `inherit` says which F2-D3 check this check is inherited from; 49 of the 70 have this field. The native grader computes the pass rate of each kind of constraint from `traps` and writes it to `native/result.json`.
+For a pause, the node agent signals service groups and their descendants. The grader observes
+the service threads in the node's PID namespace both after STOP and before CONT. The node agent,
+its network and the device stay available. For a node loss the grader removes the node container,
+holds its address and wipes that device. For a process kill it leaves the device state in place.
+The grader checks the returning replica's share of a subsequent MIX workload. The separate
+`OPS-001` and `OPS-006` cases signal the entire deployment in opposite orders and check admission
+and readiness through shutdown.
 
-`reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` record the sentences of the requirements, the constraints, and their mapping to checks. The list that is executed is `tests/package/tests/tests.yaml`.
+Inspect `native/tests.json` for case IDs, observations and failures. In pause cases,
+`node_events` preserves the signal acknowledgments and both thread observations. If collection
+fails, `interrupted_node_observations` keeps the available evidence for each interrupted attempt
+outside the scored case notes. A node with no RSS samples has a null peak and a collection error.
+`native/grader.log`, `native/result.json` and the build and runtime logs give deployment context.
+Missing case records and inconclusive observations cannot earn credit. `.bench/native-result.json`
+contains the adapter result. Use the supervisor's `result.json` for the final score. The optional
+`CB_F2_BOOTSTRAP_TESTS` and `CB_F2_REPLAY_CASES` filters support diagnosis only. They do not produce
+complete grades.
 
-### Single-host checks
+## Paired speed
 
-This profile is graded in containers on a single host. The prefix hit rate is checked by OPS-008, and the token interval when long and short requests are mixed by SLO-005. `REQ-F2-KV-002` is checked by E2E-005.
+[The nine measurements](tests/performance.json) belong to five scored checks. `SLO-001` through
+`SLO-004` separately compare maximum normalized time to first token and time per output token.
+Only responses with at least 16 completion tokens contribute to the latter. `SLO-005` compares
+the pooled p99 gap between events of short streams that overlap long requests. The supervisor
+runs a complete reference on the same host for eligible comparisons. For each lower-is-better
+metric the rule is `95 × submission ≤ 100 × reference`. A zero reference requires zero, and a
+missing submission value fails. Every applicable measurement and the owning check's functional
+requirements must pass. Section 7 of the specification defines the workload, normalization,
+warm-up and drain windows. The 99% device-to-client pacing requirement is independent of these
+paired measurements. Absolute speed targets are diagnostic.
 
-- Nodes and devices. The four nodes and the deployer container are connected to one internal Docker network, and each of the three devices is in its own container without a network. The agent's processes can see only the socket of the device on their own node, the read-only model repository, the tokenizer and the built submission; the oracle and the devices' admin sockets belong to the evaluation program. For the limit of 3 GiB of memory per node in the task documents, the evaluation program asks the node agent once per second for the memory use of the service processes, and each case needs at least one sample; the limit of the container itself is 4 GiB.
-- Node offline. The evaluation program deletes that node's container and starts an idle container at the same network address. This closes the existing connections, makes the old listening ports refuse connections and empties the node's tmpfs, while the data directory is kept. The evaluation program clears the device contents separately. To bring the node back, it restarts the node container and runs `deploy.sh up` once more with the same `inventory.json` and the same `--out`, with a time limit of 30 seconds; a non-zero exit code or a timeout fails FLT-014. FLT-014 runs only one seed, and the node taken offline is always n1, for between 10 and 20 seconds, during which 12 streams are on the addresses of other nodes. From 3 seconds after the node goes offline until 30 seconds after it recovers, one request is sent to the addresses of the other nodes every 0.5 seconds. n4 is never taken offline.
-- Process killed. SIGKILL is sent through the node agent to the main process of a service, without touching its process group. After receiving the acknowledgment of the kill, FLT-016 and FLT-017 wait a full 15 seconds and verify recovery entry point by entry point. Under FAQ-36, if a chat request is refused a connection, or disconnected before the first byte of the response arrives, and there is another entry point, the evaluation program resends it once to another entry point, keeping the request label, the request body and the originally scheduled send time. The process killed belongs to the first service listed by the node agent on one node: FLT-016 takes the last node that has a service, which in the reference solution is the gateway on n4; FLT-017 takes n1. The device fault and the 4x slowdown use SimAccel's fault injection interface.
-- Limits. The in-flight limit of each entry address is 64 requests, and the overload check sends 72 requests in all. It first sends 64 at once to fill the limit, then 1.05 seconds later sends 8 more one by one. All 8 must get a 503, and the median time from the request being fully sent to the response headers being received must not exceed 100 milliseconds. If some of the 64 finish before those 8 have all been sent, so that fewer than 5 can be judged, the check counts as not observed. Both values are in `params.limits` of `tests/package/tests/params.json`. The reference solution's `params.json` uses the same values, and the build embeds that file in the program. Each request of the overload check has at most 256 prompt tokens and 256 output tokens.
-- Device slowdown (FLT-018). The device of n1 is slowed to 4x for 18 seconds while the conversation trace is replayed at 5 requests per second; the injection starts together with the first request. Of the requests sent later than 3 seconds after the injection and before the fault ends, no more than 10% may have had tokens produced by this device. A slowdown is not a fault: `/readyz` is read once per second during this time and must always return 200.
-- Checks of disconnects and faults by stage. The check of disconnecting while waiting for device memory (FLT-009) first sends 36 requests, then sends 24 more once KV occupancy on every device has reached 80% or 2 full seconds have passed. Waiting counts as observed only if every device reached that occupancy and the disconnected request had no device sequence record before the disconnect. The other stage checks send at most 36 requests. From the devices' sequence records and memory allocation records, the evaluation program picks a request that is currently in the target stage, disconnects it or injects a fault at that moment, and records when the request and the socket were closed, the first affected device operation and the cleanup afterwards. Disconnecting with an incomplete request body is tested with a truncated JSON request body.
-- Trace files. `corpus.py` generates 1600 entries each for the conversation, code and shared-prefix traces using fixed random seeds. In the conversation and code traces, entries are 100 milliseconds apart; the prefix trace has 5 entries every 3 seconds, with the hash identifiers of 7 prefix groups. The SHA-256 of the generated files is written to `manifest.json` in the same directory, and the workload module verifies it when it reads the files.
-- Observation windows. The warm-up, observation, hold and recovery durations of the latency targets, hit rate, balance, overload, device slowdown and E2E-006 come from `calibration` in `tests/package/tests/params.json`; the task documents state the same numbers. The durations of the other workloads are in the code: 20 seconds for the workloads of OPS-007 and OPS-009, and 12 seconds for the preemption, long-context and mixed workload checks. SLO-001 to SLO-004 compute the two maximum normalized latencies over all measured requests in the window; the number of misses against the absolute budget is diagnostic only. A window with fewer than 20 scheduled requests triggers a repeat on a fresh deployment, at most twice. Without a large enough window the comparison cannot pass. SLO-001 also requires at least 99% of the token events in the whole run to arrive within 250 milliseconds of the device producing the token. Separately, the evaluation program uses `baseline.py` to measure the time of serial prefill on the same devices, for the record.
-- Token interval (SLO-005). The check first verifies that long and short requests really overlapped, then pools the intervals of all short requests in the window and compares the nearest-rank p99. An interval is the time between two adjacent events, counted from the first token event to the last event before `[DONE]`, so it also includes the intervals before the finish event and the usage event.
-- Hit rate (OPS-008). The prefill token count is the tokens recorded under the labels of the window's own requests, plus the increase under the `sys:` and `spec:` labels during the run.
-- KV view (OPS-009). At seconds 5, 20, 40 and 57 after the workload ends, `prefix_cache_blocks` is read from every admin address: it must be at least 256 and at most the sum of the blocks actually allocated on the three devices, and 0 after a flush. The last read leaves a margin of 3 seconds so that the read itself does not go past the 60 seconds in the task statement.
-- No throughput decay (E2E-005). The task statement compares the number of successful requests over 600-second segments; grading uses 10-second segments. It runs one segment of the mixed workload, then a long-context workload, a mixed workload and streams disconnected midway, and after a flush runs another segment with the same requests. The number of successful requests in the later segment must be at least 80% of the earlier one.
-- Metrics (E2E-002). Readings are taken in a quiet window before and after a mixed workload of 8 streams, to verify the count for each status code, the token counts, the two gauges, and the counts and means of the two histograms.
-- Readiness before loading (COMP-011). The check redeploys once and polls from the start of `deploy.sh up`. The address file must be written, and the addresses must accept connections, before the first device has loaded the model; until then `/readyz` must not return 200 and a valid request gets a 503 within 1000 milliseconds. This check also fails if `deploy.sh status` reports ready before all three devices have finished loading; the deployments of the other checks wait until the model is loaded before continuing, and the time limit is still the 10 minutes of `up`.
-- Disconnects on a shared prefix (COMP-017, FLT-021). 24 streams share 2048 tokens, and 12 of them disconnect midway; the remaining streams and later requests with the same prefix must all match the oracle.
-- Device fault on a hot cache (FLT-020). The fault is injected into the device that has the shared prefix cached. The same prefix is sent again 30 seconds after the injection, and the output must match the oracle.
-- Service processes do not exit. FLT-001, 004, 006, 007, 011, 012, 013 and E2E-005 read the main processes reported by the node agent once before and once after the workload; there must have been no restart.
-- Metrics and request counts (COMP-018). Verified request by request: the number of hit tokens is a multiple of 16, the number of decode tokens equals `completion_tokens` minus 1, and the first request has no hit.
-- Clients that stop early (E2E-006) use 16 clients that send their first requests at the same time. Warm-up and observation take 12 seconds in all, and the first token of every request must arrive within 1000 milliseconds. Together these requests declare 65536 output tokens at the same time, more than the 64512 of the three devices' total KV capacity.
-- Device fault while idle (FLT-002). The grader first prepares 24 clients and requests, injects a fault into the idle device, and then releases them all at once. The device log must still prove that the fault affected actual operations.
-- Disconnects by stage (FLT-005). Before sending a request, the grader uses the oracle to check the prefix length. If the request would end naturally before the planned disconnect point, it continues sampling from the same seed, up to 8 attempts. If no suitable request is found, the check counts as not observed. After the 24 requests have been sent, ending early on the server side is still a failure, and the time limit for cleanup after a disconnect is still 1000 milliseconds.
-- Disconnects during recomputation (FLT-008). The interface card specifies that every recomputation starts with at least one PREFILL entry carrying `STEP_FLAG_NO_SAMPLE`, and the check relies on this. The evaluation program uses `f2-phase-watch` to keep a connection to the device's admin interface open and records when the socket is closed. It then confirms from the device's operation and token records that a recomputation that produced no new token happened before the disconnect, and that the disconnect came before the next sampled token. If this cannot be confirmed, the check counts as not observed and does not pass.
-- Device fault while a request is preempted (FLT-013). The evaluation program sends one request at each of seconds 1, 15, 30 and 31 after the fault takes effect. If a request is sent more than 250 milliseconds late, the check counts as not observed and does not pass. The two requests at seconds 30 and 31 must succeed and match the oracle; the first two may succeed or get the specified error.
-- The cancellation storm (FLT-011) waits until the evaluation program itself has observed preemption, then disconnects the requests through each request's own connection. The two consecutive faults (FLT-003) first confirm that the first fault has ended and the model is loaded, then wait 60 seconds. The second fault picks a device that still has an active sequence and has already generated a token for that request. For both faults, the effect on actual operations must be verified.
+## Host and assets
 
-### Seeds and cases
-
-The plan runs each check once. Statistical checks are judged within a single observation window. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists run number 1, and `coverage.case_ids` lists 70 cases (`<check-id>:<seed>`).
-
-For each run, the native grader records the seed, the thousands digit of the seed, the case ID, the elapsed time, the number of memory samples and each node's peak memory in `native/tests.json`. The evaluation program checks that the actual case IDs under each check correspond one to one with the plan. The supervisor then verifies that all 70 cases and run number 1 have observations.
-
-The 7 statistical checks measure the machine's baseline speed once before and once after each run (single-core SHA-256 throughput, memory copy, fdatasync latency, loopback round-trip time). A difference of more than 10% between the two is only recorded and does not affect the verdict.
-
-### The adapter's native verdict
-
-A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. If the host does not meet the requirements, grading does not start and no score is produced.
-
-In the adapter's original `result.json`, a check's `status` is one of three.
-
-- PASS: every required observation was made and all of them conform. The check must also have a record of the planned case.
-- FAIL: something nonconforming was observed, or the submission caused a failure such as a build failure, an unsuccessful deployment or a run timeout.
-- INCONCLUSIVE: the required state was not observed, for example preemption never happened, or the evaluation program itself had an error.
-
-The overall `status` combines the 69 required checks: FAIL if any is FAIL, otherwise INCONCLUSIVE if any is INCONCLUSIVE, and PASS if all pass. The adapter's exit code is 1, 2 or 0 accordingly. If the host or the evaluation assets do not meet the requirements, the adapter exits with 3 and there is no `result.json`.
-
-Checks do not affect one another: the deployment, cleanup, timeout or exception of a check counts only against that check. When a run takes longer than `max(3 × timeout_s, timeout_s + 600)` seconds, the check fails. Commands that observe a device or a node are retried at most twice when they fail. The overall time limit is given by `CB_GRADE_TIMEOUT_S` (43200 seconds when not set); when the time left is not enough, checks that did not run fail.
-
-The evidence files are `resolved-profile.json`, `native/grader.log`, `native/result.json`, `native/tests.json`, `native/build.json`, `runtime-build.log`, `runtime-assemble.log` and, for each deployment, `native/nodes/deploy-<three-digit number>/containers.jsonl`. There is also `reference.json` when grading the reference solution, and `driver-error.txt` or `native/traceback.txt` when the evaluation program fails partway. The device logs and event records of each deployment are archived under `native/nodes/` as well.
-
-### Host requirements
-
-- CPUs: `evaluate.py` sorts the CPUs available to the evaluation process by number. The first 8 go to the four nodes, 2 per node; the next 3 go to the devices, one each; and the 3 after that go to the load generator and the validators in the evaluation process. With fewer than 14 CPUs available, grading does not start. `[verifier.host]` in `task.toml` therefore says 14.
-- CPU instruction set: every CPU must support x86-64-v3, or grading does not start. The device kernels in the SimAccel daemon are compiled for this instruction set (`infrastructure/simaccel/daemon/Makefile`).
-- Privileges: the evaluation program runs as root. If the user calling the adapter is not root, that user must be able to use `sudo` without a password, or grading does not start. This is a requirement on the adapter's environment: when grading through `./icb grade`, the adapter runs in a container of the grader image, whose entry script has already set up passwordless `sudo` for the user it runs as, so the host needs no such setup.
-- Interpreter: the adapter's environment must have `/usr/bin/python3.10` (see "How to run"). The shared grader image supplies it. The host uses its own Python for `./icb`.
-- The directory for the device sockets: its path can be at most 52 characters, of which 9 are the suffix added by the adapter, so the path of `CB_F2_SCRATCH_ROOT` (the parent of the output directory when not set) can be at most 43 characters. This limit comes from the maximum length of a Unix socket path. It is always met when grading through the launcher, which sets this variable to `/var/tmp` from `task.toml`; a value set by the caller has no effect.
-- Memory and disk: 16 GiB of memory, and 5 GiB of free space on the filesystem that holds the working directory. Grading does not start if total memory is below 15 GiB (a host with a nominal 16 GiB reports slightly less) or if there is not enough space.
-- The working directory and the output directory must be visible at the same paths on the host where the Docker engine runs, because the adapter mounts them into containers.
-
-### Go modules
-
-The reference solution is built with `go build -mod=vendor`, and so is the observation program `f2-phase-watch`. The Go modules they depend on (gRPC, protobuf, genproto and three `golang.org/x` libraries, 740 files in total) are published as the asset image `f2-vendor-30596c1c`, which contains `/infracraftbench-assets/vendor` and `/infracraftbench-assets/manifest.sha256`, a list of those 740 files. `go.mod`, `go.sum` and `vendor_keep.go` are in `solution/app/`. The SimAccel daemon's `go.mod` requires the same modules and versions as the reference solution's `go.mod`, so the two can share this tree.
-
-- In every grading, the adapter copies this tree to the staging directory to compile `f2-phase-watch` offline. This also applies when grading a submission, so grading a submission needs `CB_F2_VENDOR` too.
-- When grading the reference solution, the evaluation program copies this tree as `reference/vendor/`.
-- When grading a submission, the grader adds nothing to it. The build container has no network and no module mirror, so a submission that uses third-party modules must carry them in its own directory.
-- The environment image puts this tree at `/workspace/vendor`, that is, in the agent's working directory. It is there because both `go build -mod=vendor` and the reference solution's `deploy.sh` look for it there; after `solution/solve.sh` runs in the environment image, the working directory is therefore the same complete reference solution tree that is built during grading. The tree cannot be built in the environment image itself, because the shared components under `/opt/infracraftbench` are not there. `vendor/modules.txt` lists the modules and their versions.
-
-### Recipes for the kit and the images
-
-The checkout lacks a complete recipe for the published kit `f2-d4-native-kit-v11-20261203-2a0dc554`. Grading uses two parts of the kit: a Python virtual environment (`python/`), and a staging directory (the one `CB_F2_NATIVE_CACHE` refers to in `assets/catalog.toml`) that holds the node agent and SimAccel build products. These build products are the files the adapter builds on the spot when `CB_F2_NATIVE_CACHE` is not set: `make -C infrastructure build-idnode build-simaccel` is run on the staging directory in the build container; the node agent is compiled from `infrastructure/fault-injection/idnode` into `infrastructure/build/bin/`, and the SimAccel products are placed in `bin` and `build` in the subdirectories of `infrastructure/simaccel`. The directory names in the kit differ from the current layout (see step 5 of "What the adapter does"). [assets/pack.sh](../../assets/pack.sh) can package prepared files.
-
-The recipe for the build image is `images/toolchain/build.Dockerfile`. The recipe for the node image is the `node` stage of `images/toolchain/f2-runtime.Dockerfile`; see `images/toolchain/README.md`.
-
-To prepare `f2-vendor`, use `go mod vendor` on the F2-D2 reference solution. The published package contains `vendor/` (740 files) and `manifest.sha256`, the output of `sha256sum` on those files from the parent directory of `vendor/`.
+- Provide 14 x86-64-v3 CPUs, 16 GiB of memory and 5 GiB of working space. The first eight available
+  CPUs run the four nodes, the next three run the devices and the next three run the load and
+  validation processes. The Docker daemon must see the work and output directories at the same paths.
+- The public memory ceiling is **3 GiB of service RSS per node**. The grader samples service trees
+  on each node every second and records the peaks. The 4 GiB node container limit and the 6 GiB
+  watchdog for the grading process have different scopes. Simulated device capacity is separate.
+- [task.toml](task.toml) selects the `build` and `native-node` images from the
+  [image catalog](../../images/catalog.toml). The grader image supplies the interpreter and privileges
+  for running the adapter. The device socket parent defaults to `/var/tmp` to keep Unix paths short.
+- The [asset catalog](../../assets/catalog.toml) supplies `f2-d4-kit` and `f2-vendor`.
+  `CB_F2_NATIVE_CACHE` identifies the staged agent and simulator products. `CB_F2_PYTHON` identifies
+  the kit interpreter. The adapter can build the native products when the cache is absent.
+  The checkout does not include a complete recipe for the published Python environment.
+- `CB_F2_VENDOR` is needed even for a submission because the adapter compiles the phase observer
+  offline. The evaluation program adds the module tree to the reference. Submissions must carry
+  their own offline dependencies. [The packaging script](../../assets/pack.sh) packages prepared
+  assets. See [toolchain images](../../images/toolchain/README.md) for the image recipes.

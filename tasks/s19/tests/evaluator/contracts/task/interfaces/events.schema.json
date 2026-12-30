@@ -40,7 +40,8 @@
      "then": {"properties": {"attempt_id": {"type": "string"}, "details": {
        "type": "object", "required": ["attempt", "source_step", "automatic", "nodes"],
        "properties": {"attempt": {"type": "integer", "minimum": 1},
-                      "source_step": {"type": ["integer", "null"], "minimum": 0},
+                      "source_step": {"type": ["integer", "null"], "minimum": 0,
+                                      "description": "Newest committed step at this time, null if none. The restore may fall back to an older one."},
                       "automatic": {"type": "boolean"},
                       "nodes": {"type": "object", "required": ["0", "1", "2", "3"],
                                 "additionalProperties": {"$ref": "#/$defs/node"}}}}}}},

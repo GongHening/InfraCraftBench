@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://infracraftbench.invalid/s11/raw-evidence-v1",
- "title": "S11 evaluator evidence bundle (bundle.json envelope); runs and baselines use $defs/run and $defs/baseline",
+ "title": "S11 evaluator evidence bundle (bundle.json envelope); the files of its runs use $defs/run",
  "type": "object",
  "properties": {
   "payload": {
@@ -1135,6 +1135,16 @@
        "type": "null"
       }
      ]
+    },
+    "follows": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -1147,7 +1157,8 @@
     "first_effect_ms",
     "effects",
     "ready_ms",
-    "pid"
+    "pid",
+    "follows"
    ],
    "additionalProperties": false
   },
@@ -1572,51 +1583,6 @@
    ],
    "additionalProperties": false
   },
-  "baseline": {
-   "type": "object",
-   "properties": {
-    "seed": {
-     "type": "integer",
-     "minimum": 0
-    },
-    "source_sha256": {
-     "type": "string",
-     "pattern": "^[0-9a-f]{64}$"
-    },
-    "epoch_ms": {
-     "type": "integer",
-     "minimum": 0
-    },
-    "clock_offset_error_ms": {
-     "type": "number"
-    },
-    "topology": {
-     "$ref": "#/$defs/topology"
-    },
-    "phases": {
-     "type": "array",
-     "items": {
-      "$ref": "#/$defs/phase"
-     }
-    },
-    "calls": {
-     "type": "array",
-     "items": {
-      "$ref": "#/$defs/call"
-     }
-    }
-   },
-   "required": [
-    "seed",
-    "source_sha256",
-    "epoch_ms",
-    "clock_offset_error_ms",
-    "topology",
-    "phases",
-    "calls"
-   ],
-   "additionalProperties": false
-  },
   "file_entry": {
    "type": "object",
    "properties": {
@@ -1649,34 +1615,6 @@
    ],
    "additionalProperties": false
   },
-  "baseline_entry": {
-   "type": "object",
-   "properties": {
-    "seed": {
-     "type": "integer",
-     "minimum": 0
-    },
-    "file": {
-     "type": "string",
-     "pattern": "^baselines/[A-Za-z0-9._-]+\\.json(\\.gz)?$"
-    },
-    "sha256": {
-     "type": "string",
-     "pattern": "^[0-9a-f]{64}$"
-    },
-    "bytes": {
-     "type": "integer",
-     "minimum": 0
-    }
-   },
-   "required": [
-    "seed",
-    "file",
-    "sha256",
-    "bytes"
-   ],
-   "additionalProperties": false
-  },
   "payload": {
    "type": "object",
    "properties": {
@@ -1696,10 +1634,6 @@
      "type": "string",
      "pattern": "^[0-9a-f]{64}$"
     },
-    "baseline_sha256": {
-     "type": ["string", "null"],
-     "pattern": "^[0-9a-f]{64}$"
-    },
     "oracle_sha256": {
      "type": "string",
      "pattern": "^[0-9a-f]{64}$"
@@ -1715,12 +1649,6 @@
      "items": {
       "$ref": "#/$defs/file_entry"
      }
-    },
-    "baselines": {
-     "type": "array",
-     "items": {
-      "$ref": "#/$defs/baseline_entry"
-     }
     }
    },
    "required": [
@@ -1729,12 +1657,10 @@
     "collector_version",
     "run_id",
     "source_sha256",
-    "baseline_sha256",
     "oracle_sha256",
     "oracle_version",
     "created_utc",
-    "runs",
-    "baselines"
+    "runs"
    ],
    "additionalProperties": false
   }

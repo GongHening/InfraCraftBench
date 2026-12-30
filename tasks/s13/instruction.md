@@ -13,6 +13,12 @@ had restarted and the old release was no longer resident. The platform must repr
 response without running the model again, changing the session split or charging the client twice.
 The same version may become a canary again in a later rollout.
 
+A third incident happened while on-call restarted services of the edge node and one engine during an
+upgrade. Sessions that had been on the new release came back on the old one. The rollout list was
+empty, and the rollback that had been accepted never ended. Calls that had finished while billing was
+down never reached the bill. Any of these processes may be killed at any moment, also several at once.
+The platform must continue from where it was, without an operator repeating a command.
+
 Implement the change request `task/spec.md` and the interface cards it names, across the existing
 component boundaries. Keep the public API and the existing behavior covered by
 `REQ-S13-REG-001`. You may restructure, rewrite or replace components and change internal

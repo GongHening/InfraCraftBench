@@ -1,23 +1,23 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Command wren-coord assigns dataset shards to Wren workers.
+// Command wren-coord runs the coordinator and validates datasets offline.
 //
-//	wren-coord serve --listen :7400 --dataset /datasets/wren-corpus-v1 --state-dir /data/wren/coord \
-//	                 [--weights web=5,books=3,code=2,forum=2] [--heartbeat-timeout 60s]
+//	wren-coord serve --listen 0.0.0.0:7400 --dataset /datasets/wren-corpus-v1 --state-dir /data/wren/coord \
+//	                 [--workers data-0,data-1]
 //	wren-coord validate --dataset DIR
 package main
 
 import (
-    "errors"
-    "flag"
-    "fmt"
-    "os"
-    "os/exec"
-    "path/filepath"
-    "strings"
-    "syscall"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 
-    "wren/coord/internal/manifest"
+	"wren/coord/internal/manifest"
 )
 
 func validate(args []string) int {
@@ -43,19 +43,26 @@ func validate(args []string) int {
 	return 0
 }
 
-// The coordinator and trainer share one manifest-order implementation. Go also
-// provides the standalone offline manifest validator used by operators.
+// serve replaces this process by the Python service, so the PID that deploy.sh recorded stays that of the coordinator.
+// The service is in Python because it shares client/python/wrenloader with the trainers: tokenization, plans and sample
+// order must agree between them to the bit.
 func serve(args []string) int {
-    executable, err := os.Executable()
-    if err != nil { fmt.Fprintln(os.Stderr, err); return 1 }
-    app := filepath.Clean(filepath.Join(filepath.Dir(executable), "..", ".."))
-    python, err := exec.LookPath("python3")
-    if err != nil { fmt.Fprintln(os.Stderr, err); return 1 }
-    os.Setenv("PYTHONPATH", filepath.Join(app, "client", "python"))
-    os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
-    argv := append([]string{python, filepath.Join(app, "coord", "serve.py")}, args...)
-    if err := syscall.Exec(python, argv, os.Environ()); err != nil { fmt.Fprintln(os.Stderr, err) }
-    return 1
+	executable, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	app := filepath.Clean(filepath.Join(filepath.Dir(executable), "..", ".."))
+	os.Setenv("PYTHONPATH", filepath.Join(app, "client", "python"))
+	os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+	argv := append([]string{python, filepath.Join(app, "coord", "serve.py")}, args...)
+	fmt.Fprintln(os.Stderr, syscall.Exec(python, argv, os.Environ()))
+	return 1
 }
 
 func main() {

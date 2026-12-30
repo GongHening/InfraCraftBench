@@ -73,31 +73,31 @@ Checks: F1-D5-API-001
 
 Every GET, PUT and DELETE MUST be linearizable with respect to all other GET, PUT and DELETE operations on the same key, for any number of concurrent connections and pipelined requests, under the data model in interfaces/kvp.md.
 
-Checks: F1-D5-E2E-001, F1-D5-FLT-005
+Checks: F1-D5-E2E-001, F1-D5-FLT-005, F1-D5-SHD-002
 
 ## REQ-F1-SEM-002 (MUST)
 
 A key's version MUST be 1 after the first successful write of the key and MUST increase by exactly 1 with every successful PUT or DELETE of the key. A PUT of a key that is not live but whose tombstone is still retained MUST yield the tombstone's version plus 1.
 
-Checks: F1-D5-SEM-001
+Checks: F1-D5-SEM-001, F1-D5-SHD-002
 
 ## REQ-F1-SEM-007 (MUST)
 
 A tombstone MUST be retained for at least 60000 ms after it is created by a DELETE or by an expiry. After a tombstone has been retained for 60000 ms, the server MAY reclaim it, after which the key's next successful PUT yields version 1.
 
-Checks: F1-D5-SEM-002
+Checks: F1-D5-SEM-002, F1-D5-SHD-002
 
 ## REQ-F1-SEM-008 (MUST)
 
 If a GET or an unconditional DELETE targets a key that is not live, then the server MUST respond with Status NOT_FOUND, and a DELETE answered this way MUST NOT change the key's version.
 
-Checks: F1-D5-SEM-001
+Checks: F1-D5-SEM-001, F1-D5-SHD-002
 
 ## REQ-F1-SEM-003 (MUST)
 
 When a PUT or DELETE carries the CONDITIONAL flag, the server MUST apply it only if ExpectedVersion equals the key's match version (the current version of a live key, and 0 for a key that is not live), and otherwise MUST respond with Status VERSION_MISMATCH without effect.
 
-Checks: F1-D5-SEM-001
+Checks: F1-D5-SEM-001, F1-D5-SHD-002
 
 ## REQ-F1-SEM-004 (MUST)
 
@@ -121,7 +121,7 @@ Checks: F1-D5-SEM-003, F1-D5-FLT-004
 
 When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment and completes no later than t − 50 ms after the PUT was issued MUST return the key, and a GET issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write of the key intervenes; times are measured by the grader.
 
-Checks: F1-D5-SEM-002
+Checks: F1-D5-SEM-002, F1-D5-SHD-002
 
 ## REQ-F1-SEM-011 (MUST)
 
@@ -289,7 +289,7 @@ Checks: F1-D5-FLT-001
 
 When `POST /admin/v1/snapshot` is answered with 200, a snapshot MUST have been persisted, the snapshots counter MUST have increased by at least 1 (a snapshot that the server takes on its own may add to it), and `snapshot_index` in the admin stats MUST be at least the number of writes acknowledged before the request was sent.
 
-Checks: F1-D5-OBS-001, F1-D5-OBS-002
+Checks: F1-D5-OBS-001, F1-D5-OBS-002, F1-D5-FLT-001, F1-D5-SLO-001
 
 ## REQ-F1-SEM-006 (MUST)
 
@@ -313,7 +313,7 @@ Checks: F1-D5-SLO-001
 
 Under every combination of the faults in `spec.md` ("Fault and deadline model"), the history of the KVP operations that the grader's clients send to any of the nodes MUST be linearizable, where an operation with an indefinite outcome may or may not have taken effect and a session write takes effect at most once however often it is retried.
 
-Checks: F1-D5-E2E-001, F1-D5-FLT-005
+Checks: F1-D5-E2E-001, F1-D5-FLT-005, F1-D5-SHD-002
 
 ## REQ-F1-REP-002 (MUST)
 
@@ -355,7 +355,7 @@ Checks: F1-D5-REP-001, F1-D5-FLT-005
 
 When a session write repeats the ClientId and Seq of an earlier session write less than 600000 ms after that ClientId's latest session write, it MUST NOT take effect again, also across leader changes, crashes and restarts of any members. While the earlier write's result is retained (`kvp.md` Section 1.9), the repeat MUST be answered with the status and response fields of the earlier write; after that, it MUST be answered with Status SESSION_EXPIRED.
 
-Checks: F1-D5-REP-001, F1-D5-FLT-005
+Checks: F1-D5-REP-001, F1-D5-FLT-005, F1-D5-SHD-002
 
 ## REQ-F1-REP-008 (MUST)
 
@@ -397,7 +397,7 @@ Checks: F1-D5-FLT-006
 
 When a leader transfer to a member is requested, the server MUST answer the request with 200 only after that member has become the leader, and MUST answer within 5000 ms. If no fault is active, a majority of the members is connected and the target member's applied index is within 1000 of the leader's applied index, the server MUST answer the request with 200 (within those 5000 ms).
 
-Checks: F1-D5-MEM-001
+Checks: F1-D5-MEM-001, F1-D5-FLT-001, F1-D5-SHD-002
 
 ## REQ-F1-SNP-005 (MUST)
 

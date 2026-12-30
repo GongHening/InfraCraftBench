@@ -28,8 +28,8 @@ def main():
         node=Node(cfg)
         server=Server(cfg['listen'],node)
         peer=Server(cfg['peer_listen'],node,peer=True)
-        threading.Thread(target=peer.serve_forever,daemon=True).start()
-        threading.Thread(target=node.report,daemon=True).start()
+        for work in (peer.serve_forever,node.follow,node.report):
+            threading.Thread(target=work,daemon=True).start()
     server.serve_forever()
 
 

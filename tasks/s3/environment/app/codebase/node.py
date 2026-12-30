@@ -58,8 +58,6 @@ def stop():
             os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-    # Training gets its own process group. Ask the local worker to kill it before
-    # worker teardown in a production implementation; v0 also records launch PID.
     STATE.unlink(missing_ok=True)
 
 

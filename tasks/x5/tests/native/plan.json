@@ -10,65 +10,17 @@
     "switchover",
     "regionloss",
     "partition",
-    "upgrade"
+    "upgrade",
+    "recovery"
   ],
-  "inventory": {
-    "initial_primary": "east",
-    "tenants": {
-      "alpha": {
-        "quota_inference_tokens": "1000000000",
-        "initial_nanos": "1000000000000000"
-      },
-      "beta": {
-        "quota_inference_tokens": "50000",
-        "initial_nanos": "1000000000000000"
-      },
-      "gamma": {
-        "quota_inference_tokens": "1000000000",
-        "initial_nanos": "4611686018427400000"
-      },
-      "delta": {
-        "quota_inference_tokens": "30000",
-        "initial_nanos": "1000000000000000"
-      }
-    },
-    "prices": {
-      "prompt_token_nanos": "1500000",
-      "completion_token_nanos": "6000000"
-    },
-    "geo_format_max": {
-      "default": {
-        "east": 2,
-        "west": 2
-      },
-      "upgrade": {
-        "east": 2,
-        "west": 1
-      }
-    }
-  },
   "workload": {
-    "routed_writer_per_s": 4,
-    "direct_writer_per_s_per_region": 1,
-    "markers_per_s": 1,
     "marker_poll_ms": 200,
-    "chain_every_s": 10,
     "chain_poll_ms": 500,
-    "alias_cas_every_s": 15,
     "alias_poll_ms": 1000,
-    "route_poll_ms": 1000,
-    "metrics_scrape_ms": 1000,
-    "status_read_ms": 2000,
-    "alert_read_ms": 5000,
-    "inference_route_per_s": 4,
-    "traceparent_fraction": 0.25,
     "client_timeout_ms": 30000
   },
   "training": {
-    "world_size": 2,
-    "max_steps": 120,
-    "checkpoint_interval_steps": 10,
-    "keep_last": 3
+    "max_steps": 120
   },
   "cases": {
     "steady": {
@@ -272,6 +224,13 @@
           75
         ]
       }
+    },
+    "recovery": {
+      "slow_replication": {
+        "bandwidth_bytes_per_s": 1000000,
+        "object_bytes": 12582912
+      },
+      "primary_kills": 3
     }
   }
 }

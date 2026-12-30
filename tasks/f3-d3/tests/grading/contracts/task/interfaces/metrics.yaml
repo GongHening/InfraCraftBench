@@ -44,7 +44,7 @@ prometheus:
   train_restarts_total:
     type: counter
     labels: [job, reason]
-    semantics: Durable automatic restart count; reason=worker_killed, runner_killed or worker_unavailable; all three series exist even at zero; explicit resume is not a restart.
+    semantics: Durable automatic restart count, equal to the number of restart events with that reason; reason=worker_killed, runner_killed or worker_unavailable; all three series exist even at zero; explicit resume is not a restart.
   train_jobs:
     type: gauge
     labels: [state]

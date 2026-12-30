@@ -48,13 +48,6 @@ finish() {
     if [[ -n "$system_root" ]]; then
         sudo -n rm -rf --one-file-system -- "$system_root" || printf 'Could not remove %s\n' "$system_root" >&2
     fi
-    # The rank processes of the independent replay start with -I, so their interpreter ignores
-    # PYTHONDONTWRITEBYTECODE and writes bytecode next to the evaluator's copy of the workload, as root.
-    # Clean up after the replay so the task directory stays free of generated files.
-    local bytecode="$profile_dir/grading/oracle_workload/__pycache__"
-    if [[ -d "$bytecode" ]]; then
-        sudo -n rm -rf -- "$bytecode" || printf 'Could not remove %s\n' "$bytecode" >&2
-    fi
     if [[ $started == 0 ]]; then
         # Exit code 3 and no result.json: the submission was not touched and there is nothing to score.
         [[ -z "$raw" ]] || sudo -n rm -rf --one-file-system -- "$raw" 2> /dev/null || rm -rf -- "$raw"

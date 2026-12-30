@@ -1,8 +1,8 @@
 {
   "format": "s18-public-plan-v2",
-  "profile": "single-host-v2.2",
+  "profile": "single-host-v2.3",
   "seeds": "three evaluator-chosen seeds per run; public development seeds for local use are 1, 2 and 3",
-  "notes": "Synthetic evaluation plan. Seed-dependent values are given as formulas of the evaluator seed. Faults are external, one-shot and unannounced. Step numbers are zero-based. For each seed the cases run one after another on one deployment.",
+  "notes": "Synthetic evaluation plan. Seed-dependent values are given as formulas of the evaluator seed. Faults are external, one-shot and unannounced. A fault with \"optional\": true is armed but occurs only if the platform makes the request it waits for. Step numbers are zero-based. For each seed the cases run one after another on one deployment.",
   "cases": [
     {
       "kind": "clean",
@@ -100,13 +100,54 @@
         {
           "kind": "SIGKILL",
           "target": "rank (seed mod 4)",
-          "phase": "when the first write to its step-11 shard file has succeeded"
+          "phase": "when the first write to its step-11 shard file has succeeded",
+          "notes": "The kill waits up to 2 s until the write below is held."
+        },
+        {
+          "kind": "hold_write",
+          "target": "first write to rank ((seed+1) mod 4)'s step-11 shard file",
+          "seconds": 3,
+          "optional": true,
+          "notes": "The volume does not answer the request meanwhile. A signal does not end it."
         }
       ],
-      "expected": "The first attempt fails without committing checkpoint 11. A new attempt completes the job."
+      "expected": "The first attempt fails without committing checkpoint 11. No rank of a new attempt starts before the process with the held write has ended. The new attempt completes the job."
     },
     {
-      "kind": "kill_ckptd",
+      "kind": "commit_crash",
+      "role": "sut",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 24,
+        "world_size": 6,
+        "model": {
+          "memory_log2_rows": 12,
+          "memory_warmup_steps": 2
+        },
+        "checkpoint": {
+          "interval_steps": 4,
+          "keep_last": 10
+        }
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "every rank of the attempt",
+          "phase": "when the rename of the step-11 manifest has been carried out, before the volume answers it"
+        }
+      ],
+      "actions": [
+        {
+          "action": "resize",
+          "world_size": 4,
+          "trigger": "the job view shows the second attempt"
+        }
+      ],
+      "expected": "Checkpoint 11 is committed once, as the first attempt's transaction. The second attempt starts from it and normally stops before it completes a step. The third attempt starts from the same checkpoint at world size 4."
+    },
+    {
+      "kind": "kill_daemons",
       "role": "sut",
       "job": {
         "name": "osprey-s18",
@@ -123,6 +164,11 @@
         }
       },
       "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "node agent (status agent_pid) on the node of rank ((seed+2) mod 4)",
+          "phase": "when the job view reports last_completed_step >= 5"
+        },
         {
           "kind": "SIGKILL",
           "target": "writer daemon (status writer_pid) on the node of rank ((seed+1) mod 4)",
@@ -152,6 +198,11 @@
         {
           "kind": "EIO",
           "target": "first write to rank ((seed+2) mod 6)'s step-7 shard file",
+          "count": 1
+        },
+        {
+          "kind": "EIO",
+          "target": "first fsync of rank ((seed+4) mod 6)'s step-11 shard file",
           "count": 1
         },
         {
@@ -186,9 +237,15 @@
           "phase": "after checkpoint 11 is listed"
         },
         {
+          "kind": "hold_read",
+          "target": "first read of a shard file of checkpoint 5 on the controller node",
+          "seconds": 6,
+          "optional": true
+        },
+        {
           "kind": "SIGKILL",
           "target": "rank 0",
-          "phase": "after step_begin of step 14",
+          "phase": "after step_begin of step 14, when checkpoint 11 is listed, at the latest after step_begin of step 17",
           "notes": "The rank is suspended until the damage is in place."
         }
       ]
@@ -218,12 +275,18 @@
           "phase": "after checkpoint 11 is listed"
         },
         {
+          "kind": "delete",
+          "target": "rank ((seed+1) mod 6)'s step-5 shard",
+          "phase": "after checkpoint 11 is listed"
+        },
+        {
           "kind": "SIGKILL",
           "target": "rank 5",
-          "phase": "after step_begin of step 14",
+          "phase": "after step_begin of step 14, when checkpoint 11 is listed, at the latest after step_begin of step 17",
           "notes": "The rank is suspended until the damage is in place."
         }
-      ]
+      ],
+      "expected": "Both checkpoints are rejected, the newest first. The new attempt starts from canonical initialization."
     },
     {
       "kind": "resize_inflight",
@@ -285,6 +348,14 @@
         }
       },
       "fixture": "osprey-ckpt-v1 checkpoint of step 7 of the same seed/model/max_steps synthesized by the evaluator: legacy W1=4 rank states, bfloat16 exp_avg_sq, memory counter counted from step 0 (legacy behaviour)",
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "rank 2",
+          "phase": "after step_begin of step 10"
+        }
+      ],
+      "expected": "The job has no checkpoint of its own at the kill. The new attempt imports again.",
       "then": "After the job completes, a second job with seed + 1 imports the same checkpoint. The import must be rejected."
     },
     {
@@ -308,7 +379,7 @@
         {
           "kind": "SIGKILL",
           "target": "rank 1",
-          "phase": "after step_begin of step 19"
+          "phase": "after step_begin of step 19, when checkpoint 17 is listed, at the latest after step_begin of step 20"
         },
         {
           "kind": "hold_read",
@@ -388,8 +459,34 @@
         {
           "kind": "SIGKILL",
           "target": "rank 0",
-          "phase": "after step_begin of step 14",
+          "phase": "after step_begin of step 14, when checkpoint 11 is listed, at the latest after step_begin of step 17",
           "notes": "The rank is suspended until the damage is in place."
+        }
+      ]
+    },
+    {
+      "kind": "large_state",
+      "role": "sut",
+      "seeds": "the first evaluator seed only",
+      "job": {
+        "name": "osprey-s18",
+        "seed": "EVALUATOR_SEED",
+        "max_steps": 9,
+        "world_size": 6,
+        "model": {
+          "memory_log2_rows": 20,
+          "memory_warmup_steps": 1
+        },
+        "checkpoint": {
+          "interval_steps": 9,
+          "keep_last": 2
+        }
+      },
+      "actions": [
+        {
+          "action": "resize",
+          "world_size": 4,
+          "trigger": "the job view reports last_completed_step >= 4"
         }
       ]
     }
@@ -427,7 +524,8 @@
       "no command (exit 2)",
       "unreachable -api address (exit 2)"
     ],
-    "cancel": "After the cases of a seed, a job like the clean one is cancelled while it runs, then cancelled again. It must reach CANCELLED within 60 s."
+    "cancel": "After the cases of a seed, a job like the clean one is cancelled while it runs, then cancelled again. It must reach CANCELLED within 60 s.",
+    "stop": "After the cancelled job, a job like the clean one is submitted. When it has completed two steps, deploy.sh stop runs on every node, twice. No platform or rank process may remain."
   },
   "observation": [
     "audit socket",

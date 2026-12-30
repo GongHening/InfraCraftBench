@@ -26,7 +26,9 @@ does not serve a route answers 404. Bodies are JSON; tenant IDs are JSON integer
   older chats are still held. The change is durable before the response. After
   2000 ms all gateways use it for new calls. Already admitted chats keep their earlier policy
   including the prices (spec §4.3 and §5.11).
-- `cache_quota_blocks` is the per-device quota of the tenant's namespace (spec §4.5).
+- `cache_quota_blocks` is the per-device quota of the tenant's namespace (spec §4.5). A new value, a
+  new tenant and a new key take effect on every gateway and engine for requests sent at least 5000 ms
+  after the admin call returned (REQ-S14-EVC-004). No service is restarted for them.
 - A revoke of an already revoked key is 200 and keeps the first `revoked_ms`.
 - `prompt_id` matches `[a-z0-9][a-z0-9-]{0,39}`; `text` is 1 to 16384 bytes of UTF-8 without NUL.
   A republish of an existing id creates `version + 1`; the first version is 1. Versions are never
@@ -34,7 +36,7 @@ does not serve a route answers 404. Bodies are JSON; tenant IDs are JSON integer
 - `full_blocks` is `F(X, v) / block_tokens` (spec §3). A publish or republish that would make the
   sum of `full_blocks` over the published versions exceed `shared_capacity_blocks` is 409
   `shared_capacity_exceeded` and changes nothing.
-- The effects of revoke, publish, republish and unpublish are bounded by spec §4.3 and §4.6. The
+- The effects of revoke, publish, republish and unpublish are bounded by spec §4.3 and §4.6. Every
   admin call returns after the change is durable on the control service.
 
 ## 2. Billing service (`billing` endpoint, node c2)

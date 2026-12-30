@@ -15,7 +15,7 @@ def linearizability(ctx):
     """REQ-F1-SEM-001, API-003: concurrent pipelined history checked with idcheck (kv-versioned)."""
     dur = "20s" if ctx.quick else "120s"
     hist = ctx.out / "history.jsonl"
-    # Calibrated in P1a: 64 connections x 2 in flight, rate-limited so that the
+    # 64 connections x 2 in flight, rate-limited so that the
     # checker stays fast (~600k operations in 120 s) while races still show up.
     p = ctx.tool(["idload", "history", "--kvp", ctx.kvp_json(), "--endpoints", ctx.endpoints_file(),
                   "--keys", "500", "--zipf", "0.7", "--connections", "64", "--depth", "2", "--rate", "5000",

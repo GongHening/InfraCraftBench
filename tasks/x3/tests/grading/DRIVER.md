@@ -24,20 +24,20 @@ binding values unchanged into the envelope. Stale or foreign evidence is rejecte
 
 ## Evaluation profiles
 
-The default `single-host-v7` profile runs clean, tenancy, adaptive_a and adaptive_b with seed 29.
-The `--full` image uses `single-host-v7-full`, with seeds 13, 29 and 71
+The default `single-host-v8` profile runs clean, tenancy, adaptive_a and adaptive_b with seed 29.
+The full mode (`--full`) uses `single-host-v8-full`, with seeds 13, 29 and 71
 and 12 cases. Use the exact profile matrix. The adaptive job at seed 29 always
 decides at update 6, with limits 1 in A and 0 in B. Preserve the case and seed
 identities in all evidence. A check passes only with complete evidence for each of its
-seeds and families; a missing case affects no other check. Each profile uses 36 checks,
-including 33 gates.
+seeds and families; a missing case affects no other check. Each profile uses 41 checks,
+including 38 gates.
 
 ## Isolation and environment
 
 * Copy the hashed submission into a fresh workspace and run `build.sh all --out DIR` in
   the builder image with all networking disabled (record egress attempts). The build has
-  3600 s; exit code 124 stands for an expired limit. Record exit code, duration, log and the produced file list (`build.tree`, a JSON
-  array of relative paths).
+  3600 s; exit code 124 stands for an expired limit. Record exit code, duration, log and
+  the produced file list (`build.tree`, a JSON array of relative paths).
 * For every case of `plan.json` (one per family x seed) create a fresh kind cluster from
   the locked node image: one control-plane node and workers `x3-control`, `x3-trainer`,
   `x3-rollout-0..3` with the resources of task/topology.json, role labels, the
@@ -102,16 +102,30 @@ including 33 gates.
   `final.job.<job_id>` and complete traversals `final.events.<job_id>#<n>`,
   `final.versions.<job_id>#<n>`, `final.checkpoints.<job_id>#<n>` with limit 100.
 * Probes (the clean validation matrix and tenancy `probes[]`): execute in order; bind `{job:X}` to the
-  job created by the probe with `bind: X`; honor `when` (`running`: listed jobs RUNNING;
-  `published_at_least`: LATEST of the job at that version or later; `terminal`;
-  `after_fault`/`after_probe` plus `delay_s`). Tokens: tenant name, `admin`, `metrics`,
-  `none` (no header), `invalid` (random token). Probes with `expect.pages` are full
-  traversals recorded as `<id>#<n>`; `concurrency: N` sends N identical requests at once
-  as `<id>#0..N-1`. Record every exchange raw. A probe that cannot be sent, for example
-  because its job ended early, is skipped; the later ones are still sent.
+  job created by the probe with `bind: X`; honor `when`:
+  - `after_fault` or `after_probe`: this event plus `delay_s`;
+  - `ready`: `/readyz` answers 200. Request it every 0.25 s and record `probe.ready.<probe id>.<n>`;
+  - `running`, `terminal`, `published_at_least`: state and newest version of the listed jobs;
+  - `held`, only together with `running`: the named reward rule has refused a request, and the
+    trainer of its job has committed every update before the held one;
+  - `settle_s`: a pause once all of this holds.
+
+  Tokens: tenant name, `admin`, `metrics`, `none` (no header), `invalid` (random token).
+  Probes with `expect.pages` are full traversals recorded as `<id>#<n>`; `concurrency: N`
+  sends N identical requests at once as `<id>#0..N-1`. Record every exchange raw. A probe
+  that cannot be sent, for example because its job ended early, is skipped; the later ones
+  are still sent, and the faults around the skipped one still take place.
 * Record each planned fault using its trusted store, reward or Pod action receipt.
   Confirm Pod kills through process exit observations. A fault without an observed
   action or required receipt cannot satisfy its predicate.
+* The faults of `tenancy` follow its probes (`tenant_faults.py`). When the probe `after` has
+  its answer, install the reward rule or kill the Pods. Find the Pods before this probe is
+  sent, so that only the kill itself is left. Role `control` stands for the participant Pods
+  on `x3-control`, role `all` for those of every worker, killed at the same moment through
+  their cgroups. A reward rule refuses one sample of one position under every version, and the
+  first matching rule in the order of the plan decides. Remove it right before the probe
+  `until` is sent, and remove every rule after the last probe. The kills break audit
+  connections: the rejections of a killed node during a kill do not count against the submission.
 * `adaptive_a` and `adaptive_b` submit the same seed-specific job on fresh
   clusters. `adaptive_faults.py` installs a targeted 503 and a single billed
   reset through the reward admin API and waits for the 503, the two audited
@@ -127,9 +141,9 @@ including 33 gates.
   checks the prompt at every position against the original job's prompt stream
   before replaying either trained or discarded samples. Rejection of a valid request is
   an agent failure. An unavailable collector is a facility failure.
-* After the tenancy control fault, keep the planned delay, then poll `/readyz`
-  until available. Record `probe.ready.quota.*`, followed by the single planned
-  quota GET. The measured wait includes the readiness probes and that GET.
+* The quota is read once after the tenancy control fault (`ten.quota.get`). The measured wait
+  runs from the first readiness request to the quota GET response. Record the raw
+  duration. The adapter applies `FLOORS` in `performance.py` before comparing runs.
 * Extend clean post-job observation while obsolete checkpoints or versions remain. The grader
   verifies deletion from the object log. Run `baseline_rollout.py` five times on an
   idle rollout node before deployment and record the positions and elapsed_ns.

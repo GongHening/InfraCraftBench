@@ -1,0 +1,7 @@
+coord/internal/api
+coord/internal/assign
+coord/internal/metrics
+coord/internal/registry
+worker/src/coord.rs
+worker/src/packer.rs
+worker/src/stream.rs

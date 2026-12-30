@@ -55,6 +55,7 @@ class Ledger:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                # The gateway repeats a delivery whose answer was lost: an admission is billed once.
                 self._db.execute(
                     "INSERT INTO usage(request_id, tenant, model, admitted_ms, prompt_tokens, completion_tokens, outcome, received_ms)"
                     " SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "

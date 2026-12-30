@@ -47,6 +47,8 @@ class Faults:
         self.stall_ordinals = set()     # origin chunk request ordinals to stall
         self.stall_seconds = 20.0
         self.corrupt_dst = None         # fabric destination node whose bodies get one flipped byte
+        self.corrupt_src = None         # node for which only the first peer that serves it is corrupt
+        self.corrupt_peer = None        # that peer, once it has served a chunk
         self.dst_buckets = {}           # fabric destination -> TokenBucket (serving rate)
         self.src_buckets = {}           # source node -> TokenBucket (ingress over both proxies)
         self.origin_chunk_count = 0
@@ -62,6 +64,13 @@ class Faults:
     def clear_throttles(self):
         with self.lock:
             self.dst_buckets, self.src_buckets = {}, {}
+
+    def corrupts(self, src, dst):
+        """Whether the chunk that `dst` is about to send to `src` gets one flipped byte."""
+        with self.lock:
+            if src == self.corrupt_src and self.corrupt_peer is None:
+                self.corrupt_peer = dst
+            return dst == self.corrupt_dst or (src == self.corrupt_src and dst == self.corrupt_peer)
 
     def decide(self, role, digest, attempt, now, *, path=None, method=None):
         if digest is None:
@@ -245,7 +254,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(total))
         self.end_headers()
         hasher = hashlib.sha256() if digest and status == 200 else None
-        corrupt = proxy.role == "fabric" and status == 200 and digest and proxy.faults.corrupt_dst == dst
+        corrupt = proxy.role == "fabric" and status == 200 and digest and proxy.faults.corrupts(src, dst)
         flip_at = (proxy.faults.seed + sequence) % max(total, 1) if corrupt else -1
         stall = fault == "stall" and 200 <= status < 300
         sent = 0
@@ -322,7 +331,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 
 class Webhook:
-    """Collects controller events; answers 503 to the first rollout.started delivery."""
+    """Collects controller events; answers 503 to the first rollout.started delivery, or to all while refusing."""
+
+    refusing = False
 
     def __init__(self, clock):
         self.clock = clock
@@ -361,7 +372,8 @@ class WebhookHandler(BaseHTTPRequestHandler):
             event = None
         with collector.lock:
             status = 204
-            if (not collector.failed_once and isinstance(event, dict) and event.get("type") == "rollout.started"):
+            first = not collector.failed_once and isinstance(event, dict) and event.get("type") == "rollout.started"
+            if collector.refusing or first:
                 collector.failed_once = True
                 status = 503
             collector.records.append({"t": t, "status": status, "path": self.path,

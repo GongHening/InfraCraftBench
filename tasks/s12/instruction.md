@@ -4,25 +4,24 @@
 You own Juniper (`README.md`). Twelve tenants are onboarding 240 adapters, but each of the four
 devices has only 8 adapter slots, so adapters must be loaded and unloaded on demand. Implement the
 change request in `task/spec.md` across the existing components: tenant-scoped immutable adapter
-versions with a movable `latest` alias, deletion, adapter-affinity routing, slot eviction that never
-hurts admitted work, operator pins, load scheduling that bounds decode stalls, mixed-adapter batching,
-verified and crash-consistent weight caching, recovery after device Reset, engine restart and node
-Wipe, per-adapter usage that matches the device, metrics, and consistent Python and Java SDKs.
-When all 32 slots are serving long streams, urgent calls for newly promoted releases must
-finish while the old streams keep their KV, release, positions and billing identity. See
-`REQ-S12-EVI-004` for the full-slot case and the per-tag work budget.
+versions with a movable `latest` alias, adapter-affinity routing, slot eviction that never hurts
+admitted work, operator pins, load scheduling that bounds decode stalls, mixed-adapter batching,
+verified and crash-consistent weight caching, per-adapter usage that matches the device, metrics, and
+consistent Python and Java SDKs.
+
+Four parts deserve attention early, because they decide how the components work together:
+
+* When all 32 slots are serving long streams, urgent calls for newly promoted releases must finish
+  while the old streams keep their KV, release, positions and billing identity (`REQ-S12-EVI-004`).
+* The acknowledgement of a deletion is a fence for every device, whatever is queued or downloading,
+  also while a node is down (`REQ-S12-DEL-004`).
+* A response outlives the device, engine or node that was generating it, and its usage stays exact
+  (`REQ-S12-REC-003` to `REQ-S12-REC-006`, `REQ-S12-USE-001`).
+* Cold requests are served in time while transfers from the BlobStore are refused, cut short, altered
+  or stalled (`REQ-S12-INT-005`).
+
 Every MUST of `task/requirements.json` is a gate. Keep the existing API working. On performance
 metrics reach 95% of the reference performance under matching conditions as defined in `SCORING.md`.
-
-The evaluator skips a metric only when it verifies the corresponding condition on the reference run.
-
-* Volume-warm TTFT p95 requires at least 30 eligible requests. A smaller observed population
-  qualifies for an exemption only with complete snapshot coverage.
-* The adapter gap ratio is exempt when no adapter has at least 20 eligible streams with token gaps
-  in the steady window.
-* Post-Reset delay is exempt when all affected streams delivered every token before Reset.
-
-When the reference has a measurement, the submission must also have one. Zero counts as a measurement.
 
 The normative interfaces are `task/interfaces/juniper.md`, `sdk.md`, `deploy.md` and the SimAccel
 cards (`simaccel.md` interface 0.3, `simaccel.h`, `simaccel.proto`, `tokenizer.md`). You may change

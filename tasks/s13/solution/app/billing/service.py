@@ -47,10 +47,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
     def error(self, status, code, message=""):
+        self.close_connection = True  # The request body may still be unread.
         self.reply(status, {"error": {"code": code, "message": message}})
 
     def bearer(self):
@@ -106,7 +109,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("invalid " + name)
             if len(event["event_id"].encode()) > 160 or event["tenant"] not in self.state.keys.values():
                 raise ValueError("invalid event identity")
-            for name in ("attempt", "prompt_tokens", "completion_tokens", "delivered_tokens", "admitted_ms", "finished_ms"):
+            for name in ("attempt", "prompt_tokens", "completion_tokens", "delivered_tokens", "admitted_ms",
+                         "finished_ms"):
                 if type(event[name]) is not int or not 0 <= event[name] < 2 ** 63:
                     raise ValueError("invalid " + name)
             if event["attempt"] == 0 or event["finished_ms"] < event["admitted_ms"]:
@@ -129,8 +133,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--listen", default=os.environ.get("HALYARD_BILLING_LISTEN", "0.0.0.0:8090"))
-    parser.add_argument("--data-dir", default=os.environ.get("HALYARD_BILLING_DATA",
-                                                             os.path.join(os.environ.get("IDD_DATA_DIR", "/data"), "billing")))
+    parser.add_argument("--data-dir", default=os.path.join(os.environ.get("IDD_DATA_DIR", "/data"), "billing"))
     parser.add_argument("--tenants", help="JSON file with [{id, api_key, cache_group?}]")
     parser.add_argument("--internal-token-file")
     args = parser.parse_args()

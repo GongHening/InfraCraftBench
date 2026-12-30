@@ -67,11 +67,19 @@ A restoring attempt selects the newest committed manifest, validates the schema,
 the job identity and every listed file (regular file, size, SHA-256) before any
 stage deserializes anything, and only then calls `read_shard` and
 `restore_stage` on every stage. All four stages restore the same manifest and
-resume at `next_step`. If validation fails, emit `checkpoint_rejected`
-(`details.step`, `details.reason` in `schema`, `missing_file`, `size_mismatch`,
-`checksum_mismatch`, `identity_mismatch`) and continue with the next older
+resume at `next_step`. If validation fails, emit one `checkpoint_rejected` with
+`details.step` and `details.reason` and continue with the next older
 committed manifest; with none left, initialize from step 0 with
 `build_stage(seed, s)`. Restore never mixes shards of different manifests.
+The reason is the first of these that applies:
+
+| Reason | The manifest |
+|---|---|
+| `schema` | is not JSON or does not validate against the schema |
+| `identity_mismatch` | belongs to another job or step, or to other job parameters |
+| `missing_file` | lists a file that is absent or not a regular file |
+| `size_mismatch` | lists a file whose size differs |
+| `checksum_mismatch` | lists a file of the right size with other content |
 
 ## Shard codec
 

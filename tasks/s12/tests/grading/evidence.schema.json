@@ -18,7 +18,7 @@
      "type": "string"
     },
     "driver_version": {
-     "const": "single-host-v6"
+     "const": "single-host-v8"
     },
     "source_sha256": {
      "type": "string",
@@ -1245,6 +1245,7 @@
            "enum": [
             "SLOW",
             "CORRUPT",
+            "TRANSFER",
             "RESET",
             "ENGINE_KILL",
             "NODE_DOWN",

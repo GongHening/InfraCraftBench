@@ -19,14 +19,14 @@ new or completed in 1.5. Everything here is normative unless marked informative.
 * Object identifiers (`object_id`, `u64`) are allocated by the primary and never reused.
 * Every error response has an HTTP status and the body
   `{"code": STR, "message": STR, "retryable": BOOL, "definite": BOOL}` plus code-specific fields.
-  `definite: true` proves the request had no effect.
+  `definite: true` proves that the request had no effect and will not have one later.
 
 | code | HTTP | retryable | definite | meaning |
 |---|---|---|---|---|
 | INVALID_ARGUMENT | 400 | false | true | malformed request |
 | NOT_FOUND | 404 | false | true | key has no live object; body adds `version` (tombstone version, or `"0"` if never written) |
 | OBJECT_GONE | 404 | false | true | object id unknown or already reclaimed |
-| UPLOAD_NOT_FOUND | 404 | false | true | unknown upload |
+| UPLOAD_NOT_FOUND | 404 | false | true | unknown or expired upload (§2) |
 | TOKEN_CONFLICT | 409 | false | true | upload token reused with different key or size |
 | UPLOAD_INCOMPLETE | 409 | false | true | commit lists missing or mismatched chunks |
 | NOT_BENEFICIAL | 409 | false | true | migration would not reduce the footprint (§5.3) |
@@ -35,7 +35,7 @@ new or completed in 1.5. Everything here is normative unless marked informative.
 | MIGRATION_BLOCKED | 409 | false | true | setting is `running` but `blocked_reason` is non-null (§6.2) |
 | TOO_LARGE | 413 | false | true | size above 1,099,511,627,776 bytes |
 | NOT_PRIMARY | 503 | true | true | this member is not the primary; header `x-tide-primary` carries the primary URL when known |
-| UNAVAILABLE | 503 | true | false or true | temporarily unable; `definite:false` when a mutation may have been applied |
+| UNAVAILABLE | 503 | true | false or true | temporarily unable; `definite:false` when a mutation may have been applied or may still be |
 
 ## 2. Upload and commit (client contract)
 
@@ -54,6 +54,13 @@ new or completed in 1.5. Everything here is normative unless marked informative.
    The commit makes the object the key's current object; the previously current object of the key,
    if any, stops being live. A retried commit of an already committed upload returns the original
    reply and never creates another version. A zero-byte object has no chunks and an empty list.
+4. **1.5:** An upload stays open for `upload_expiry_s` after `POST /v1/uploads` was accepted. During
+   that time the commit of a completely stored upload succeeds, and none of its chunks is deleted.
+   Later the service ends an upload that is still uncommitted. Until it does, a commit succeeds as
+   before and yields an object with all of its chunks. From then on every commit of that upload replies
+   `UPLOAD_NOT_FOUND`, also after a failover. The chunks become garbage (§5.5), and the next
+   `POST /v1/uploads` with the same token starts a new upload. A successful commit keeps its result:
+   repeating it returns the original reply at any age.
 
 `version` is per key, strictly increasing, assigned by commits and deletes, never reused.
 
@@ -167,6 +174,13 @@ compares observed cleanup time with the reference.
 | fragments of an object that returned to `REPLICATED` (rollback or cancel) | `reclaim_deadline_s` |
 | fragments of an aborted or otherwise uncommitted generation | `garbage_deadline_s` |
 | all containers of a deleted or superseded object | `garbage_deadline_s` after the commit that ended its liveness |
+| any other container that neither a layout nor an open upload accounts for | `garbage_deadline_s` after it appeared or its node returned |
+
+The last row covers, for example, the chunks of an expired upload, a chunk that a late client retry
+(`chunk-api.md` §2.1) stores after its object was migrated or deleted, the copies of an interrupted
+repair or rollback, and whatever a node still holds of deleted, replaced or moved containers when it
+comes back. No deletion may touch a container that a layout, a planned location or an open upload
+needs, even if another replica cycle or generation of it is garbage.
 
 ## 6. Administration (primary only unless stated)
 
@@ -185,7 +199,9 @@ compares observed cleanup time with the reference.
 
 `role` is `primary`, `standby` or `candidate`; `replication` is `in_sync`, `lagging`, `out_of_sync`,
 `incompatible` or `unknown`; node `state` is `up`, `down` (no heartbeat for 10 s) or `lost` (down for
-`repair_delay_s`). `members` lists the other metadata members.
+`repair_delay_s`). `members` lists the other metadata members. On the primary, `reachable: true` with
+`replication: "in_sync"` means that the member can take over at once without losing an acknowledged
+change, and `out_of_sync` that it misses one (`meta-replication.md` §4).
 
 ### 6.2 Migration setting
 
@@ -206,13 +222,14 @@ compares observed cleanup time with the reference.
 
 * `POST /admin/v1/objects/{object_id}/migrate` with `{"force_cold": true}` → 202 `{"object_id": u64,
   "state": STR}`. The object enters ENCODING, with its `pending_stripes` listed, within 5 s of the
-  reply. Errors: `NOT_BENEFICIAL`,
-  `INVALID_STATE` (not `REPLICATED` or not live), `MIGRATION_PAUSED`, `MIGRATION_BLOCKED`,
-  `OBJECT_GONE`.
+  reply. Errors: `NOT_BENEFICIAL`, `INVALID_STATE` (not `REPLICATED` or not live), `MIGRATION_PAUSED`,
+  `MIGRATION_BLOCKED`, `OBJECT_GONE`.
 * `POST /admin/v1/objects/{object_id}/rollback` with `{}` → 202 `{"object_id": u64, "state": STR}`
   (`REHYDRATING` from `REPLICAS_RECLAIMED`; `REPLICATED` for a cancel from `EC_DURABLE`; aborts
-  `ENCODING`). Rollback must reach `REPLICATED` with verified replicas. Errors include `INVALID_STATE`
-  for `REPLICATED`, `OBJECT_GONE`.
+  `ENCODING`). Rollback must reach `REPLICATED` with verified replicas on `up` nodes. This also holds
+  when nodes fail that were already chosen for replicas, and when the primary fails in between, as long
+  as every rack has an `up` node and every chunk can be read. Errors include `INVALID_STATE` for
+  `REPLICATED`, `OBJECT_GONE`.
 * `GET /admin/v1/objects/{object_id}/layout` → the object view plus `"pending_stripes"` (candidate
   generations of an `ENCODING` object, same shape as `stripes`), `"reads_60s": u32` and
   `"replica_cycle": u32` (§5.1, last completed cycle even while replicas are absent or being restored).
@@ -231,7 +248,8 @@ bytes (container headers and CRC tables excluded) except `quarantine_bytes`, whi
 * `fragment_bytes`: valid fragment containers of a live object's committed generation, or of the
   candidate generation of a live `ENCODING` object.
 * `pending_reclaim_bytes`: containers still present but due for deletion under §5.5.
-* `garbage_bytes`: all other `.tdc` files under `tdc/` (invalid or unknown containers).
+* `garbage_bytes`: all other `.tdc` files under `tdc/` (invalid or unknown containers, chunks of
+  uncommitted uploads).
 * `physical_bytes` is the sum of the five categories; totals sum the nodes.
 * `logical_bytes`: the sum of `size` over live objects, each counted exactly once in every state.
 * At quiescence (30 s without client mutations, migration, repair, rollback or deletion activity)

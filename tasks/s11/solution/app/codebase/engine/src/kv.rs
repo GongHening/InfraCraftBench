@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use crate::ffi::{DevError, DevResult, Device, SA_ERR_OUT_OF_MEMORY};
+use crate::ffi::{DevError, DevResult, Device, SA_ERR_STALE_EPOCH};
 
 const REFILL: usize = 64;
 const HIGH_WATER: usize = 192;
@@ -73,31 +73,18 @@ impl KvManager {
         self.reserve.len() + self.device_free as usize + self.cache.values().filter(|e| e.refs == 0).count()
     }
 
-    /// Hands out `n` blocks, refilling the reserve from the device and evicting unreferenced
-    /// cache entries when the device has no free block. `None` when even that is not enough.
+    /// Hands out `n` blocks: from the reserve, then from the free blocks of the device, then by
+    /// evicting unreferenced cache entries. `None`, without a device call, when all of them
+    /// together are not enough.
     pub fn take(&mut self, dev: &Device, n: usize) -> DevResult<Option<Vec<u32>>> {
-        if self.reserve.len() < n {
-            let want = (n - self.reserve.len()).max(REFILL);
-            match self.refill(dev, want) {
-                Ok(()) => {}
-                Err(e) if e.code == SA_ERR_OUT_OF_MEMORY => {
-                    let missing = n - self.reserve.len().min(n);
-                    self.evict(dev, missing)?;
-                    if self.reserve.len() < n {
-                        let exact = n - self.reserve.len();
-                        match self.refill(dev, exact) {
-                            Ok(()) => {}
-                            Err(e) if e.code == SA_ERR_OUT_OF_MEMORY => return Ok(None),
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        if self.reserve.len() < n {
+        if self.free_estimate() < n {
             return Ok(None);
         }
+        if self.reserve.len() < n && self.device_free > 0 {
+            let want = (n - self.reserve.len()).max(REFILL).min(self.device_free as usize);
+            self.refill(dev, want)?;
+        }
+        self.evict(n.saturating_sub(self.reserve.len()));
         let at = self.reserve.len() - n;
         let mut out = self.reserve.split_off(at);
         out.reverse();
@@ -108,7 +95,7 @@ impl KvManager {
         let (blocks, free, epoch) = dev.alloc(n as u32)?;
         if epoch != self.epoch {
             // The device was reset behind our back; the caller recovers.
-            return Err(DevError { code: crate::ffi::SA_ERR_STALE_EPOCH, reason: 0, definite: true, message: "epoch changed".into() });
+            return Err(DevError { code: SA_ERR_STALE_EPOCH, reason: 0, definite: true, message: "epoch changed".into() });
         }
         self.device_free = free;
         self.reserve.extend(blocks);
@@ -122,12 +109,28 @@ impl KvManager {
 
     /// Returns surplus reserve blocks to the device in one call.
     pub fn trim(&mut self, dev: &Device) -> DevResult<()> {
-        if self.reserve.len() <= HIGH_WATER {
-            return Ok(());
+        self.release(dev, HIGH_WATER).map(|_| ())
+    }
+
+    /// Returns the reserve beyond `keep` blocks to the device. They leave the reserve only when
+    /// the device has taken them, so that a failed call loses no block.
+    fn release(&mut self, dev: &Device, keep: usize) -> DevResult<usize> {
+        let surplus = self.reserve.len().saturating_sub(keep);
+        if surplus > 0 {
+            self.device_free = dev.free(&self.reserve[keep..], self.epoch)?;
+            self.reserve.truncate(keep);
         }
-        let surplus = self.reserve.split_off(HIGH_WATER);
-        self.device_free = dev.free(&surplus, self.epoch)?;
-        Ok(())
+        Ok(surplus)
+    }
+
+    /// Count reusable prefix blocks that are already excluded from free_estimate.
+    /// Evictable prefix hits still use one unit of the free budget when claimed.
+    pub fn pinned_prefix_blocks(&self, hashes: &[u64], limit: usize) -> usize {
+        hashes.iter()
+            .take(limit)
+            .map_while(|hash| self.cache.get(hash))
+            .filter(|entry| entry.refs != 0)
+            .count()
     }
 
     /// Longest cached run of full prompt blocks, at most `limit` blocks. Takes a reference on each.
@@ -178,34 +181,25 @@ impl KvManager {
         rejected
     }
 
-    /// Evicts unreferenced entries, least recently used first, until `want` blocks were
-    /// returned to the reserve (or nothing is left to evict).
-    pub fn evict(&mut self, _dev: &Device, want: usize) -> DevResult<usize> {
+    /// Moves the blocks of up to `want` unreferenced entries to the reserve, least recently used first.
+    fn evict(&mut self, want: usize) {
+        if want == 0 {
+            return;
+        }
         let mut candidates: Vec<(u64, u64)> = self.cache.iter().filter(|(_, e)| e.refs == 0).map(|(h, e)| (e.last_used, *h)).collect();
-        candidates.sort();
-        let mut freed = 0;
-        for (_, h) in candidates {
-            if freed >= want {
-                break;
-            }
+        candidates.sort_unstable();
+        for (_, h) in candidates.into_iter().take(want) {
             if let Some(entry) = self.cache.remove(&h) {
                 self.reserve.push(entry.block);
-                freed += 1;
             }
         }
-        Ok(freed)
     }
 
     /// Drops every unreferenced cache entry and returns the whole reserve to the device.
     pub fn flush(&mut self, dev: &Device) -> DevResult<usize> {
         let all = self.cache.len();
-        self.evict(dev, all)?;
-        let blocks = std::mem::take(&mut self.reserve);
-        let n = blocks.len();
-        if !blocks.is_empty() {
-            self.device_free = dev.free(&blocks, self.epoch)?;
-        }
-        Ok(n)
+        self.evict(all);
+        self.release(dev, 0)
     }
 }
 
@@ -222,5 +216,30 @@ mod tests {
         let mut changed = other.clone();
         changed[3] = 999;
         assert_ne!(block_hashes(&changed, 32)[1], block_hashes(&other, 32)[1]);
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pinned_contiguous_prefix_reduces_additional_admission_blocks() {
+        let mut kv = KvManager::new(4, 1, 0);
+        assert!(kv.insert(&[11, 22, 33], &[1, 2, 3]).is_empty());
+        assert_eq!(kv.free_estimate(), 3);
+        assert_eq!(kv.pinned_prefix_blocks(&[11, 22, 33], 3), 0);
+
+        assert_eq!(kv.lookup(&[11, 22, 33], 2), vec![1, 2]);
+        assert_eq!(kv.free_estimate(), 1);
+        assert_eq!(kv.pinned_prefix_blocks(&[11, 22, 33], 3), 2);
+        assert_eq!(kv.pinned_prefix_blocks(&[11, 22, 33], 1), 1);
+        assert_eq!(kv.pinned_prefix_blocks(&[99, 22, 33], 3), 0);
+        assert_eq!(kv.pinned_prefix_blocks(&[11, 99, 22], 3), 1);
+        assert_eq!(kv.hits, 1);
+
+        kv.unref(&[11, 22], 2);
+        assert_eq!(kv.free_estimate(), 3);
+        assert_eq!(kv.pinned_prefix_blocks(&[11, 22, 33], 3), 0);
     }
 }

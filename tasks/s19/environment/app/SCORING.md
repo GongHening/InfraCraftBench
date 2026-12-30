@@ -44,6 +44,9 @@ points. SHOULD checks are reported as diagnostics.
   event order, shared storage and final counters against recovery.md. A job
   that restarts all ranks or replays from its latest manifest in that mode
   fails even if its final model is correct.
+- The jobs in which a second event hits a recovery are judged as a whole: a
+  recovery that ends with the right model but with an additional attempt, a
+  repeated event or a late process fails.
 
 ## Performance and correctness
 
@@ -56,13 +59,22 @@ same machine and configuration. For durations this means
 A wrong fault attribution fails at any speed.
 
 The evaluator reports median observed seconds for startup, cancellation, healthy
-jobs, checkpoint publication and cleanup, fault detection and recovery, budget
-exhaustion, catalog propagation, local replacement and redo, event and gauge
-visibility, and the steady-state median step. Skip `outage_event_s` only when
-the evaluator verifies that the reference made no commits during the outage
-on any seed. A measured reference time requires a submission measurement.
-The supervisor performs the comparison. The paired training control still
-checks the complete trajectory. Bubble ratio is diagnostic.
+jobs, checkpoint publication and cleanup, fault detection and recovery, recovery
+after a controller loss and after a second stage loss, budget exhaustion, catalog
+propagation, local replacement and redo, event and gauge visibility, and the
+steady-state median step. Both runs must have comparable evidence. The supervisor
+performs the comparison. The paired training control still checks the complete
+trajectory. Bubble ratio is diagnostic.
+
+The evaluator observes by polling and does not reward what it cannot resolve.
+Cancellation, crash detection, budget exhaustion, stage replacement and the
+visibility of events count as at least 0.5 s, and checkpoint cleanup, catalog
+propagation and gauge visibility as at least 1 s, in both runs.
+
+`outage_event_s`, the time until a checkpoint of a controller outage is reported,
+is skipped only when the evaluator verifies that the reference committed no
+checkpoint during the outage on any seed. When the reference reports a value, the
+submission must report one too.
 
 Resource and protocol checks still enforce the 1.5 GiB long-job memory limit,
 Gloo configuration, restart spacing, rolling budget, readiness stability, and the

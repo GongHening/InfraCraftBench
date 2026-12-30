@@ -1,6 +1,6 @@
 {
   "task": "F3-D2",
-  "profile": "single-host-v3",
+  "profile": "single-host-v4",
   "seeds": [
     17
   ],
@@ -41,6 +41,18 @@
     },
     {
       "id": "F3D2-KILLS",
+      "gate": true
+    },
+    {
+      "id": "F3D2-TAKEOVER",
+      "gate": true
+    },
+    {
+      "id": "F3D2-COMMIT-WINDOWS",
+      "gate": true
+    },
+    {
+      "id": "F3D2-POWER-LOSS",
       "gate": true
     },
     {
@@ -95,6 +107,7 @@
       "single-17",
       "kill-17-1",
       "kill-17-6",
+      "power-17",
       "corrupt-17-2",
       "enospc-retry-17",
       "enospc-fail-17",

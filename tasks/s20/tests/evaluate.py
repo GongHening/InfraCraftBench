@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import sys
 import time
@@ -24,8 +25,9 @@ class CheckpointBundle(Bundle):
     def path(self, relative):
         if relative in self.files:
             return super().path(relative)
+        # A step that was committed again has the number of its commit after the step.
         parts = Path(relative).parts
-        if len(parts) != 3 or parts[1] != "checkpoints" or not parts[2].isdecimal():
+        if len(parts) != 3 or parts[1] != "checkpoints" or not re.fullmatch(r"[0-9]+(-[0-9]+)?", parts[2]):
             raise Missing(f"unlisted evidence {relative}")
         files = ("manifest.json", "model.safetensors", "optim.safetensors", "extra.json")
         paths = [super(CheckpointBundle, self).path(f"{relative}/{name}") for name in files]
@@ -163,7 +165,7 @@ def write_results(context, native, digest, stage, failures, *, submission_run=Fa
     result = dict(task="S20", source_sha256=digest, elapsed_s=time.monotonic() - start,
                   stage=stage, infrastructure=failures, checks=rows.ordered(),
                   performance_metrics=context.performance_metrics,
-                  performance_diagnostics=context.performance_diagnostics)
+                  performance_diagnostics=dict(context.performance_diagnostics, observed_costs=context.observed_costs))
     if submission_run and (proof := verified_failure(context, result)):
         result["verified_failure"] = proof
     (native / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")

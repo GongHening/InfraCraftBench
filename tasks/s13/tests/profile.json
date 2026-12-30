@@ -1,6 +1,6 @@
 {
   "task": "S13",
-  "profile": "single-host-v4",
+  "profile": "single-host-v5",
   "seeds": [
     130021,
     130027,
@@ -117,6 +117,18 @@
     },
     {
       "id": "S13-RPL-001",
+      "gate": true
+    },
+    {
+      "id": "S13-RTR-001",
+      "gate": true
+    },
+    {
+      "id": "S13-BIL-003",
+      "gate": true
+    },
+    {
+      "id": "S13-CTL-002",
       "gate": true
     },
     {

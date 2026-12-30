@@ -6,87 +6,125 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
+	"strconv"
 	"testing"
 
-	"heron/internal/agentapi"
-	"heron/internal/events"
-	"heron/internal/spec"
 	"heron/internal/store"
-	"heron/internal/topology"
 )
 
-func TestLocalRecoveryWindow(t *testing.T) {
-	c := Controller{cfg: Config{Topology: &topology.Topology{CkptRoot: t.TempDir()}, MasterPort: 29500}}
-	job := store.Job{
-		ID: "j-test", Attempt: 1, AttemptID: "a1", Placement: map[string]string{"0": "worker-0"},
-		Spec: spec.JobSpec{RecoveryMode: "local_stage", MaxSteps: 10},
-	}
-	report := agentapi.StageReport{Kind: agentapi.ReportExited, PID: 70, Stage: 0, NodeID: "worker-0", Signal: 9}
-	dir := c.localDir(job)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+// mark writes the barrier markers of the stages of an attempt.
+func mark(t *testing.T, c *Controller, job store.Job, phase string, step int, members ...int) {
+	t.Helper()
+	if err := os.MkdirAll(c.localDir(job), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write := func(marker, step string) {
-		if err := os.WriteFile(filepath.Join(dir, marker), []byte(step), 0644); err != nil {
+	for _, stage := range members {
+		path := filepath.Join(c.localDir(job), fmt.Sprintf("%s-%d", phase, stage))
+		if err := os.WriteFile(path, []byte(strconv.Itoa(step)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for rank := 0; rank < stages; rank++ {
-		write(fmt.Sprintf("drained-%d", rank), "0")
+}
+
+func TestLocalCut(t *testing.T) {
+	agents := &fakeAgents{}
+	c := newController(t, newConfig(t), agents)
+	job := running(t, c, agents, "local_stage")
+	death := exit(job, 0, 9, -1)
+	expect := func(what string, step int, replace bool) {
+		t.Helper()
+		if gotStep, got := c.localCut(job, death); gotStep != step || got != replace {
+			t.Fatalf("%s: step %d, replace %v", what, gotStep, got)
+		}
 	}
-	if _, ok := c.localCut(job, report); ok {
-		t.Fatal("step zero has no completed predecessor")
+	expect("no marker at all", 0, false)
+	mark(t, c, job, "drained", 0, 0, 1, 2, 3)
+	expect("the first step has no completed predecessor", 0, false)
+	mark(t, c, job, "drained", 7, 0, 1, 2)
+	mark(t, c, job, "drained", 6, 3)
+	mark(t, c, job, "updated", 6, 0, 1, 2, 3)
+	mark(t, c, job, "accepted", 6, 0, 1, 2, 3)
+	expect("stage 3 is still in step 6", 0, false)
+	mark(t, c, job, "drained", 7, 3)
+	expect("split update of step 7", 7, true)
+	mark(t, c, job, "updated", 7, 1, 2, 3)
+	expect("survivors that finish before the report arrives", 7, true)
+	mark(t, c, job, "updated", 7, 0)
+	expect("a completed update", 0, false)
+	mark(t, c, job, "updated", 6, 0)
+	job.Incarnation[2] = 1
+	expect("a second replacement in the attempt", 0, false)
+	job.Incarnation[2] = 0
+	death.Signal, death.ExitCode = 0, 1
+	expect("an exit without a kill", 0, false)
+}
+
+func TestReplacementWithinTheAttempt(t *testing.T) {
+	agents := &fakeAgents{}
+	c := newController(t, newConfig(t), agents)
+	job := running(t, c, agents, "local_stage")
+	mark(t, c, job, "drained", 5, 0, 1, 2, 3)
+	death := exit(job, 1, 9, -1)
+	if !c.HandleReport(death) {
+		t.Fatal("exit report refused")
 	}
-	for rank := 0; rank < stages; rank++ {
-		write(fmt.Sprintf("drained-%d", rank), "7")
-		write(fmt.Sprintf("updated-%d", rank), "6")
-		write(fmt.Sprintf("accepted-%d", rank), "6")
+	job = until(t, c, "replacement", func(job store.Job) bool { return job.Replaced() && job.Incident == nil })
+	if !c.HandleReport(death) {
+		t.Fatal("the repeated report of the replaced process was refused")
 	}
-	write("drained-3", "6")
-	if _, ok := c.localCut(job, report); ok {
-		t.Fatal("disagreement on the interrupted step")
+	launches := agents.executed()
+	last := launches[len(launches)-1]
+	if len(launches) != stages+1 || last.Attempt != 1 || last.Stage != 1 || last.Incarnation != 1 {
+		t.Fatalf("launches %+v", launches)
 	}
-	write("drained-3", "7")
-	if step, ok := c.localCut(job, report); !ok || step != 7 {
-		t.Fatalf("expected to roll back to step 6, got %d %v", step, ok)
+	var command map[string]int
+	if !readJSON(filepath.Join(c.localDir(job), "rejoin.json"), &command) {
+		t.Fatal("survivors were not called to the new group")
 	}
-	first := c.launchRequest(job, 0, 0, nil)
-	second := c.launchRequest(job, 0, report.PID, nil)
-	if first.AttemptID != second.AttemptID || first.MasterPort == second.MasterPort {
-		t.Fatal("replacement must keep the attempt and change the rendezvous")
+	if command["stage"] != 1 || command["next_step"] != 5 || command["port"] == launches[0].MasterPort {
+		t.Fatalf("command %+v", command)
 	}
-	for rank := 1; rank < stages; rank++ {
-		write(fmt.Sprintf("updated-%d", rank), "7")
+
+	// The next failure ends the attempt, whichever process it hits.
+	if !c.HandleReport(exit(job, 1, 9, -1)) {
+		t.Fatal("exit report of the replacement refused")
 	}
-	if step, ok := c.localCut(job, report); !ok || step != 7 {
-		t.Fatal("survivors finishing before the exit report must not prevent local recovery")
-	}
-	write("updated-0", "7")
-	if _, ok := c.localCut(job, report); ok {
-		t.Fatal("all four updates finished before the kill, even though accepted still names step 6")
-	}
-	write("updated-0", "6")
-	write("accepted-0", "7")
-	if _, ok := c.localCut(job, report); ok {
-		t.Fatal("a completed update must not be replayed")
-	}
-	write("accepted-0", "6")
-	job.Spec.RecoveryMode = "pipeline"
-	if _, ok := c.localCut(job, report); ok {
-		t.Fatal("pipeline mode must fence the whole attempt")
+	until(t, c, "second attempt", func(store.Job) bool { return len(agents.executed()) == 2*stages+1 })
+	want := []string{"job_submitted", "attempt_started", "worker_failed", "stage_replaced", "worker_failed",
+		"attempt_fenced", "peer_aborted", "peer_aborted", "peer_aborted", "restart_scheduled", "attempt_started"}
+	if got := history(c, job.ID); !slices.Equal(got, want) {
+		t.Fatalf("events %v", got)
 	}
 }
 
-func TestReplacementCountsOnce(t *testing.T) {
-	history := events.NewLog()
-	history.Append("j-test", "a1", "worker_failed", nil)
-	history.Append("j-test", "a1", "stage_replaced", nil)
-	var out strings.Builder
-	NewMetrics().Write(&out, []store.Job{{ID: "j-test"}}, func(store.Job) (int, bool) {
-		return 0, false
-	}, history)
-	if !strings.Contains(out.String(), `heron_restarts_total{job_id="j-test",reason="worker_failed"} 1`) {
-		t.Fatalf("missing local replacement count in %s", out.String())
+// A survivor can die before the replacement was started.
+func TestSecondFailureOverrulesTheReplacement(t *testing.T) {
+	agents := &fakeAgents{}
+	c := newController(t, newConfig(t), agents)
+	job := running(t, c, agents, "local_stage")
+	mark(t, c, job, "drained", 5, 0, 1, 2, 3)
+	agents.lose("launch")
+	c.HandleReport(exit(job, 1, 9, -1))
+	job = until(t, c, "incident", func(job store.Job) bool { return job.Incident != nil })
+	if !job.Incident.Replace {
+		t.Fatalf("incident %+v", job.Incident)
+	}
+	if !c.HandleReport(exit(job, 3, 9, -1)) {
+		t.Fatal("second exit report refused")
+	}
+	agents.lose("")
+	until(t, c, "second attempt", func(store.Job) bool { return len(agents.executed()) >= 2*stages })
+	causes := []int{}
+	for _, event := range c.jobs.Events(job.ID) {
+		switch event.Type {
+		case "stage_replaced":
+			t.Fatal("a replacement was reported for an attempt that had ended")
+		case "peer_aborted":
+			causes = append(causes, event.Int("cause_stage"))
+		}
+	}
+	if !slices.Equal(causes, []int{3, 3, 3}) {
+		t.Fatalf("peers were lost to stages %v", causes)
 	}
 }

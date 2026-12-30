@@ -1,0 +1,102 @@
+"""Offline tests of the check that sends SIGTERM while clients stall, idle and go on sending."""
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from native_grader.context import TestFailure
+
+from kv_stub import Context, Judge
+import contract
+import d2_shutdown
+
+
+class StalledClientsTest(unittest.TestCase):
+    def check(self, *mistakes, large=1 << 18, **options):
+        with Context(*mistakes, **options) as ctx, patch.multiple(
+                d2_shutdown, IDLE=4, SLOW=1, STALLED=1, ACTIVE=2, LATE=1, LARGE=large, RESUME_S=0.3, EXIT_MS=2000), \
+                patch.object(contract, "on_node", lambda *_: Path("/proc/net/tcp").read_text()):
+            d2_shutdown.stalled_clients(ctx)
+        return ctx.notes["responses"]
+
+    def test_a_server_that_drains(self):
+        responses = self.check()
+        self.assertGreaterEqual(min(responses["active"]), 10 * d2_shutdown.AHEAD)
+        self.assertEqual(responses["late"], [d2_shutdown.LATE_GETS])
+        self.assertEqual(responses["late_due"], [d2_shutdown.LATE_GETS])
+
+    def test_a_server_that_waits_for_its_clients(self):
+        with self.assertRaisesRegex(TestFailure, "still running 2000 ms after SIGTERM"):
+            self.check("waiting")
+
+    def test_a_server_that_takes_too_long(self):
+        with self.assertRaisesRegex(TestFailure, "limit 2000 ms"):
+            self.check(drain_s=2.5)
+
+    def test_a_server_that_drops_what_it_has_not_sent(self):
+        with self.assertRaisesRegex(TestFailure, "never became complete|not the first ones|only the first"):
+            self.check("reset")
+
+    def test_a_server_that_forgets_what_it_has_read(self):
+        # Twelve responses of 1 MiB, more than the kernel takes from a server whose client does not read.
+        with self.assertRaisesRegex(TestFailure, "had read 12 requests .* answered only the first [1-9]"):
+            self.check("forgotten requests", large=1 << 20)
+
+
+class VerdictTest(unittest.TestCase):
+    def judge(self, answered, rest=b"", wrong=None, due=0):
+        with Context() as ctx:
+            client = d2_shutdown.Client(ctx, b"key", b"value")
+            self.addCleanup(client.close)
+            client.answered, client.wrong, client.due = answered, wrong, due
+            client.rest += rest
+            client.judge()
+
+    def test_responses(self):
+        self.judge([2, 1, 3])
+        for answered, rest, wrong, message in (([1, 3, 4], b"", None, r"\[2\] are missing"),
+                                               ([1, 2], b"\0", None, "1 bytes of a response"),
+                                               ([1, 2], b"", "response 2, INTERNAL", "response 2, INTERNAL"),
+                                               ([], b"", None, "no response at all")):
+            with self.subTest(message), self.assertRaisesRegex(TestFailure, message):
+                self.judge(answered, rest, wrong)
+        self.judge([1, 2, 3], due=2)
+        with self.assertRaisesRegex(TestFailure, "had read 3 requests .* answered only the first 2"):
+            self.judge([1, 2], due=3)
+
+    def test_exit(self):
+        def judge(detail="exit_code=0", at=1000 + d2_shutdown.EXIT_MS, exited=True):
+            event = {"kind": "exit", "detail": detail, "time_ms": at, "service": "kv", "pid": 7}
+            d2_shutdown.judge_exits(Judge(), {("kv", 7): 1000}, [event] if exited else [])
+
+        judge()
+        for options, message in (({"detail": "signal=15"}, "expected exit code 0"), ({"at": 6001}, "exit 5001 ms"),
+                                 ({"exited": False}, "still running")):
+            with self.subTest(message), self.assertRaisesRegex(TestFailure, message):
+                judge(**options)
+
+    def test_every_signalled_process_has_a_separate_exit_and_deadline(self):
+        sent = {("kv", 7): 1000, ("admin", 8): 1050}
+        kv = {"service": "kv", "pid": 7, "detail": "exit_code=0", "time_ms": 6000}
+        admin = dict(kv, service="admin", pid=8, time_ms=6050)
+        d2_shutdown.judge_exits(Judge(), sent, [kv, admin])
+        for other in (kv, dict(admin, pid=9), dict(admin, service="worker")):
+            with self.subTest(event=other), self.assertRaisesRegex(TestFailure, "still running"):
+                d2_shutdown.judge_exits(Judge(), sent, [kv, other])
+
+    def test_wrong_values_are_noticed(self):
+        with Context() as ctx:
+            with ctx.connect() as c:
+                c.put(b"key", b"another value")
+            client = d2_shutdown.Client(ctx, b"key", b"value")
+            self.addCleanup(client.close)
+            client.ask(2)
+            client.answered_first()
+            ctx.stub.terminate()
+            client.read_to_the_end()
+            self.assertEqual(client.answered, [1, 2])
+            with self.assertRaisesRegex(TestFailure, "response 1, OK, does not carry the value"):
+                client.judge()
+
+
+if __name__ == "__main__":
+    unittest.main()

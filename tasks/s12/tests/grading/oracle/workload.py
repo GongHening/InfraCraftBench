@@ -40,8 +40,10 @@ WINDOWS = {
     "switch_at": 720050,
     "urgent_at": 720750,
     "release_at": 748000,
+    "shared_steps": (660000, 750000),
     "slow": (815000, 875000),
     "corrupt_at": 905000,
+    "transfer": (917500, 946000),
     "reset_at": 970000,
     "engine_kill_at": 1030000,
     "node_down_at": 1084000,
@@ -58,6 +60,10 @@ WORDS = ("tensor", "queue", "latency", "cache", "route", "token", "cluster", "re
 UNICODE_PROMPTS = ("Résumé naïve café — Ωmega ≈ 3.14", "東京の天気は晴れです。", "emoji 🌲🦊 juniper",
                    "Ünïcödé ﬁ ligature and Ⅻ numerals")
 CHURN_TARGETS = (3, 2, 3, None, 2, 3, None, 2, 3, 1)
+# From the admission of a cold request over its download and load into its decode.
+RACE_DELAYS_MS = (10, 40, 90, 150, 220, 300, 380, 460, 550, 650, 800, 1000)
+TRANSFER_MODES = ("refused", "cut", "altered", "stalled")
+BUSIEST = "device with the most open sequences of request tags 1.5 s earlier; ties to the lowest name"
 INVALID_REFS = ("Support-Bot", "support_bot", "support.bot", " support-bot", "support-bot ", "-lead",
                 "trail-", "x@0", "x@01", "x@v2", "x@LATEST", "n" * 49, "", "x@1000000",
                 "x@latest@1", "x@", "@1", "a b")
@@ -147,7 +153,8 @@ def catalog(seed):
         versions = list(adapter["catalog_versions"])
         if adapter["role"] == "storm" and adapter["rank"] < 32 and 2 not in versions:
             versions.append(2)
-        if adapter.get("churn"):
+        if (adapter.get("churn") or adapter["role"] == "pressure" and adapter["rank"] < 32
+                or adapter["role"] == "wipe" and adapter["rank"] < 4):
             versions.append(3)
         adapter["artifacts"] = {str(v): artifact(seed, adapter["tenant"], adapter["name"], v)
                                 for v in versions}
@@ -263,11 +270,86 @@ def add_preemption(p, cohort):
     for j, a in enumerate(pins + [a for a in cohort if a not in pins]):
         ref = a["name"]
         p.call("preemption", "resident-stream", WINDOWS["resident_at"] + 30 * j, a["tenant"], ref,
-               _body(rng, ref, True, 1024, 24, 48), full_length=True)
+               _body(rng, ref, True, 1024, 24, 48), full_length=1)
     for a in rng.sample(cohort, 4):
         ref = a["name"]
         p.call("preemption", "urgent-stream", WINDOWS["urgent_at"], a["tenant"], ref,
-               _body(rng, ref, True, 4, 8, 16), full_length=True)
+               _body(rng, ref, True, 4, 8, 16), full_length=2)
+
+
+def _publish_new(p, phase, at, adapter):
+    p.op(phase, at, adapter["tenant"], "publish", adapter["name"], 3, _publish_body(adapter["artifacts"]["3"]),
+         case="new-version")
+
+
+def add_deletion_races(p, cohort):
+    """Delete a version while its first request is still on its way to a device."""
+    rng = _rng(p.seed, "deletion-races")
+    for j, (a, delay) in enumerate(zip(cohort, RACE_DELAYS_MS)):
+        ref, t = a["name"] + "@3", 575000 + 1500 * j
+        _publish_new(p, "deletion", 571000 + 100 * j, a)
+        p.call("deletion", "raced-cold", t, a["tenant"], ref, _body(rng, ref, True, 96, 20, 60))
+        p.op("deletion", t + delay, a["tenant"], "delete", a["name"], 3, case="raced-delete")
+        p.call("deletion", "raced-after", t + 2500, a["tenant"], ref, _body(rng, ref, False, 8, 8, 24))
+
+
+def add_transfer_faults(p, disturbed, healthy):
+    """Request new releases whose first download fails, and others that must not wait for them."""
+    rng = _rng(p.seed, "transfer-faults")
+    begin, end = WINDOWS["transfer"]
+    p.faults.append({"id": "f-transfer", "kind": "TRANSFER", "at_ms": begin, "until_ms": end, "target": "blobstore",
+                     "transfers": [[a["artifacts"]["3"]["release"], TRANSFER_MODES[j % len(TRANSFER_MODES)]]
+                                   for j, a in enumerate(disturbed)],
+                     "rule": "the first request for adapter-0000.bin of each release"})
+    for j, a in enumerate(disturbed + healthy):
+        _publish_new(p, "corrupt", begin + 500 + 100 * j, a)
+    for j, a in enumerate(disturbed):
+        ref = a["name"] + "@3"
+        p.call("corrupt", "transfer-disturbed", 926000 + 100 * j, a["tenant"], ref, _body(rng, ref, True, 16, 20, 60))
+    for j, a in enumerate(healthy):
+        ref = a["name"] + "@3"
+        p.call("corrupt", "transfer-healthy", 927000 + 250 * j, a["tenant"], ref, _body(rng, ref, True, 16, 20, 60))
+
+
+def add_engine_loss(p, moved):
+    """Long streams for the engine kill. The alias moves after their admission and before the kill."""
+    rng = _rng(p.seed, "engine-loss")
+    for j in range(24):
+        a = moved[j % len(moved)]
+        p.call("engine-kill", "kill-stream", 1026000 + 100 * j, a["tenant"], a["name"],
+               _body(rng, a["name"], True, 800, 40, 80), timeout_ms=90000, full_length=1)
+    for j, a in enumerate(moved):
+        p.op("engine-kill", 1029500 + 20 * j, a["tenant"], "alias", a["name"], 2,
+             {"version": 2, "expected_version": 1}, case="move-under-load")
+
+
+def add_node_loss(p, pinned, fresh):
+    """Long streams on pinned adapters for the node fault, and versions deleted while the node is down."""
+    rng = _rng(p.seed, "node-loss")
+    for j in range(16):
+        a = pinned[j % len(pinned)]
+        ref = a["name"] + "@1"
+        p.call("wipe", "outage-stream", 1081000 + 100 * j, a["tenant"], ref, _body(rng, ref, True, 800, 40, 80),
+               timeout_ms=90000, full_length=1)
+    for j, a in enumerate(fresh):
+        ref, t = a["name"] + "@3", 1088000 + 1000 * j
+        _publish_new(p, "wipe", 1080200 + 100 * j, a)
+        p.call("wipe", "outage-cold", 1082200 + 100 * j, a["tenant"], ref, _body(rng, ref, True, 64, 20, 60),
+               timeout_ms=60000)
+        p.call("wipe", "outage-raced", t - 150, a["tenant"], ref, _body(rng, ref, True, 256, 20, 60), timeout_ms=60000)
+        p.op("wipe", t, a["tenant"], "delete", a["name"], 3, case="outage-delete")
+
+
+def add_service_crashes(p, adapters):
+    """Keyed streams in flight at every kill on ctl. The same request follows once the service is back."""
+    rng = _rng(p.seed, "service-crashes")
+    for k, t in enumerate(WINDOWS["service_kills"]):
+        for s, a in enumerate(adapters):
+            ref, key = a["name"], "cr-%d-%d-%d" % (p.seed % 100000, k, s)
+            row = p.call("service-kill", "crash-stream", t - 1500 + 100 * s, a["tenant"], ref,
+                         _body(rng, ref, True, 360, 40, 80), key=key, full_length=1)
+            p.call("service-kill", "crash-retry", t + 9000 + 100 * s, a["tenant"], ref, row["body"], key=key,
+                   retry_of=row["id"], full_length=1)
 
 
 def plan(seed):
@@ -530,33 +612,28 @@ def plan(seed):
     for j in range(24):
         a = hot[j % 3]
         p.call("reset", "reset-stream", 967000 + j * 100, a["tenant"], a["name"],
-               _body(rng, a["name"], True, 600, 40, 80), timeout_ms=90000)
+               _body(rng, a["name"], True, 600, 40, 80), timeout_ms=90000, full_length=1)
     background("reset", 961000, 1018000, 6)
-    p.faults.append({"id": "f-reset", "kind": "RESET", "at_ms": WINDOWS["reset_at"], "target": "dynamic",
-                     "rule": "device with the most open sequences of request tags; ties to the lowest name"})
+    p.faults.append({"id": "f-reset", "kind": "RESET", "at_ms": WINDOWS["reset_at"], "target": "busiest",
+                     "rule": BUSIEST})
 
-    # engine kill: device chosen by seed, different from the slow device.
-    kill_target = DEVICES[(seed // 7) % 4]
-    if kill_target == DEVICES[seed % 4]:
-        kill_target = DEVICES[(seed % 4 + 1) % 4]
     background("engine-kill", 1021000, 1078000, 8)
     p.faults.append({"id": "f-engine-kill", "kind": "ENGINE_KILL", "at_ms": WINDOWS["engine_kill_at"],
-                     "target": kill_target})
+                     "target": "busiest", "rule": BUSIEST})
 
-    # wipe: node down during cold downloads, up after 20 s.
-    wipe_target = DEVICES[(seed // 13) % 4]
+    # wipe: cold requests just before the node goes down, so that their downloads are cut; up after 20 s.
     for j, a in enumerate(by_role["wipe"]):
-        p.call("wipe", "wipe-cold", 1083000 + j * 100, a["tenant"], a["name"],
+        p.call("wipe", "wipe-cold", 1083900 + j * 10, a["tenant"], a["name"],
                _body(rng, a["name"], True, 64, 20, 60), timeout_ms=60000)
         for t in (1110000, 1130000):
             p.call("wipe", "wipe-cold-after", t + j * 100, a["tenant"], a["name"],
                    _body(rng, a["name"], True, 32, 20, 60), timeout_ms=60000)
-    # The wipe-phase background names the 8 long-stream adapters (hot[:8]): with the 8 wipe adapters
-    # and the 2 standing pins it fits the 24 slots left during the outage, so adapter loads around
+    # The wipe-phase background names the 8 long-stream adapters (hot[:8]): with the 8 wipe adapters, 4 new
+    # versions and the 2 standing pins it fits the 24 slots left during the outage, so adapter loads around
     # the outage (REC-002) come from the outage and recovery, not from Zipf cache misses.
     background("wipe", 1081000, 1198000, 10, pool=hot[:8])
     p.faults.append({"id": "f-node-down", "kind": "NODE_DOWN", "at_ms": WINDOWS["node_down_at"],
-                     "until_ms": WINDOWS["node_up_at"], "target": wipe_target})
+                     "until_ms": WINDOWS["node_up_at"], "target": "busiest", "rule": BUSIEST})
 
     # service kills on ctl, then usage queries.
     background("service-kill", 1201000, 1258000, 6)
@@ -571,8 +648,13 @@ def plan(seed):
                _body(rng, a["name"], False, 8, 8, 16))
     for j, client in enumerate(("sdk-python", "sdk-java")):
         p.op("quiesce", 1305000 + j * 500, "birch", "usage", body={"window": "trial"}, client=client)
-    # Append after all original IDs have been assigned. The executor orders by at_ms.
+    # Ids count up in the order of this function. The executor orders by at_ms.
     add_preemption(p, by_role["storm"][:32])
+    add_deletion_races(p, by_role["pressure"][:12])
+    add_transfer_faults(p, by_role["pressure"][12:20], by_role["pressure"][20:32])
+    add_engine_loss(p, churn[:3])
+    add_node_loss(p, chosen[2:], by_role["wipe"][:4])
+    add_service_crashes(p, hot[:4])
     return {"schema": SCHEMA, "seed": seed, "phases": PHASES, "windows": WINDOWS,
             "catalog": adapters, "calls": p.calls, "admin": p.admin, "faults": p.faults}
 

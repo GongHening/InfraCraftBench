@@ -1,4 +1,4 @@
-"""Public F3-D3 query and restart observations for a quiescent job."""
+"""Public F3-D3 queries during training and across daemon restarts."""
 from __future__ import annotations
 
 import json
@@ -43,22 +43,63 @@ def page_all(node, job, kind):
     raise SubmissionFailure(f"{kind} did not reach its terminal page")
 
 
-def http_all(origin, root, kind):
+def public_query(origin, path, description):
+    """Read a successful JSON object. Local I/O and capture limits remain observer errors."""
+    try:
+        status, body = http(origin, "GET", path)
+    except (ConnectionError, TimeoutError) as error:
+        raise SubmissionFailure(f"{description} failed: {type(error).__name__}: {error}") from error
+    if status != 200:
+        raise SubmissionFailure(f"{description} failed with HTTP {status}")
+    if not isinstance(body, dict):
+        raise SubmissionFailure(f"{description} did not return a JSON object")
+    return body
+
+
+def job_status(origin, job):
+    path = "/api/v1/jobs/" + quote(job, safe="")
+    status = public_query(origin, path, f"status query for job {job}")
+    if (status.get("job_id") != job
+            or status.get("state") not in ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED")):
+        raise SubmissionFailure(f"invalid status for job {job}")
+    return status
+
+
+def query_items(body, description):
+    items = body.get("items")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise SubmissionFailure(f"{description} did not return a list of records")
+    return items
+
+
+def http_all(origin, root, kind, *, stopped=None):
     option, continuation, cursor = PAGES[kind]
+    field = option.split("_", 1)[1]
+    inclusive = int(kind == "metrics")
     rows = []
-    seen = set()
     deadline = time.monotonic() + PAGING_SECONDS
-    while cursor not in seen and time.monotonic() < deadline:
-        seen.add(cursor)
+    while time.monotonic() < deadline:
+        if stopped is not None and stopped.is_set():
+            raise InterruptedError(f"collection of public {kind} pages stopped")
         query = urlencode({option: cursor, "limit": 1000})
-        status, body = http(origin, "GET", f"{root}/{kind}?{query}")
-        if status != 200:
-            raise SubmissionFailure(f"public {kind} query failed with HTTP {status}")
-        rows.extend(body["items"])
+        description = f"public {kind} query at cursor {cursor}"
+        body = public_query(origin, f"{root}/{kind}?{query}", description)
+        items = query_items(body, description)
+        if len(items) > 1000 or continuation not in body:
+            raise SubmissionFailure(f"{description} exceeded its limit or omitted {continuation}")
+        previous = cursor - inclusive
+        for item in items:
+            current = item.get(field)
+            if type(current) is not int or current <= previous:
+                raise SubmissionFailure(f"{description} returned an invalid or out-of-order {field}")
+            previous = current
+        rows.extend(items)
         cursor = body[continuation]
         if cursor is None:
             return rows
-    raise SubmissionFailure(f"public {kind} cursor did not terminate")
+        if not items or type(cursor) is not int or cursor != previous + inclusive:
+            raise SubmissionFailure(f"{description} returned an invalid {continuation}")
+    raise TimeoutError(f"public {kind} collection exceeded the evaluator paging budget")
 
 
 def query_snapshot(controller, origin, job, *, pairs=True):
@@ -90,7 +131,7 @@ def query_snapshot(controller, origin, job, *, pairs=True):
     return result
 
 
-def _host_pid(node, local_pid):
+def daemon_pid(node, local_pid):
     if type(local_pid) is not int or local_pid <= 0:
         raise RuntimeError("invalid authoritative controller PID")
     matches = []
@@ -119,7 +160,7 @@ def _wait_for_replacement(controller, old, timeout):
         if status["exit_code"] == 0:
             body = json.loads(status["stdout"])
             if body["ready"] is True:
-                replacement = _host_pid(controller, body["runner_pid"])
+                replacement = daemon_pid(controller, body["runner_pid"])
                 if replacement == old:
                     raise SubmissionFailure("diagnostic restart retained the old process ID")
                 if time.monotonic() <= deadline:
@@ -136,7 +177,7 @@ def restart_controller(controller, origin, job, timeout=30):
     before = controller.command(DEPLOY, "status", timeout=5)
     if before["exit_code"] != 0:
         raise SubmissionFailure("controller was unavailable before diagnostic restart")
-    old = _host_pid(controller, json.loads(before["stdout"])["runner_pid"])
+    old = daemon_pid(controller, json.loads(before["stdout"])["runner_pid"])
     start_ticks = identity(old)
     fd = os.pidfd_open(old)
     try:

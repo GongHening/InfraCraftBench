@@ -1,15 +1,14 @@
-"""Loading and authenticating the trusted driver's raw evidence (x2-evidence-v1).
+"""The recorded evidence of a case.
 
-Only raw observations enter here: HTTP exchanges captured at the evaluator's ingress proxy,
-device and BlobStore logs, Kubernetes snapshots, OTLP spans, scans. Nothing produced by the
-submission about itself is interpreted as a verdict.
+Only raw observations enter here: HTTP exchanges captured at the evaluator's proxy, device logs,
+OTLP spans, metric scrapes and container logs. Nothing produced by the submission about itself is
+interpreted as a verdict.
 """
 from __future__ import annotations
 
 import base64
-import json
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from common import Incomplete, InfraError, field, sha_file, strict_json
 
@@ -17,23 +16,11 @@ MAX_INLINE = 256 << 20
 
 
 class Evidence:
-    def __init__(self, root, envelope, nonce, submission_sha, plan_sha, materials_sha):
+    """The files below one directory. A reference names a file with the size and digest at its freezing."""
+
+    def __init__(self, root):
         self.root = Path(root).resolve()
-        self.data = envelope
-        if envelope.get("format") != "x2-evidence-v1":
-            raise InfraError("unsupported evidence format")
-        if envelope.get("nonce") != nonce:
-            raise InfraError("evidence nonce differs from this grader run")
-        if envelope.get("submission_sha256") != submission_sha:
-            raise InfraError("evidence was collected for another submission")
-        if envelope.get("plan_sha256") != plan_sha:
-            raise InfraError("evidence was collected with another plan")
-        environment = field(envelope, "environment")
-        if environment.get("evaluator_materials_sha256") != materials_sha:
-            raise InfraError("collection used different evaluator materials")
-        self.environment = environment
         self._checked = set()
-        self._cases = {}
 
     def artifact(self, ref):
         if not isinstance(ref, dict) or not {"path", "sha256", "bytes"} <= set(ref):
@@ -76,37 +63,19 @@ class Evidence:
                     except ValueError as exc:
                         raise InfraError("malformed JSONL %s line %d: %s" % (ref["path"], number, exc)) from None
 
-    def case(self, family, seed):
-        key = "%s:%d" % (family, seed)
-        if key not in self._cases:
-            cases = field(self.data, "cases")
-            if key not in cases:
-                raise Incomplete("case not collected: " + key)
-            raw = cases[key]
-            if raw.get("family") != family or raw.get("seed") != seed:
-                raise InfraError("case identity mismatch for " + key)
-            self.artifact(field(raw, "raw_log"))
-            self._cases[key] = Case(self, key, raw)
-        return self._cases[key]
-
 
 class Exchange:
-    """One HTTP exchange observed by the evaluator's ingress proxy or client."""
-    __slots__ = ("id", "op", "attempt", "endpoint", "credential", "method", "target", "path", "query",
-                 "req_headers", "req_bytes", "req_sha256", "status", "resp_headers", "resp_bytes", "sse_times",
-                 "start", "head", "end", "outcome", "sut_status", "sut_complete", "_req_json", "_resp_json", "_events")
+    """One HTTP exchange observed by the evaluator's proxy."""
+    __slots__ = ("id", "op", "credential", "method", "path", "req_headers", "req_bytes", "req_sha256", "status",
+                 "resp_headers", "resp_bytes", "sse_times", "start", "head", "end", "outcome", "sut_status",
+                 "sut_complete", "_req_json", "_resp_json", "_events")
 
     def __init__(self, record):
         self.id = field(record, "id")
         self.op = record.get("op")
-        self.attempt = record.get("attempt", 1)
-        self.endpoint = record.get("endpoint") or record.get("gateway")
         self.credential = field(record, "credential")
         self.method = field(record, "method")
-        self.target = field(record, "target")
-        parts = urlsplit(self.target)
-        self.path = [unquote(p) for p in parts.path.split("/")[1:]]
-        self.query = parse_qs(parts.query, keep_blank_values=True)
+        self.path = [unquote(p) for p in urlsplit(field(record, "target")).path.split("/")[1:]]
         self.req_headers = {k.lower(): v for k, v in (record.get("req_headers") or {}).items()}
         self.req_bytes = base64.b64decode(record["req_b64"], validate=True) if record.get("req_b64") is not None else None
         self.req_sha256 = record.get("req_sha256")
@@ -235,8 +204,8 @@ class Exchange:
 
 
 class Op:
-    __slots__ = ("id", "kind", "tenant", "purpose", "doc", "special", "query", "session", "scheduled", "key",
-                 "request_id", "attempts", "extra")
+    __slots__ = ("id", "kind", "tenant", "purpose", "doc", "special", "scheduled", "key", "request_id", "attempts",
+                 "extra")
 
     def __init__(self, record):
         self.id = field(record, "op")
@@ -245,8 +214,6 @@ class Op:
         self.purpose = record.get("purpose", "load")
         self.doc = record.get("doc")
         self.special = record.get("special")
-        self.query = record.get("query")
-        self.session = record.get("session")
         self.scheduled = record.get("scheduled_ns")
         self.key = record.get("idempotency_key")
         self.request_id = record.get("request_id")
@@ -256,13 +223,9 @@ class Op:
 
 class Case:
     def __init__(self, evidence, key, raw):
-        self.evidence, self.key, self.raw = evidence, key, raw
-        self.family, self.seed = raw["family"], raw["seed"]
+        self.evidence, self.key, self.raw, self.seed = evidence, key, raw, raw["seed"]
         self._exchanges = self._ops = None
         self._cache = {}
-
-    def get(self, name, default=None):
-        return self.raw.get(name, default)
 
     def need(self, name):
         return field(self.raw, name)
@@ -310,21 +273,8 @@ class Case:
             self._cache[name] = build()
         return self._cache[name]
 
-    def fault(self, kind):
-        faults = [f for f in self.need("faults") if f.get("kind") == kind]
-        if not faults:
-            raise Incomplete("fault %s not recorded in %s" % (kind, self.key))
-        for fault in faults:
-            if not isinstance(fault.get("start_ns"), int) or not isinstance(fault.get("end_ns"), int):
-                raise InfraError("fault without clock in " + self.key)
-        return faults
-
     def wall_ms(self, mono_ns):
         return (mono_ns + self.need("wall_offset_ns")) // 1_000_000
 
     def mono_from_wall_ms(self, wall_ms):
         return wall_ms * 1_000_000 - self.need("wall_offset_ns")
-
-
-def json_line(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))

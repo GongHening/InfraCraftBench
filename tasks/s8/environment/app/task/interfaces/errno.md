@@ -35,11 +35,14 @@ CPython constructs for that errno.
   connection spec. Per-attempt timeouts, internal shard/coordinator retries,
   leader discovery and backoff all consume the same budget.
 * The library retries internally after transient conditions (leader change,
-  coordinator crash, connection loss). A retried mutation carries the same
+  coordinator crash, connection loss, a metadata process that accepted the request
+  and does not answer). While another metadata process can serve the call, it
+  completes there before the deadline. A retried mutation carries the same
   operation identity, so it takes effect at most once, and the reply reports the
   outcome of the attempt that took effect. A mutation that took effect is never
   reported with a definite error (for example `EEXIST` or `ENOENT` caused by its
-  own earlier attempt).
+  own earlier attempt). This also holds when a process executes an attempt long
+  after another attempt has completed.
 * `ETIMEDOUT` is returned only after the total deadline expired without a known
   outcome. It must not be returned before 90% of the deadline has elapsed and
   the call must return no later than the deadline plus 1,500 ms.

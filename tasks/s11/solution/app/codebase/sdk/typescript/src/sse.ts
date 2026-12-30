@@ -1,3 +1,6 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+// Server-sent events of a chat completion stream.
+
 export const DONE = "[DONE]";
 export type Payload = Record<string, any>;
 
@@ -17,6 +20,7 @@ export class SSEParser {
   private data: string[] = [];
   private afterCR = false;
 
+  // Feeds decoded text; returns the payloads of the events completed by it (DONE for the end marker).
   push(text: string): Array<Payload | typeof DONE> {
     const out: Array<Payload | typeof DONE> = [];
     for (const c of text) {

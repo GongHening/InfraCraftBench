@@ -71,7 +71,15 @@ func New(cfg Config) *Server {
 	return s
 }
 
-func (s *Server) Ready() bool { return s.ready.Load() }
+func (s *Server) Ready() bool { return s.ready.Load() && !s.draining.Load() }
+
+// stats reports local expiry even when the volume cannot admit a tick.
+func (s *Server) stats() (live, used, capacity int64) {
+	if s.cfg.Cluster != nil {
+		return s.cfg.Engine.StatsAt(replica.LocalTime())
+	}
+	return s.cfg.Engine.Stats()
+}
 
 // Listen binds the KVP port; readiness flips to true once it accepts.
 func (s *Server) Listen(addr string) error {
@@ -121,11 +129,10 @@ func (s *Server) Serve() {
 // Shutdown implements REQ-F1-OPS-001: stop accepting, answer every request
 // frame already received, close connections, all within timeout.
 func (s *Server) Shutdown(timeout time.Duration) {
-	s.ready.Store(false)
 	end := time.Now().Add(timeout)
 	s.drainEnd.Store(end.UnixNano())
-	s.mu.Lock()
 	s.draining.Store(true)
+	s.mu.Lock()
 	s.ln.Close()
 	for c := range s.conns {
 		// Keep reading what clients already sent for up to 1 s, then stop.
@@ -363,7 +370,9 @@ func (c *conn) serveOne() error {
 			return nil
 		}
 		if c.s.cfg.Cluster != nil {
-			c.clusterRead(op, opcode, rid, len(body), t0, func(cw *conn) { cw.getNow(op, opcode, rid, key, t0) })
+			c.clusterRead(op, opcode, rid, len(body), t0, key, func(cw *conn, view replica.ReadView) {
+				cw.getNow(op, opcode, rid, key, t0, view)
+			})
 			return nil
 		}
 		ver, val, res, lsn := c.s.cfg.Engine.Get(key)
@@ -462,7 +471,7 @@ func (c *conn) serveOne() error {
 			c.errorResp(label, opcode, rid, proto.StBadRequest, "malformed body", t0)
 			return nil
 		}
-		live, used, capacity := c.s.cfg.Engine.Stats()
+		live, used, capacity := c.s.stats()
 		c.lsn = c.lastLSN() // the numbers count the writes the log was handed, durable or not
 		conns := c.s.cfg.Metrics.connections.Load()
 		c.okResp(op, opcode, rid, t0, func(w *proto.Writer) {
@@ -540,21 +549,27 @@ func (c *conn) handleScan(op int, opcode uint8, rid uint64, r *proto.Reader, t0 
 		}
 	}
 	if c.s.cfg.Cluster != nil {
-		c.clusterRead(op, opcode, rid, len(r.B), t0, func(cw *conn) { cw.scanPage(op, opcode, rid, t0, start, end, from, limit) })
+		c.clusterRead(op, opcode, rid, len(r.B), t0, nil, func(cw *conn, view replica.ReadView) {
+			cw.scanPage(op, opcode, rid, t0, start, end, from, limit, view)
+		})
 		return
 	}
-	c.scanPage(op, opcode, rid, t0, start, end, from, limit)
+	c.scanPage(op, opcode, rid, t0, start, end, from, limit, replica.ReadView{})
 }
 
 // scanPage executes one SCAN page and answers it.
-func (c *conn) scanPage(op int, opcode uint8, rid uint64, t0 time.Time, start, end []byte, from string, limit uint32) {
+func (c *conn) scanPage(op int, opcode uint8, rid uint64, t0 time.Time, start, end []byte, from string, limit uint32, view replica.ReadView) {
 	sc := c.s.cfg.Schema
 	var entries []engine.ScanEntry
 	more := false
 	if !(len(end) > 0 && string(end) <= string(start)) {
 		// Header + Status + count + NextCursor (at most 1 + KeyMax) must also fit.
 		budget := sc.MaxFrame - proto.HeaderBytes - 2 - 4 - 4 - (1 + sc.KeyMax)
-		entries, more, c.lsn = c.s.cfg.Engine.Scan(from, string(end), int(limit), budget, 4+8+4)
+		entries, more, c.lsn = c.s.cfg.Engine.ScanAt(from, string(end), int(limit), budget, 4+8+4, view.At)
+	}
+	if !view.Valid() {
+		c.errorResp(op, opcode, rid, proto.StTimeout, "leadership changed during read", t0)
+		return
 	}
 	c.okResp(op, opcode, rid, t0, func(w *proto.Writer) {
 		w.U32(uint32(len(entries)))

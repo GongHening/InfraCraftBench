@@ -1,239 +1,172 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Persistent single-job controller, whole-attempt scheduling and participant management RPC."""
+"""The cohort of an attempt: what the controller knows of its ranks, and what it does for them together.
+
+The main thread of the controller asks the agents about the ranks, in rounds. The ranks themselves call at
+any time, each call in a thread of its own. Once a cohort is closed no call has an effect any more.
+"""
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import Executor
 import json
-import os
-import secrets
 import signal
 import threading
 import time
-import uuid
+from typing import Callable
 
-from . import ckpt, nodes, runner
-from .store import data_dir, now_ms
+from . import nodes, web
+from .store import Fenced
+
+GANG_SECONDS = 57.0          # for a cohort to form. One that cannot has to be FAILED 60 s after it began
+SILENCE_SECONDS = 11.0       # a rank may stand still for 10 s, and it gives a sign of life twice a second
+HOLD_SECONDS = 5.0           # for which the call of a rank that has to wait is held back
+LOOK_SECONDS, LAUNCH_SECONDS, FENCE_SECONDS = 2.0, 1.0, 5.0          # for the answer of an agent
 
 
 def rendezvous_port(job_id: str, attempt_number: int) -> int:
-    # Keep TCPStore below the worker's ephemeral port range (32768 and up).
-    # Each job has a random hex suffix and a durable, increasing attempt count.
+    """The port of an attempt's TCP store, below the ports that worker nodes give to clients (32768 and up).
+    Consecutive attempts have different ones, so a late rank of the one before cannot join."""
     return 20000 + (int(job_id[-8:], 16) + attempt_number) % 12000
 
 
-class Coordinator(runner.Runner):
-    def __init__(self):
-        super().__init__()
-        topology = nodes.topology()
-        self.slots = sorted((n for n in topology if n["role"] == "worker" and n["slots"] > 0),
-                            key=lambda node: node["id"])
-        self.host = next(nodes.address(n) for n in topology if n["role"] == "controller")
-        self.active = None
+class Member:
+    """A rank as its agent has described it last (agent.Slot.report)."""
 
-    def contact(self, node, action, msg):
-        return nodes.post(f'http://{nodes.address(node)}:{nodes.AGENT_PORT}/{action}', msg, timeout=1.5)
+    def __init__(self, rank: int, node: dict, seen: dict[str, int]):
+        self.rank, self.node = rank, node
+        self.seen = seen                                 # how much of each output stream is stored
+        self.state, self.status = "absent", None
+        self.silent = 0.0                                # seconds since its last sign of life
+        self.complete = False                            # it has ended, and all of its output is stored
 
-    def absorb(self, row, rank, result):
-        items = result["rows"]
-        if items:
-            with self.store.tx() as db:
-                db.executemany("INSERT OR IGNORE INTO durable_logs(job_id,attempt_id,rank,position,stream,text) "
-                               "VALUES(?,?,?,?,?,?)",
-                               [(row["job_id"], row["attempt_id"], rank, item["position"], item["stream"],
-                                 item["text"]) for item in items])
+    def ask(self, path: str, message: dict, timeout: float) -> dict | None:
+        """The answer of the agent, or None if there is none."""
+        try:
+            answer = web.post(self.node["address"], nodes.AGENT_PORT, path, message, timeout)
+        except OSError as error:
+            answer = {"error": repr(error)}
+        if "error" in answer:
+            print(f"{self.node['id']}{path}: {answer['error']}", flush=True)
+            return None
+        return answer
 
-    def fence(self, row):
-        # Fence even a node that never acknowledged launch. A delayed request cannot resurrect it.
-        for rank, slot in enumerate(self.slots[:json.loads(row["spec"])["world_size"]]):
-            offset = 0
-            while True:
-                result = self.contact(slot, "fence", {"attempt": row["attempt_id"], "position": offset})
-                self.absorb(row, rank, result)
-                if len(result["rows"]) < 500:
-                    break
-                offset = result["position"]
-        self.active = None
+    def update(self, answer: dict | None, elapsed: float) -> None:
+        if answer is not None:
+            self.state, self.status, self.complete = answer["state"], answer["status"], answer["complete"]
+            self.silent = answer["silent"] or 0.0
+            self.seen.update({piece["stream"]: piece["stop"] for piece in answer["output"]})
+        elif self.state == "running":
+            self.silent += elapsed                       # as far as anybody can tell
 
-    def recover(self):
-        for row in self.store.jobs("RUNNING"):
-            self.fence(row)
-            if row["cancel_requested"]:
-                self.store.transition(row["job_id"], "CANCELLED", event="cancelled", expect=("RUNNING",))
-            else:
-                self.restart(row["job_id"], "runner_killed")
+    def lost(self) -> bool:
+        """Whether this rank will never complete its work."""
+        return (self.state in ("ended", "lost") or self.state == "exited" and self.status != 0
+                or self.silent >= SILENCE_SECONDS)
 
-    def launch(self, job_id, *, first):
-        row = self.store.job(job_id)
-        spec = json.loads(row["spec"])
-        attempt = uuid.uuid4().hex
-        params = dict(attempt_id=attempt, attempts=row["attempts"] + 1, final_ready=0)
-        if first:
-            if not self.store.transition(job_id, "RUNNING", event="running", expect=("PENDING",), **params):
-                return
-        else:
-            self.store.update(job_id, **params)
-        self.active = {"job": job_id, "attempt": attempt, "spec": spec,
-                       "deadline": time.monotonic() + 57, "joined": set(), "registered": set(),
-                       "offsets": {}, "flags": {}, "fail": None}
-        ckpt.job_dir(job_id).mkdir(exist_ok=True, parents=True)
-
-    def fail(self, row, error):
-        self.fence(row)
-        self.store.transition(row["job_id"], "FAILED", event="failed", expect=("RUNNING",),
-                              details=error, error=error)
-
-    def tick(self):
-        g = self.active
-        if g is None:
-            rows = self.store.jobs("PENDING")
-            # A freshly acknowledged queued job remains observable on the
-            # read API before the scheduler grants its first gang launch.
-            if rows and now_ms() - rows[0]["created_at_ms"] >= 200:
-                self.launch(rows[0]["job_id"], first=True)
-            return
-        world = g["spec"]["world_size"]
-        row = self.store.job(g["job"])
-        if g["fail"]:
-            return self.fail(row, g["fail"])
-        if len(g["joined"]) < world and time.monotonic() >= g["deadline"]:
-            return self.fail(row, {"code": "RENDEZVOUS_TIMEOUT", "message": "worker rendezvous deadline expired"})
-        if len(self.slots) < world:
-            return
-        master = nodes.address(self.slots[0])
-        port = rendezvous_port(g["job"], row["attempts"])
-        exits = []
-        for rank, slot in enumerate(self.slots[:world]):
-            msg = {"job": g["job"], "attempt": g["attempt"], "rank": rank, "spec": g["spec"],
-                   "position": g["offsets"].get(rank, 0), "control": f"http://{self.host}:{nodes.CONTROL_PORT}/rank",
-                   "rendezvous": f"tcp://{master}:{port}"}
-            result = self.contact(slot, "status", msg)
-            if not result["launched"]:
-                result = self.contact(slot, "launch", msg)
-            self.absorb(row, rank, result)
-            g["offsets"][rank] = result["position"]
-            exits.append(result["exit"])
-        if any(code not in (0, None) for code in exits):
-            reason = "worker_killed" if any(code is not None and code < 0 for code in exits) else "worker_unavailable"
-            self.fence(row)
-            return self.restart(row["job_id"], reason)
-        if all(code == 0 for code in exits):
-            if (row["final_ready"] and row["current_step"] == g["spec"]["max_steps"] - 1
-                    and (ckpt.job_dir(g["job"]) / "final.safetensors").is_file()):
-                self.store.transition(g["job"], "SUCCEEDED", event="succeeded", expect=("RUNNING",))
-                self.active = None
-            else:
-                self.fail(row, {"code": "INTERNAL", "message": "cohort exited without a complete final model"})
-
-    def schedule(self):
-        while not self.stopping:
-            try:
-                with self.lock:
-                    self.tick()
-            except OSError as error:
-                # A held node may not yet accept launches. Its startup deadline continues running.
-                print(f"node management: {error}", flush=True)
-            self.wake.wait(.15)
-            self.wake.clear()
-
-    def rank_call(self, req, peer):
-        with self.lock:
-            g, rank, action = self.active, req["rank"], req["action"]
-            if g is None or g["attempt"] != req["attempt"] or g["job"] != req["job"]:
-                return {"fenced": True}
-            world, job, attempt = g["spec"]["world_size"], g["job"], g["attempt"]
-            if type(rank) != int or not 0 <= rank < world or nodes.address(self.slots[rank]) != peer:
-                raise ValueError("rank request from wrong node")
-            if action in ("register", "joined"):
-                ranks = g["registered" if action == "register" else "joined"]
-                ranks.add(rank)
-                return {"complete": len(ranks) == world}
-            if action == "flag":
-                return {"ready": req["name"] in g["flags"], "value": g["flags"].get(req["name"])}
-            if action == "owned":
-                return {"cancel": bool(self.store.job(job)["cancel_requested"])}
-            if action == "log":
-                self.measure(job, attempt, rank, world, req)
-                return {}
-            if rank != 0:
-                raise ValueError("rank zero must perform this operation")
-            if action == "publish_flag":
-                g["flags"][req["name"]] = req["value"]
-            elif action == "permit":
-                for slot in self.slots[:world]:
-                    status = self.contact(slot, "status", {"attempt": attempt, "position": 0})
-                    if not status["launched"] or status["exit"] is not None:
-                        return {"fenced": True}
-            elif action == "commit":
-                self.store.record_commit(job, req["owner"], req["step"], req["digest"])
-            elif action == "known":
-                return {"known": self.store.checkpoint_row(job, req["step"], req["owner"]) is not None}
-            elif action == "corrupt":
-                self.store.record_corrupt(job, attempt, req["step"], req["owner"], req["path"])
-            elif action == "removed":
-                self.store.record_removed(job, req["step"], req["owner"])
-            elif action == "recovery":
-                if self.store.job(job)["attempts"] > 1:
-                    self.store.emit(job, "recovery", {"from_step": req["step"], "next_step": req["next_step"]}, attempt)
-            elif action == "enospc":
-                policy = g["spec"]["on_checkpoint_error"]
-                self.store.record_failed_write(job, attempt, req["step"], policy)
-                if policy == "fail":
-                    g["fail"] = {"code": "NO_SPACE", "step": req["step"], "message": "checkpoint volume full"}
-            elif action == "final":
-                self.store.update(job, final_ready=1)
-            else:
-                raise ValueError("unknown rank action")
-            return {}
-
-    def measure(self, job, attempt, rank, world, req):
-        step, end = req["step"], time.monotonic_ns()
-        with self.store.tx() as db:
-            db.execute("INSERT OR REPLACE INTO rank_steps VALUES(?,?,?,?,?,?,?)", (
-                job, attempt, step, rank, end, req["duration"], json.dumps(req["metrics"], allow_nan=False)))
-            rows = db.execute("SELECT rank,metrics,duration FROM rank_steps WHERE job_id=? AND attempt_id=? "
-                              "AND step=? ORDER BY rank", (job, attempt, step)).fetchall()
-        if len(rows) == world:
-            self.store.log_step(job, attempt, step, json.loads(rows[0]["metrics"]), rows[0]["duration"])
+    def killed(self) -> bool:
+        """Whether somebody else has killed it. A process that aborts has found an error itself."""
+        return self.state == "lost" or self.state == "exited" and self.status < 0 and self.status != -signal.SIGABRT
 
 
-def rank_handler(controller):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
+class Cohort:
+    def __init__(self, job, slots: list[dict], printed: dict[tuple[int, str], int] | None = None):
+        """The cohort of the job's current attempt. printed says how much of its output is stored, if an earlier
+        controller has begun the attempt; such a cohort is not carried on."""
+        self.job_id, self.attempt_id, self.number = job["job_id"], job["attempt_id"], job["number"]
+        self.spec = json.loads(job["spec"])
+        self.world_size = self.spec["world_size"]
+        self.inherited = printed is not None
+        # With fewer slots than ranks nothing is started, and the time to form runs out.
+        self.members = [Member(rank, node, {stream: (printed or {}).get((rank, stream), 0)
+                                            for stream in ("stdout", "stderr")})
+                        for rank, node in enumerate(slots[:self.world_size]) if len(slots) >= self.world_size]
+        self.heard_at = time.monotonic()                 # when the agents were last asked
+        self.deadline = self.heard_at + GANG_SECONDS
+        self.source: dict | None = None                  # the answer to every rank that asks where to go on
+        self.reports: dict[int, dict[int, dict]] = {}    # of steps that not every rank has completed yet
+        self.books = threading.Lock()                    # held while a call of a rank changes what is on record
+        self.answers: dict[int, tuple[int, dict]] = {}   # to the last such call of each rank
+        self.changed = threading.Condition()             # of what follows
+        self.open = not self.inherited
+        self.places: dict[str, set[int]] = {}            # which ranks have come to a place
+        self.begun = self.confirmed = 0                  # the last round, and the last that found every rank at work
 
-        def do_POST(self):
-            if self.path != "/rank":
-                return self.send_error(404)
-            try:
-                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                data = json.dumps(controller.rank_call(req, self.client_address[0])).encode()
-            except (OSError, KeyError, ValueError) as error:
-                return self.send_error(409, str(error))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-    return Handler
+    # ------------------------------------------------- what the main thread does
+    def ask_agents(self, pool: Executor, request: Callable[[Member], dict | None]) -> list[dict | None]:
+        """Make a request for every rank at the same time; returns the answers in the order of the ranks."""
+        with self.changed:
+            self.begun += 1
+        return list(pool.map(request, self.members))
 
+    def look(self, member: Member) -> dict | None:
+        """Ask about a rank, and launch it if that has not happened yet."""
+        answer = member.ask("/look", {"number": self.number, "seen": member.seen}, LOOK_SECONDS)
+        if answer is not None and answer["state"] == "absent":
+            slot = self.members[0].node["address"]
+            member.ask("/launch", {"number": self.number, "job_id": self.job_id, "attempt_id": self.attempt_id,
+                                   "rank": member.rank, "spec": self.spec,
+                                   "rendezvous": f"tcp://{slot}:{rendezvous_port(self.job_id, self.number)}"},
+                       LAUNCH_SECONDS)
+        return answer
 
-def serve():
-    coordinator = Coordinator()
-    token = secrets.token_hex(24)
-    public = ThreadingHTTPServer((coordinator.host, 8080), runner.handler(coordinator, None))
-    control = ThreadingHTTPServer(("127.0.0.1", 0), runner.handler(coordinator, token))
-    ranks = ThreadingHTTPServer((coordinator.host, nodes.CONTROL_PORT), rank_handler(coordinator))
-    coordinator.recover()
-    def stop(*_):
-        coordinator.stopping = True
-        if coordinator.active:
-            coordinator.fence(coordinator.store.job(coordinator.active["job"]))
-        os._exit(0)
-    signal.signal(signal.SIGTERM, stop)
-    for service in (public, control, ranks):
-        threading.Thread(target=service.serve_forever, daemon=True).start()
-    runner.write_atomic(runner.RUN_DIR / "endpoints.json", json.dumps({
-        "api_url": f"http://{coordinator.host}:8080",
-        "control_url": f"http://127.0.0.1:{control.server_port}", "token": token, "runner_pid": os.getpid()}))
-    coordinator.schedule()
-    return 0
+    def fence(self, member: Member) -> dict | None:
+        """End a rank, or make sure that it is never started."""
+        return member.ask("/fence", {"number": self.number, "seen": member.seen}, FENCE_SECONDS)
+
+    def confirm(self) -> None:
+        """Every rank was found at work in this round."""
+        with self.changed:
+            self.confirmed = self.begun
+            self.changed.notify_all()
+
+    def close(self) -> None:
+        """Let no call of a rank have any effect from now on; one that is being carried out is waited for."""
+        with self.books:
+            with self.changed:
+                self.open = False
+                self.changed.notify_all()
+
+    def formed(self) -> bool:
+        with self.changed:
+            return len(self.places.get("joined", ())) == self.world_size
+
+    def done(self) -> bool:
+        """Whether every rank has ended by itself and without an error."""
+        return bool(self.members) and all(member.state == "exited" and member.status == 0 for member in self.members)
+
+    def reason(self) -> str:
+        """Why this cohort has to be replaced, once all of its ranks have ended."""
+        if self.inherited:
+            return "runner_killed"
+        return "worker_killed" if any(member.killed() for member in self.members) else "worker_unavailable"
+
+    # ------------------------------------------------------- what the ranks call
+    def meet(self, rank: int, place: str) -> bool:
+        """Whether every rank has come to a place. The last one may take a while."""
+        with self.changed:
+            self.places.setdefault(place, set()).add(rank)
+            self.changed.notify_all()
+            return self.held_back(lambda: len(self.places[place]) == self.world_size)
+
+    def permit(self, wake: threading.Event) -> bool:
+        """Whether every rank is at work, by a round that has begun after this call."""
+        with self.changed:
+            wanted = self.begun + 1
+            wake.set()
+            return self.held_back(lambda: self.confirmed >= wanted)
+
+    def held_back(self, condition: Callable[[], bool]) -> bool:
+        self.changed.wait_for(lambda: condition() or not self.open, HOLD_SECONDS)
+        if not self.open:
+            raise Fenced(f"attempt {self.attempt_id} is over")
+        return condition()
+
+    def book(self, rank: int, serial: int, action: Callable[[], dict]) -> dict:
+        """Carry out a call that changes what is on record: once, however often it arrives."""
+        with self.books:
+            if not self.open:
+                raise Fenced(f"attempt {self.attempt_id} is over")
+            last, answer = self.answers.get(rank, (0, {}))
+            if serial > last:
+                answer = action()
+                self.answers[rank] = serial, answer
+            return answer

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""F2 node-agent deployment contract. No daemons or oracle run in this process."""
+"""Deploy Cinder through the node agents of an inventory."""
 import argparse
 import json
 from pathlib import Path

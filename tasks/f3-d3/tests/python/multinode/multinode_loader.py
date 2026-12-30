@@ -63,6 +63,8 @@ def exit_barrier(controller, audit, output, directory):
     # Keep it available for initialization and every loader call, then prevent
     # recovery until we have the original cohort's native exits and pipe bytes.
     ready = []
+    # A rank that stands still for 10 s may be replaced, so none is held for as long as that.
+    limit_ns = 8_000_000_000
     with ExitStack() as cleanup:
         held = cleanup.enter_context(ExitStack())
         released = False
@@ -72,7 +74,7 @@ def exit_barrier(controller, audit, output, directory):
             if released:
                 return
             if (any("end_ns" in row for row in actors)
-                    or (ready and time.monotonic_ns() - ready[0]["held_ns"] >= 10_000_000_000)):
+                    or (ready and time.monotonic_ns() - ready[0]["held_ns"] >= limit_ns)):
                 # Never turn a short or failed probe into a stalled cohort.
                 held.close()
                 released = True

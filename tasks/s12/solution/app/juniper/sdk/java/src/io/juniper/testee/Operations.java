@@ -74,10 +74,13 @@ final class Operations {
     }
 
     static Map<String, Object> chatValue(ChatResult result) {
-        Map<String, Object> usage = new LinkedHashMap<>();
-        usage.put("prompt_tokens", String.valueOf(result.promptTokens));
-        usage.put("completion_tokens", String.valueOf(result.completionTokens));
-        usage.put("total_tokens", String.valueOf(result.totalTokens));
+        Map<String, Object> usage = null;
+        if (result.totalTokens > 0) {
+            usage = new LinkedHashMap<>();
+            usage.put("prompt_tokens", String.valueOf(result.promptTokens));
+            usage.put("completion_tokens", String.valueOf(result.completionTokens));
+            usage.put("total_tokens", String.valueOf(result.totalTokens));
+        }
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("text", result.text);
         value.put("finish_reason", result.finishReason);
@@ -131,11 +134,12 @@ final class Operations {
                 reply.put("attempts", result.attempts);
                 reply.put("value", chatValue(result));
             } else if (op.equals("usage")) {
-                JuniperClient.Reply rows = client.usage(args.get("from"), args.get("to"));
-                reply.put("attempts", rows.attempts());
-                reply.put("value", usageValue(client.usageRows(rows)));
+                JuniperClient.Reply<List<UsageRow>> report = client.usage(
+                        Long.parseLong(text(args.get("from"))), Long.parseLong(text(args.get("to"))));
+                reply.put("attempts", report.attempts());
+                reply.put("value", usageValue(report.value()));
             } else {
-                JuniperClient.Reply result = client.admin(op, args);
+                JuniperClient.Reply<Map<String, Object>> result = client.admin(op, args);
                 reply.put("attempts", result.attempts());
                 reply.put("value", decimals(result.value()));
             }

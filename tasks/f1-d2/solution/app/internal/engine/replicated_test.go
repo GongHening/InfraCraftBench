@@ -12,12 +12,11 @@ import (
 // dump returns the engine's state as mutations, the way a snapshot reads it.
 func dump(g *Engine) map[string]Mutation {
 	out := map[string]Mutation{}
-	for _, n := 0, g.idx.head.next[0]; n != nil; n = n.next[0] {
-		e := n.e
+	for e := g.idx.head.next; e != nil; e = e.next {
 		if e.live {
-			out[n.key] = Mutation{Kind: MutPut, Key: n.key, Value: e.value, Version: e.version, ExpireAt: e.expireAt}
+			out[e.key] = Mutation{Kind: MutPut, Key: e.key, Value: e.value, Version: e.version, ExpireAt: e.expireAt}
 		} else {
-			out[n.key] = Mutation{Kind: MutDel, Key: n.key, Version: e.version, TombAt: e.tombAt}
+			out[e.key] = Mutation{Kind: MutDel, Key: e.key, Version: e.version, TombAt: e.tombAt}
 		}
 	}
 	return out

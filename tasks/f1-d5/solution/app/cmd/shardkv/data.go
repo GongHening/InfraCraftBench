@@ -7,6 +7,7 @@ import (
     "time"
     "kvref/internal/engine"
     "kvref/internal/proto"
+    "kvref/internal/raft"
     "kvref/internal/replica"
 )
 
@@ -43,12 +44,41 @@ func (a *Internal) Execute(q Request,out *Result)error{
     case proto.OpPut,proto.OpDelete:
         var cmd []byte
         if q.Op==proto.OpPut{cmd=replica.EncodeBudgetPut(q.Key,q.Value,q.Cond,q.Expected,q.TTL,q.Session,q.Client,q.Seq,q.QuotaRefused)}else{cmd=replica.EncodeDelete(q.Key,q.Cond,q.Expected,q.Session,q.Client,q.Seq)}
-        *out=result(propose(g.node,cmd))
+        *out = result(g.node.WriteSync(cmd))
     case proto.OpGet,proto.OpScan:
-        ch:=make(chan replica.Outcome,1);g.node.ReadThroughTail(func(o replica.Outcome){ch<-o});o:=<-ch;if o.Kind!=replica.Done{*out=result(o);return nil}
-        if g.eng.Fenced(){out.Status=wrongShard;return nil}
-        if q.Op==proto.OpGet{ver,v,r,_:=g.eng.Get(q.Key);*out=result(replica.Outcome{Kind:replica.Done,Version:ver,Result:r});out.Value=v
-        }else{out.Entries,out.More,_=g.eng.Scan(string(q.Start),string(q.End),q.Limit,q.Budget,16)}
+        before := g.node.Status()
+        if before.Role != raft.RoleLeader {
+            *out = Result{Status: proto.StTimeout}
+            return nil
+        }
+        o := g.node.ReadSync(true)
+        if o.Kind != replica.Done {
+            *out = result(o)
+            return nil
+        }
+        if g.eng.Fenced() {
+            *out = Result{Status: wrongShard}
+            return nil
+        }
+        var reply Result
+        if q.Op == proto.OpGet {
+            ver, v, r, _ := g.eng.GetAt(q.Key, o.ReadAt)
+            reply = result(replica.Outcome{Kind: replica.Done, Version: ver, Result: r})
+            reply.Value = v
+        } else {
+            reply.Entries, reply.More, _ = g.eng.ScanAt(string(q.Start), string(q.End), q.Limit, q.Budget, 16, o.ReadAt)
+        }
+        // A snapshot install after a leadership change can reset and reload
+        // the engine between the barrier and the lookup. Discard that view.
+        if after := g.node.Status(); after.Role != raft.RoleLeader || after.Term != before.Term {
+            *out = Result{Status: proto.StTimeout}
+            return nil
+        }
+        if g.eng.Fenced() {
+            *out = Result{Status: wrongShard}
+            return nil
+        }
+        *out = reply
     default:return fmt.Errorf("unknown operation")
     }
     g.ops.Add(1);return nil
@@ -114,68 +144,147 @@ func (s *Service) onShard(sh Shard, q Request) Result {
     }
     return Result{Status: leaderMissing}
 }
-func(s *Service) current(force bool)*Table{
-    t:=s.table.Load();if !force && t!=nil{return t}
-    s.routeMu.Lock();defer s.routeMu.Unlock()
-    t,_,e:=s.fetchCatalog()
-    if e!=nil{return nil}
-    st:=s.table.Load();if st!=nil&&st.Epoch>t.Epoch{return st}
-    s.table.Store(t);s.refreshes.Add(1);return t
+func (s *Service) current(force bool) *Table {
+	if cached := s.table.Load(); !force && cached != nil {
+		return cached
+	}
+	return s.reloadTable(nil)
 }
+
+// Requests blocked by the same split can share a refresh of the placement
+// they observed. A direct ownership check always asks for a fresh read.
+func (s *Service) reloadTable(observed *Table) *Table {
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	if cached := s.table.Load(); observed != nil && cached != observed {
+		return cached
+	}
+	t, _, err := s.fetchCatalog()
+	if err != nil {
+		return nil
+	}
+	if cached := s.table.Load(); cached != nil && cached.Epoch > t.Epoch {
+		return cached
+	}
+	s.table.Store(t)
+	s.refreshes.Add(1)
+	return t
+}
+
 // A member added through the admin API is not in the shard table, but it can lead the group.
 func(s *Service) leads(shard string)bool{
     g:=s.local(shard);if g==nil{return false}
     leading,_:=g.node.Leading();return leading
 }
-func(s *Service) route(q Request,router bool)Result{
-    for i:=0;i<3;i++ {
-        t:=s.current(i>0);if t==nil{return Result{Status:proto.StUnavailable}}
-        if q.Op==proto.OpPut && !t.QuotaReady && len(t.Shards)>0 {
-            if i==0 {continue}
-            return Result{Status:proto.StUnavailable}
-        }
-        if q.HasEpoch&&q.Epoch>t.Epoch && i==0{continue}
-        key:=s.placementKey(q.Key);if q.Op==proto.OpScan{key=q.Start}
-        sh:=t.find(key);if sh==nil{return Result{Status:proto.StUnavailable}}
-        if q.HasEpoch&&q.Epoch>t.Epoch || !router&&!slices.Contains(sh.Replicas,s.self.ID)&&!s.leads(sh.ID) {
-            return Result{Status:wrongShard,Epoch:t.Epoch,Hint:s.ownerHint(sh)}}
-        var r Result
-        if q.Op == proto.OpScan {
-            r = s.scanAll(t, q)
-            if router && i == 0 && len(q.Cursor) > 0 && r.Status == proto.StUnavailable {
-                // A moved leader can leave every replica in the cached set unable
-                // to serve. Resume from the original cursor against newer placement.
-                if fresh := s.current(true); fresh != nil && fresh.Epoch > t.Epoch {
-                    r = s.scanAll(fresh, q)
-                }
-            }
-        } else if router {r=s.onShard(*sh,q)}else{
-            q.Shard=sh.ID;_ = (&Internal{s}).Execute(q,&r)
-            if r.Status==proto.StNotLeader && r.Hint=="" {r.Hint=s.ownerHint(sh)}
-        }
-        if r.Status == leaderMissing {
-            continue
-        }
-        if r.Status == quotaRequired {
-            request := QuotaRequest{Shard:sh.ID, Bytes:r.QuotaBytes, Index:r.Applied}
-            decision := s.requestQuota(request)
-            if decision == quotaFull {
-                if q.Session {
-                    q.QuotaRefused = true
-                    continue
-                }
-                return Result{Status:proto.StNoSpace}
-            }
-            if decision != quotaGranted {
-                return Result{Status:proto.StUnavailable}
-            }
-            continue
-        }
-        if r.Status!=wrongShard{return r}
-        if i==2{return Result{Status:wrongShard,Epoch:t.Epoch,Hint:s.ownerHint(sh)}}
-    }
-    return Result{Status:proto.StUnavailable}
+
+// A sealed parent cannot execute any more requests. The controller publishes
+// its children only after bootstrap. Sending clients back to the parent would
+// exhaust all their redirects while it still appears in the shard table.
+func (s *Service) afterFence(observed *Table) *Table {
+	deadline := time.Now().Add(1200 * time.Millisecond)
+	t := s.reloadTable(observed)
+	// The catalog admits one placement operation at a time. For SCAN, the
+	// fence may belong to a later range than the one containing Start.
+	for t != nil && slices.ContainsFunc(t.Ops, func(op Operation) bool {
+		return op.Kind == "split" && op.State == "running"
+	}) {
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-s.stopping:
+			return nil
+		case <-time.After(40 * time.Millisecond):
+		}
+		t = s.reloadTable(t)
+	}
+	return t
 }
+
+func (s *Service) route(q Request, router bool) Result {
+	var fenced *Table
+	for i := 0; i < 3; i++ {
+		var t *Table
+		if fenced != nil {
+			t = s.afterFence(fenced)
+			fenced = nil
+		} else {
+			t = s.current(i > 0)
+		}
+		if t == nil {
+			return Result{Status: proto.StUnavailable}
+		}
+		if q.Op == proto.OpPut && !t.QuotaReady && len(t.Shards) > 0 {
+			if i == 0 {
+				continue
+			}
+			return Result{Status: proto.StUnavailable}
+		}
+		if q.HasEpoch && q.Epoch > t.Epoch && i == 0 {
+			continue
+		}
+		key := q.Key
+		if q.Op == proto.OpScan {
+			key = q.Start
+		}
+		sh := t.find(key)
+		if sh == nil {
+			return Result{Status: proto.StUnavailable}
+		}
+		// A removed voter may still cache the old placement. Consult the
+		// catalog before a redirect or any direct SCAN that can forward.
+		// The current leader validates its own requests through Raft.
+		if !router && i == 0 && (q.Op == proto.OpScan || !s.leads(sh.ID)) {
+			continue
+		}
+		if q.HasEpoch && q.Epoch > t.Epoch || !router && !slices.Contains(sh.Replicas, s.self.ID) && !s.leads(sh.ID) {
+			return Result{Status: wrongShard, Epoch: t.Epoch, Hint: s.ownerHint(sh)}
+		}
+		var r Result
+		if q.Op == proto.OpScan {
+			r = s.scanAll(t, q)
+			if router && i == 0 && len(q.Cursor) > 0 && r.Status == proto.StUnavailable {
+				// A moved leader can leave every replica in the cached set unable
+				// to serve. Resume from the original cursor against newer placement.
+				if fresh := s.current(true); fresh != nil && fresh.Epoch > t.Epoch {
+					r = s.scanAll(fresh, q)
+				}
+			}
+		} else if router {
+			r = s.onShard(*sh, q)
+		} else {
+			q.Shard = sh.ID
+			_ = (&Internal{s}).Execute(q, &r)
+			if r.Status == proto.StNotLeader && r.Hint == "" {
+				r.Hint = s.ownerHint(sh)
+			}
+		}
+		if r.Status == leaderMissing {
+			continue
+		}
+		if r.Status == quotaRequired {
+			request := QuotaRequest{Shard: sh.ID, Bytes: r.QuotaBytes, Index: r.Applied}
+			decision := s.requestQuota(request)
+			if decision == quotaFull {
+				if q.Session {
+					q.QuotaRefused = true
+					continue
+				}
+				return Result{Status: proto.StNoSpace}
+			}
+			if decision != quotaGranted {
+				return Result{Status: proto.StUnavailable}
+			}
+			continue
+		}
+		if r.Status != wrongShard {
+			return r
+		}
+		fenced = t
+	}
+	return Result{Status: proto.StUnavailable}
+}
+
 func(s *Service) scanAll(t *Table,q Request)Result{
     from:=q.Start
     if len(q.Cursor)>0 {if len(q.Cursor)<2||q.Cursor[0]!=1||len(q.Cursor)>1025{return Result{Status:proto.StBadRequest}}

@@ -78,7 +78,7 @@ class RubricTests(unittest.TestCase):
                         self.assertEqual([c for g in score["group_scores"] for c in g["failed_checks"]], [check])
                 self.assertEqual(scored(groups, profile, policy, gates)["partial_score"], 0)
         self.assertEqual(len(rubric.TASKS), 25)
-        self.assertEqual(totals, [1063, 1012, 433, 196, 8])
+        self.assertEqual(totals, [1156, 1108, 434, 199, 5])
         modes = [comparison.strategy(t) for t in rubric.TASKS]
         self.assertEqual({m: modes.count(m) for m in set(modes)}, {"inline": 7, "none": 2, "separate": 16})
 
@@ -107,7 +107,7 @@ class RubricTests(unittest.TestCase):
                     self.assertEqual(report["status"], "FAIL")
                     self.assertTrue(all(r["status"] == "PASS" for r in checks if r["gate"]))
                     audited[mode] += 1
-        self.assertEqual(audited, {"inline": 47, "separate": 386})
+        self.assertEqual(audited, {"inline": 47, "separate": 387})
 
     def test_optional_performance_tests_redistribute_weight(self):
         omitted = 0
@@ -323,7 +323,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertLess(result["performance_points"], 20)
 
     def test_valid_functional_failure(self):
-        for check, score in (("S2-BIL-001", .68), ("S2-SDK-001", .776)):
+        for check, score in (("S2-BIL-001", .75), ("S2-SDK-001", .78)):
             _, result = self.grade(failed=[check])
             self.assertFalse(result["success"])
             self.assertEqual(result["partial_score"], score)
@@ -332,7 +332,7 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.calls, [True])
 
     def test_binary_gaps_and_independent_credit(self):
-        for problem, score in [("one_gap", 68), ("all_gap", 0)]:
+        for problem, score in [("one_gap", 75), ("all_gap", 0)]:
             with self.subTest(problem=problem):
                 out, result = self.grade(invalid=problem)
                 self.assertEqual(result["status"], "FAIL", result.get("errors"))
@@ -364,8 +364,8 @@ class SupervisorTests(unittest.TestCase):
                 ("crash", (), 0, 1), ("no_evidence", (), 0, 1), ("nothing_ran", (), 0, 1),
                 ("changed", (), 0, 1), ("bad_submission", (), 0, 0), ("out_of_time", (), 0, 1),
                 # The checks stand on their own evidence, whatever else went wrong.
-                ("incomplete", [gate], 68, 1), ("infra", [gate], 68, 1), ("infra", (), 100, 2), ("stopped", (), 68, 1),
-                ("native", (), 100, 2), ("coverage", (), 100, 2), ("broken_evidence", (), 68, 1),
+                ("incomplete", [gate], 75, 1), ("infra", [gate], 75, 1), ("infra", (), 100, 2), ("stopped", (), 75, 1),
+                ("native", (), 100, 2), ("coverage", (), 100, 2), ("broken_evidence", (), 75, 1),
                 ("lost_evidence", (), 100, 2), ("monitor", (), 100, 2), ("leftovers", (), 100, 2),
                 ("flaky_pair", (), 100, 3)]:
             with self.subTest(invalid=invalid, failed=failed):

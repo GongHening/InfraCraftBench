@@ -97,23 +97,27 @@ def worker_intervals(attempts, wait_for, anchors, birth_clock, *, tasks=(), trac
             continue
         pair = {"old_pid": old["pid"], "new_pid": new["pid"], "start_ns": new["start_ns"],
                 "end_ns": min(old["end_ns"], new["end_ns"])}
+        tick_ns = 1_000_000_000 // birth_clock["ticks_per_second"]
+        birth_lower_ns = (new["start_time_ticks"] * 1_000_000_000 // birth_clock["ticks_per_second"]
+                          - birth_clock["boot_offset_upper_ns"])
+        proof = {**pair, "new_start_time_ticks": new["start_time_ticks"], "birth_clock": birth_clock,
+                 "new_birth_lower_ns": birth_lower_ns, "new_birth_tick_ns": tick_ns}
         wait = wait_for(old)
         if (wait is None or any(wait.get(key) != old[key] for key in ("pid", "start_time_ticks", "attempt_id"))
                 or not isinstance(wait.get("attached_ns"), int) or not isinstance(wait.get("wall_ns"), int)):
-            overlaps.append({**pair, "classification": "polling_without_native_wait"})
+            # A rank that ended before its own observer had attached. The kernel's task events still order the two.
+            task_trace = task_separation(tasks, trace_file, old, new, 0, birth_lower_ns)
+            if task_trace is None:
+                overlaps.append({**pair, "classification": "polling_without_native_wait"})
+            else:
+                separated.append({**proof, "classification": "native_task_order", "task_trace": task_trace})
             continue
         terminal = terminal_upper(wait, anchors)
         if terminal is None:
             overlaps.append({**pair, "classification": "ambiguous_terminal_clock"})
             continue
         exit_upper_ns, samples = terminal
-        tick_ns = 1_000_000_000 // birth_clock["ticks_per_second"]
-        birth_lower_ns = (new["start_time_ticks"] * 1_000_000_000 // birth_clock["ticks_per_second"]
-                          - birth_clock["boot_offset_upper_ns"])
-        proof = {**pair, "native_wait": wait, "new_start_time_ticks": new["start_time_ticks"],
-                 "clock_anchors": samples, "birth_clock": birth_clock,
-                 "old_exit_upper_ns": exit_upper_ns, "new_birth_lower_ns": birth_lower_ns,
-                 "new_birth_tick_ns": tick_ns}
+        proof.update(native_wait=wait, clock_anchors=samples, old_exit_upper_ns=exit_upper_ns)
         traced = old["start_ns"] <= wait["attached_ns"] <= exit_upper_ns <= old["end_ns"]
         if traced and exit_upper_ns < birth_lower_ns:
             separated.append({**proof, "classification": "native_separation"})

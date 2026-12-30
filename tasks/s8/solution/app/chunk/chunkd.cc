@@ -1,10 +1,10 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 // chunkd: one Lattice FS chunk server.
 //
-//   chunkd --id chunk-1 --listen HOST:PORT --http HOST:PORT --volume DIR [--sync-forward]
+//   chunkd --id chunk-1 --listen HOST:PORT --http HOST:PORT --volume DIR
 //
-// Writes enter at the head of a three-server chain and are forwarded hop by hop.
-// SEAL verifies length and CRC-32C, fsyncs and is forwarded synchronously.
+// WRITE and SEAL enter at the head of a three-server chain and are forwarded hop by hop.
+// SEAL verifies length and CRC-32C and fsyncs. Both succeed only after every member has done its part.
 
 #include <signal.h>
 #include <sys/socket.h>
@@ -17,6 +17,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,9 +36,6 @@ struct Options {
     std::string listen;
     std::string http;
     std::string volume;
-    // Acknowledge WRITE after the local write and hand the forward to a helper
-    // thread. Enabled since 0.6 for checkpoint bandwidth; SEAL still walks the chain.
-    bool fast_ack = false;
 };
 
 struct Counters {
@@ -56,21 +54,40 @@ Store* g_store = nullptr;
 Counters g_counters;
 std::atomic<uint64_t> g_forward_failures{0};
 
-// One downstream request on a fresh connection. Returns the response status or kChainError.
-uint8_t forward(const std::string& addr, uint8_t op, const std::string& body, int64_t timeout_ms) {
-    int64_t deadline = now_ms() + timeout_ms;
-    int fd = dial(addr, deadline);
-    if (fd < 0) return lcp::kChainError;
-    std::string req;
-    put_u8(req, op);
-    put_u64(req, 1);
-    req += body;
-    std::string resp;
-    bool ok = send_frame(fd, req, deadline) && recv_frame(fd, resp, lcp::kMaxFrame, deadline);
-    ::close(fd);
-    if (!ok || resp.size() < 10 || static_cast<uint8_t>(resp[0]) != (op | 0x80)) return lcp::kChainError;
-    return static_cast<uint8_t>(resp[9]);
-}
+// A request passed on to the next member of the chain. The constructor sends it and finish() waits for the answer of
+// the remaining chain. The caller stores or seals its own replica in between, so that all members work at the same time.
+class Handoff {
+public:
+    Handoff(const std::string& addr, uint8_t op, const std::string& body, int64_t timeout_ms)
+        : op_(op), deadline_(now_ms() + timeout_ms), fd_(dial(addr, deadline_)) {
+        std::string request;
+        put_u8(request, op);
+        put_u64(request, 1);
+        request += body;
+        sent_ = fd_ >= 0 && send_frame(fd_, request, deadline_);
+    }
+    ~Handoff() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    Handoff(const Handoff&) = delete;
+    Handoff& operator=(const Handoff&) = delete;
+
+    uint8_t finish() {
+        std::string response;
+        if (sent_ && recv_frame(fd_, response, lcp::kMaxFrame, deadline_) && response.size() >= 10 &&
+            static_cast<uint8_t>(response[0]) == (op_ | 0x80) && static_cast<uint8_t>(response[9]) == lcp::kOk) {
+            return lcp::kOk;
+        }
+        g_forward_failures++;
+        return lcp::kChainError;
+    }
+
+private:
+    uint8_t op_;
+    int64_t deadline_;
+    int fd_;
+    bool sent_ = false;
+};
 
 bool parse_chain(Reader& r, uint8_t& pos, std::vector<std::string>& chain) {
     uint8_t len = 0;
@@ -96,26 +113,19 @@ uint8_t handle_write(Reader& r, std::string& out) {
     uint8_t pos = 0;
     std::vector<std::string> chain;
     if (!r.raw(lcp::kIdLen, id) || !r.u64(offset) || !parse_chain(r, pos, chain) || !r.bytes32(data)) return lcp::kBadRequest;
-    uint64_t new_len = 0;
-    uint8_t st = g_store->write(id, offset, data, new_len);
-    if (st != lcp::kOk) return st;
-    if (pos + 1 < chain.size()) {
+    std::optional<Handoff> rest;
+    if (pos + 1u < chain.size()) {
         std::string body = id;
         put_u64(body, offset);
         encode_chain(body, static_cast<uint8_t>(pos + 1), chain);
         put_bytes32(body, data);
-        std::string next = chain[pos + 1];
-        if (g_opts.fast_ack) {
-            std::thread([next, body]() {
-                if (forward(next, lcp::kWrite, body, 10000) != lcp::kOk) g_forward_failures++;
-            }).detach();
-        } else {
-            uint8_t down = forward(next, lcp::kWrite, body, 10000);
-            if (down != lcp::kOk) return lcp::kChainError;
-        }
+        rest.emplace(chain[pos + 1], lcp::kWrite, body, 10000);
     }
-    put_u64(out, new_len);
-    return lcp::kOk;
+    uint64_t new_len = 0;
+    uint8_t st = g_store->write(id, offset, data, new_len);
+    if (st == lcp::kOk && rest) st = rest->finish();
+    if (st == lcp::kOk) put_u64(out, new_len);
+    return st;
 }
 
 uint8_t handle_seal(Reader& r) {
@@ -125,16 +135,17 @@ uint8_t handle_seal(Reader& r) {
     uint8_t pos = 0;
     std::vector<std::string> chain;
     if (!r.raw(lcp::kIdLen, id) || !r.u64(len) || !r.u32(crc) || !parse_chain(r, pos, chain)) return lcp::kBadRequest;
-    uint8_t st = g_store->seal(id, len, crc);
-    if (st != lcp::kOk) return st;
-    if (pos + 1 < chain.size()) {
+    std::optional<Handoff> rest;
+    if (pos + 1u < chain.size()) {
         std::string body = id;
         put_u64(body, len);
         put_u32(body, crc);
         encode_chain(body, static_cast<uint8_t>(pos + 1), chain);
-        if (forward(chain[pos + 1], lcp::kSeal, body, 15000) != lcp::kOk) return lcp::kChainError;
+        rest.emplace(chain[pos + 1], lcp::kSeal, body, 15000);
     }
-    return lcp::kOk;
+    uint8_t st = g_store->seal(id, len, crc);
+    if (st == lcp::kOk && rest) st = rest->finish();
+    return st;
 }
 
 uint8_t handle(uint8_t op, Reader& r, std::string& out, const char*& name) {
@@ -207,8 +218,11 @@ uint8_t handle(uint8_t op, Reader& r, std::string& out, const char*& name) {
         case lcp::kDelete: {
             name = "delete";
             std::string id;
+            uint64_t freed = 0;
             if (!r.raw(lcp::kIdLen, id)) return lcp::kBadRequest;
-            return g_store->remove(id);
+            uint8_t st = g_store->remove(id, freed);
+            if (st == lcp::kOk) put_u64(out, freed);
+            return st;
         }
         default:
             name = "unknown";
@@ -289,7 +303,7 @@ HttpReply http_handler(const std::string& path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: chunkd --id ID --listen HOST:PORT --http HOST:PORT --volume DIR [--sync-forward]\n");
+    std::fprintf(stderr, "usage: chunkd --id ID --listen HOST:PORT --http HOST:PORT --volume DIR\n");
     return 2;
 }
 
@@ -311,7 +325,6 @@ int main(int argc, char** argv) {
         else if (arg == "--listen") ok = next(g_opts.listen);
         else if (arg == "--http") ok = next(g_opts.http);
         else if (arg == "--volume") ok = next(g_opts.volume);
-        else if (arg == "--sync-forward") g_opts.fast_ack = false;
         else ok = false;
         if (!ok) return usage();
     }

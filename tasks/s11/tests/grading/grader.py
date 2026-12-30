@@ -61,6 +61,7 @@ CHANNELS_READ = {name: channels.split() for name, channels in {
     "link_down": "topology calls config_ops devices faults",
     "decode_failure": "topology calls config_ops devices faults",
     "prefill_failure": "topology calls config_ops devices faults",
+    "repeated_failure": "topology calls config_ops devices faults",
     "slow_prefill": "topology calls config_ops devices faults",
     "slow_prefill_ttft": "topology calls config_ops devices faults",
     "cancellation": "topology calls devices",
@@ -76,6 +77,7 @@ CHANNELS_READ = {name: channels.split() for name, channels in {
     "config_no_drop": "topology calls",
     "config_versions": "topology calls config_ops devices faults",
     "decode_migration": "topology calls config_ops devices faults",
+    "migration_cancel": "topology calls config_ops devices faults",
 }.items()}
 SEED_AGGREGATORS = {"S11-EQ-002": predicates.boundary_coverage}
 
@@ -242,24 +244,8 @@ def topology_phase(rec, checks, args, source_hash, infra):
         infra.append({"evidence": str(exc)})
         return "unavailable"
     runs = {(r["plan"], r["seed"]): r for r in manifest["runs"]}
-    bases = {b["seed"]: b for b in manifest["baselines"]}
     table = {}
     for seed in evidence.SEEDS:
-        baseline = None
-        if seed in bases:
-            try:
-                base = evidence.load_file(args.topology_evidence, bases[seed], "baseline")
-                require_seed(base["seed"] == seed, "baseline seed mismatch")
-                if manifest["collector_version"] == "single-host-v1":
-                    require_seed(base["source_sha256"] == manifest["baseline_sha256"],
-                                 "baseline source differs from the signed comparator source")
-                evidence.validate_baseline(base)
-                baseline = predicates.BaselineView(base)
-            except Missing as exc:
-                infra.append({"baseline": seed, "problem": str(exc)})
-            except Exception as exc:  # noqa: BLE001
-                infra.append({"baseline": seed, "verifier_bug": "%s: %s" % (type(exc).__name__, exc)})
-        ctx = predicates.Context(seed, {seed: baseline})
         for plan in evidence.PLANS:
             applicable = [c for c in topo if plan in c["plans"]]
             if not applicable:
@@ -270,8 +256,8 @@ def topology_phase(rec, checks, args, source_hash, infra):
                     table[(check["id"], seed, plan)] = ("INCONCLUSIVE", "run %s/%d missing from the evidence" % (plan, seed))
                 continue
             try:
-                run = evidence.load_file(args.topology_evidence, entry, "run")
-                require_seed(run["plan"] == plan and run["seed"] == seed, "run file names another plan or seed")
+                run = evidence.load_run(args.topology_evidence, entry)
+                evidence.require(run["plan"] == plan and run["seed"] == seed, "run file names another plan or seed")
                 problems = evidence.examine_run(run)
                 problems.update(getattr(args, "problems", {}).get((plan, seed), {}))
                 view = RunView(run)
@@ -293,7 +279,7 @@ def topology_phase(rec, checks, args, source_hash, infra):
                     table[(check["id"], seed, plan)] = ("INCONCLUSIVE", "not observed, " + "; ".join(unusable))
                     continue
                 try:
-                    table[(check["id"], seed, plan)] = ("PASS", function(ctx, view))
+                    table[(check["id"], seed, plan)] = ("PASS", function(view))
                 except Violation as exc:
                     table[(check["id"], seed, plan)] = ("FAIL", str(exc))
                 except Missing as exc:
@@ -319,11 +305,6 @@ def topology_phase(rec, checks, args, source_hash, infra):
         states = [s["status"] for s in seeds]
         rec.finish(check["id"], verdict(states), "per-seed results over plans %s" % ", ".join(check["plans"]), seeds=seeds)
     return "evaluated"
-
-
-def require_seed(condition, message):
-    if not condition:
-        raise Missing(message)
 
 
 def performance_metrics(rows, declarations=None):

@@ -227,6 +227,17 @@ func (r *Raft) CanPersist() bool {
 // budget. The excess includes entries still needed for durability or apply.
 func (r *Raft) LogBacklogBytes() int { return max(0, r.log.cacheBytes-r.log.budget) }
 
+// AnyPending checks only the uncommitted suffix, always resident in
+// the cache. The callback must not modify the entry or call back into Raft.
+func (r *Raft) AnyPending(match func(Entry) bool) bool {
+	for i := r.log.last; i > r.log.committed; i-- {
+		if match(*r.log.entry(i)) {
+			return true
+		}
+	}
+	return false
+}
+
 // CommittedEntries returns entries [lo, hi] for the state machine.
 func (r *Raft) CommittedEntries(lo, hi uint64) []Entry {
 	if hi > r.log.committed {

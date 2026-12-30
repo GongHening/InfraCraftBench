@@ -90,7 +90,7 @@ Some tasks require physical cores. See the comments and `requires` for the exact
 
 Read the whole `[verifier.host]` table before you grade a task for the first time. `kernel` sets a minimum kernel version for some
 tasks. `requires` lists other needs, such as FUSE, cgroup v2, free subnets, physical cores, a tmpfs, or free space that the columns
-above do not show (12 GiB for S11 and 16 GiB for S12, for example).
+above do not show. For example, F1-D3 needs 6 GiB free on its volume filesystem, S11 needs 12 GiB and S12 needs 16 GiB.
 
 ## Anatomy of a task
 

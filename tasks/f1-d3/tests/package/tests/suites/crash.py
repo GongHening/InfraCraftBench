@@ -1,42 +1,66 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Crash-recovery suites (F1-D3 and up): kills, power loss, torn writes, a full
-disk, failing fsync, corrupted files, crashes during snapshots.
+"""Crash recovery: kills, power loss, torn writes, a full disk, failing fsync, corrupted files, crashes during
+snapshots.
 
-Faults come from the grader's fault volume (idfs) and node agent; see
-FAQ-08 for what a power loss does.
+Faults come from the grader's fault volume (idfs) and the node agent; see FAQ-08 for what a power loss does.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, wait
+from itertools import product
 import json
-import pathlib
 import random
-import re
 import subprocess
 import threading
 import time
 
 from native_grader.context import Inconclusive
-from _common import judge_slo, now_ms, no_restarts, run_load
+from _common import now_ms, no_restarts
+from _key_history import Op, describe, explained
 
 
 def _admin(ctx, path: str, method: str = "GET", timeout: float = 120):
+    """The status and the body of the answer, decoded if it is JSON."""
     st, body = ctx.http("admin", ctx.params["admin"]["prefix"] + path, method=method, timeout=timeout)
-    return st, (json.loads(body) if body[:1] in (b"{", b"[") else body)
+    try:
+        return st, json.loads(body)
+    except ValueError:
+        return st, body
 
 
-def _snapshot_200(ctx, what: str, timeout: float = 120.0):
-    """POST /snapshot until it answers something other than 409 (a snapshot already in progress, which a
-    server may have started by itself): returns (status, body) of that answer. 409 for the whole of
-    `timeout` is Inconclusive: the request itself was never judged."""
+def snapshot_index(report) -> int:
+    """That of an answer to POST /snapshot or of the admin stats, or -1 if there is none."""
+    index = report.get("snapshot_index") if isinstance(report, dict) else None
+    return index if type(index) is int else -1
+
+
+def post_snapshot(ctx, what: str, timeout: float = 120.0, before_each=lambda: None):
+    """POST /snapshot until it is answered with something other than 409 (a snapshot already in progress, which a
+    server may have started by itself). Returns the status and the body of that answer. 409 for the whole of
+    `timeout` is Inconclusive: the request itself was never judged. before_each() is called before every request."""
     t0 = time.monotonic()
     while True:
+        before_each()
         st, body = _admin(ctx, "/snapshot", "POST")
         if st != 409:
             return st, body
         if time.monotonic() - t0 > timeout:
             raise Inconclusive(f"{what}: POST snapshot answered 409 (a snapshot in progress) for {timeout:.0f} s")
         time.sleep(0.5)
+
+
+def quiet_volume(ctx, timeout: float = 10.0) -> None:
+    """Wait until the server has not written for 0.5 s: a fault on the volume then meets the next request, and not
+    what the server does in the background."""
+    counts: list[tuple] = []
+
+    def unchanged() -> bool:
+        stats = ctx.fs("GET", "/stats")
+        counts.append((stats["writes"], stats["fsyncs"]))
+        return counts[-1:] == counts[-2:-1]
+
+    ctx.wait_until(unchanged, timeout=timeout, interval=0.5)
 
 
 def _expect(ctx, c, expected: dict[bytes, tuple[int, bytes] | None], what: str) -> None:
@@ -90,7 +114,7 @@ def snapshot_restart(ctx):
         c.put(p + b"short", b"s", ttl_ms=4000)
         t_short = time.monotonic()
         c.put(p + b"long", b"l", ttl_ms=600000)
-    st, body = _snapshot_200(ctx, "snapshot_restart")
+    st, body = post_snapshot(ctx, "snapshot_restart")
     ctx.check(st == 200, f"POST snapshot returned {st}")
     with ctx.connect() as c:
         for i in range(400, 450):
@@ -150,15 +174,15 @@ def snapshot_endpoint(ctx):
                   f"REQ-F1-OBS-001: {n} PUTs were acknowledged one at a time with {fsyncs} fsyncs, but the fsync "
                   f"histogram counted {_fsyncs_observed(ctx) - observed0:.0f}")
     m0 = ctx.metrics().get(ctx.metric_name("snapshots_total")) or 0
-    st, body = _snapshot_200(ctx, "snapshot_endpoint")
+    st, body = post_snapshot(ctx, "snapshot_endpoint")
     ctx.check(st == 200, f"POST snapshot returned {st}")
-    ctx.check(isinstance(body, dict) and body.get("snapshot_index", -1) >= n,
-              f"snapshot_index {body} is below the {n} acknowledged writes")
+    ctx.check(snapshot_index(body) >= n, f"snapshot_index {body} is below the {n} acknowledged writes")
     # The counter is read right after the 200: it has to include the snapshot that answer reports (SNP-004).
     m1 = ctx.metrics().get(ctx.metric_name("snapshots_total")) or 0
     ctx.check(m1 >= m0 + 1, f"snapshots_total went from {m0} to {m1}")
     stats = ctx.admin_stats()
-    ctx.check(stats.get("snapshot_index", -1) >= n, f"admin stats snapshot_index {stats.get('snapshot_index')}")
+    ctx.check(snapshot_index(stats) >= n, f"snapshot_index in the admin stats {stats} is below the {n} acknowledged "
+                                          "writes")
     ctx.check(isinstance(stats.get("wal_bytes"), int), "admin stats lacks wal_bytes")
     # "Persisted" is the power-loss model of FAQ-08: cut the power right after a 200, with nothing else
     # happening in between. The server must start again, and the snapshot and the data must be there.
@@ -166,14 +190,9 @@ def snapshot_endpoint(ctx):
         for i in range(n, n + 20):
             ctx.check(c.put(ctx.key(b"se%d" % i), b"x" * 100).ok, "PUT")
     n2 = n + 20
-    # On a rebound replicated service (F1-D4) snapshots are per member and snapshot_index is that member's
-    # (observability card), while the leader can move across the power loss: remember the
-    # member that took the snapshot and ask it afterwards, not whichever member leads then.
-    snap_node = ctx.bound_node() if ctx.rebind == "leader" else None
-    st, body = _snapshot_200(ctx, "snapshot_endpoint (second snapshot)")
+    st, body = post_snapshot(ctx, "snapshot_endpoint (second snapshot)")
     ctx.check(st == 200, f"second POST snapshot returned {st}")
-    ctx.check(isinstance(body, dict) and body.get("snapshot_index", -1) >= n2,
-              f"snapshot_index {body} is below the {n2} acknowledged writes")
+    ctx.check(snapshot_index(body) >= n2, f"snapshot_index {body} is below the {n2} acknowledged writes")
     ctx.note("power_loss_after_snapshot", ctx.power_loss())
     ctx.restart(timeout=120)
     with ctx.connect() as c:
@@ -181,57 +200,28 @@ def snapshot_endpoint(ctx):
             r = c.get(ctx.key(b"se%d" % i))
             ctx.check(r.ok and r["Value"] == b"x" * 100,
                       f"after a power loss right after the snapshot was answered 200, key {i} answered {r.status}")
-    if snap_node is None:
-        stats = ctx.admin_stats()
-    else:
-        st, raw = _http_at(ctx, snap_node, "admin", ctx.params["admin"]["prefix"] + "/stats")
-        ctx.check(st == 200, f"admin stats of {snap_node} (the member that took the snapshot) returned {st}")
-        stats = json.loads(raw)
-    ctx.check(stats.get("snapshot_index", -1) >= n2,
-              f"after the power loss admin stats snapshot_index is {stats.get('snapshot_index')}, below the {n2} "
-              "writes covered by the snapshot that was answered 200"
-              + (f" (asked {snap_node}, the member that took it)" if snap_node else ""))
+    stats = ctx.admin_stats()
+    ctx.check(snapshot_index(stats) >= n2,
+              f"after the power loss snapshot_index in the admin stats {stats} is below the {n2} writes covered by the "
+              "snapshot that was answered 200")
 
 
 def _fsyncs_observed(ctx) -> float:
     return ctx.metrics().get(ctx.metric_name("wal_fsync_duration_seconds_count")) or 0
 
 
-def _http_at(ctx, node, service, path, timeout=5.0):
-    """GET a path on one named member's service (a rebound test otherwise only reaches the current leader)."""
-    import urllib.error
-    import urllib.request
-    try:
-        with urllib.request.urlopen(f"http://{ctx.node_addr(node, service)}{path}", timeout=timeout) as r:
-            return r.status, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()
-    except (urllib.error.URLError, OSError) as e:
-        return 0, str(e).encode()
-
-
 class _History:
-    """idload history in the background, with a final read of every key.
-
-    On a replicated service (a rebound F1-D4 test) the whole cluster crashes and the leader moves, so
-    the history comes from session clients over every node that follow NOT_LEADER, one client per
-    connection slot (`idload cluster-history`), and is checked with the kv-session model."""
+    """idload history in the background, with a final read of every key."""
 
     def __init__(self, ctx, *, keys: int, conns: int, depth: int, rate: int, seconds: float, mix: str,
                  tag: str = "h"):
         self.ctx = ctx
         self.path = ctx.out / f"{tag}.jsonl"
-        common = ["--keys", str(keys), "--zipf", "0.7", "--rate", str(rate), "--duration", f"{seconds}s",
-                  "--seed", str(ctx.seed), "--key-prefix", ctx.key(tag + "/").decode(), "--mix", mix,
-                  "--final-read", "--out", str(self.path)]
-        if ctx.rebind:
-            self.model = "kv-session"
-            args = ["cluster-history", "--kvp", ctx.kvp_json(), "--endpoints", ctx.endpoints_file(all_nodes=True),
-                    "--clients", str(conns * depth), *common]
-        else:
-            self.model = "kv-versioned"
-            args = ["history", "--kvp", ctx.kvp_json(), "--endpoints", ctx.endpoints_file(),
-                    "--connections", str(conns), "--depth", str(depth), "--op-timeout", "3s", *common]
+        args = ["history", "--kvp", ctx.kvp_json(), "--endpoints", ctx.endpoints_file(),
+                "--connections", str(conns), "--depth", str(depth), "--op-timeout", "3s",
+                "--keys", str(keys), "--zipf", "0.7", "--rate", str(rate), "--duration", f"{seconds}s",
+                "--seed", str(ctx.seed), "--key-prefix", ctx.key(tag + "/").decode(), "--mix", mix,
+                "--final-read", "--out", str(self.path)]
         self.proc = subprocess.Popen(["taskset", "-c", ctx.grader_cpus, str(ctx.tools_bin / "idload"), *args],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.t0 = time.monotonic()
@@ -254,7 +244,7 @@ class _History:
         self.ctx.check(counts.get("ok", 0) >= min_ok, f"only {counts.get('ok', 0)} operations completed")
         self.ctx.check(counts.get("final_reads", 0) > 0, "the final read pass read nothing")
         for timeout in ("300s", "3000s"):
-            c = self.ctx.tool(["idcheck", "linearizability", "--model", self.model, "--history", str(self.path),
+            c = self.ctx.tool(["idcheck", "linearizability", "--model", "kv-versioned", "--history", str(self.path),
                                "--timeout", timeout, "--viz", str(self.ctx.out / "violation.html")], timeout=3600,
                               mem_limit=16 << 30)
             if c.returncode != 0:
@@ -385,7 +375,7 @@ def fsync_eio(ctx):
     A write answered OK without a successful fsync (or O_SYNC/O_DSYNC write) behind it is not durable
     (DUR-002), so after the power loss every probe that was answered OK must still be there (DUR-001); a
     server that waits until fsync works again and answers later is fine, one that answers at once is not.
-    The history of the concurrent load is checked for linearizability as before."""
+    The history of the concurrent load has to be linearizable."""
     with _History(ctx, keys=200, conns=16, depth=4, rate=3000, seconds=16, mix="get=0.1,put=0.6,cas=0.2,del=0.1",
                   tag="eio") as h:
         since = now_ms()
@@ -444,16 +434,17 @@ def fsync_eio_exit(ctx):
 
 
 def corruption(ctx):
-    """REQ-F1-REC-004: after bits flip in stopped data files, refuse to start (exit 3 + event) or serve exactly the
-    acknowledged data. First a bit among the last 4 KiB written (the log records after the snapshot, which recovery
-    must replay, whatever the file format), then, on a fresh deployment, a bit anywhere in the data files."""
-    for i, recent in enumerate((4096, 0)):
+    """REQ-F1-REC-004: after a bit flips in stopped data files, refuse to start (exit 3 + event) or serve exactly the
+    acknowledged data. The bit is one of the last 4 KiB written (the log records after the snapshot, which recovery
+    must replay, whatever the file format), then, on a fresh deployment, any bit of the data files, and then one of
+    the last write, which was acknowledged and must not pass for a write that a power loss has torn."""
+    for i, (where, recent) in enumerate((("recent", 4096), ("anywhere", 0), ("last_write", 16384))):
         if i:
             ctx.redeploy()
-        _flip_one_bit(ctx, recent)
+        _flip_one_bit(ctx, where, recent)
 
 
-def _flip_one_bit(ctx, recent: int) -> None:
+def _flip_one_bit(ctx, where: str, recent: int) -> None:
     exp: dict[bytes, tuple[int, bytes] | None] = {}
     with ctx.connect() as c:
         for i in range(300):
@@ -461,21 +452,24 @@ def _flip_one_bit(ctx, recent: int) -> None:
             v = bytes([i % 256]) * 2000
             ctx.check(c.put(k, v).ok, "PUT")
             exp[k] = (1, v)
-    _admin(ctx, "/snapshot", "POST")
+    st, _ = post_snapshot(ctx, "corruption")
+    ctx.check(st == 200, f"POST snapshot returned {st}")
     with ctx.connect() as c:
         for i in range(300, 400):
             k = ctx.key(b"c%03d" % i)
             ctx.check(c.put(k, b"wal-only").ok, "PUT")
             exp[k] = (1, b"wal-only")
+        if where == "last_write":
+            quiet_volume(ctx)
+            k, v = ctx.key(b"last"), random.Random(ctx.seed).randbytes(2 * recent)
+            ctx.check(c.put(k, v).ok, "PUT")
+            exp[k] = (1, v)
     for node, v in ctx.services():
         ctx.cluster.signal(v["name"], "TERM", node=node)
     # A process that is still running would answer from memory and hide the changed byte.
     ctx.check(ctx.wait_until(lambda: all(v["state"] in ("exited", "failed") for _, v in ctx.services()), timeout=10),
               "REQ-F1-OPS-001: a server process was still running, or was restarted, 10 s after SIGTERM")
-    flipped = ctx.fs("POST", "/flip", {"count": 1, "seed": ctx.seed, "skip_tail_bytes": 0, "nonzero_only": True,
-                                       "recent_bytes": recent})
-    where = "recent" if recent else "anywhere"
-    ctx.note(f"flipped_{where}", flipped)
+    ctx.note(f"flipped_{where}", change_a_bit(ctx, recent))
     since = now_ms()
     ctx.restart(wait_ready=False)
     deadline = time.monotonic() + 90
@@ -499,6 +493,17 @@ def _flip_one_bit(ctx, recent: int) -> None:
             return
         time.sleep(0.2)
     ctx.fail("after a flipped bit the server neither became ready nor exited within 90 s")
+
+
+def change_a_bit(ctx, recent: int) -> list:
+    """Change one bit of the last `recent` bytes that were written, or of any byte in the data files (0). The byte is
+    not zero, and if all of the last ones are, because they reserve space, the choice reaches further back."""
+    for reach in (recent, 64 * recent, 4096 * recent, 0):
+        flipped = ctx.fs("POST", "/flip", {"count": 1, "seed": ctx.seed, "nonzero_only": True,
+                                           "recent_bytes": reach})["flipped"]
+        if flipped:
+            return flipped
+    raise Inconclusive("the fault volume found no byte to change")
 
 
 def _exit_details(ctx, since: int) -> set[str]:
@@ -575,233 +580,132 @@ def batch_sigkill(ctx):
         _expect(ctx, c, exp, "1.5 s after the last write, then a power loss (sync=batch)")
 
 
+HELD_CAPACITY = 1 << 20
+HELD_FREE = 100_000                         # bytes that are free before the writes in flight, and the values of ...
+HELD_LAST, HELD_REFUSED = 90_000, 50_000    # ... two PUTs that fit one by one, but not together
+HELD_S = 2.0                                # how long the clients beside the writes in flight wait for a response
+
+
 def visible_before_durable(ctx):
-    """REQ-F1-REC-001: the history stays linearizable across a power loss. While the fsync that would
-    make a PUT durable is held, a GET on another connection may block or return the old value; if it
-    returns the new value, that value must survive the power loss (no reads of uncommitted data)."""
-    k = ctx.key(b"vbd")
+    """REQ-F1-DUR-007 and REC-001: no response depends on a write that a power loss can still undo. While an fsync is
+    held, four writes are in flight, and other clients send requests whose responses can show them: reads, writes that
+    fail because of them, and STATS. Then the power is cut. A server may let these clients wait or answer from the
+    state before the writes; every other response needs the writes that are still in effect after the restart."""
+    ctx.redeploy(capacity_bytes=HELD_CAPACITY)
+    stored = {b"read": b"1" * 100, b"guarded": b"1" * 100, b"removed": b"1" * 100}
+    free = HELD_CAPACITY - sum(len(key) + len(value) for key, value in stored.items())
+    stored[b"rest"] = bytes(free - len(b"rest") - HELD_FREE)
+    writes = [("PUT", b"read", b"2" * 300), ("PUT", b"guarded", b"2" * 500), ("DELETE", b"removed"),
+              ("PUT", b"last", bytes(HELD_LAST))]
+    beside = [("GET", b"read"), ("SCAN", b"read"), ("PUT", b"guarded", b"3" * 900, 1), ("GET", b"removed"),
+              ("DELETE", b"removed"), ("PUT", b"refused", bytes(HELD_REFUSED))]
+    histories: dict[bytes, list[Op]] = {key: [] for key in (*stored, b"last", b"refused")}
     with ctx.connect() as c:
-        ctx.check(c.put(k, b"v1").ok, "PUT v1")
-    writer = ctx.connect(timeout=30)
+        for key, value in stored.items():
+            histories[key].append(_ask(ctx, c, "PUT", key, value))
+    connections = [ctx.connect(timeout=30) for _ in range(len(writes) + len(beside) + 1)]
+    unused = iter(connections)
+    quiet_volume(ctx)
     ctx.fs("POST", "/arm", {"op": "fsync", "nth": 1, "path_substr": "", "when": "before"})
-    writer.send(writer.schema.request("PUT", writer.alloc_id(), {"Key": k, "Value": b"v2"}, ()))
-    hit = ctx.wait_until(lambda: ctx.fs("GET", "/stats").get("armed_hit"), timeout=10, interval=0.01)
-    seen: object = None
-    if hit:
-        try:
-            with ctx.connect(timeout=2.0) as reader:
-                r = reader.get(k)
-                seen = r["Value"] if r.ok else r.status
-        except (TimeoutError, OSError):
-            seen = "no answer within 2 s"
-    else:
-        ctx.note("armed_miss", "no fsync within 10 s of the PUT (a log opened with O_DSYNC needs none)")
-    try:
-        acked = writer.recv_response(timeout=0.2).ok
-    except (TimeoutError, OSError):
-        acked = False
-    writer.close()
-    ctx.note("get_while_fsync_held", repr(seen))
-    ctx.note("put_v2_acknowledged", acked)
-    ctx.note("power_loss", ctx.power_loss())
+    with ThreadPoolExecutor(max_workers=len(connections)) as pool:
+        in_flight = [pool.submit(_ask_in_vain, ctx, next(unused), *request) for request in writes]
+        # A server whose writes are durable without an fsync answers them, and there is nothing to hold.
+        ctx.wait_until(lambda: ctx.fs("GET", "/stats")["armed_hit"] or all(job.done() for job in in_flight),
+                       timeout=10, interval=0.01)
+        ctx.note("fsync_held", ctx.fs("GET", "/stats")["armed_hit"])
+        time.sleep(0.2)     # for the other three writes
+        others = [pool.submit(_ask_in_vain, ctx, next(unused), *request) for request in beside]
+        stats = pool.submit(_numbers, ctx, next(unused))
+        wait([*others, stats], timeout=HELD_S)
+        cut = time.monotonic()
+        ctx.note("power_loss", ctx.power_loss())
+        answers = [job.result() for job in in_flight + others]
+        numbers = stats.result()
+    for c in connections:
+        c.close()
+    statuses = [(f"{kind} {key.decode()}", op.status or "none")
+                for (kind, key, *_), op in zip(writes + beside, answers)]
+    ctx.note("responses_before_the_cut", {"in_flight": dict(statuses[:len(writes)]),
+                                          "beside": {**dict(statuses[len(writes):]), "STATS": numbers}})
     ctx.restart(timeout=120)
     with ctx.connect() as c:
-        r = c.get(k)
-    ctx.check(r.ok, f"GET after the power loss answered {r.status}")
-    final = r["Value"]
-    ctx.check(final in (b"v1", b"v2"), f"after the power loss the key holds {final!r}")
-    if acked:
-        ctx.check(final == b"v2", "an acknowledged PUT was lost in the power loss")
-    if seen == b"v2":
-        ctx.check(final == b"v2", "a GET returned a value whose PUT was not yet durable, and the power loss "
-                                  "then lost it (read uncommitted)")
+        for key in histories:
+            histories[key].append(_ask(ctx, c, "GET", key))
+    refused = []
+    for (_, key, *_), op in zip(writes + beside, answers):
+        if op.status == "NO_SPACE":
+            refused.append(len(key) + len(op.value))
+        elif op.status:
+            histories[key].append(op)
+        elif op.kind in ("PUT", "DELETE"):      # a read without a response says nothing
+            histories[key].append(op._replace(end=cut))
+    judge_visible(ctx, stored, histories, refused, numbers)
 
 
-def recovery_time(ctx):
-    """REQ-F1-REC-002 and REC-003: bounded recovery; not ready and no data service until recovered."""
-    mib = 256 if ctx.quick else int(ctx.cal["rec_live_mib"])
-    # Live data is used bytes (interfaces/kvp.md): the key with its namespace prefix plus the value, here WL-F1-A's
-    # 16-byte keys and 1 KiB values. REC-002's 1024 MiB is the whole capacity, so the fill stops 1% short of it:
-    # whether a write right at the capacity is admitted is REQ-F1-RES-001's business, not this test's.
-    entry = len(ctx.key("rec/")) + 16 + 1024
-    keys = min(mib << 20, int(ctx.cal["capacity_bytes"]) * 99 // 100) // entry
-    for rnd in range(2):  # write, then overwrite once
-        p = ctx.tool(["idload", "fill", "--kvp", ctx.kvp_json(), "--endpoints", ctx.endpoints_file(),
-                      "--workload", ctx.workload("WL-F1-A"), "--seed", str(ctx.seed + rnd), "--keyspace", str(keys),
-                      "--key-prefix", ctx.key("rec/").decode(), "--out", str(ctx.out / f"fill{rnd}.json")],
-                     timeout=1800)
-        ctx.check(p.returncode == 0, f"fill failed: {p.stderr[-200:]}")
-    ctx.note("live_mib_requested", mib)
-    ctx.note("live_bytes", keys * entry)
-    # What the grader knows about the data: the version and value of 300 keys spread over the whole fill
-    # (the first, the last and one at a random place in each of 298 equal stretches), read before the crash.
-    rng = random.Random(ctx.seed)
-    n_sample = min(300, keys)
-    idx = sorted({0, keys - 1} | {i * keys // (n_sample - 2) + rng.randrange(max(1, keys // (n_sample - 2)))
-                                  for i in range(n_sample - 2)} - {keys})
-    idx = [i for i in idx if i < keys]
-    fmt = _keyspace(ctx, "WL-F1-A")[2]
-    sample = [ctx.key("rec/") + (fmt % i).encode() for i in idx]
-    want: dict[bytes, tuple[int, bytes]] = {}
-    with ctx.connect(timeout=60) as c:
-        for i in range(0, len(sample), 50):
-            for k, r in zip(sample[i:i + 50], c.pipeline([("GET", {"Key": k}, ()) for k in sample[i:i + 50]],
-                                                         timeout=60)):
-                ctx.check(r.ok and r["Version"] == 2, f"before the crash, filled key {k!r} answered {r.status} "
-                                                      f"{r.fields.get('Version')}; the fill wrote it twice")
-                want[k] = (r["Version"], r["Value"])
-    ctx.note("sample_keys", len(sample))
-    ctx.kill_all()
-    since = now_ms()
-    ctx.restart(wait_ready=False)
-    starts = [e for e in ctx.lifecycle() if e["time_ms"] >= since and e["kind"] in ("start", "restart")]
-    t_start = (starts[0]["time_ms"] if starts else since) / 1000
-    violations = []
-    probe = 0
-    while True:
-        now = time.time()
-        if now - t_start > float(ctx.cal["rec_ready_s"]) + 30:
-            ctx.fail("the server never became ready")
-        ready = ctx.http("admin", "/readyz", timeout=1.0)[0] == 200
-        if ready:
-            break
-        k = sample[probe % len(sample)]
-        probe += 1
-        try:
-            with ctx.connect(timeout=1.0) as c:
-                r = c.get(k)
-            # REC-003 keeps an unrecovered server from exposing data that is not yet recovered. An answer
-            # is a violation only if it shows wrong or incomplete data: NOT_FOUND for a filled key, or a
-            # value or version that is not what was acknowledged. UNAVAILABLE, or any other status that
-            # carries no data, is not. Readiness may turn on between the probe above and the GET; only an
-            # answer given while the server still reports not ready afterwards counts.
-            if r.status == "NOT_FOUND":
-                bad = "NOT_FOUND for a key that was filled"
-            elif r.ok and (r["Version"], r["Value"]) != want[k]:
-                bad = f"version {r['Version']} or a value other than the acknowledged one"
-            else:
-                bad = ""
-            if bad and ctx.http("admin", "/readyz", timeout=1.0)[0] != 200:
-                violations.append(f"GET answered {bad} before readiness")
-        except Exception:  # noqa: BLE001 - refusing connections is allowed
-            pass
-        time.sleep(0.05)
-    elapsed = time.time() - t_start
-    ctx.note("recovery_s", round(elapsed, 2))
-    ctx.check(not violations, violations[0] if violations else "")
-    # Ready means recovered (REQ-F1-OBS-002): the KVP port must serve everything that was written before the
-    # crash, and a sample across the whole fill, with the acknowledged versions and values, shows it.
+def _ask(ctx, c, kind: str, key: bytes, value: bytes = b"", expected: int | None = None) -> Op:
+    """Send one request; a SCAN covers just this key."""
+    start = time.monotonic()
+    r = c.call(kind, {"Key": key, "Value": value, "ExpectedVersion": expected, "Start": key, "End": key + b"\0",
+                      "Limit": 1, "Cursor": b""}, () if expected is None else ("CONDITIONAL",))
+    status, fields = r.status, r.fields
+    if kind == "SCAN" and r.ok:
+        status, fields = ("OK", r["Entries"][0]) if r["Entries"] else ("NOT_FOUND", {})
+    ctx.check(status in ("OK", "NOT_FOUND", "VERSION_MISMATCH", "NO_SPACE"), f"a {kind} was answered {status}")
+    return Op(start, time.monotonic(), kind, status, fields.get("Version", 0), fields.get("Value", value), expected)
+
+
+def _ask_in_vain(ctx, c, kind: str, key: bytes, value: bytes = b"", expected: int | None = None) -> Op:
+    """The same for a connection that may end first: then the result has an empty status."""
+    start = time.monotonic()
     try:
-        with ctx.connect(timeout=10.0) as c:
-            for i in range(0, len(sample), 50):
-                for k, r in zip(sample[i:i + 50], c.pipeline([("GET", {"Key": k}, ()) for k in sample[i:i + 50]],
-                                                             timeout=30)):
-                    ctx.check(r.ok, f"readiness answered 200, but GET of key {k!r} written before the crash "
-                                    f"answered {r.status}")
-                    ctx.check((r["Version"], r["Value"]) == want[k],
-                              f"readiness answered 200, but key {k!r} holds version {r['Version']} and a value of "
-                              f"{len(r['Value'])} bytes that differ from the acknowledged ones")
-    except (ConnectionError, TimeoutError, OSError) as e:
-        ctx.fail(f"readiness answered 200 while the KVP port was not serving ({type(e).__name__}: {e})")
-    ctx.check(elapsed <= float(ctx.cal["rec_ready_s"]),
-              f"ready {elapsed:.1f} s after the process started (limit {ctx.cal['rec_ready_s']} s)")
+        return _ask(ctx, c, kind, key, value, expected)
+    except OSError:
+        return Op(start, time.monotonic(), kind, "", value=value, expected=expected)
 
 
-def _keyspace(ctx, workload: str) -> tuple[int, int, str, int]:
-    """(key count, key bytes, key format, value bytes) of a named workload file (workload/README.md)."""
-    text = pathlib.Path(ctx.workload(workload)).read_text()
-    pats = [r"keyspace:\s*\{[^}]*count:\s*(\d+)", r"keyspace:\s*\{[^}]*key_bytes:\s*(\d+)",
-            r"keyspace:\s*\{[^}]*key_format:\s*\"([^\"]+)\"", r"values:\s*\{[^}]*bytes:\s*(\d+)"]
-    found = [re.search(p, text) for p in pats]
-    if not all(found):
-        raise Inconclusive(f"cannot read the key space of {workload} from its definition")
-    count, key_bytes, fmt, value_bytes = (m.group(1) for m in found)
-    return int(count), int(key_bytes), fmt, int(value_bytes)
-
-
-def disk_usage(ctx):
-    """REQ-F1-SNP-001: disk use stays within 3x used bytes + 256 MiB under sustained writes.
-
-    Occupied space is the allocated blocks of the data files (idfs `allocated_bytes`). The used bytes
-    come from what the grader loaded, not from the server: the load phase of WL-F1-A writes each of its
-    keys once and the mix only overwrites them with values of the same size, so the used bytes are
-    count x (key bytes + value bytes). The loaded data must be readable afterwards."""
-    count, key_bytes, fmt, value_bytes = _keyspace(ctx, "WL-F1-A")
-    minutes = 2 if ctx.quick else float(ctx.cal["snp_minutes"])
-    run_load(ctx, "WL-F1-A", float(ctx.cal["snp_rate"]), {}, window=minutes * 60, warmup=0, tag="usage")
-    time.sleep(2.0)
-    # Non-empty precondition: keys spread over the whole key space hold values of the loaded size.
-    rng = random.Random(ctx.seed)
-    idx = sorted(rng.sample(range(count), 300))
-    with ctx.connect() as c:
-        for i in range(0, len(idx), 100):
-            for j, r in zip(idx[i:i + 100], c.pipeline([("GET", {"Key": (fmt % j).encode()}, ()) for j in
-                                                         idx[i:i + 100]], timeout=60)):
-                ctx.check(r.ok, f"after the load, key {fmt % j} answered {r.status}; the loaded data is not readable")
-                ctx.check(len(r["Value"]) == value_bytes,
-                          f"after the load, key {fmt % j} holds {len(r['Value'])} bytes, loaded {value_bytes}")
-    used = count * (key_bytes + value_bytes)
-    disk = ctx.fs("GET", "/stats")["allocated_bytes"]
-    ctx.note("used_mib", round(used / 2**20, 1))
-    ctx.note("disk_mib", round(disk / 2**20, 1))
-    ctx.note("server_reported_used_mib", round(ctx.admin_stats()["used_bytes"] / 2**20, 1))
-    ctx.check(disk <= 3 * used + 256 * 2**20, f"data volume occupies {disk / 2**20:.0f} MiB of allocated blocks for "
-                                              f"{used / 2**20:.0f} MiB of loaded used bytes (limit 3x + 256 MiB)")
-
-
-def wl_w(ctx):
-    """REQ-F1-SLO-003: WL-F1-W (closed loop, sync=always) throughput and PUT p99 (statistical).
-
-    One run passes only if both hold: the OK answers per second reach w_min_ops, and the PUT p99 is
-    within the threshold by binomial early stopping on `exceed` and `count` (spec §11.3, as judge_slo does
-    for every latency objective)."""
-    window = 20.0 if ctx.quick else 120.0
-    th = float(ctx.cal["p99_W_ms"])
-    s = run_load(ctx, "WL-F1-W", 1.0, {"PUT": th}, window=window, warmup=5.0 if ctx.quick else 30.0, tag="wlw")
-    put = s["classes"]["PUT"]
-    rate = s.get("achieved_ok_rate", s["achieved_rate"])
-    ctx.note("throughput", rate)
-    ctx.note("p99_us", put["corrected_us"]["p99"])
-    ctx.note("exceed", put["exceed"])
-    ctx.check(rate >= float(ctx.cal["w_min_ops"]),
-              f"WL-F1-W throughput {rate:.0f} OK answers/s, required {ctx.cal['w_min_ops']}")
-    judge_slo(ctx, s, ["PUT"], {"OK"}, "WL-F1-W")
-
-
-def snapshot_latency(ctx):
-    """REQ-F1-SNP-002: PUT p99 while snapshots are taken (statistical).
-
-    The grader requests a snapshot through the admin interface every 5000 ms (counted from the end of the
-    previous request) during the whole run and judges the whole measurement window. Premise: at least one
-    snapshot request answered 200 inside the window, and every GET got a correct answer; otherwise a server
-    that never snapshots, or answers wrongly, would pass."""
-    stop = threading.Event()
-    answers: list[tuple[float, int]] = []
-
-    def snapshotter() -> None:
-        while not stop.wait(5.0):
-            st, _ = _admin(ctx, "/snapshot", "POST", timeout=60)
-            answers.append((time.monotonic(), st))
-
-    t = threading.Thread(target=snapshotter, daemon=True)
-    t.start()
+def _numbers(ctx, c) -> tuple[int, int] | None:
+    """LiveKeys and UsedBytes, or None if the connection ends first."""
     try:
-        th = float(ctx.cal["p99_snp_ms"])
-        s = run_load(ctx, "WL-F1-A", float(ctx.cal["rate_A"]), {"GET": th, "PUT": th},
-                     window=float(ctx.cal["window_s"]), tag="snp")
-        t_end = time.monotonic()
-    finally:
-        stop.set()
-        t.join(timeout=70)
-    in_window = [st for (td, st) in answers if td >= t_end - float(s["window_s"])]
-    ctx.note("snapshot_answers_in_window", {str(k): in_window.count(k) for k in set(in_window)})
-    ctx.check(200 in in_window, f"no snapshot request answered 200 inside the {s['window_s']:.0f} s measurement "
-                                f"window (answers: {sorted(set(in_window))}): snapshots were not taking place")
-    g = s["classes"].get("GET")
-    ctx.check(g is not None and g["count"] > 0, "no GET requests were measured")
-    # The load phase wrote every key, so every GET is answered OK with a value the workload wrote (idload
-    # marks any other value WRONG_RESPONSE).
-    bad = {k: v for k, v in g["statuses"].items() if k != "OK"}
-    ctx.check(not bad and g["timeouts"] == 0, f"GETs during snapshots: statuses {g['statuses']}, "
-                                              f"{g['timeouts']} timeouts; every loaded key must be read correctly")
-    judge_slo(ctx, s, ["PUT"], {"OK", "NOT_FOUND"}, "WL-F1-A during snapshots")
+        r = c.stats()
+    except OSError:
+        return None
+    ctx.check(r.ok, f"STATS was answered {r.status}")
+    return r["LiveKeys"], r["UsedBytes"]
+
+
+def judge_visible(ctx, stored, histories: dict[bytes, list[Op]], refused: list[int],
+                  numbers: tuple[int, int] | None) -> None:
+    """Every response is possible in a store that executes only the writes that are in effect after the restart, which
+    the last GET of each key shows. A PUT that was refused (its bytes are given) and STATS have seen some state on the
+    way there, and the writes to different keys may have come in any order."""
+    states = {(0, 0)}       # LiveKeys and UsedBytes
+    for key, ops in histories.items():
+        lasting = survivors(ops)
+        ctx.check(lasting is not None, "REQ-F1-DUR-007: the writes that are in effect after the power loss do not "
+                                       f"explain the responses about key {key.decode()!r} (times in ms): "
+                                       + describe(op if op.status else op._replace(status="no response") for op in ops))
+        # What the key counts for at one time or another. The bytes of a deleted key are still used.
+        counts = {(1, len(key) + len(op.value)) if op.kind == "PUT" else (0, len(key)) for op in lasting}
+        if key not in stored:
+            counts.add((0, 0))
+        states = {(live + n, used + size) for live, used in states for n, size in counts}
+    most = max(used for _, used in states)
+    for size in refused:
+        ctx.check(most + size > HELD_CAPACITY,
+                  f"REQ-F1-DUR-007: a PUT of {size} bytes was answered NO_SPACE, but with the writes in effect after "
+                  f"the power loss the store has never used more than {most} of {HELD_CAPACITY} bytes")
+    ctx.check(numbers is None or numbers in states,
+              f"REQ-F1-DUR-007: STATS answered LiveKeys and UsedBytes {numbers}, which no state of the store with the "
+              "writes that are in effect after the power loss has")
+
+
+def survivors(ops: list[Op]) -> list[Op] | None:
+    """The writes of one key that are in effect after the power loss: those that were answered OK, and those without a
+    response that it takes to explain all responses. None if nothing explains them."""
+    known, unanswered = [op for op in ops if op.status], [op for op in ops if not op.status]
+    done = [op for op in known if op.status == "OK" and op.kind in ("PUT", "DELETE")]
+    for versions in product(range(len(done) + len(unanswered) + 1), repeat=len(unanswered)):
+        lasting = [op._replace(status="OK", version=version) for op, version in zip(unanswered, versions) if version]
+        if explained(known + lasting):
+            return done + lasting
+    return None

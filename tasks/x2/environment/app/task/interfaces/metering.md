@@ -17,10 +17,18 @@ A logical operation is the set of requests with the same tenant and `Idempotency
 without a key is its own logical operation). It is charged once if the platform successfully
 completed it at least once (it wrote a 2xx response, or for a streaming answer the `done`
 event), whether or not the client received that response, and never more than once. It is not
-charged when every attempt failed. Never charged: deletes, reads of documents and chunks, usage
-queries, errors, replays (including `REPLAY_EXPIRED`), internal retries and hedged shard
-requests, re-execution of an answer after a device fault, and the re-embedding done by rebuilds
-and compactions. The charge time is the time the platform completed the operation.
+charged when every attempt was rejected with `definite=true` or never reached the platform. When
+the platform wrote no success response, but an attempt ended without a response or with
+`definite=false`:
+
+- an ingest is charged exactly if its version came into existence, because the version and its
+  charge are one unit (`api.md` section 7);
+- a retrieve or an answer is charged once or not at all.
+
+Never charged: deletes, reads of documents and chunks, usage queries, errors, replays (including
+`REPLAY_EXPIRED`), internal retries and hedged shard requests, re-execution of an answer after a
+device fault, and the re-embedding done by rebuilds and compactions. The charge time is the time
+the platform completed the operation.
 
 ## 2. Usage API and ledger export
 
@@ -32,7 +40,8 @@ completed one further request. Totals are durable.
 
 `deploy.sh ledger-export --inventory FILE --out FILE` reads the durable ledger after quiescence
 and writes JSON Lines, one row per charged logical operation. Single-host grading reads the same
-rows from `GET /admin/v1/ledger` (`deploy.md` section 8) after a restart of the metering Pods:
+rows from `GET /admin/v1/ledger` (`deploy.md` section 8) several times, once right after a restart
+of the metering Pods. A charge appears there at the latest when it must appear in usage queries:
 
 ```
 {"tenant": "alpha", "op": "ingest" | "retrieve" | "answer", "idempotency_key": "..." | null,

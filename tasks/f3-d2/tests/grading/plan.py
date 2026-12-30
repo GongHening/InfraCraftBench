@@ -8,30 +8,46 @@ CASE_TIMEOUT = 600
 FAULT_EXTENSION = 120
 
 
-def job(seed=17, steps=61, policy="retry"):
+def job(seed=17, steps=61, policy="retry", interval=CHECKPOINT_INTERVAL, keep_last=3):
     return {"name": "gpt-" + str(seed), "tenant": "default", "team": "default",
             "script": "/opt/idd/train/train.py", "args": [], "world_size": 1,
-            "max_steps": steps, "seed": seed, "checkpoint": {"interval_steps": CHECKPOINT_INTERVAL, "keep_last": 3},
+            "max_steps": steps, "seed": seed, "checkpoint": {"interval_steps": interval, "keep_last": keep_last},
             "on_checkpoint_error": policy, "priority": 0, "data": "corpus-v1"}
+
+
+def kills(*points):
+    """SIGKILLs of one job in the order of their delivery: (target, phase, step). The target `node` is a
+    loss of power: every process of the platform at once, /tmp, and what was never flushed."""
+    return [{"kind": "SIGKILL", "target": target, "phase": phase, "trigger_step": trigger}
+            for target, phase, trigger in points]
 
 
 def cases():
     result = []
     for seed in SEEDS:
         result.append({"id": f"single-{seed}", "kind": "single", "job": job(seed), "faults": []})
-        # Two kills per job: one before the first step and one during compute, then one inside a
-        # checkpoint publication and one after a durable checkpoint that holds the first
-        # evaluation's RNG state.
-        for index, points in ((1, (("worker", "initialization", 0), ("runner", "step_compute", 19))),
-                              (6, (("worker", "publication", 29), ("worker", "after_commit", 49)))):
-            result.append({"id": f"kill-{seed}-{index}", "kind": "kill", "job": job(seed),
-                           "faults": [{"kind": "SIGKILL", "target": target, "phase": phase, "trigger_step": trigger}
-                                      for target, phase, trigger in points]})
-        # The only checkpoint first, then the two newest of three.
+        # Before the first step; the runner during compute; the worker during compute and then the
+        # runner while it puts the replacement of that worker in place.
+        result.append({"id": f"kill-{seed}-1", "kind": "kill", "job": job(seed), "faults": kills(
+            ("worker", "initialization", 0), ("runner", "step_compute", 19),
+            ("worker", "step_compute", 35), ("runner", "relaunch", 35))})
+        # With one checkpoint to keep, around four publications: while the shards are written, just
+        # after the directory got its name, after a commit that holds the first evaluation's RNG
+        # state, and between the last commit and the final model.
+        result.append({"id": f"kill-{seed}-6", "kind": "kill", "job": job(seed, keep_last=1), "faults": kills(
+            ("worker", "publication", 29), ("worker", "published", 39),
+            ("worker", "after_commit", 49), ("worker", "completion", 60))})
+        # Power losses: once between two checkpoints, once while shards are being written. A second job is
+        # submitted right before the first one, and cancelled between the two.
+        result.append({"id": f"power-{seed}", "kind": "power", "job": job(seed, interval=7, keep_last=2),
+                       "faults": kills(("node", "step_compute", 31), ("node", "publication", 48))})
+        # The manifest of the only checkpoint first, which no longer parses then; later a shard of each
+        # of the two newest of three.
         result.append({"id": f"corrupt-{seed}-2", "kind": "corruption", "job": job(seed),
-                       "faults": [{"kind": "corrupt_then_kill", "trigger_step": trigger,
-                                   "steps": steps, "file": "optim.safetensors"}
-                                  for trigger, steps in ((11, [9]), (31, [29, 19]))]})
+                       "faults": [{"kind": "corrupt_then_kill", "trigger_step": trigger, "steps": steps,
+                                   "file": name, "byte": byte}
+                                  for trigger, steps, name, byte in ((11, [9], "manifest.json", "first"),
+                                                                     (31, [29, 19], "optim.safetensors", "middle"))]})
         for policy in ("retry", "fail"):
             faults = [{"kind": "ENOSPC", "trigger_step": 19, "release_after_error_s": 5}]
             if policy == "retry":
@@ -41,9 +57,13 @@ def cases():
                            "job": job(seed, policy=policy),
                            "faults": faults,
                            "after_fault_actions": ["resume_failed"] if policy == "fail" else []})
-        result.append({"id": f"operations-{seed}", "kind": "operations", "job": job(seed), "faults": [],
+        # The volume fills up between two actions: cancel_blocked finds the worker waiting to write the
+        # checkpoint again, with most of the retry interval still ahead.
+        result.append({"id": f"operations-{seed}", "kind": "operations", "job": job(seed),
+                       "faults": [{"kind": "ENOSPC", "trigger_step": 29, "release_after_error_s": 5}],
                        "actions": ["cancel_pending", "cancel_running", "cancel_again", "resume_cancelled",
-                                   "resume_running_rejected", "resume_succeeded_rejected", "cancel_succeeded_rejected"]})
+                                   "resume_running_rejected", "cancel_blocked", "resume_blocked",
+                                   "resume_succeeded_rejected", "cancel_succeeded_rejected"]})
     return result
 
 

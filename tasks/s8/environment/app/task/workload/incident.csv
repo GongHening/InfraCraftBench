@@ -6,3 +6,5 @@ minute,event,jobs_checkpointing,rename_ok,rename_duplicate,rename_vanished,eval_
 11,restart complete,24,24,0,0,0,0,0,0.05,9,8
 38,resume of job-1186 reads zero-filled optimizer regions,20,20,0,0,0,7,412,0.05,9,8
 2880,capacity alarm; statfs reports 41 percent free,18,18,0,0,0,0,0,0.31,10,9
+4320,disk of c2 returns changed sectors; readers receive wrong bytes,22,22,0,0,3,0,0,0.31,10,9
+5760,metadata process on m1 hangs for 20 s and continues,26,24,1,0,0,0,0,0.33,11,9870

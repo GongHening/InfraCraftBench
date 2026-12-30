@@ -4,7 +4,6 @@ import hashlib
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import socket
 import threading
 import time
@@ -43,10 +42,10 @@ class Journal:
         self.file.close()
 
 
-class RecordingHTTPServer(ThreadingHTTPServer):
-    # The local proxy must queue a full burst before its accept loop runs.
-    # With the default backlog of five, even an eight-client burst can incur
-    # a TCP retransmission inside the measured schedule-to-response window.
+class EvaluatorHTTPServer(ThreadingHTTPServer):
+    # Every listener of the evaluator must queue a full burst before its accept
+    # loop runs. With the default backlog of five, even an eight-client burst can
+    # incur a TCP retransmission inside a measured or limited time.
     request_queue_size = 128
 
 
@@ -55,7 +54,7 @@ class Recorder:
         self.endpoints,self.credentials,self.seed=endpoints,credentials,seed
         self.pending,self.lock={},threading.Lock()
         self.ops,self.exchanges=Journal(directory/"ops.jsonl"),Journal(directory/"exchanges.jsonl")
-        self.http=RecordingHTTPServer(("127.0.0.1",0),Proxy)
+        self.http=EvaluatorHTTPServer(("127.0.0.1",0),Proxy)
         self.http.recorder=self
         self.server_thread=threading.Thread(target=self.http.serve_forever,daemon=True)
         self.server_thread.start()

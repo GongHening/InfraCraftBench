@@ -17,6 +17,11 @@ import (
 // ErrBusy: a snapshot is already being written.
 var ErrBusy = errors.New("snapshot in progress")
 
+const (
+	snapshotFloor = 32 << 20         // the log is not worth a snapshot before it holds this many bytes of records
+	snapshotRetry = 10 * time.Second // the server's next attempt after one that failed
+)
+
 // Store owns the WAL and the snapshots of one data directory.
 type Store struct {
 	WAL       *WAL
@@ -25,8 +30,8 @@ type Store struct {
 	hooks     Hooks
 	snapMu    sync.Mutex
 	snapIndex atomic.Uint64
-	walAtSnap atomic.Int64 // WAL bytes appended when the last snapshot started
-	appended  atomic.Int64 // WAL bytes appended in total
+	logged    atomic.Int64 // bytes of records in the log, counted from the snapshot the server started with
+	snapAt    atomic.Int64 // logged when the last snapshot started
 }
 
 // Open recovers the engine state from dir and starts the log writer.
@@ -34,7 +39,7 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	w, snapLSN, err := recoverState(dir, eng)
+	w, snapLSN, logged, err := recoverState(dir, eng)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +53,7 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 		if err != nil {
 			return nil, err
 		}
-		if err := reserveSpace(syscall.Fallocate, f, SegmentBytes); err != nil {
+		if err := reserveSpace(syscall.Fallocate, f, 0); err != nil {
 			f.Close()
 			os.Remove(name)
 			return nil, err
@@ -65,12 +70,13 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 		if err := syncDir(dir); err != nil {
 			return nil, err
 		}
-		w.seg, w.segFirst, w.segOff = f, w.nextLSN, 0
+		w.seg = f
 		w.segments = append(w.segments, segInfo{path: name, first: w.nextLSN})
 		w.walBytes.Add(SegmentBytes)
 	}
 	s := &Store{WAL: w, dir: dir, eng: eng, hooks: hooks}
 	s.snapIndex.Store(snapLSN)
+	s.logged.Store(logged)
 	go w.run()
 	go w.retryLoop()
 	go w.preallocate()
@@ -85,7 +91,7 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 func (s *Store) Append(m *engine.Mutation) (uint64, error) {
 	lsn, err := s.WAL.Append(m)
 	if err == nil {
-		s.appended.Add(int64(recordSize(m)))
+		s.logged.Add(int64(recordSize(m)))
 	}
 	return lsn, err
 }
@@ -98,19 +104,22 @@ func (s *Store) Snapshot() (uint64, error) {
 		return 0, ErrBusy
 	}
 	defer s.snapMu.Unlock()
-	start := s.appended.Load()
+	start := s.logged.Load()
 	// Every mutation with LSN <= S is applied in memory before the first
 	// chunk is read (the engine lock orders them), so the snapshot reflects
 	// at least everything up to S.
 	S := s.WAL.LastLSN()
 	s.WAL.snapping.Store(true) // the zero-fill of the next segment waits meanwhile (zerofill.go)
-	_, err := writeSnapshot(s.dir, s.eng, S)
+	err := writeSnapshot(s.dir, s.eng, S, s.WAL.Settle)
 	s.WAL.snapping.Store(false)
 	if err != nil {
+		if s.hooks.SnapshotFailed != nil {
+			s.hooks.SnapshotFailed(err)
+		}
 		return 0, err
 	}
 	s.snapIndex.Store(S)
-	s.walAtSnap.Store(start)
+	s.snapAt.Store(start)
 	if snaps, err := listSnapshots(s.dir); err == nil {
 		for _, old := range snaps {
 			if old.s < S {
@@ -125,14 +134,19 @@ func (s *Store) Snapshot() (uint64, error) {
 	return S, nil
 }
 
-// snapshotLoop snapshots once the WAL written since the last snapshot exceeds
-// max(64 MiB, used bytes); this bounds disk use to about 3x the live data.
+// snapshotLoop takes a snapshot once the records logged since the last one, those of an earlier run of the server
+// included, exceed max(snapshotFloor, used bytes). When the writes stop, the volume soon holds no more than a snapshot,
+// that much log behind it, and the unused parts of the first and the last segment and the next one: less than three
+// times the used bytes plus 256 MiB (REQ-F1-SNP-001, SNP-007).
 func (s *Store) snapshotLoop() {
-	for range time.Tick(time.Second) {
+	var retryAt time.Time
+	for now := range time.Tick(time.Second) {
 		_, used, _ := s.eng.Stats()
-		since := s.appended.Load() - s.walAtSnap.Load()
-		if since > max(64<<20, used) {
-			s.Snapshot()
+		if s.logged.Load()-s.snapAt.Load() <= max(snapshotFloor, used) || now.Before(retryAt) {
+			continue
+		}
+		if _, err := s.Snapshot(); err != nil && err != ErrBusy {
+			retryAt = now.Add(snapshotRetry) // each attempt fills what is left of a full volume, which writes may need
 		}
 	}
 }

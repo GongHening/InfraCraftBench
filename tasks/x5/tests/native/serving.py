@@ -1,16 +1,9 @@
 """Inference predicates: oracle exactness, device/region/version binding, version presence and traffic management."""
 from __future__ import annotations
 
-import importlib.util
 import json
-from pathlib import Path
 
-from common import MS, NS, REGIONS, Incomplete, coverage, other, percentile, require, rows
-
-HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("x5_workload_gen", HERE / "workload_gen.py")
-WORKLOAD = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(WORKLOAD)
+from common import MS, NS, REGIONS, Incomplete, coverage, other, percentile, require, rows, served_fraction
 
 
 def final_record(e, c, request):
@@ -65,11 +58,7 @@ def check_integrity(e, c, request, record):
     except ValueError as exc:
         raise Incomplete("captured request body is not JSON") from exc
     if sent != request["body"]:
-        raise Incomplete("driver request record differs from the bytes sent")
-    if request.get("plan_index") is not None:
-        planned = WORKLOAD.chat_request(c["seed"], request["plan_index"])
-        if planned["body"] != request["body"] or planned["request_id"] != request["id"]:
-            raise Incomplete("driver substituted a planned request")
+        raise Incomplete("the request record differs from the bytes sent")
 
 
 def oracle_responses(e, c):
@@ -295,7 +284,7 @@ def device_fault_failover(e, c):
         if e.ok(record):
             require(e.header(record, "x-idd-served-region") == healthy, "faulted region served a request")
             good += 1
-    require(good, "no successful inference during the device fault")
+    success = served_fraction(good, len(requests), "during the device fault")
     by_tag = sequences_by_tag(c)
     regions = device_regions(c)
     stale = [r for r in rows(c, "requests") if r.get("kind") == "stale" and r.get("region_sent") == faulty
@@ -335,7 +324,7 @@ def device_fault_failover(e, c):
         if total >= 50:
             require(abs(mine / total - weight / 100.0) <= 0.10,
                     "%s did not regain its share of %s after the fault (%.3f vs %d%%)" % (faulty, alias, mine / total, weight))
-    return {"requests": len(requests), "stale": len(stale), "success": good / len(requests)}
+    return {"requests": len(requests), "stale": len(stale), "success": success}
 
 
 def failover_inference(e, c):
@@ -353,8 +342,7 @@ def failover_inference(e, c):
                 and loss_ns + 30 * NS <= r["scheduled_ns"] <= loss_ns + 150 * NS]
     coverage(len(requests) >= 300, "requests in the failover window: %d" % len(requests))
     good = sum(e.ok(final_record(e, c, r)) for r in requests)
-    require(good, "no successful inference after the region loss")
-    return {"requests": len(requests), "success": good / len(requests)}
+    return {"requests": len(requests), "success": served_fraction(good, len(requests), "after the region loss")}
 
 
 def forwarding_overhead(e, c):

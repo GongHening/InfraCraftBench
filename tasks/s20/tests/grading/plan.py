@@ -1,6 +1,6 @@
 """Frozen S20 evaluation suite (evaluator-only).
 
-Builds the s20-driver-v1 request: per seed, two probe cases and eleven training
+Builds the s20-driver-v1 request: per seed, two probe cases and twelve training
 cases. Inputs that depend on the frozen dataset (probe states, sample ids,
 resolve windows) are derived from the reference plan; expected values are never
 written into the request. Fault times are derived from the seed with PCG64.
@@ -20,10 +20,13 @@ MAX_STEPS = 300
 SERVICE_WATCHDOG_S = 900  # bounds stalled operations, never a scoring target
 INTERVAL, KEEP_LAST = 25, 4
 PHASE_STEP = 150
+# One worker's responses are held between the ends of these steps. A loader can be 64 steps ahead and choose the worker
+# by shard, so the rest of the job has to be long enough to need shards of every worker again.
+SLOW_PATH_STEPS = 80, 180
 DATA_NODES = ["data-0", "data-1", "data-2", "data-3"]
 TRAINERS = ["trainer-0", "trainer-1", "trainer-2", "trainer-3"]
 TRAINING_KINDS = ["clean", "restart", "rescale", "worker-kill", "worker-slow", "coord-restart",
-                  "coord-plan", "fallback", "transport", "starvation"]
+                  "coord-plan", "fallback", "transport", "starvation", "checkpoint"]
 PROBE_ROOT = "/run/wren/probes"
 ALT_DATASET = "/run/wren/datasets/altvocab"
 LAUNCH = ["/opt/app/bin/wren-trainer"]
@@ -36,9 +39,10 @@ def mixture(names: list[str]) -> list[dict]:
             {"from_step": PHASE_STEP, "weights": {n: second[i] for i, n in enumerate(names)}}]
 
 
-def job(kind: str, seed: int, names: list[str], max_steps: int = MAX_STEPS) -> dict:
+def job(kind: str, seed: int, names: list[str], max_steps: int = MAX_STEPS, interval: int = INTERVAL,
+        keep_last: int = KEEP_LAST) -> dict:
     return {"format": "s20-job-v1", "name": f"s20-{kind}-{seed}", "seed": seed, "max_steps": max_steps,
-            "checkpoint": {"interval_steps": INTERVAL, "keep_last": KEEP_LAST},
+            "checkpoint": {"interval_steps": interval, "keep_last": keep_last},
             "data": {"dataset": "wren-corpus-v1", "mixture": mixture(names)}}
 
 
@@ -68,7 +72,10 @@ def fault_parameters(seed: int) -> dict:
             "coord": {"first": draw.between(60, 80), "second": draw.between(180, 200)},
             "fallback": {"step": draw.between(50, 60)},
             "starvation": {"step": draw.between(50, 60)},
-            "plan_worker": draw.node(DATA_NODES)}
+            "plan_worker": draw.node(DATA_NODES),
+            "slow_path": {"node": draw.node(DATA_NODES)},
+            "checkpoint": {"first": draw.between(16, 18), "second": draw.between(6, 8)},
+            "publication": {"kill_permille": draw.between(200, 800)}}
 
 
 # ---------------------------------------------------------------------------------- probes
@@ -170,7 +177,25 @@ def loader_probe(probe_id: str, node: str, job_spec: dict, rank: int, world: int
             "files": {path: json.dumps(spec, sort_keys=True)}, "timeout_s": 600}
 
 
-def conformance_case(seed: int, plan, reference: Reference) -> dict:
+def publication_action(seed: int, plan, revised, names: list[str]) -> dict:
+    """Publications on fresh deployments: contended, awaited by a loader, and hit by SIGKILL at several moments.
+
+    The waiting loader needs only samples of A before step 2 and only samples of B from there on. With one rank
+    it can deliver the 16 micro-batches of the first two steps and the state after the first step. The state
+    after the second step already names plan B.
+    """
+    proposals = [{"from_step": step, "manifest_sha256": revised.dataset.manifest_sha256} for step in (2, 3)]
+    spec = job("publication", seed, names, 4)
+    spec["data"].update(revision=proposals[0],
+                        mixture=[{"from_step": start, "weights": {n: int(i == source) for i, n in enumerate(names)}}
+                                 for start, source in ((0, 0), (2, 3))])
+    return {"do": "publication", "timeout_s": 120, "revised": revised.plan_id, "proposals": proposals,
+            "gate": {"loader": dict(loader_probe("gate-loader", "trainer-0", spec, 0, 1, None, 3), timeout_s=900),
+                     "batches": 16, "states": 1, "timeout_s": 180, "hold_s": 10},
+            "copies": 4, "kill_permille": fault_parameters(seed)["publication"]["kill_permille"], "kill_changes": 3}
+
+
+def conformance_case(seed: int, plan, reference: Reference, revised) -> dict:
     names = [s["name"] for s in plan.dataset.sources]
     actions: list[dict] = [{"do": "deploy_up", "timeout_s": SERVICE_WATCHDOG_S}, {"do": "observe", "seconds": 30, "interval_s": 1.0,
                                                                    "paths": ["/readyz", "/v1/workers"]}]
@@ -283,7 +308,8 @@ def conformance_case(seed: int, plan, reference: Reference) -> dict:
                  "probe": {"id": "unready-fetch", "target": "data-0", "method": "GET",
                            "path": f"/v1/fetch?plan={plan.plan_id}&sids={first}", "body_hex": None, "timeout_s": 30}},
                 {"do": "without_workers", "timeout_s": 120},
-                {"do": "deploy_down"}]
+                {"do": "deploy_down"},
+                publication_action(seed, plan, revised, names)]
     return {"id": f"conformance-{seed}", "kind": "conformance", "seed": seed, "actions": actions}
 
 
@@ -348,8 +374,10 @@ def loader_case(seed: int, plan, reference: Reference) -> dict:
 
 def training_case(kind: str, seed: int, names: list[str]) -> dict:
     p = fault_parameters(seed)
-    steps = 60 if kind == "coord-plan" else MAX_STEPS
-    spec = job(kind, seed, names, steps)
+    if kind == "checkpoint":
+        spec = job(kind, seed, names, 40, interval=5, keep_last=2)
+    else:
+        spec = job(kind, seed, names, 60 if kind == "coord-plan" else MAX_STEPS)
     run_to_end = [{"world_size": 4, "attempt": "a1", "stop": {"kind": "completion"}}]
     segments, faults, params = run_to_end, [], {}
     if kind == "restart":
@@ -392,9 +420,22 @@ def training_case(kind: str, seed: int, names: list[str]) -> dict:
                    "reset_permille": 50, "truncate_permille": 50, "delay_permille": 50, "delay_s": 4.0},
                   {"trigger": {"step": 280}, "action": "transport_off", "nodes": list(TRAINERS)}]
     elif kind == "starvation":
+        slow_from, slow_until = SLOW_PATH_STEPS
+        slow = [p["slow_path"]["node"]]
         faults = [{"trigger": {"step": p["starvation"]["step"]}, "action": "throttle", "nodes": list(TRAINERS),
                    "cpu_fraction": 0.05},
-                  {"trigger": {"after_s": 60}, "action": "unthrottle", "nodes": list(TRAINERS)}]
+                  {"trigger": {"after_s": 60}, "action": "unthrottle", "nodes": list(TRAINERS)},
+                  {"trigger": {"step": slow_from}, "action": "slow_path_on", "nodes": slow, "hold_s": 1.5},
+                  {"trigger": {"step": slow_until}, "action": "slow_path_off", "nodes": slow}]
+    elif kind == "checkpoint":
+        c = p["checkpoint"]
+        # The newest directory gets the first damage and every older one the second.
+        damage = [{"file": "model.safetensors", "effect": "flip"}, {"file": "manifest.json", "effect": "truncate"}]
+        segments = [{"world_size": 4, "attempt": "a1", "damage": damage,
+                     "stop": {"kind": "after_step", "step": c["first"], "action": "kill_all"}},
+                    {"world_size": 4, "attempt": "a2",
+                     "stop": {"kind": "after_step", "step": c["second"], "action": "kill_all"}},
+                    {"world_size": 4, "attempt": "a3", "stop": {"kind": "completion"}}]
     return {"id": f"{kind}-{seed}", "kind": kind, "seed": seed, "job": spec, "segments": segments,
             "faults": faults, "params": params, "scrape_interval_s": 1.0, "timeout_s": 10800}
 
@@ -477,8 +518,10 @@ def revision_case(seed, base, revised, names):
                                                                       action="kill_all")),
                           dict(world_size=2, attempt="a2", stop=dict(kind="completion"))],
                 faults=[dict(trigger=dict(step=8), action="publish_revision", nodes=DATA_NODES + TRAINERS + ["coord"])],
+                # The second attempt starts without the coordinator and with every worker frozen. Both come
+                # back after the end of thaw_step, or after outage_limit_s when the attempt does not get there.
                 params=dict(base=base.plan_id, revised=revised.plan_id, publish=publish, recover=recover,
-                            checks=checks, thaw_step=activation + 3))
+                            checks=checks, thaw_step=activation + 3, outage_limit_s=240))
 
 
 def request(plan, reference_for, revised_for) -> dict:
@@ -486,11 +529,11 @@ def request(plan, reference_for, revised_for) -> dict:
     names = [s["name"] for s in plan.dataset.sources]
     cases = []
     for seed in SEEDS:
-        reference = reference_for(seed, mixture(names))
-        cases.append(conformance_case(seed, plan, reference))
+        reference, revised = reference_for(seed, mixture(names)), revised_for(seed)
+        cases.append(conformance_case(seed, plan, reference, revised))
         cases.append(loader_case(seed, plan, reference))
         cases += [training_case(kind, seed, names) for kind in TRAINING_KINDS]
-        cases.append(revision_case(seed, plan, revised_for(seed), names))
+        cases.append(revision_case(seed, plan, revised, names))
     return {"protocol": "s20-driver-v1", "dataset_manifest_sha256": plan.dataset.manifest_sha256,
             "cases": cases, "suite_timeout_seconds": 172800,
             "clock": "evaluator CLOCK_MONOTONIC (ns)"}

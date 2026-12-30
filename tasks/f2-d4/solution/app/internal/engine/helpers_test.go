@@ -7,12 +7,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	pb "f2ref/internal/pb"
 	"f2ref/internal/shared"
 )
 
@@ -53,7 +53,7 @@ func newEnv(t *testing.T) *env {
 	v := &env{t: t, dev: dev, obs: &obsRec{}, tb: byteTokens(), logs: &syncBuf{}}
 	v.cfg = Config{
 		ModelID: "sim-7b-v1", ModelPath: "/models/sim-7b-v1", VocabFingerprint: dev.vocabFP,
-		NewStream: refFactory(v.tb), FormWindow: time.Millisecond, IdlePoll: 20 * time.Millisecond, CheckInvariants: true,
+		NewStream: refFactory(v.tb), IdlePoll: 20 * time.Millisecond, CheckInvariants: true,
 		Obs: v.obs, Log: slog.New(slog.NewTextHandler(v.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Exit: func(code int) { v.exitCode.Store(int32(code)) },
 	}
@@ -124,11 +124,31 @@ func (v *env) seeded(tag string, promptLen, maxTokens int, seed uint64) *shared.
 	return j
 }
 
-// submitTogether submits the jobs so that the engine forms one batch of them: it waits until the engine rests in waitIdle (the test
-// sets IdlePoll to an hour, so the poll timer cannot wake it), and the jobs are in the queue long before the form window ends.
+// following returns a job whose prompt has the first n tokens of another one and then more tokens of its own.
+func (v *env) following(j *shared.Job, n int, tag string, more, maxTokens int) *shared.Job {
+	f := v.job(tag, more, maxTokens)
+	f.Prompt = append(slices.Clone(j.Prompt[:n]), f.Prompt...)
+	return f
+}
+
+// hold stops the engine between two rounds until release is called: it waits there for somebody to take the answer of a flush, which
+// has emptied the prefix cache.
+func hold(t *testing.T, e *Engine) (release func()) {
+	t.Helper()
+	fr := &flushReq{done: make(chan flushRes)}
+	e.flushCh <- fr
+	for deadline := time.Now().Add(10 * time.Second); len(e.flushCh) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the engine does not take the flush")
+		}
+	}
+	return func() { <-fr.done }
+}
+
+// submitTogether submits the jobs so that one admission finds them all.
 func (v *env) submitTogether(js ...*shared.Job) []*shared.Handle {
 	v.t.Helper()
-	v.waitFor("the engine to rest", v.eng.parked.Load)
+	defer hold(v.t, v.eng)()
 	hs := make([]*shared.Handle, len(js))
 	for i, j := range js {
 		hs[i] = v.submit(j)
@@ -173,10 +193,11 @@ func tokensOf(evs []shared.Event) []uint32 {
 	return out
 }
 
-// expected is what the card's driver makes of the flat reference tokens of a job: the events the engine must produce.
+// expected is what the card's driver makes of the flat reference tokens of a job: the events the engine must produce, those of the
+// known tokens excepted.
 func (v *env) expected(j *shared.Job) []shared.Event {
 	toks := refTokens(j.Prompt, j.Sampling.Seed, j.Sampling.Temperature, j.MaxTokens, v.dev.eosEvery, v.dev.eos, v.dev.forced[j.Tag])
-	return driveRef(v.tb, toks, j.Stops, j.MaxTokens, v.dev.eos)
+	return driveRef(v.tb, toks, j.Stops, j.MaxTokens, v.dev.eos)[len(j.Known):]
 }
 
 // driveRef runs the stream algorithm over tokens the way tokenizer.md Section 6.2 does and returns the events.
@@ -218,14 +239,32 @@ func (v *env) checkEvents(j *shared.Job, got []shared.Event) {
 	}
 }
 
-// settle waits until the engine is idle and has nothing left to release, then returns what the device holds.
-func (v *env) settle() (allocated, seqs int) {
+// checkRest waits until the engine rests and checks that it has given back everything but the prefix cache by itself, and that its
+// metrics say so. It returns the number of blocks in the cache.
+func (v *env) checkRest() int {
 	v.t.Helper()
 	v.waitFor("the engine to be idle", v.eng.Idle)
-	// the round that closes the last sequence and releases the blocks ends in waitIdle
 	v.waitFor("the engine to wait", v.eng.parked.Load)
-	a, s, _, _ := v.dev.snapshot()
-	return a, s
+	cached := v.eng.CacheBlocks()
+	if blocks, seqs, _, _ := v.dev.snapshot(); blocks != cached || seqs != 0 {
+		v.t.Fatalf("at rest the device holds %d blocks and %d sequences; the prefix cache has %d blocks", blocks, seqs, cached)
+	}
+	if kv, depth := v.obs.kv.Load(), v.obs.qdepth.Load(); kv != int64(cached) || depth != 0 {
+		v.t.Fatalf("at rest llm_kv_blocks_used is %d with %d blocks in the prefix cache, and the queue depth is %d", kv, cached, depth)
+	}
+	return cached
+}
+
+// checkEmpty is checkRest followed by a flush, after which nothing is left on the device.
+func (v *env) checkEmpty() {
+	v.t.Helper()
+	v.checkRest()
+	if n := v.flush(); n != 0 {
+		v.t.Fatalf("after a flush at rest the engine holds %d blocks", n)
+	}
+	if n := v.checkRest(); n != 0 {
+		v.t.Fatalf("%d blocks are in the prefix cache after the flush", n)
+	}
 }
 
 func (v *env) flush() int {
@@ -267,14 +306,4 @@ func dump(calls []fcall) string {
 		fmt.Fprintf(&b, "%s ", c)
 	}
 	return b.String()
-}
-
-func entries(r *pb.StepRequest) []string {
-	var out []string
-	off := 0
-	for i := range r.Seq {
-		out = append(out, fmt.Sprintf("seq=%d flags=%d pos=%d n=%d keep=%d app=%d", r.Seq[i], r.Flags[i], r.Pos[i], r.NIn[i], r.Keep[i], r.NAppend[i]))
-		off += int(r.NIn[i])
-	}
-	return out
 }

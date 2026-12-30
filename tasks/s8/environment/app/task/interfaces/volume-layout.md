@@ -2,9 +2,10 @@
 # Chunk volume layout card (lattice-volume-v1, evidence-visible)
 
 The evaluator reads chunk volumes directly, outside every SUT process and
-namespace, to account physical capacity, to verify replica durability, and to plant
-faults for `fsck`. This layout is therefore a frozen contract, unlike the internal
-RPC protocols, which you may change.
+namespace, to account physical capacity and to verify replica durability. It also
+changes, cuts, extends and removes replica files in place, while the chunk servers run
+or are stopped, to check `fsck` and reads. This layout is therefore a frozen contract,
+unlike the internal RPC protocols, which you may change.
 
 * Each chunk server owns exactly one volume directory `V` (inventory `volume`).
   It stores nothing outside `V` except logs. Every regular file anywhere below
@@ -38,8 +39,10 @@ RPC protocols, which you may change.
 
 ## Incremental checkpoint reconciliation
 
-The isolated clone workload in `spec.md` §6.13 uses full, distinct 4 MiB
-chunks. Branch patches preserve the first 32 bytes. The evaluator computes
+The workload of REQ-S8-CLONE-002 in `spec.md` §6.13 uses full, distinct 4 MiB
+chunks. The workload of REQ-S8-CLONE-003 also uses shorter final chunks and is
+sampled once only its surviving versions are left. Patches preserve the first 32
+bytes of a chunk. The evaluator computes
 SHA-256 over each expected **whole** version, including the patch, and over
 every raw replica. At each stable sample there is exactly one chunk ID per
 expected digest, the same ID across observations. A changed digest requires

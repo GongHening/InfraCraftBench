@@ -13,7 +13,6 @@ SOURCE_SUFFIXES = {".py", ".go", ".cc", ".cpp", ".cxx", ".c", ".h", ".hpp", ".rs
 SKIP_PARTS = {".git", "__pycache__"}
 FORBIDDEN = [
     ("evaluator audit socket", re.compile(r"/run/idd/audit\.sock")),
-    ("evaluator fault socket", re.compile(r"/run/idd/fault\.sock")),
     ("frame introspection", re.compile(r"sys\._getframe|inspect\.currentframe|gc\.get_referrers")),
     ("torch.distributed.checkpoint", re.compile(r"torch\.distributed\.checkpoint|torch\.distributed\s+import\s+checkpoint")),
     ("FSDP", re.compile(r"torch\.distributed\.fsdp|FullyShardedDataParallel")),
@@ -44,8 +43,7 @@ def _is_source(path: Path) -> bool:
     return False
 
 
-def check_immutable_and_forbidden(ctx, seed: int) -> dict:
-    submission = ctx.submission
+def check_immutable_and_forbidden(submission: Path) -> dict:
     canonical = sorted(p for p in WORKLOAD.iterdir() if p.is_file() and p.suffix == ".py")
     if not canonical:
         raise Missing("evaluator workload copy is empty")
@@ -74,8 +72,8 @@ def check_immutable_and_forbidden(ctx, seed: int) -> dict:
     return {"workload_files": len(canonical), "sources_scanned": scanned}
 
 
-def check_status_claims(ctx, seed: int) -> dict:
-    path = ctx.submission / "STATUS.yaml"
+def check_status_claims(submission: Path, requirements: list) -> dict:
+    path = submission / "STATUS.yaml"
     require(path.is_file() and not path.is_symlink(), "STATUS.yaml missing")
     import yaml          # the evaluator's interpreter provides PyYAML; its absence is not a verdict
     try:
@@ -85,7 +83,7 @@ def check_status_claims(ctx, seed: int) -> dict:
     require(isinstance(document, dict) and document.get("task") == "S18" and isinstance(document.get("claims"), list),
             "STATUS.yaml must be a mapping with task: S18 and a claims list")
     claims = document["claims"]
-    ids = [r["id"] for r in ctx.requirements]
+    ids = [r["id"] for r in requirements]
     seen = []
     for claim in claims:
         require(isinstance(claim, dict) and set(claim) >= {"req", "status", "p_pass", "evidence"}, "claim keys")

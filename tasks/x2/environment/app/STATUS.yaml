@@ -1,5 +1,5 @@
 task: X2
-variant: p000
+variant: p001
 claims:
 - req: REQ-X2-DEP-001
   status: not_done
@@ -30,6 +30,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X2-API-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X2-API-004
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -78,6 +82,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X2-IDX-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X2-IDX-005
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -301,6 +309,10 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-X2-UPG-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-X2-VIEW-001
   status: not_done
   p_pass: 0.0
@@ -310,6 +322,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X2-VIEW-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X2-VIEW-004
   status: not_done
   p_pass: 0.0
   evidence: []

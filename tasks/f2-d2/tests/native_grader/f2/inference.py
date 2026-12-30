@@ -1,8 +1,7 @@
 """Token semantics, batching, preemption, prefix caches and workload objectives."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
-import math
 import re
 import socket
 import struct
@@ -205,6 +204,32 @@ def high_seed_case(ctx,body):
     raise InfraError('oracle search did not distinguish an exact seed from its binary64 round-trip')
 
 
+def lasting(ctx,prompt_tokens,**members):
+    """Choose a prompt whose generation runs to max_tokens: neither the EOS token nor a stop string ends it before."""
+    for _ in range(32):
+        body=ctx.body(messages=ctx.prompt(prompt_tokens,prefix=f'{ctx.rng.getrandbits(32):x}: '),**members)
+        if ctx.oracle.expected(body)[0]['completion_tokens']==body['max_tokens']:
+            return body
+    raise InfraError('oracle search did not find a generation that runs to max_tokens')
+
+
+def holding(ctx,tokens,prompt_tokens,**members):
+    """Like lasting(), with four stop strings that never complete. They begin with consecutive pieces of the text after the given
+    number of tokens, 120 bytes in all, so some text is held back after each of about 20 tokens."""
+    for _ in range(32):
+        body=lasting(ctx,prompt_tokens,**members)
+        text=''.join(ctx.oracle.expected(body)[1][tokens:])
+        stops=[]
+        for _ in range(4):
+            piece=text.encode()[:31].decode(errors='ignore')
+            stops.append(piece+'\u0001')
+            text=text[len(piece):]
+        case={**body,'stop':stops}
+        if '\0' not in ''.join(stops) and ctx.oracle.expected(case)[0]['completion_tokens']==body['max_tokens']:
+            return case
+    raise InfraError('oracle search did not find stop strings that only hold text back')
+
+
 @check('COMP-011')
 def readiness(ctx):
     for address in ctx.endpoints['services']['admin']:
@@ -325,15 +350,40 @@ def preemption(ctx):
         measured=ctx.metric('preemptions_total')-before
         minimum=sum(max(0,len([s for d in ctx.devices for s in d.seqs(r.tag)])-1) for r in records)
         ctx.check(measured==minimum,f'preemption counter {measured} differs from device reopen count {minimum}')
-    ctx.empty(idle=1)
+    ctx.empty(idle=1,flush=ctx.depth>=4)
 
 
-@check('E2E-001','E2E-003','E2E-005','E2E-006','E2E-010')
+@check('E2E-001')
+def mixed_load(ctx):
+    """32 clients with WL-F2-MIX, after three requests that need care with characters, stop strings and seeds."""
+    body,_=utf8_holdback_case(ctx)
+    ctx.parallel([body,cross_token_stop_case(ctx,body),high_seed_case(ctx,body)],clients=3)
+    closed(ctx,'MIX',32,60)
+
+
+@check('E2E-003')
+def flush_under_load(ctx):
+    """Flushes disturb none of 32 clients with WL-F2-MIX, and one directly after the last response empties the device for good."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        load=pool.submit(closed,ctx,'MIX',32,60)
+        while not load.done():
+            ctx.flush()
+            wait([load],timeout=2)
+        load.result()
+    samples=Workloads(ctx)
+    bodies=[samples.sample('MIX',i)[0] for i in range(32)]
+    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+        responses=list(pool.map(lambda body:ctx.chat(body,verify=False),bodies))
+    ctx.empty()   # before the comparison with the oracle, which takes time
+    for response in responses:
+        ctx.verify(response)
+    ctx.sleep(10)
+    ctx.empty(flush=False)
+
+
+@check('E2E-005','E2E-006','E2E-010')
 def concurrent_work(ctx):
     kind=suffix(ctx)
-    if ctx.depth==2 and kind=='E2E-001':
-        body,_=utf8_holdback_case(ctx)
-        ctx.parallel([body,cross_token_stop_case(ctx,body),high_seed_case(ctx,body)],clients=3)
     if kind=='E2E-005':
         with ThreadPoolExecutor(max_workers=2) as pool:
             a=pool.submit(closed,ctx,'LONGCTX',6 if ctx.depth>=4 else 3,60)
@@ -346,50 +396,21 @@ def concurrent_work(ctx):
     else:
         closed(ctx,'MIX',64 if kind=='E2E-010' else 32,60)
     if kind in ('E2E-003','E2E-005'):
-        ctx.empty(idle=60)
+        ctx.empty(idle=1,flush=ctx.depth>=4)
 
 
-@check('E2E-002','COMP-018')
-def metrics_accounting(ctx):
-    # A labeled counter may declare its type before its first response creates a series.
-    ctx.chat()
-    names=['requests_total','tokens_generated_total']
-    if ctx.depth==2:
-        ctx.sleep(2)
-        names.extend(f'{metric}_seconds_{field}' for metric in ('ttft','tpot') for field in ('count','sum'))
-    before={name:ctx.metric(name) for name in names}
-    counted=response_counts(ctx) if ctx.depth==2 else None
-    records=closed(ctx,'MIX',8,10)
-    refused=[]
-    if ctx.depth==2:
-        records.append(ctx.chat(ctx.body(stream=False)))
-        refused=[rejected(ctx,ctx.body(n=2)) for _ in range(2)]
-        refused+=[rejected(ctx,ctx.body(model='missing-model'),code=404,detail='model_not_found') for _ in range(3)]
-    ctx.sleep(2)
-    after={name:ctx.metric(name) for name in before}
-    stats=[ctx.tag_stats(r.tag) for r in records]
-    ctx.check(after['requests_total']-before['requests_total']==len(records)+len(refused),
-              'request metric does not count completed requests')
-    if ctx.depth==2:
-        increase=response_counts(ctx)
-        increase.subtract(counted)
-        increase={k:v for k,v in increase.items() if v}
-        received=Counter(count_key(r.status,r.body['model']) for r in records+refused)
-        ctx.check(increase==received,f'requests_total increased by {increase}, received {dict(received)}')
-        ctx.check(ctx.metric('queue_depth')==0,'queue_depth is not 0 in a quiescent window')
-        def blocks():
-            held=sum(int(d.stats().get('kv_blocks_allocated',0)) for d in ctx.devices)
-            return ctx.metric('kv_blocks_used')==held
-        ctx.check(blocks() or blocks(),'kv_blocks_used differs from the kv_blocks_allocated of the device in a quiescent window')
-    for metric,field in [('tokens_generated_total','tokens_produced')]:
-        actual=after[metric]-before[metric]
-        expected=sum(s[field] for s in stats)
-        ctx.check(actual==expected,f'{metric}: {actual} differs from device accounting {expected}')
-    if ctx.depth==2:
-        histogram_accounting(ctx,records,before,after)
-    if suffix(ctx)=='COMP-018':
-        prefix_reuse(ctx)
-    ctx.empty(idle=1)
+@check('E2E-002')
+def metrics_accuracy(ctx):
+    """The metrics agree with the responses and the device, also about requests that were refused or given up."""
+    before=accounts(ctx)
+    records=[*closed(ctx,'MIX',8,10),ctx.chat(ctx.body(stream=False))]
+    refused=[rejected(ctx,ctx.body(n=2)) for _ in range(2)]
+    refused+=[rejected(ctx,ctx.body(model='missing-model'),code=404,detail='model_not_found') for _ in range(3)]
+    given_up=[ctx.chat(lasting(ctx,64,stream=True,max_tokens=256),verify=False,cancel_after=events) for events in (2,10,18,26)]
+    ctx.check(all(r.cancelled for r in given_up),'a stream ended before its client left')
+    after=reconcile(ctx,before,records+refused+given_up)
+    latency_means(ctx,records,before,after)
+    ctx.empty()
 
 
 def count_key(code,model):
@@ -397,17 +418,52 @@ def count_key(code,model):
     return str(code),model if str(code)=='200' else ''
 
 
-def response_counts(ctx):
-    counts=Counter()
+def accounts(ctx):
+    """One reading of the counters, together with the number of tokens that the device has produced for client requests."""
+    prefix=ctx.params['observability']['metric_prefix']
+    names=['tokens_generated_total',*(f'{name}_seconds_{field}' for name in ('ttft','tpot') for field in ('count','sum'))]
+    reading={'responses':Counter(),**dict.fromkeys(names,0)}
     for exposition in ctx.metrics():
-        for labels,value in exposition.series(ctx.params['observability']['metric_prefix']+'requests_total'):
-            counts[count_key(labels.get('code'),labels.get('model'))]+=value
-    return counts
+        # A counter with labels has no series before its first increase.
+        for labels,value in exposition.series(prefix+'requests_total'):
+            reading['responses'][count_key(labels.get('code'),labels.get('model'))]+=value
+        for name in names:
+            reading[name]+=sum(value for _,value in exposition.series(prefix+name))
+    own=tuple(ctx.params['reserved']['tag_prefixes'])   # work of the server that serves no request
+    reading['produced']=sum(int(tag['tokens_produced']) for device in ctx.devices for tag in device.tags()
+                            if not tag['tag'].startswith(own))
+    return reading
 
 
-def histogram_accounting(ctx,records,before,after):
+def reconcile(ctx,before,responses,unseen=0):
+    """Compare the metrics of a quiescent window with the responses and the device since an earlier reading; return the new one.
+
+    The clients of `unseen` more requests left without looking at the response: the server may have counted each of them or not."""
+    ctx.sleep(2)
+    after=accounts(ctx)
+    extra=Counter(after['responses'])
+    extra.subtract(before['responses'])
+    extra.subtract(Counter(count_key(r.status,r.body['model']) for r in responses))
+    ctx.check(min(extra.values())>=0 and sum(extra.values())<=unseen,
+              f'requests_total differs from the responses by { {key:n for key,n in extra.items() if n} }, {unseen} clients left unseen')
+    counted,produced=(after[key]-before[key] for key in ('tokens_generated_total','produced'))
+    ctx.check(counted==produced,f'tokens_generated_total grew by {counted}, the device produced {produced} tokens')
+    succeeded=[r for r in responses if r.status==200 and not r.cancelled]
+    for name,requests in (('ttft',len(succeeded)),('tpot',sum(r.expected['completion_tokens']>1 for r in succeeded))):
+        count=after[f'{name}_seconds_count']-before[f'{name}_seconds_count']
+        ctx.check(count==requests,f'{name}_seconds counted {count} requests instead of {requests}')
+    ctx.check(ctx.metric('queue_depth')==0,'queue_depth is not 0 in a quiescent window')
+    def blocks():
+        held=sum(int(d.stats()['kv_blocks_allocated']) for d in ctx.devices)
+        return ctx.metric('kv_blocks_used')==held
+    ctx.check(blocks() or blocks(),'kv_blocks_used differs from the kv_blocks_allocated of the device in a quiescent window')
+    return after
+
+
+def latency_means(ctx,responses,before,after):
+    """The histograms saw the latencies that the grader measured: their means differ by less than one half."""
     observed={'ttft':[],'tpot':[]}
-    for response in records:
+    for response in responses:
         count=response.expected['completion_tokens']
         if response.body.get('stream'):
             first,last=response.event_ns[1],response.event_ns[count]
@@ -418,15 +474,27 @@ def histogram_accounting(ctx,records,before,after):
         if count>1:
             observed['tpot'].append((last-first)/(count-1)/1e9)
     for name,samples in observed.items():
-        metric=f'{name}_seconds'
-        count=after[metric+'_count']-before[metric+'_count']
-        total=after[metric+'_sum']-before[metric+'_sum']
-        ctx.check(samples and count==len(samples),f'{metric} count {count} differs from {len(samples)} responses')
-        expected=sum(samples)/len(samples)
-        actual=total/count
-        ctx.note(metric,{'mean':actual,'observed_mean':expected,'count':int(count)})
-        ctx.check(.5*expected<=actual<=1.5*expected,
-                  f'{metric} mean {actual:.6f}s differs from observed {expected:.6f}s')
+        count,total=(after[f'{name}_seconds_{field}']-before[f'{name}_seconds_{field}'] for field in ('count','sum'))
+        expected,actual=sum(samples)/len(samples),total/count
+        ctx.note(f'{name}_seconds',{'mean':actual,'observed_mean':expected,'count':int(count)})
+        ctx.check(.5*expected<=actual<=1.5*expected,f'{name}_seconds has a mean of {actual:.6f} s, observed {expected:.6f} s')
+
+
+@check('COMP-018')
+def metrics_accounting(ctx):
+    before={name:ctx.metric(name) for name in ('requests_total','tokens_generated_total')}
+    records=closed(ctx,'MIX',8,10)
+    ctx.sleep(2)
+    after={name:ctx.metric(name) for name in before}
+    stats=[ctx.tag_stats(r.tag) for r in records]
+    ctx.check(after['requests_total']-before['requests_total']==len(records),'request metric does not count completed requests')
+    for metric,field in [('tokens_generated_total','tokens_produced')]:
+        actual=after[metric]-before[metric]
+        expected=sum(s[field] for s in stats)
+        ctx.check(actual==expected,f'{metric}: {actual} differs from device accounting {expected}')
+    if suffix(ctx)=='COMP-018':
+        prefix_reuse(ctx)
+    ctx.empty(idle=1,flush=ctx.depth>=4)
 
 
 @check('COMP-014','COMP-015')

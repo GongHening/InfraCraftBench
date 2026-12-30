@@ -86,7 +86,7 @@ int fx_close_seqs(fx_engine *e, const uint64_t *seqs, uint32_t n, fx_error *err)
 int fx_step(fx_engine *e, const fx_entry *entries, uint32_t n, const uint32_t *tokens, uint32_t n_tokens,
             const uint32_t *append, uint32_t n_append, uint32_t *out_tokens, uint64_t *t_step_ns, fx_error *err);
 
-/* KV transfer (interface 0.3). Added for the disaggregation pilot. */
+/* KV transfer (interface 0.3) */
 int fx_export(fx_engine *e, uint64_t seq, const uint32_t *blocks, uint32_t n, char *handle, size_t handle_cap,
               uint64_t *export_id, uint64_t *bytes, fx_error *err);
 int fx_import(fx_engine *e, uint64_t seq, const char *handle, const uint32_t *blocks, uint32_t n,

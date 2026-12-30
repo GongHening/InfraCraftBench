@@ -1,6 +1,6 @@
 {
   "task": "S18",
-  "profile": "single-host-v2.2",
+  "profile": "single-host-v2.3",
   "seeds": [
     17,
     29,
@@ -33,6 +33,10 @@
     },
     {
       "id": "S18-OPS-002",
+      "gate": true
+    },
+    {
+      "id": "S18-OPS-003",
       "gate": true
     },
     {
@@ -76,6 +80,10 @@
       "gate": true
     },
     {
+      "id": "S18-CKP-006",
+      "gate": true
+    },
+    {
       "id": "S18-ASY-001",
       "gate": true
     },
@@ -108,6 +116,10 @@
       "gate": true
     },
     {
+      "id": "S18-REC-004",
+      "gate": true
+    },
+    {
       "id": "S18-RSH-001",
       "gate": true
     },
@@ -122,6 +134,10 @@
     {
       "id": "S18-RSH-004",
       "gate": false
+    },
+    {
+      "id": "S18-RSH-005",
+      "gate": true
     },
     {
       "id": "S18-INS-001",
@@ -209,7 +225,8 @@
       "clean-17",
       "reshard-17",
       "kill_save-17",
-      "kill_ckptd-17",
+      "commit_crash-17",
+      "kill_daemons-17",
       "eio_retry-17",
       "corrupt-17",
       "truncate-17",
@@ -218,11 +235,13 @@
       "retention-17",
       "stripe_import-17",
       "stripe_fallback-17",
+      "large_state-17",
       "baseline-clean-17",
       "clean-29",
       "reshard-29",
       "kill_save-29",
-      "kill_ckptd-29",
+      "commit_crash-29",
+      "kill_daemons-29",
       "eio_retry-29",
       "corrupt-29",
       "truncate-29",
@@ -235,7 +254,8 @@
       "clean-43",
       "reshard-43",
       "kill_save-43",
-      "kill_ckptd-43",
+      "commit_crash-43",
+      "kill_daemons-43",
       "eio_retry-43",
       "corrupt-43",
       "truncate-43",
@@ -311,14 +331,34 @@
         "matches": {}
       },
       {
-        "path": "seed-*/kill_ckptd/observation.json",
+        "path": "seed-*/commit_crash/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/storage_injections"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 48,
+          "/slot_records": 192
+        },
+        "matches": {
+          "/world_size": 4
+        }
+      },
+      {
+        "path": "seed-*/kill_daemons/observation.json",
         "value": "/case_id",
         "require": [
           "/raw_capture_sha256",
           "/checkpoint_transactions",
           "/slot_records",
           "/writer_probe/os_pids",
-          "/writer_probe/reported"
+          "/writer_probe/reported",
+          "/agent_probe/os_pids",
+          "/agent_probe/reported"
         ],
         "minimum": {
           "/authenticated_ranks": 3,
@@ -380,7 +420,7 @@
           "/slot_records": 192
         },
         "matches": {
-          "/corruption_mode": "size"
+          "/corruption_mode": "size+missing"
         }
       },
       {
@@ -486,6 +526,25 @@
           "/reduced/XOR-003/kills": 1,
           "/reduced/XOR-003/double_erasures": 1,
           "/reduced/XOR-003/rejections": 1
+        }
+      },
+      {
+        "path": "seed-*/large_state/observation.json",
+        "value": "/case_id",
+        "require": [
+          "/raw_capture_sha256",
+          "/checkpoint_transactions",
+          "/slot_records",
+          "/reduced/RSH-001/target_world_sizes"
+        ],
+        "minimum": {
+          "/authenticated_ranks": 3,
+          "/rank_steps": 36,
+          "/slot_records": 108,
+          "/reduced/MEM-002/windows": 1
+        },
+        "matches": {
+          "/world_size": 4
         }
       },
       {

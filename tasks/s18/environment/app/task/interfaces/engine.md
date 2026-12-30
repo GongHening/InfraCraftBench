@@ -49,12 +49,14 @@ engine.finish()
   save per job may be in flight; a due save may wait for the previous one.
 * `should_stop()` must return the same value on all ranks for the same step.
   It returns true when the controller asked the attempt to stop (cancel or
-  resize).
+  resize). It is also called before the first step of an attempt, and a stop
+  that arrives by then ends the attempt without a step.
 * `finish()` runs once after the loop. Before it returns, every started save
   is committed or abandoned, and after normal completion the terminal checkpoint
   (step max_steps-1) is committed. After a stop for a resize, a checkpoint of the
-  last completed step must be committed before `finish()` returns. The process
-  then exits with status 0.
+  last step that this attempt completed must be committed before `finish()`
+  returns. An attempt that completed no step commits nothing. The process then
+  exits with status 0.
 
 Gradient reduction, optimizer sharding, parameter exchange and checkpoint I/O
 are the platform's choice within these rules, the canonical step, the memory

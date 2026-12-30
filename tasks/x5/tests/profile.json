@@ -1,6 +1,6 @@
 {
   "task": "X5",
-  "profile": "single-host-v1.8",
+  "profile": "single-host-v1.9",
   "seeds": [
     11
   ],
@@ -83,6 +83,10 @@
       "gate": true
     },
     {
+      "id": "X5-OBJ-003",
+      "gate": true
+    },
+    {
       "id": "X5-REP-001",
       "gate": true
     },
@@ -135,11 +139,19 @@
       "gate": true
     },
     {
+      "id": "X5-SWO-005",
+      "gate": true
+    },
+    {
       "id": "X5-FOV-001",
       "gate": true
     },
     {
       "id": "X5-FOV-002",
+      "gate": true
+    },
+    {
+      "id": "X5-FOV-003",
       "gate": true
     },
     {
@@ -160,6 +172,10 @@
     },
     {
       "id": "X5-REG-002",
+      "gate": true
+    },
+    {
+      "id": "X5-REG-003",
       "gate": true
     },
     {
@@ -196,6 +212,10 @@
     },
     {
       "id": "X5-BIL-004",
+      "gate": true
+    },
+    {
+      "id": "X5-BIL-005",
       "gate": true
     },
     {
@@ -272,7 +292,8 @@
       "switchover-11",
       "regionloss-11",
       "partition-11",
-      "upgrade-11"
+      "upgrade-11",
+      "recovery-11"
     ],
     "cases": [
       {

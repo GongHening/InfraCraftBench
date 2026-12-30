@@ -3,8 +3,9 @@
 """Deterministic generator of the public X3 job specifications (synthetic workload).
 
 `python3 gen_jobs.py FAMILY SEED` prints the job specs of one case of a family. README.md
-lists the graded families and the submitted `total_updates`. Fault instants and probe matrices are evaluator plan details and are
-not produced here. The values are authored development parameters, not a trace.
+lists the graded families, the submitted `total_updates` and the further tenancy jobs, which
+are derived from the first one. Fault instants and probe matrices are evaluator plan details
+and are not produced here. The values are authored development parameters, not a trace.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ FAMILIES = {
     "restart": [("orchid", 24, 4, 2, 1, 4, 2, 256)],
     "memory": [("orchid", 48, 4, 3, 2, 6, 2, 64)],
     "hotswap": [("orchid", 16, 2, 1, 1, 4, 2, 64)],
-    "tenancy": [("orchid", 12, 2, 1, 2, 4, 2, 128), ("basalt", 12, 2, 2, 3, 4, 2, 128)],
+    "tenancy": [("orchid", 12, 2, 2, 2, 4, 2, 128), ("basalt", 12, 2, 2, 1, 4, 2, 128)],
     "api": [("orchid", 6, 1, 1, 1, 2, 2, 64), ("orchid", 4, 1, 0, 1, 2, 1, 32)],
     "sdk_live": [("orchid", 4, 1, 1, 1, 2, 2, 64)],
     "adaptive_a": [("orchid", 10, 4, 1, 1, 4, 2, 64)],

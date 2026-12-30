@@ -6,7 +6,7 @@ import random
 import time
 import urllib.parse
 
-from arrivals import wait_until
+from arrivals import since, wait_until
 from facility import write
 from ledger import snapshot_quiescent
 from probes import SDKS, TENANTS, expired_rows, message, run_sdk_probes
@@ -58,16 +58,15 @@ def crash_rows(seed, first_ms):
                'body': body}
 
 
-def since(origin_ns):
-    return (time.monotonic_ns() - origin_ns) / 1e6
-
-
-def query_usage(facility, out, origin_ns, epoch_ms):
+def query_usage(facility, out, origin_ns, epoch_ms, periods):
+    """The usage of every tenant during the trial, and in the further periods (tenant, from, to)."""
     endpoint = facility.endpoints['services']['billing'][0]
+    tenants = {tenant['id']: tenant for tenant in facility.tenants}
+    now = int(time.time())
     reports = []
-    for tenant in facility.tenants:
-        start, end = int(epoch_ms // 1000), int(time.time())
-        params = dict(tenant=tenant['id'], **{'from': start, 'to': end}, group_by='model')
+    for name, start, end in [*((name, int(epoch_ms // 1000), now) for name in tenants), *periods(now)]:
+        tenant = tenants[name]
+        params = dict(tenant=name, **{'from': start, 'to': end}, group_by='model')
         path = '/v1/billing/usage?' + urllib.parse.urlencode(params)
         headers = {'Host': endpoint, 'Authorization': 'Bearer ' + tenant['api_key'],
                    'Accept-Encoding': 'identity', 'Connection': 'close', 'User-Agent': 'InfraCraftBench-S2-evaluator'}
@@ -82,21 +81,27 @@ def query_usage(facility, out, origin_ns, epoch_ms):
         finally:
             connection.close()
         ended = since(origin_ns)
-        reports.append({'tenant': tenant['id'], 'from': start, 'to': end, 'sent_ms': sent,
+        reports.append({'tenant': name, 'from': start, 'to': end, 'sent_ms': sent,
                         'ended_ms': ended, 'status': status, 'body_b64': encoded(raw),
                         'request_headers': {key.lower(): value for key, value in headers.items()}})
     write(out, reports)
     return reports
 
 
-def execute_billing(facility, capture, out, seed, origin_ns, clock, client_cpus, kill_billing, record):
+def execute_billing(facility, capture, out, seed, origin_ns, clock, client_cpus, kill_billing, record, predecessor):
     out.mkdir()
     epoch_ms = (origin_ns + clock.offset_ns) / 1e6
     last_completion = 0
-    for name, make_rows in (('replays', replay_rows), ('partial', partial_rows)):
+
+    def repeated_rows(seed, first_ms):
+        # The calls on units of the previous release fall between the two passes of the replays.
+        rows = [*replay_rows(seed, first_ms), *predecessor.live_rows(PHASE, first_ms + 12_500)]
+        return sorted(rows, key=lambda row: row['at_ms'])
+
+    for name, make_rows, lead_ms in (('replays', repeated_rows, 8000), ('partial', partial_rows, 6000)):
         stage = out / name
         stage.mkdir()
-        rows = list(make_rows(seed, since(origin_ns) + 6000))
+        rows = list(make_rows(seed, since(origin_ns) + lead_ms))
         completions = run_sdk_probes(facility, capture, stage, rows, origin_ns, clock, client_cpus)
         record(rows, completions)
         last_completion = max([last_completion, *(result['received_ns'] for result in completions.values())])
@@ -104,7 +109,7 @@ def execute_billing(facility, capture, out, seed, origin_ns, clock, client_cpus,
     replays = capture.await_replays(TENANTS)
     write(out / 'verified-acknowledgment-replays.json', replays)
     wait_until(last_completion + 11_000_000_000)
-    reports = query_usage(facility, out / 'usage-before.json', origin_ns, epoch_ms)
+    reports = query_usage(facility, out / 'usage-before.json', origin_ns, epoch_ms, predecessor.periods)
     cpus = ','.join(map(str, client_cpus))
     snapshots = [snapshot_quiescent(facility, out / 'before', origin_ns=origin_ns, epoch_ms=epoch_ms, cpus=cpus)]
     stage = out / 'crash'
@@ -120,7 +125,7 @@ def execute_billing(facility, capture, out, seed, origin_ns, clock, client_cpus,
     last_completion = max([last_completion, *(result['received_ns'] for result in completions.values())])
     not_before = max(last_completion + 11_000_000_000, origin_ns + round((fault['started_ms'] + 15000) * 1e6))
     wait_until(not_before)
-    reports.extend(query_usage(facility, out / 'usage-after.json', origin_ns, epoch_ms))
+    reports.extend(query_usage(facility, out / 'usage-after.json', origin_ns, epoch_ms, predecessor.periods))
     snapshots.append(snapshot_quiescent(facility, out / 'after', origin_ns=origin_ns, epoch_ms=epoch_ms, cpus=cpus))
     return {'fault': fault, 'usage_reports': reports, 'ledger_snapshots': snapshots,
             'settlement_replays': sorted(replays)}

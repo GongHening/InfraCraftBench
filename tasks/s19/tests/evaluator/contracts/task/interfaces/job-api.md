@@ -48,11 +48,14 @@ PENDING, RUNNING, SUCCEEDED, FAILED and CANCELLED. SUCCEEDED requires the final
 checkpoint to be committed and every stage process to have exited. FAILED carries
 `failure_reason` (`RESTART_BUDGET_EXHAUSTED` or `INTERNAL`). Cancelling a PENDING
 or RUNNING job reaches CANCELLED with no live stage process, at most 2 s after the
-cancel response, and starts no further stage process. Cancelling
-a CANCELLED job returns 200 with unchanged state; cancelling SUCCEEDED or FAILED
-returns 409 INVALID_STATE.
+cancel response, and starts no further stage process. This also holds while the
+job recovers from a failure (`recovery.md`). An answered cancel request survives a
+controller restart, and the 2 s then count from the end of `deploy.sh start`.
+Cancelling a CANCELLED job returns 200 with unchanged state; cancelling SUCCEEDED
+or FAILED returns 409 INVALID_STATE.
 
-`attempt` counts the attempts of a job from 1 (0 before the first). The
+`attempt` counts the attempts of a job from 1 (0 before the first), and
+`automatic_launches` counts those after the first. The
 `attempt_id` of attempt N ends in `-a<N>`, with N in decimal without leading zeros,
 and matches `^[A-Za-z0-9._-]{1,64}$`, for example `j-0123456789ab-a1` and then
 `j-0123456789ab-a2`. The same value appears in the status document, events,

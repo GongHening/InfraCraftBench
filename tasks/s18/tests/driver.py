@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import schedule
-from device import CheckpointFS, VOLUME_PROBE, library, mask_legacy_tools
+from device import CheckpointFS, Rule, VOLUME_PROBE, library, mask_legacy_tools
 
 HERE = Path(__file__).resolve().parent
 IMAGE = os.environ.get("CB_S18_IMAGE", "infracraftbench-s18-runtime:single-host-v1")
@@ -138,13 +138,13 @@ def expect_tool(receipt, path):
         raise RuntimeError(f"{path.name} failed: {receipt['stderr'][-1200:]}")
 
 
-def replay(docker, grading, output, cpu, seed, *, init=None, dump=False):
+def replay(docker, grading, output, cpu, seed, *, rows=schedule.ROWS, warmup=schedule.WARMUP, steps=schedule.STEPS,
+           init=None, dump=False):
     shutil.rmtree(output, ignore_errors=True)
     output.mkdir()
     args = [PYTHON, "-B", "/grading/replay.py", "--dataset", "/datasets/corpus-v1",
             "--lock", "/opt/osprey/runtime-lock.json", "--seed", str(seed),
-            "--max-steps", str(schedule.STEPS), "--rows", str(schedule.ROWS), "--warmup", str(schedule.WARMUP),
-            "--out", "/output/replay.json"]
+            "--max-steps", str(steps), "--rows", str(rows), "--warmup", str(warmup), "--out", "/output/replay.json"]
     binds = [(grading, "/grading", False), (output, "/output", True)]
     if init is not None:
         args.extend(("--init-state", "/init-state"))
@@ -153,7 +153,7 @@ def replay(docker, grading, output, cpu, seed, *, init=None, dump=False):
         args.extend(("--dump-at", str(schedule.IMPORT_STEP), "--dump-dir", "/output/dump"))
     receipt = tool(docker, "canonical-replay", binds, args, cpu=cpu, env=DETERMINISM)
     expect_tool(receipt, output / "container.json")
-    return json.loads((output / "replay.json").read_text()), receipt
+    return json.loads((output / "replay.json").read_text())
 
 
 def paired_comparator(docker, grading, output, cpus, spec, oracle):
@@ -219,7 +219,6 @@ def paired_comparator(docker, grading, output, cpus, spec, oracle):
     return duration
 
 
-
 def legacy(format, seed, dump, target, init):
     state = json.loads((dump / "state.json").read_text())
     step = state["step"]
@@ -252,10 +251,11 @@ def memory(cluster):
     return dict(at_ns=time.monotonic_ns(), nodes=rows)
 
 
-def mutate(format, case, path, snapshot):
+def mutate(format, damage, seed, path, snapshot):
+    """Change bytes of a committed checkpoint behind the platform's back."""
     from layout import BLOCK_BYTES, section_offset
     from plan import flip_offset
-    step, rank, mode = case["corrupt"]
+    step, rank, mode = damage
     directory = path / f"step-{step:08d}"
     manifest = snapshot["manifest"]
     shard = manifest["shards"][rank]
@@ -271,16 +271,19 @@ def mutate(format, case, path, snapshot):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size != shard["bytes"]:
                 raise RuntimeError("mutation target differs from independently measured shard")
-            if mode == "checksum":
+            position = None
+            if mode == "missing":
+                os.unlink(shard["file"], dir_fd=descriptors[-1])
+            elif mode == "size":
+                position = info.st_size - 1048576
+                stream.truncate(position)
+            else:
                 blocks = shard["block_count"]
-                position = section_offset(blocks, 2) + flip_offset(case["spec"]["seed"]) % (blocks * BLOCK_BYTES)
+                position = section_offset(blocks, 2) + flip_offset(seed) % (blocks * BLOCK_BYTES)
                 stream.seek(position)
                 original = stream.read(1)
                 stream.seek(position)
                 stream.write(bytes([original[0] ^ 0x80]))
-            else:
-                position = info.st_size - 1048576
-                stream.truncate(position)
             stream.flush()
             os.fsync(stream.fileno())
     finally:
@@ -294,48 +297,68 @@ def mutate(format, case, path, snapshot):
     raise RuntimeError("controlled corrupt checkpoint still validates")
 
 
-def trigger_rows(config, job, world, node):
-    rank = int(node.rsplit("-", 1)[1])
-    rows = []
-    for target, mode, operation, step, millis in config.get("faults", []):
-        if target == rank:
-            rows.append((mode, operation, f"/{job}/step-{step:08d}/shard-{rank:05d}-of-",
-                         schedule.fault_key(job, rank, mode, operation, step), millis))
+def trigger_rules(config, job, world, node):
+    """The storage actions of this case that are armed on one node."""
+    root = f"/shared/osprey/ckpt/{job}"
+    rank = None if node == "controller" else int(node.rsplit("-", 1)[1])
+    rules = []
+
+    def shard(step, saver="[0-9]{5}"):
+        return rf"{root}/step-{step:08d}/shard-{saver}-of-[0-9]{{5}}\.[0-9a-f]{{32}}\.osd"
+
+    if "crash" in config:
+        # Whichever process publishes the manifest, on whichever node.
+        step = config["crash"]
+        rules.append(Rule("crash", "renamed", rf"{root}/step-{step:08d}/manifest\.json",
+                          schedule.fault_key(job, step, "crash")))
+    if rank is None:
+        if "slow_validation" in config:
+            step, millis = config["slow_validation"]
+            rules.append(Rule("hold", "read", shard(step), schedule.fault_key(job, step, "validation"), millis,
+                              optional=True))
+        return rules
+    faults = config.get("faults", [])
+    for fault in faults:
+        if fault.rank == rank:
+            stuck = [schedule.fault_key(job, *other) for other in faults if other.optional and other.step == fault.step]
+            rules.append(Rule(fault.mode, fault.phase, shard(fault.step, f"{rank:05d}"),
+                              schedule.fault_key(job, *fault), fault.ms,
+                              after=stuck[0] if fault.mode == "kill" and stuck else None,
+                              optional=fault.optional))
     if rank < world:
         for step in config.get("holds", []):
-            rows.append(("hold", "fsync", f"/{job}/step-{step:08d}/shard-{rank:05d}-of-",
-                         schedule.fault_key(job, rank, step), 3200))
+            rules.append(Rule("hold", "fsync", shard(step, f"{rank:05d}"), schedule.fault_key(job, rank, step), 3200))
     if "hold_restore" in config:
+        # A restore may distribute the shards among a subset of the six workers.
         step, millis = config["hold_restore"]
-        rows.append(("hold", "read", f"/{job}/step-{step:08d}/shard-",
-                     schedule.fault_key(job, rank, step, "restore"), millis))
-    return rows
+        rules.append(Rule("hold", "read", shard(step), schedule.fault_key(job, rank, step, "restore"), millis,
+                          optional=True))
+    return rules
 
 
 def storage_receipt(config, job, nodes, disk):
-    """Match one-shot injections and completed delays to their armed worker and job.
+    """Match every armed rule with the requests it acted on.
 
     Returns the delivered faults and a description of each one that is missing.
     """
-    records, missing = [], []
+    armed, records, missing = {}, [], []
     for node in nodes:
-        if not node.startswith("worker-"):
+        for rule in trigger_rules(config, job, config["spec"]["world_size"], node):
+            armed.setdefault(rule, []).append(node)
+    for rule, owners in armed.items():
+        events = [row for row in disk if row.get("fault") == rule.key]
+        if not events and rule.optional:
             continue
-        for mode, op, prefix, key, ms in trigger_rows(config, job, config["spec"]["world_size"], node):
-            events = [row for row in disk if row.get("fault") == key and row["node"] == node
-                      and row["path"].startswith("/shared/osprey/ckpt" + prefix)]
-            # Restore may distribute shards among a subset of the six workers.
-            if op == "read" and not events:
-                continue
-            expected = ["hold", "released"] if mode == "hold" else [mode]
-            if [r["op"] for r in events] != expected or any(r["size"] != ms for r in events):
-                missing.append(f"storage fault {mode} on {op} was not delivered on {node}")
-                continue
-            if mode == "hold" and events[-1]["ts"] - events[0]["ts"] < ms * 1_000_000:
-                missing.append(f"storage delay on {node} was too short")
-                continue
-            records.append(dict(node=node, fault=key, mode=mode, operation=op, events=events))
-    if "hold_restore" in config and not any(row["operation"] == "read" for row in records):
+        expected = ["hold", "released"] if rule.mode == "hold" else [rule.mode]
+        if [r["op"] for r in events] != expected or any(
+                r["size"] != rule.ms or r["node"] not in owners for r in events):
+            missing.append(f"storage fault {rule.mode} on {rule.phase} was not delivered on {' or '.join(owners)}")
+            continue
+        if rule.mode == "hold" and events[-1]["ts"] - events[0]["ts"] < rule.ms * 1_000_000:
+            missing.append(f"storage delay on {events[0]['node']} was too short")
+            continue
+        records.append(dict(node=events[0]["node"], fault=rule.key, mode=rule.mode, phase=rule.phase, events=events))
+    if "hold_restore" in config and not any(row["phase"] == "read" for row in records):
         missing.append("no worker observed the restore delay")
     return records, missing
 
@@ -410,9 +433,45 @@ def directory_contents(root):
         return None
 
 
-def case_run(cluster, devices, case, output, grading, checks_ref, inspector, validate_snapshot, kind):
-    from checks import event_list
+def daemon_status(cluster, node, field):
+    """What deploy.sh status says about a node, with the process it names in `field`."""
+    probe = cluster.cmd(node, "bash", "deploy.sh", "status")
+    probe["reported"] = role_status(node, probe)
+    probe["os_pids"] = cluster.platform_pids(node)
+    probe["target"] = next((p for p in probe["os_pids"] if p["pid"] == probe["reported"].get(field)), None)
+    return probe
+
+
+def kill_daemon(name, probe, trigger, faults):
+    """SIGKILL the process that the status named. It can be gone, then the status is out of date."""
     from cluster import signal_rank
+    try:
+        signal_rank(probe["target"])
+    except (OSError, RuntimeError):
+        return False
+    probe["killed"] = time.monotonic_ns()
+    faults.append(dict(action=f"kill-{name}", at_ns=probe["killed"], trigger=trigger, **probe["target"]))
+    return True
+
+
+def is_down(probe):
+    """The daemon was killed and nothing took its place yet."""
+    return probe is not None and "killed" in probe and "recovery" not in probe
+
+
+def look_for_successor(cluster, node, field, probe, port=None):
+    """Record the status of a node that is ready again and names another process, one that serves the port."""
+    status = daemon_status(cluster, node, field)
+    target = status["target"]
+    if (target and status["reported"]["ready"] and target["pid"] != probe["target"]["pid"]
+            and (port is None or target["pid"] in cluster.serving(node, port))):
+        probe["recovery"] = status
+
+
+def case_run(cluster, devices, case, output, checks_ref, inspector, validate_snapshot, kind):
+    import ckptfmt
+    from checks import event_list
+    from cluster import AGENT_PORT, signal_rank
     from observer import Observation, TERMINAL, checked
     from outcomes import Failure
     from plan import RESIZE_DURING_RESIZE, invalid_resizes
@@ -420,7 +479,7 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
     if output.parent.is_symlink():
         raise RuntimeError("case output directory changed to a symbolic link")
     output.mkdir()
-    observer = Observation(output / "observer", grading, cluster.shared / "osprey/ckpt", cluster.http)
+    observer = Observation(output / "observer", cluster.http)
     config, spec = case, case["spec"]
     start = time.monotonic_ns()
     snapshots = {}
@@ -465,31 +524,42 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
     namespace = f"/shared/osprey/ckpt/{job}"
     route = f"/v1/jobs/{job}"
     workers = [node for node in devices if node.startswith("worker-")]
-    for node in workers:
-        devices[node].configure(trigger_rows(config, job, spec["world_size"], node))
+    for node, device in devices.items():
+        device.configure(trigger_rules(config, job, spec["world_size"], node))
     resize = list(config.get("resize", []))
-    if "writer" in config:
-        writer_node = f"worker-{config['writer']}"
-    mutations_left = list(case.get("stripe_steps", []))
-    mutation = False
+    damage = list(config.get("damage", []))
+    mutations_left = list(config.get("stripe_steps", []))
     mutation_ready = threading.Event()
     stop_watch = threading.Event()
 
+    def in_catalog(step):
+        """Ask the job itself. The main loop may be busy with an older checkpoint."""
+        rows = fields(cluster.http(route + "/checkpoints")["body"]).get("checkpoints")
+        return isinstance(rows, list) and any(isinstance(row, dict) and row.get("step") == step for row in rows)
+
     def watch_rank():
         step, rank = config["kill"]
+        saved = schedule.last_save(case)
+
+        def began(step):
+            return next((row for row in cluster.audit if row["record"]["job_id"] == job
+                         and row["record"]["event"] == "step_begin" and row["record"]["step"] == step
+                         and row["record"]["rank"] == rank), None)
+
         with cluster.changed:
-            def relevant():
-                return next((row for row in cluster.audit if row["record"]["job_id"] == job
-                             and row["record"]["event"] == "step_begin" and row["record"]["step"] == step
-                             and row["record"]["rank"] == rank), None)
-            while not stop_watch.is_set() and not (trigger := relevant()):
+            while not stop_watch.is_set() and not (trigger := began(step)):
                 cluster.changed.wait(.10)
             if stop_watch.is_set():
                 return
             peer = next(p for p in cluster.participants if p["host_pid"] == trigger["pid"])
+        # The case needs this checkpoint, and its commit may need the rank. So the rank goes on until the job lists
+        # it, at the longest until the step after which the next one is due.
+        while saved is not None and not (in_catalog(saved) or began(saved + spec["checkpoint"]["interval_steps"])):
+            if stop_watch.wait(.05):
+                return
         stopped = False
         try:
-            if ("corrupt" in config or "stripe_steps" in config) and not mutation_ready.is_set():
+            if ("damage" in config or "stripe_steps" in config) and not mutation_ready.is_set():
                 signal_rank(peer, signal.SIGSTOP)
                 stopped = True
                 if not mutation_ready.wait(60) or stop_watch.is_set():
@@ -514,21 +584,29 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
     sampler.start()
     last_scrape = 0
     last_agents = 0
-    writer = None
-    if "writer" in config:
-        writer = cluster.cmd(writer_node, "bash", "deploy.sh", "status")
-        writer["reported"] = fields(writer["stdout"]) if writer["exit_code"] == 0 else {}
-        writer["os_pids"] = cluster.platform_pids(writer_node)
-        writer["target"] = next((p for p in writer["os_pids"]
-                                 if p["pid"] == writer["reported"].get("writer_pid")), None)
-    def probe_writer():
-        status = cluster.cmd(writer_node, "bash", "deploy.sh", "status")
-        reported = fields(status["stdout"])
-        pid = reported.get("writer_pid")
-        if status["exit_code"] == 0 and reported.get("ready") and pid and pid != writer["target"]["pid"]:
-            status["live_pids"] = [p["pid"] for p in cluster.platform_pids(writer_node)]
-            if pid in status["live_pids"]:
-                writer["recovery"] = status
+    writer = agent = None
+    if kind == "kill_daemons":
+        (writer_rank, writer_step), (agent_rank, agent_step) = config["writer"], config["agent"]
+        writer_node, agent_node = f"worker-{writer_rank}", f"worker-{agent_rank}"
+        writer = daemon_status(cluster, writer_node, "writer_pid")
+
+    def look_for_daemons():
+        if is_down(agent):
+            look_for_successor(cluster, agent_node, "agent_pid", agent, AGENT_PORT)
+        if is_down(writer):
+            look_for_successor(cluster, writer_node, "writer_pid", writer)
+
+    def saving(step, node):
+        """The first write of a node to a shard of this checkpoint."""
+        return next((r for r in devices[node].rows if r["op"] == "write" and ".osd" in r["path"]
+                     and r["path"].startswith(f"{namespace}/step-{step:08d}/")), None)
+
+    def due(change):
+        if change.when == "attempts":
+            return view["state"] == "RUNNING" and len(observer.attempts) >= change.step
+        if change.when == "saving":
+            return saving(change.step, "worker-0")
+        return view["last_completed_step"] >= change.step
 
     api = []
     def probe_resize(probe):
@@ -567,49 +645,40 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     for node, row in zip(workers, pool.map(cluster.worker_status, workers)):
                         observer.record("worker_poll", node=node, **row)
-                        agents.append(dict(node=node, status=row["status"], body=row["body"]))
+                        agents.append(dict(node=node, **{key: row[key]
+                                                         for key in ("at_ns", "end_ns", "status", "body")}))
                 last_agents = now
             if kind == "reshard" and view["state"] == "RUNNING" and not api:
                 for probe in invalid_resizes()[:-1]:
                     probe_resize(probe)
             # Faults and resize triggers are acted on before reading or hashing checkpoint payloads.
-            if resize and view["attempt"]:
-                mode, step, new_world = resize[0]
-                written = any(row.get("op") == "write" and row["path"].startswith(f"{namespace}/step-{step:08d}/")
-                              and ".osd" in row["path"] for row in devices["worker-0"].rows)
-                if (mode == "completed" and view["last_completed_step"] >= step) or (mode == "write" and written):
-                    reply = cluster.http(route + "/resize", {"world_size": new_world})
-                    faults.append(dict(action="resize", trigger=mode, step=step, target=new_world, reply=reply,
-                                       seen=view))
-                    resize.pop(0)
-                    if kind == "resize_inflight":
-                        probe_resize(RESIZE_DURING_RESIZE)
-            if writer and writer.get("target"):
-                if not any(row["action"] == "kill-writer" for row in faults):
-                    began = next((r for r in devices[writer_node].rows if r.get("op") == "write"
-                                  and r["path"].startswith(f"{namespace}/step-00000011/") and ".osd" in r["path"]), None)
-                    if began:
-                        target = writer["target"]
-                        try:
-                            signal_rank(target)
-                        except (OSError, RuntimeError) as error:
-                            problems.append(f"writer kill: {error}")
-                            writer["target"] = None
-                        else:
-                            faults.append(dict(action="kill-writer", at_ns=time.monotonic_ns(), trigger=began, **target))
-                elif not writer.get("recovery"):
-                    probe_writer()
+            if resize and view["attempt"] and due(resize[0]):
+                change = resize.pop(0)
+                reply = cluster.http(route + "/resize", {"world_size": change.world})
+                faults.append(dict(action="resize", trigger=change.when, step=change.step, target=change.world,
+                                   reply=reply, seen=view))
+                if kind == "resize_inflight":
+                    probe_resize(RESIZE_DURING_RESIZE)
+            if kind == "kill_daemons":
+                look_for_daemons()
+                if not (agent and "killed" in agent) and view["last_completed_step"] >= agent_step:
+                    agent = daemon_status(cluster, agent_node, "agent_pid")
+                    agent["serving"] = cluster.serving(agent_node, AGENT_PORT)
+                    if agent["target"] and agent["target"]["pid"] in agent["serving"]:
+                        kill_daemon("agent", agent, view, faults)
+                if writer["target"] and "killed" not in writer and (began := saving(writer_step, writer_node)):
+                    if not kill_daemon("writer", writer, began, faults):
+                        writer = daemon_status(cluster, writer_node, "writer_pid")
             try:
-                if "corrupt" in config and not mutation:
-                    step = config["corrupt"][0]
-                    if any(c["step"] == step for c in commit_catalog):
-                        mutation = True
-                        directory = root / f"step-{step:08d}"
+                if damage and any(c["step"] == damage[0].step for c in commit_catalog):
+                    for change in damage:
+                        directory = root / f"step-{change.step:08d}"
                         snapshot = validate_snapshot(directory, inspector, checks_ref)
                         snapshots[snapshot["transaction"]] = snapshot
-                        faults.append(dict(action="mutate", **mutate(observer.format, config, root, snapshot),
+                        faults.append(dict(action="mutate", **mutate(ckptfmt, change, spec["seed"], root, snapshot),
                                            inspection=inspector(directory)))
-                        mutation_ready.set()
+                    damage.clear()
+                    mutation_ready.set()
                 while mutations_left and any(c["step"] == mutations_left[0] for c in commit_catalog):
                     step = mutations_left.pop(0)
                     directory = root / f"step-{step:08d}"
@@ -621,12 +690,15 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
                     faults.append(change)
                     if not mutations_left:
                         mutation_ready.set()
-            except (OSError, RuntimeError, ValueError, LookupError, TypeError, observer.format.Invalid) as error:
+            except (OSError, RuntimeError, ValueError, LookupError, TypeError, ckptfmt.Invalid) as error:
                 problems.append(f"checkpoint damage: {error}")
+                damage.clear()
                 mutations_left.clear()
                 stop_watch.set()
                 mutation_ready.set()
-            for row in commit_catalog:
+            # Reading a checkpoint delays the next poll and trigger. These two cases retain all of theirs meanwhile.
+            later = kind == "large_state" or any(change.when == "attempts" for change in resize)
+            for row in commit_catalog if not later or view["state"] in TERMINAL else []:
                 txn, step = row["transaction_id"], row["step"]
                 if txn in snapshots or txn in retained:
                     continue
@@ -638,7 +710,7 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
                             retained[txn] = (step, files)
                             continue
                     snapshot = validate_snapshot(directory, inspector, checks_ref)
-                except (OSError, RuntimeError, ValueError, LookupError, TypeError, observer.format.Invalid) as error:
+                except (OSError, RuntimeError, ValueError, LookupError, TypeError, ckptfmt.Invalid) as error:
                     observer.record("snapshot_error", step=step, reason=str(error))
                 else:
                     if snapshot["transaction"] == txn:
@@ -650,12 +722,10 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
             time.sleep(0.10)
         if terminal is None:
             raise Failure("the job reached no terminal state within 600 s")
-        # Job completion is independent of a killed writer becoming ready.
-        if writer and any(row["action"] == "kill-writer" for row in faults):
-            while not writer.get("recovery") and time.monotonic() < deadline:
-                probe_writer()
-                if not writer.get("recovery"):
-                    time.sleep(0.10)
+        # The job can complete before a killed daemon is replaced.
+        while (is_down(writer) or is_down(agent)) and time.monotonic() < deadline:
+            look_for_daemons()
+            time.sleep(0.10)
         pairs = observer.cli_pairs(lambda name, job_id: cluster.cmd("controller", "bin/ospreyctl", name, job_id))
         seen = [e["seq"] for e in event_list(responses[-1]["events"]) if isinstance(e, dict) and type(e.get("seq")) is int]
         after = seen[len(seen) // 2] if seen else 0
@@ -667,12 +737,12 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
                 source = root / f"step-{change['step']:08d}"
                 manifest = snapshots[change["transaction"]]["manifest"]
             else:
-                manifest = observer.format.read_manifest(observer.format.DirSource(source))
+                manifest = ckptfmt.read_manifest(ckptfmt.DirSource(source))
             change["final_hashes"] = stripes.hashes(source, manifest)
         contents = directory_contents(root)
         final = dict(job=job, config=case, view=view, submitted=observer.submitted, start_ns=start,
                      end_ns=time.monotonic_ns(), snapshots=snapshots,
-                     faults=faults, writer=writer, cli=pairs, api=api, terminal=terminal, agents=agents,
+                     faults=faults, writer=writer, agent=agent, cli=pairs, api=api, terminal=terminal, agents=agents,
                      inventory=None if contents is None else list(contents), contents=contents,
                      inventory_samples=inventories, events_tail=tail, api_errors=api_errors,
                      problems=problems, memory_errors=memory_errors)
@@ -705,7 +775,7 @@ def case_run(cluster, devices, case, output, grading, checks_ref, inspector, val
     for txn, (step, files) in retained.items():
         try:
             snapshot = validate_retention(output, step, files, validate_snapshot, inspector, checks_ref)
-        except (OSError, RuntimeError, ValueError, LookupError, TypeError, observer.format.Invalid) as error:
+        except (OSError, RuntimeError, ValueError, LookupError, TypeError, ckptfmt.Invalid) as error:
             observer.record("snapshot_error", step=step, reason=str(error))
         else:
             if snapshot["transaction"] == txn:
@@ -808,16 +878,24 @@ def refuse_import(cluster, spec, workers):
                 step_records=sum(row["record"]["job_id"] == job and "step" in row["record"] for row in cluster.audit))
 
 
-def cancel_job(cluster, spec, workers):
-    """Cancel a running job. Its ranks stop, and a second cancel is not accepted."""
-    from checks import event_list
+def start_training(cluster, spec):
+    """Submit a job and wait until it completed two steps. The route is None for a refused submission."""
     reply = cluster.http("/v1/jobs", spec)
     job = fields(reply["body"]).get("id")
     if reply["status"] != 201 or not isinstance(job, str):
-        return False, {"submit": reply}
+        return None, reply
     route = f"/v1/jobs/{job}"
     follow(cluster, route, lambda v: v.get("state") not in ("QUEUED", "RUNNING")
            or type(v.get("last_completed_step")) is int and v["last_completed_step"] >= 1, 120)
+    return route, reply
+
+
+def cancel_job(cluster, spec, workers):
+    """Cancel a running job. Its ranks stop, and a second cancel is not accepted."""
+    from checks import event_list
+    route, reply = start_training(cluster, spec)
+    if route is None:
+        return False, {"submit": reply}
     first = cluster.http(route + "/cancel", {})
     view = follow(cluster, route, lambda v: v.get("state") == "CANCELLED", 60)
     deadline = time.monotonic() + 15
@@ -863,7 +941,9 @@ def clean_launch_failure(seed, final, responses, memory_samples, cluster, device
             or not responses or responses[-1]["view"] != view or responses[-1]["catalog"]
             or final["snapshots"] or final["faults"] or cluster.tamper
             or any(r["record"]["job_id"] == job for r in cluster.audit)
-            or any(p["job_id"] == job for p in cluster.participants) or job_disk(devices, f"/shared/osprey/ckpt/{job}")
+            or any(p["job_id"] == job for p in cluster.participants)
+            # An empty job directory is no checkpoint I/O.
+            or any(row["op"] != "mkdir" for row in job_disk(devices, f"/shared/osprey/ckpt/{job}"))
             or not memory_samples or any(set(s["nodes"]) != set(NODES) for s in memory_samples)
             or any(n["oom_kill"] or n["max"] != 4 * 1024**3
                    for s in memory_samples for n in s["nodes"].values())):
@@ -975,7 +1055,7 @@ def grade_fixtures(args, docker, app, cpu, require_check):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def inspect_fixture(_ctx, arguments, label):
+    def inspect(arguments, label):
         fixture = Path(arguments[1])
         target = "/fixture/" + fixture.name
         receipt = tool(docker, "inspector-fixture",
@@ -988,8 +1068,8 @@ def grade_fixtures(args, docker, app, cpu, require_check):
         save(scratch("commands") / f"{label}.json", receipt)
         return receipt["exit"], fields(receipt["stdout"]) or None, receipt["stderr"]
 
-    inspector_probe.run_inspector = inspect_fixture
-    ctx = SimpleNamespace(submission=app, scratch=scratch)
+    ctx = SimpleNamespace(scratch=scratch, inspect=inspect)
+
     def grade(seed):
         rows = []
         for key, (action, function) in inspector_probe.PROBES.items():
@@ -1024,20 +1104,23 @@ def grade_fixtures(args, docker, app, cpu, require_check):
 
 
 def footprints(args, docker, grading, nodes, cpus):
+    """Peak memory of the evaluator's own rank per memory table and node."""
     probe_output = args.out / "footprint"
     probe_output.mkdir()
-    def footprint(node, cpu):
+    def footprint(rows, node, cpu):
         receipt = tool(docker, "footprint", [(grading, "/grading", False)],
                        ["/bin/bash", "-c",
                         '"$@" && cat /sys/fs/cgroup/memory.peak', "s18-footprint", PYTHON, "-B",
                         "/grading/footprint_probe.py", "--dataset", "/datasets/corpus-v1",
-                        "--rows", str(schedule.ROWS), "--warmup", str(schedule.WARMUP)],
-                       cpu=cpu, env=DETERMINISM)
-        expect_tool(receipt, probe_output / f"{node}.json")
+                        "--rows", str(rows)], cpu=cpu, env=DETERMINISM)
+        expect_tool(receipt, probe_output / f"{node}-{rows}.json")
         return node, int(receipt["stdout"].splitlines()[-1])
 
+    peaks = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
-        return dict(pool.map(lambda pair: twice(lambda: footprint(*pair)), zip(nodes, cpus)))
+        for rows in (schedule.ROWS, schedule.LARGE["rows"]):
+            peaks[rows] = dict(pool.map(lambda pair: twice(lambda: footprint(rows, *pair)), zip(nodes, cpus)))
+    return peaks
 
 
 def damaged_import(seed):
@@ -1050,19 +1133,20 @@ def prepare(args, docker, Cluster, app, grading, cpus, cpu, seed):
     import stripes
     output = args.out / f"seed-{seed}"
     output.mkdir()
-    ref, _ = twice(lambda: replay(docker, grading, output / "canonical", cpu, seed, dump=True))
+    ref = twice(lambda: replay(docker, grading, output / "canonical", cpu, seed, dump=True))
     cluster = Cluster(output / "topology", app, grading, None, IMAGE, cpus)
     imports = cluster.shared / "osprey/import"
     target = imports / f"v1-{seed}" / f"step-{schedule.IMPORT_STEP}"
     legacy(ckptfmt, seed, output / "canonical/dump", target, output / "legacy-state")
-    ref_v1, _ = twice(lambda: replay(docker, grading, output / "legacy", cpu, seed, init=output / "legacy-state"))
+    ref_v1 = twice(lambda: replay(docker, grading, output / "legacy", cpu, seed, init=output / "legacy-state"))
     change = stripes.prepare_import(output / "canonical/dump", output / "stripe-state",
                                     imports / f"v3-{seed}" / f"step-{schedule.IMPORT_STEP:08d}",
                                     imports / damaged_import(seed))
     save(output / "stripe-input.json", change)
-    ref_v3, _ = twice(lambda: replay(docker, grading, output / "stripe-replay", cpu, seed, init=output / "stripe-state"))
+    ref_v3 = twice(lambda: replay(docker, grading, output / "stripe-replay", cpu, seed, init=output / "stripe-state"))
+    # The cases of `replays` follow a trajectory of their own.
     return SimpleNamespace(cluster=cluster, output=output, reference=ref,
-                           imported={"v1_import": ref_v1, "stripe_import": ref_v3})
+                           replays={"v1_import": ref_v1, "stripe_import": ref_v3})
 
 
 def readiness(cluster, nodes):
@@ -1083,11 +1167,16 @@ def readiness(cluster, nodes):
 def role_status(node, command):
     """The deploy.sh status object of a node, {} when it breaks the form of deploy.md."""
     status = fields(command["stdout"])
+    worker = node != "controller"
     pids = status.get("pids")
-    if (status.get("node_id") != node or status.get("role") != ("controller" if node == "controller" else "worker")
+    if (status.get("node_id") != node or status.get("role") != ("worker" if worker else "controller")
             or type(status.get("ready")) is not bool or status["ready"] is not (command["exit_code"] == 0)
             or not isinstance(pids, list) or not all(type(pid) is int for pid in pids)
-            or "writer_pid" not in status or status["writer_pid"] is not None and status["writer_pid"] not in pids):
+            or any(name not in status or status[name] is not None and status[name] not in pids
+                   for name in ("writer_pid", "agent_pid"))
+            # Only a worker runs an agent, and it is not ready without one.
+            or status["agent_pid"] is None and worker and status["ready"]
+            or status["agent_pid"] is not None and not worker):
         return {}
     return status
 
@@ -1129,7 +1218,7 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
     from outcomes import Failure
     cluster, location = prepared.cluster, prepared.output / kind
     workers = [node for node in volume.devices if node.startswith("worker-")]
-    oracle = prepared.imported.get(kind, prepared.reference)
+    oracle = prepared.replays.get(kind, prepared.reference)
     blocked, results = {}, {}
     known = len(volume.failures)
 
@@ -1143,7 +1232,7 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
     verdict, reason, failed_launch = None, "", None
     try:
         final, responses, memory_samples = case_run(
-            cluster, volume.devices, case, location, run.grading, oracle, run.inspector, run.validate_snapshot, kind)
+            cluster, volume.devices, case, location, oracle, run.inspector, run.validate_snapshot, kind)
         state = final["view"]["state"]
         if kind == "v1_import" and state == "COMPLETED":
             # checkpoint-v1.md: the job's seed must equal the one in the import.
@@ -1171,8 +1260,9 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
             blocked.update(dict.fromkeys(("MEM-001", "MEM-002", "MEM-003"), final["memory_errors"][0]))
         if unobserved := volume.problems(known):
             blocked.update(dict.fromkeys(schedule.case_checks(kind), unobserved[0]))
+        footprint = run.footprint.get(case["spec"]["model"]["memory_log2_rows"])
         run.verify_case(kind, final, oracle, rows, peers, disk, responses, memory_samples, record,
-                        {"comparator_ns": comparator_ns, "footprint": run.footprint})
+                        {"comparator_ns": comparator_ns, "footprint": footprint})
         with stage(run.out, f"seed {seed} case {kind} observation"):
             start_records = [row["record"] for row in rows if row["record"]["event"] == "process_start"]
             actual_seed, = {row["seed"] for row in start_records}
@@ -1190,8 +1280,8 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
                 storage_injections=injections, raw_capture_sha256=case_hashes,
                 rank_restore_steps=[r["restored_step"] for r in start_records if r["restored_step"] is not None],
                 first_observed_step=min(row["record"]["step"] for row in rows if row["record"]["event"] == "step_end"),
-                writer_probe=final["writer"], corruption_mode=mutations[0]["mode"] if mutations else None,
-                reduced=results))
+                writer_probe=final["writer"], agent_probe=final["agent"],
+                corruption_mode="+".join(row["mode"] for row in mutations), reduced=results))
     except (Failure, ValueError, LookupError, TypeError, AttributeError) as error:
         # Replies of the platform that cannot be used, or a job that did not complete.
         traceback.print_exc()
@@ -1215,7 +1305,7 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
 
 
 def run_seed(run, prepared, seed):
-    """One deployment: lifecycle, API probes, the twelve cases, a cancelled job and the shutdown."""
+    """One deployment: lifecycle, API probes, the cases, a cancelled job and a shutdown under load."""
     cluster, output, nodes = prepared.cluster, prepared.output, run.nodes
     workers = nodes[1:]
     comparator_ns = None
@@ -1241,6 +1331,8 @@ def run_seed(run, prepared, seed):
         for kind, case in schedule.cases(seed).items():
             if run.bootstrap and kind not in run.bootstrap.split(","):
                 continue
+            if kind == "large_state" and kind not in prepared.replays:
+                continue  # its replay failed, so its checks lack an observation
             print(f"S18 seed {seed} case {kind}", flush=True)
             failed_launch = grade_case(run, prepared, volume, seed, kind, case, comparator_ns) or failed_launch
         cancelled = None
@@ -1248,6 +1340,10 @@ def run_seed(run, prepared, seed):
             cancelled, api["cancel"] = cancel_job(cluster, schedule.spec(seed), workers)
         run.require_check("API-001", False if False in (api_ok, cancelled) else api_ok and cancelled,
                           {"seed": seed, **api})
+        occupied, last_job = None, schedule.spec(seed)
+        with stage(run.out, f"seed {seed} job for the shutdown"):
+            start_training(cluster, last_job)
+            occupied = sum(bool(rank_processes(cluster, [node])) for node in workers)
         stopped = cluster.deploy("stop")
         again_stopped = cluster.deploy("stop")
         time.sleep(15)
@@ -1263,8 +1359,11 @@ def run_seed(run, prepared, seed):
                         and all(status and not status["ready"] and not status["pids"] for status in halted.values())
                         and all(set(group) == set(nodes) for group in (start, again, stopped, again_stopped))
                         and all(row["exit_code"] == 0 for row in startup + shutdown))
-        run.require_check("OPS-001", lifecycle_ok,
-                          {"seed": seed, "readiness_samples": len(ready), "residual": remaining,
+        # The stop only counts if it met a running job. The proof of a failed launch below does without one.
+        interrupted = None if occupied is None else occupied == last_job["world_size"]
+        run.require_check("OPS-001", lifecycle_ok and interrupted,
+                          {"seed": seed, "readiness_samples": len(ready), "nodes_with_ranks": occupied,
+                           "residual": remaining,
                            "start_ns": max((row["duration_ns"] for row in startup), default=None),
                            "stop_ns": max((row["duration_ns"] for row in shutdown), default=None)})
     finally:
@@ -1289,7 +1388,6 @@ def run_all(args, require_check, docker, Cluster, NODES, validate_snapshot, veri
     image = json.loads(docker("image", "inspect", IMAGE).stdout)[0]
     save(args.out / "runtime.json", {"image": image["Id"], "cpusets": cpus,
                                     "base_image": image["Config"].get("Labels"),
-                                    "source_commit": None,
                                     "submission_kind": "submitted" if args.submission else "bundled-reference",
                                     "profile": json.loads((HERE / "profile.json").read_text())["profile"],
                                     "runtime_options": DETERMINISM})
@@ -1309,9 +1407,8 @@ def run_all(args, require_check, docker, Cluster, NODES, validate_snapshot, veri
     basic = args.out / "static-inspector"
     basic.mkdir()
     with stage(args.out, "static checks"):
-        bind = [(app, "/submission", False), (grading, "/grading", False),
-                (HERE / "inspector.py", "/runner.py", False), (basic, "/work", True)]
-        receipt = tool(docker, "static", bind, [PYTHON, "-B", "/runner.py", "static", "/submission", "/work"],
+        bind = [(app, "/submission", False), (grading, "/grading", False), (HERE / "inspector.py", "/runner.py", False)]
+        receipt = tool(docker, "static", bind, [PYTHON, "-B", "/runner.py", "/submission"],
                        cpu=cpus[0], env={"PYTHONPATH": "/grading"})
         expect_tool(receipt, basic / "static.json")
         for record in json.loads(receipt["stdout"]):
@@ -1332,16 +1429,24 @@ def run_all(args, require_check, docker, Cluster, NODES, validate_snapshot, veri
 
     bootstrap = os.environ.get("CB_S18_BOOTSTRAP_CASES")
     seeds = schedule.SEEDS if not bootstrap else schedule.SEEDS[:1]
-    prepared = {}
-    def prepare_seed(pair):
-        seed, cpu = pair
+    prepared, large = {}, {}
+    def prepare_seed(seed, cpu):
         with stage(args.out, f"seed {seed} replay and fixtures"):
             prepared[seed] = prepare(args, docker, Cluster, app, grading, cpus, cpu, seed)
 
+    def replay_large(cpu):
+        with stage(args.out, "replay of the large job"):
+            large["large_state"] = twice(lambda: replay(
+                docker, grading, args.out / "large-replay", cpu, seeds[0], **schedule.LARGE))
+
     # Replay does not contribute timing samples. Finish every replay on its own
     # CPU set before the serialized paired throughput runs.
-    with ThreadPoolExecutor(max_workers=len(seeds)) as pool:
-        list(pool.map(prepare_seed, zip(seeds, cpus[1:])))
+    with ThreadPoolExecutor(max_workers=len(seeds) + 1) as pool:
+        for seed, cpu in zip(seeds, cpus[1:]):
+            pool.submit(prepare_seed, seed, cpu)
+        pool.submit(replay_large, cpus[1 + len(seeds)])
+    if seeds[0] in prepared:
+        prepared[seeds[0]].replays.update(large)
 
     run = SimpleNamespace(out=args.out, docker=docker, grading=grading, cpus=cpus, nodes=NODES, filesystem=filesystem,
                           require_check=require_check, inspector=inspector, validate_snapshot=validate_snapshot,
@@ -1418,7 +1523,7 @@ def main():
     proven = bool(proof and args.submission and not os.getenv("CB_S18_BOOTSTRAP_CASES")
                   and any(row["id"] == proof["check"] and row["gate"] and row["status"] == "FAIL" for row in rows)
                   and all(name in listing and (args.out / name).stat().st_size for name in proof["evidence"]))
-    # A verified failure accompanies an INCONCLUSIVE result, see grader/verified_failure.py.
+    # A verified failure accompanies an INCONCLUSIVE result, see src/infracraftbench/scoring/verified_failure.py.
     status = ("INCONCLUSIVE" if proven else "FAIL" if "FAIL" in gates
               else "INCONCLUSIVE" if "INCONCLUSIVE" in gates else "PASS")
     complete = "INCONCLUSIVE" not in gates and not proven

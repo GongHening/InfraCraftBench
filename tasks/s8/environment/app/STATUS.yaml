@@ -1,5 +1,4 @@
 task: S8
-variant: p000
 claims:
 - req: REQ-S8-TXN-001
   status: not_done
@@ -14,6 +13,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S8-TXN-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S8-TXN-005
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -41,7 +44,15 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S8-NS-007
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S8-IO-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S8-IO-002
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -154,6 +165,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S8-CLONE-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S8-CLONE-003
   status: not_done
   p_pass: 0.0
   evidence: []

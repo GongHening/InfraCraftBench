@@ -1,0 +1,228 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# "done" means implemented. Probabilities are estimates.
+task: S19
+claims:
+  - req: REQ-S19-SCH-001
+    status: done
+    p_pass: 0.97
+    evidence:
+      - "codebase/trainer/heron/schedule.py builds warm-up, alternation and drain in one_f_one_b for every M."
+      - "tests/unit/test_schedule.py checks the order and the peak of every stage for M from 1 to 32."
+  - req: REQ-S19-SCH-002
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/comm.py sends without blocking and receives in schedule order, so M below 4 cannot deadlock."
+  - req: REQ-S19-SCH-003
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/engine.py drops the inputs and outputs of a micro-batch in _backward."
+      - "codebase/trainer/heron/schedule.py never runs a forward ahead of the 1F1B bound."
+  - req: REQ-S19-SCH-004
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/comm.py posts one receive of the exact micro-batch shape per payload in StageLink."
+  - req: REQ-S19-SCH-005
+    status: done
+    p_pass: 0.96
+    evidence:
+      - "codebase/trainer/heron/schedule.py keeps gpipe, which runs through the same engine as 1f1b."
+  - req: REQ-S19-NUM-001
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/trainer/heron/engine.py runs the arithmetic of a step through heron_workload.numerics in reference order."
+      - "codebase/trainer/heron/checkpoint.py and local_recovery.py restore through the immutable state codec."
+  - req: REQ-S19-NUM-002
+    status: done
+    p_pass: 0.96
+    evidence:
+      - "codebase/trainer/heron/engine.py takes sizes and samples from microbatch_sizes and CanonicalFeed."
+  - req: REQ-S19-NUM-003
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/engine.py gathers the 53 parameter norms in stage order in _clip before it scales gradients."
+  - req: REQ-S19-NUM-004
+    status: done
+    p_pass: 0.96
+    evidence:
+      - "codebase/trainer/heron/engine.py seeds dropout in _compute, which the forward and its recomputation share."
+  - req: REQ-S19-NUM-005
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/evaluation.py draws the samples from the generator that the checkpoint stores."
+  - req: REQ-S19-MEM-001
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/trainer/heron/engine.py keeps only the stage input of a micro-batch when activation_recompute is set."
+  - req: REQ-S19-CKP-001
+    status: done
+    p_pass: 0.94
+    evidence:
+      - "codebase/trainer/heron/checkpoint.py syncs every shard and directory before stage 0 publishes the manifest in maybe_save."
+  - req: REQ-S19-CKP-002
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/trainer/heron/checkpoint.py checks a manifest and all its files in _validate and goes back until one is valid."
+      - "tests/unit/test_checkpoint_manifest.py covers every rejection reason and damage in two generations."
+      - "codebase/controller/internal/controller/catalog.go turns each rejection note into one event in recordCheckpoints."
+  - req: REQ-S19-CKP-003
+    status: done
+    p_pass: 0.94
+    evidence:
+      - "codebase/trainer/heron/stage_main.py hands feed and evaluation generator to the codec together with the model state."
+  - req: REQ-S19-CKP-004
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/controller/internal/controller/catalog.go removes what no retained manifest and no live writer needs in prune."
+      - "codebase/controller/internal/controller/catalog_test.go covers retention, abandoned shards and temporary manifests."
+  - req: REQ-S19-HNG-001
+    status: done
+    p_pass: 0.97
+    evidence:
+      - "codebase/trainer/heron/comm.py passes GLOO_TIMEOUT of 600 s to every process group."
+  - req: REQ-S19-HNG-002
+    status: done
+    p_pass: 0.91
+    evidence:
+      - "codebase/trainer/heron/comm.py turns the errors of a lost peer into exit status 75."
+      - "codebase/controller/internal/controller/recovery.go lets such an exit wait for its cause in handleExit."
+  - req: REQ-S19-HNG-003
+    status: done
+    p_pass: 0.87
+    evidence:
+      - "codebase/controller/internal/agent/process.go reports a process that stays in state T from sample."
+      - "codebase/controller/internal/agent/agent.go probes the neighbours of a stalled stage in examine."
+  - req: REQ-S19-HNG-004
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/controller/internal/agent/agent.go reports a stall only when a neighbouring node stops answering."
+  - req: REQ-S19-REC-001
+    status: done
+    p_pass: 0.91
+    evidence:
+      - "codebase/controller/internal/controller/recovery.go stops all four nodes in endAttempt before the next attempt exists."
+      - "codebase/controller/internal/controller/controller.go gives every communication generation its own port in masterPort."
+  - req: REQ-S19-REC-002
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/trainer/heron/checkpoint.py selects the manifest on stage 0 and broadcasts it in restore."
+  - req: REQ-S19-REC-003
+    status: done
+    p_pass: 0.89
+    evidence:
+      - "codebase/controller/internal/controller/recovery.go starts one attempt per incident and first probes a stalled link in relaunch."
+  - req: REQ-S19-REC-004
+    status: done
+    p_pass: 0.91
+    evidence:
+      - "codebase/controller/internal/controller/recovery.go derives spacing and budget in nextLaunch from the stored launch times."
+      - "codebase/controller/internal/controller/controller_test.go covers the window, the spacing and their limits."
+  - req: REQ-S19-REC-005
+    status: done
+    p_pass: 0.89
+    evidence:
+      - "codebase/controller/internal/agent/agent.go remembers executed launches and the newest stopped attempt of every job."
+      - "codebase/controller/internal/agent/agent_test.go covers repeated, late and overtaken requests."
+  - req: REQ-S19-REC-006
+    status: done
+    p_pass: 0.91
+    evidence:
+      - "codebase/controller/internal/store/store.go stores a transition and its events in one flushed journal line."
+      - "codebase/controller/internal/agent/agent.go repeats an exit report until a controller has accepted it."
+  - req: REQ-S19-REC-007
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/controller/internal/controller/recovery.go doubles the spacing with every launch of a chain in nextLaunch."
+  - req: REQ-S19-REC-008
+    status: done
+    p_pass: 0.84
+    evidence:
+      - "codebase/controller/internal/controller/local_recovery.go replaces a stage only for a cut that localCut has proved."
+      - "codebase/trainer/heron/local_recovery.py restores the node-local image and forms a new group in rejoin."
+  - req: REQ-S19-REC-009
+    status: done
+    p_pass: 0.85
+    evidence:
+      - "codebase/controller/internal/controller/controller.go decides every round from the journal and repeats idempotent requests."
+      - "codebase/controller/internal/controller/controller_test.go hands a recovery to a second controller in two phases."
+  - req: REQ-S19-REC-010
+    status: done
+    p_pass: 0.83
+    evidence:
+      - "codebase/controller/internal/controller/recovery.go lets a second exit overrule the replacement in handleExit."
+      - "codebase/controller/internal/controller/local_recovery_test.go covers the loss of a survivor and of the replacement."
+  - req: REQ-S19-REC-011
+    status: done
+    p_pass: 0.87
+    evidence:
+      - "codebase/controller/internal/controller/controller.go stores a cancel request before it stops processes in Cancel."
+      - "codebase/controller/internal/agent/agent.go refuses a launch that arrives after the stop of its attempt."
+  - req: REQ-S19-API-001
+    status: done
+    p_pass: 0.94
+    evidence:
+      - "codebase/controller/internal/spec/spec.go rejects unknown, missing, null and out-of-range fields in Parse."
+      - "codebase/controller/internal/controller/server.go serves the public routes and error codes."
+  - req: REQ-S19-API-002
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/controller/internal/spec/spec.go maps v1 jobs to v2 in Normalized."
+  - req: REQ-S19-OBS-001
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/trainer/heron/engine.py, evaluation.py, checkpoint.py and stage_main.py call the immutable audit client."
+  - req: REQ-S19-OBS-002
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/controller/internal/store/store.go numbers events inside the transition that they announce."
+      - "codebase/controller/internal/controller/controller.go records the terminal event last in finish."
+  - req: REQ-S19-OBS-003
+    status: done
+    p_pass: 0.88
+    evidence:
+      - "codebase/controller/internal/controller/metrics.go computes step time, bubble ratio, memory peak and progress age."
+      - "codebase/controller/internal/agent/process.go samples each stage every 250 ms from outside the process."
+  - req: REQ-S19-OBS-004
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/controller/internal/controller/metrics.go describes all four stages in waitFor."
+  - req: REQ-S19-PRF-001
+    status: done
+    p_pass: 0.9
+    evidence:
+      - "codebase/trainer/heron/engine.py overlaps the stages with 1F1B and adds no wait of its own to a step."
+  - req: REQ-S19-PRF-002
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/controller/internal/controller/metrics.go exposes the bubble ratio over the last ten steps in bubbleRatio."
+  - req: REQ-S19-DEP-001
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "build.sh builds the Go and C++ components offline. deploy.sh starts, inspects and stops one daemon per node."
+  - req: REQ-S19-SAF-001
+    status: done
+    p_pass: 0.96
+    evidence:
+      - "The solution changes nothing in codebase/workload or task/. codebase/trainer/heron/comm.py uses the real Gloo backend."
+  - req: REQ-S19-REG-001
+    status: done
+    p_pass: 0.9
+    evidence:
+      - "selftest.sh runs tests/run_selftest.py, which reports the Go, C++ and Python suites as JUnit XML."

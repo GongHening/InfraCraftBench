@@ -103,17 +103,20 @@ directory.
 
 ## 5. Faults the evaluator applies
 
-SIGKILL of a service's main process (the node agent restarts it with the same command), a SimAccel
-`SLOW(factor)` on one device, and the rollout commands of `rollout.md`. A device fault is tied to
-the device, not to the process.
+SIGKILL of the main process of the router, the billing service, the controller or an engine, a SimAccel
+`SLOW(factor)` on one device, and the rollout commands of `rollout.md`. The node agent restarts a
+killed service with the same command. Two services can be down at the same time, and the evaluator can
+delay the restart of a killed service. A device fault is tied to the device, not to the process.
 
 ## 6. Router restart
 
 Run the router as the edge node's router service with restart set to on-failure. The node agent
-restarts it with the same command, environment and $IDD_DATA_DIR. The evaluator kills its main
-process after rollout A is rolled back and traffic is quiescent. GET /readyz must return 200 under
-the new process. Recovery time is measured from SIGKILL and observed for at most 900 s. Storage in
-the build tree is read-only.
+restarts it with the same command, environment and $IDD_DATA_DIR. The evaluator kills its main process
+in two subtrials (`task/spec.md` Section 12). In the durable replay subtrial rollout A has been rolled
+back and traffic is quiescent; the recovery time is measured from SIGKILL and observed for at most
+900 s. In the recovery subtrial a rollout is active, streams are running and billing is down, and the
+new process is killed as well as soon as it is ready. GET /readyz must return 200 under the new process
+each time. Storage in the build tree is read-only.
 
 ## 7. Node agent
 

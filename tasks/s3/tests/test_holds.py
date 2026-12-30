@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -14,7 +15,8 @@ from unittest.mock import Mock, patch
 from cluster import ClockTrace
 from compact_plan import case_matrix
 from evaluate import read_lines
-from observe import PhaseObserver
+from observe import SHARDS, PhaseObserver
+from prepare import sha
 from score import Record, Unobserved
 
 
@@ -135,6 +137,130 @@ class HoldTest(unittest.TestCase):
         self.store.installed = {}
         with self.assertRaisesRegex(ValueError, "no installed remote"):
             self.observer.capture_adopted(row)
+
+
+class GenerationTest(unittest.TestCase):
+    """The driver's readers and the damage it does, with real files and locks in both tiers."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.trace = ClockTrace(root / "host.jsonl")
+        self.addCleanup(self.trace.out.close)
+        self.blob = SimpleNamespace(objects=root / "objects", lock=threading.RLock(), index={}, manifest_window=None)
+        self.observer = observer = PhaseObserver.__new__(PhaseObserver)
+        observer.cluster = SimpleNamespace(job="job", steps=44, shared=root, blob=self.blob, trace=self.trace,
+                                           audit=SimpleNamespace(rows=[]))
+        observer.cv, observer.ended = threading.Condition(), threading.Event()
+        observer.fired, observer.errors, observer.readers, observer.inspected = [], [], {}, set()
+        observer.commits = [{"step": 15}]
+        observer.peer, observer.capture, observer.capture_adopted = Mock(return_value="worker-3"), Mock(), Mock()
+
+    def plan(self, identity, step):
+        """Arm the faults of a case and return the one that concerns the generation."""
+        self.observer.faults = next(case for case in case_matrix() if case["id"] == identity)["faults"]
+        return next(fault for fault in self.observer.faults
+                    if step == fault.get("checkpoint_step", fault["trigger_step"]))
+
+    def write(self, step):
+        """A generation of 17 files whose content does not matter here. Return its local directory."""
+        for index, rel in enumerate(("manifest.json", *SHARDS)):
+            for tier in (self.observer.cluster.shared / "ckpt", self.blob.objects):
+                path = tier / "job" / str(step) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(bytes([index]) * 2048)
+            self.blob.index[f"job/{step}/{rel}"] = {"version": f"v{index}"}
+        return self.observer.cluster.shared / "ckpt/job" / str(step)
+
+    def report(self, phase, step, **fields):
+        row = {"job": "job", "attempt": "a", "rank": 3, "phase": phase, "step": step, **fields}
+        with patch("observe.occupancy", return_value=0):
+            self.assertEqual(self.observer.observe(os.getpid(), 65534, row), b"OK")
+
+    def open_reader(self, fault):
+        for _ in range(2):
+            self.report("manifest_durable", fault["trigger_step"], path="/shared/ckpt/job")
+        deadline = time.monotonic() + 5
+        while not self.observer.fired and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.observer.fired, [fault])
+
+    def erasable(self, directory):
+        """Whether nobody holds a lock on the generation."""
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    def rows(self, op):
+        return [row for row in read_lines(self.trace.path) if row["op"] == op]
+
+    def test_a_reader_holds_its_lock_until_the_planned_commit(self):
+        fault, directory = self.plan("sut-reader-31", 15), self.write(15)
+        self.open_reader(fault)
+        self.assertFalse(self.erasable(directory))
+        (self.blob.objects / "job/15" / SHARDS[0]).unlink()
+        self.observer.commits.append({"step": fault["release_step"]})
+        self.observer.readers[15].join(5)
+        self.assertTrue(self.erasable(directory))
+        release, = self.rows("reader_release")
+        self.assertEqual((release["requested"], release["reached"]), (fault, True))
+        intact, lost = directory / "manifest.json", directory / SHARDS[0]
+        self.assertEqual(release["files"]["manifest.json"], [intact.stat().st_ino, sha(intact), "v0", sha(intact)])
+        self.assertEqual(release["files"][SHARDS[0]], [lost.stat().st_ino, sha(lost), None, None])
+        self.assertEqual(len(release["files"]), 17)
+
+    def test_the_last_reader_closes_only_after_the_terminal_state(self):
+        fault, directory = self.plan("sut-reader-31", 31), self.write(31)
+        self.open_reader(fault)
+        self.assertFalse(self.erasable(directory))
+        self.observer.settle()
+        self.assertTrue(self.erasable(directory))
+        self.assertTrue(self.rows("reader_release")[0]["reached"])
+        self.assertEqual(self.observer.errors, [])
+
+    def test_a_release_step_counts_once_all_four_ranks_have_completed_it(self):
+        fault = self.plan("sut-reader-31", 7)
+        self.observer.ended.set()
+        for rank in range(4):
+            self.assertFalse(self.observer.await_release(fault))
+            self.observer.cluster.audit.rows.append(("worker", 1, {"event": "step_end", "step": 33, "rank": rank}))
+        self.assertTrue(self.observer.await_release(fault))
+
+    def test_a_generation_that_stays_locked_exclusively_is_reported(self):
+        fault, directory = self.plan("sut-reader-31", 15), self.write(15)
+        lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with patch("observe.time.monotonic", side_effect=[0, 0, 11]):
+            self.observer.read_generation({"job": "job", "step": 15}, fault)
+        self.assertEqual([row["op"] for row in read_lines(self.trace.path)], ["reader_blocked"])
+        self.assertEqual((self.observer.fired, self.observer.errors), ([], []))
+
+    def test_damage_changes_one_byte_of_one_copy_of_two_files(self):
+        fault, _ = self.plan("sut-repair-127", 15), self.write(15)
+        before = self.observer.identities("job/15")
+        self.report("after_step_end", fault["trigger_step"])
+        damage, = self.rows("damage_one_copy")
+        changed = {(rel, column) for rel, row in damage["files"].items() for column in range(4)
+                   if row[column] != before[rel][column]}
+        self.assertEqual(changed, {(fault["local_file"], 1), (fault["remote_file"], 3)})
+
+    def test_the_first_read_of_a_cohort_is_inspected(self):
+        _, directory = self.plan("sut-repair-31", 15), self.write(15)
+        with self.assertRaisesRegex(ValueError, "no shared generation pin"):
+            self.report("after_first_state_read", 15, attempt="b")
+        lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        for attempt, rank in (("b", 3), ("b", 0), ("c", 0)):
+            self.report("after_first_state_read", 15, attempt=attempt, rank=rank)
+        self.assertEqual([(row["attempt"], row["step"]) for row in self.rows("repair_read")], [("b", 15), ("c", 15)])
 
 
 class PeerTest(unittest.TestCase):

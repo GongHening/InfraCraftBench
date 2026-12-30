@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Append API readiness and authentication smoke checks to the component JUnit XML."""
 from __future__ import annotations
 

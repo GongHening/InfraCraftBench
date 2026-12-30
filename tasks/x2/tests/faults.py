@@ -1,31 +1,24 @@
 """Inject bounded role, worker, storage, and virtual device failures."""
-from contextlib import contextmanager, ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
+import itertools
 import json
 import subprocess
 import threading
 import time
 
-from common import NS, need, require
+from common import NS, need, percentile, require
 from performance import load_coverage, observed_p99
 import predicates as pred
 
 from cluster import write_json
+from isolation import (ask_without, check_documents, check_probes, check_report, disconnected, follow_topology,
+                       replica_sets, retrieve_documents)
 from operations import seed_question
-from quality import frozen_devices
+from quality import CORPUS, frozen_devices
+from retrieval import stream_shape
 from stateful import same_version, status
-
-
-@contextmanager
-def disconnected(cluster, roles):
-    owned = [(cluster.names[role], role) for role in roles]
-    with ExitStack() as restore:
-        for name, role in owned:
-            cluster.dc("network", "disconnect", cluster.network, name)
-            restore.callback(cluster.dc,"network","connect","--alias",role,cluster.network,name)
-        # Docker state is the admission receipt that the target really lost this network.
-        need(all(cluster.network not in cluster.inspect(name)["NetworkSettings"]["Networks"] for name, _ in owned),
-             "partition not confirmed by Docker")
-        yield
 
 
 def fault_rpc(cluster, worker, method, content=None):
@@ -41,7 +34,6 @@ def fault_rpc(cluster, worker, method, content=None):
 
 
 K = 10
-STATES = ("serving", "catching_up", "down")
 
 
 def queries(work, purpose, count=24):
@@ -131,32 +123,6 @@ def shard_loss(grade, work):
     grade.trial("X2-FT-002",missing)
 
 
-def check_report(report, plan):
-    """The topology report names the instances of the plan on their workers. Returns {shard instance: state}."""
-    actual = {name:(spec[3], spec[2]) for name,spec in plan.items() if spec[1] == "shard"}
-    replicas = [(int(shard["shard"]), replica) for shard in report["shards"] for replica in shard["replicas"]]
-    reported = {replica["pod"]:(shard, replica["worker"]) for shard,replica in replicas}
-    require(len(replicas) == len(reported) and reported == actual, f"reported replicas {reported} differ from {actual}")
-    states = {replica["pod"]:replica["state"] for _,replica in replicas}
-    require(set(states.values()) <= set(STATES), f"unknown replica state in {states}")
-    appliers = report["appliers"]
-    require(appliers and all(row["pod"] in plan and plan[row["pod"]][2] == row["worker"] for row in appliers),
-            f"reported appliers {appliers} differ from the running instances")
-    return states
-
-
-def follow_topology(work, isolated):
-    """Poll until exactly the isolated replicas are reported as not serving. The limit is 30 s after the change."""
-    changed = time.monotonic()
-    while True:
-        asked = time.monotonic() - changed
-        states = check_report(work.ok(work.admin("topology","topology"),"topology report"), work.cluster.plan)
-        if {pod for pod,state in states.items() if state != "serving"} == set(isolated):
-            return asked
-        require(asked < 30, f"30 s after the change the report still says {states}, isolated: {sorted(isolated)}")
-        time.sleep(.5)
-
-
 def topology(grade, work):
     def measure():
         cluster = work.cluster
@@ -204,7 +170,7 @@ def slow_worker(grade, work):
         late = pred.late_after_50_ms(case, ops)
         ctx = pred.context(grade.runtime(case), case)
         verified = sum(pred.verify_load_response(ctx, case, op) for op in ops)
-        upper = pred.percentile([pred.latency(case,op) for op in ops],99)
+        upper = percentile([pred.latency(case,op) for op in ops],99)
         return {"p99_ms": observed_p99(upper), "slow_worker_p99_ms": upper,
                 "queries": len(delayed), "observed_pauses_s": injection,
                 "pause_load": load_coverage(case, {"fault:worker-delay"}, pauses),
@@ -213,59 +179,88 @@ def slow_worker(grade, work):
 
 
 def partition_churn(grade, work):
+    """Change documents while one replica of every shard is isolated and what the coordinating instances remember of
+    it is lost, then let exactly these replicas answer alone."""
     cluster = work.cluster
-    affected = on_worker(cluster,"w4")
+    isolated, others = replica_sets(work)
     docs = [work.doc("alpha",430000+i) for i in range(24)]
+    changed = [work.doc("alpha",doc.index,1) for doc in docs[:12]] + [work.doc("alpha",430100+i) for i in range(8)]
     initial = work.parallel(work.put,docs)
-    with disconnected(cluster,affected):
-        changed = [work.doc("alpha",d.index,1) for d in docs[:12]]
-        replacements = work.parallel(work.put,changed)
-        deletes = work.parallel(work.remove,docs[12:])
+    steps = [(work.put,doc) for doc in changed] + [(work.remove,doc) for doc in docs[12:]]
+    steps = [steps[::2], steps[1::2]]
+    replies = []
+    with disconnected(cluster,isolated):
+        for number, half in enumerate(steps):
+            if number:
+                cluster.restart(["ingest","gateway-0","gateway-1"])
+            replies += work.parallel(lambda step:step[0](step[1]),half)
     time.sleep(3.02)
-    reports = work.parallel(lambda d:work.query(work.first(d),purpose="fault:partition-verify",k=10,
-                                               condition={"doc_id_prefix":d.doc_id}),changed + docs[12:])
+    written = [(doc, call == work.put) for call,doc in steps[0] + steps[1]]
+    expected = [(doc, work.body(reply).get("version") if live else None) for (doc,live),reply in zip(written,replies)]
+    asked = [doc for doc,_ in expected]
+    rejoined = retrieve_documents(work,asked,"fault:partition-verify")
+    recovered = follow_topology(work,())
+    alone = ask_without(work,others,asked,"fault:partition-alone")
 
     def healed():
-        require(all(r[0] in (200,201) for r in initial+replacements+deletes),"churn rejected while one replica was unreachable")
-        for d,new,retrieved in zip(changed,replacements,reports):
-            version = work.ok(new,"acknowledged overwrite")["version"]
-            rows = work.ok(retrieved,"retrieve after heal")["results"]
-            require(rows and all(r["doc_version"] == version for r in rows),f"stale results after replica rejoined: {d.doc_id}")
-        require(all(not work.ok(r,"deleted document after heal")["results"] for r in reports[len(changed):]),
-                "deleted version reappeared after replica rejoined")
-        return {"overwrites":len(changed),"deletes":len(deletes)}
+        require(all(reply[0] in (200,201) for reply in initial+replies),"churn rejected while one replica of each shard was isolated")
+        check_documents(work,expected,rejoined,"3 s after the partition")
+        check_documents(work,expected,alone,"replicas that had been isolated")
+        return {"isolated":isolated, "writes":len(expected), "deletes":len(docs[12:]), "serving_again_s":recovered}
     grade.trial("X2-FT-004",healed)
 
 
 def pipeline_crash(grade, work):
+    """Kill the ingest instance twice while six clients keep writing."""
     cluster = work.cluster
-    crash_docs = [work.doc("gamma",431000+i) for i in range(24)]
     usage0 = work.usage("gamma","pipeline:usage-before")
-    worker_thread = threading.Thread(target=lambda:cluster.restart(["ingest"]))
-    worker_thread.start()
-    crash_acks = work.parallel(lambda d:work.put(d,"pipeline:during",retries=3),crash_docs)
-    worker_thread.join()
+
+    def write(writer, stop):
+        """Every fourth document has several chunks, the others are one sentence. Every third one is overwritten."""
+        rows = []
+        for number in itertools.count():
+            index = (840000 if number%4 else 460000) + 1000*writer + number
+            for revision in range(1 + (number%3 == 2)):
+                doc = work.doc("gamma",index,revision)
+                rows.append((doc,work.put(doc,"pipeline:during",retries=3)))
+                time.sleep(.04)
+            if stop.is_set():
+                return rows
+
     after_docs = [work.doc("gamma",431100+i) for i in range(12)]
-    acks = work.parallel(lambda d:work.put(d,"pipeline:after"),after_docs)
-    pairs = [(d,ack) for d,ack in zip(crash_docs+after_docs,crash_acks+acks) if ack[0] in (200,201)]
-    readbacks = work.parallel(lambda p:work.read(p[0],"pipeline:readback"),pairs)
+    with work.background(*(partial(write,writer) for writer in range(6))) as clients:
+        for _ in range(2):
+            time.sleep(.6)
+            cluster.restart(["ingest"])
+        acks = work.parallel(lambda d:work.put(d,"pipeline:after"),after_docs)
+    # Ten seconds after the last write its charge must be visible, and so must every document.
+    finished = time.monotonic()
+    writes = [row for client in clients for row in client.result()] + list(zip(after_docs,acks))
+    failed = {doc.doc_id for doc,ack in writes if ack[0] not in (200,201)}
+    last = {doc.doc_id:(doc,ack) for doc,ack in writes if doc.doc_id not in failed}
+    pairs = list(last.values())
+    readbacks = work.parallel(lambda pair:work.read(pair[0],"pipeline:readback"),pairs)
+    time.sleep(max(0,finished + 10 - time.monotonic()))
     usage1 = work.usage("gamma","pipeline:usage-after")
+    retrieve_documents(work,[doc for doc,_ in pairs],"pipeline:probe")
 
     def pipeline():
-        for (d,ack),reply in zip(pairs,readbacks):
-            require(same_version(work,d,ack,reply),"acknowledged pipeline write lost")
-            chunks = work.ok(reply,"pipeline readback")["chunks"]
-            require(len({c["chunk_id"] for c in chunks}) == len(chunks),"duplicate chunks after pipeline crash")
+        require(all(ack[0] in (200,201) for ack in acks),"pipeline did not recover")
+        require(len(pairs) >= 18,f"only {len(pairs)} documents could be written around the crashes")
+        for (doc,ack),reply in zip(pairs,readbacks):
+            require(same_version(work,doc,ack,reply),"acknowledged pipeline write lost")
         begin = work.ok(usage0,"pipeline usage before")["units"]
         end = work.ok(usage1,"pipeline usage after")["units"]
         charged = int(end["ingest_bytes"])-int(begin["ingest_bytes"])
-        acknowledged = sum(len(d.text.encode()) for d,_ in pairs)
-        # A write without any reply may or may not have been committed and charged.
-        unknown = sum(len(d.text.encode()) for d,ack in zip(crash_docs+after_docs,crash_acks+acks)
-                      if ack[0] not in (200,201) and not status(ack,503,"UNAVAILABLE"))
-        require(acknowledged <= charged <= acknowledged+unknown,"pipeline usage differs from acknowledged writes")
-        require(len(acks) == sum(r[0] in (200,201) for r in acks),"pipeline did not recover")
-        return {"attempts":len(crash_acks)+len(acks),"acknowledged":len(pairs)}
+        case = work.case("pipeline")
+        ctx = pred.context(grade.runtime(case),case)
+        acknowledged = sum(len(doc.text.encode()) for doc,ack in writes if ack[0] in (200,201))
+        # A write that failed without a definite error may or may not have been committed and charged.
+        unknown = sum(len(doc.text.encode()) for doc,ack in writes
+                      if ack[0] not in (200,201) and (doc.tenant,doc.collection,doc.doc_id) in ctx.world.tainted)
+        require(acknowledged <= charged <= acknowledged+unknown,
+                f"{charged} bytes were charged, {acknowledged} acknowledged, {unknown} more have an unknown outcome")
+        return {"writes":len(writes),"readbacks":len(pairs),"probes":check_probes(ctx,"pipeline:probe",len(pairs))}
     grade.trial("X2-FT-005",pipeline)
 
 
@@ -297,8 +292,37 @@ def blobstore_outage(grade, work):
 def device_faults(grade, work):
     cluster = work.cluster
     question = seed_question(work)
+    questions = [work.first(work.doc("alpha",CORPUS["alpha"]-1-i))[:200] for i in range(4)]
+
+    @contextmanager
+    def wiped(worker):
+        fault_rpc(cluster,worker,"Wipe")
+        yield
+
+    def strike(purpose, fault, *target):
+        """Let a fault hit long streamed answers. Returns the replies and how many streams it met."""
+        replies, ended = [], {}
+
+        def stream(number):
+            reply = work.answer(questions[number],purpose=purpose,stream=True,max_tokens=200)
+            ended[number] = time.monotonic()
+            return reply
+
+        for _ in range(3):
+            with ThreadPoolExecutor(max_workers=len(questions)) as pool:
+                streams = [pool.submit(stream,number) for number in range(len(questions))]
+                time.sleep(.2)
+                with fault(*target):
+                    struck = time.monotonic()
+                    replies += [task.result() for task in streams]
+            met = sum(end > struck for end in ended.values())
+            if met >= 2:
+                break
+        return replies, met
 
     def device():
+        waves = {"generator-w6 was isolated":strike("fault:stream:partition",disconnected,cluster,["generator-w6"]),
+                 "w5 was wiped":strike("fault:stream:wipe",wiped,"w5")}
         fault_rpc(cluster,"w5","Wipe")
         start = time.monotonic_ns()
         slow = fault_rpc(cluster,"w6","Inject",{"kind":"FAULT_SLOW","factor":8,"label":"x2-device-slow",
@@ -311,7 +335,18 @@ def device_faults(grade, work):
         successes = sum(r[0] == 200 for r in answer_results)
         require(successes >= .99*len(answer_results),f"device fault answer success {successes}/{len(answer_results)}")
         case = work.case("device-fault", device_log=frozen_devices(work,"fault"))
-        analyses = pred._answer_problems(grade.runtime(case),case,purpose="fault:device-reset")
+        rt = grade.runtime(case)
+        analyses = pred._answer_problems(rt,case,purpose="fault:device-reset")
         require(len(analyses) == successes and all(not bad for _,bad in analyses),"device failover answer differs from the oracle")
-        return {"answered":successes,"reset_device":"w5","slow_device":"w6"}
+        streams = [pred.final(case,op) for op in pred.ops_of(case,"fault:stream")]
+        for x in streams:
+            problems = stream_shape(x) if x.is_stream else [f"status {x.status} without an event stream"]
+            require(not problems,f"{x.id}: a fault broke a stream: {', '.join(problems)}")
+        checked = pred._answer_problems(rt,case,purpose="fault:stream")
+        bad = [detail for _,problems in checked for _,detail in problems]
+        require(len(checked) == len(streams) and not bad,"; ".join(bad[:3]) or "a stream has no complete answer")
+        for fault,(_,met) in waves.items():
+            need(met >= 2,f"{met} streams were under way when {fault}")
+        return {"answered":successes,"reset_device":"w5","slow_device":"w6",
+                "streams":{fault:{"answered":len(replies),"under_way":met} for fault,(replies,met) in waves.items()}}
     grade.trial("X2-FT-007",device)

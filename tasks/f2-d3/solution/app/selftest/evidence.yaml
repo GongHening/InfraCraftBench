@@ -1,7 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 # REQ -> selftest case IDs (classname.name), used to fill STATUS.yaml evidence (scripts/status.py).
-# A requirement that no case of the self-test can observe from outside (device accounting, faults, disconnects, overload, SIGTERM,
-# SLO) has no entry.
+# A requirement that no case of the self-test can observe from outside (device accounting, faults, SIGTERM, the speed objectives) has no
+# entry.
 REQ-F2-API-001:
   - api.Validation.model_and_messages_required
   - api.Validation.non_json_body
@@ -62,8 +62,13 @@ REQ-F2-USG-001:
   - stream.Usage.include_usage
   - api.Response.non_stream_fields
   - api.Examples.two_messages
+REQ-F2-CAN-001:
+  - together.Disconnect.memory_comes_back
 REQ-F2-KV-003:
   - admin.Flush.schema
+  - together.Disconnect.memory_comes_back
+REQ-F2-ERR-001:
+  - together.Overload.refused_at_once
 REQ-F2-OBS-001:
   - metrics.Names.present
   - metrics.Counters.match_requests
@@ -71,3 +76,11 @@ REQ-F2-OBS-003:
   - metrics.Counters.match_requests
 REQ-F2-DEP-001:
   - admin.Readyz.ok
+REQ-F2-BAT-001:
+  - together.Batching.late_request_joins
+REQ-F2-PRE-001:
+  - together.Memory.output_survives_preemption
+REQ-F2-PRE-003:
+  - together.Memory.small_request_passes_large_ones
+REQ-F2-OBS-004:
+  - together.Memory.output_survives_preemption

@@ -1,6 +1,6 @@
 {
   "task": "S20",
-  "profile": "single-host-v3",
+  "profile": "single-host-v4",
   "seeds": [
     52007
   ],
@@ -85,6 +85,10 @@
       "gate": true
     },
     {
+      "id": "S20-CKP-001",
+      "gate": true
+    },
+    {
       "id": "S20-STA-001",
       "gate": true
     },
@@ -102,6 +106,10 @@
     },
     {
       "id": "S20-FLT-003",
+      "gate": true
+    },
+    {
+      "id": "S20-FLT-004",
       "gate": true
     },
     {
@@ -153,6 +161,10 @@
       "gate": true
     },
     {
+      "id": "S20-REV-003",
+      "gate": true
+    },
+    {
       "id": "S20-OBS-001",
       "gate": false
     },
@@ -196,6 +208,7 @@
       "fallback-52007",
       "transport-52007",
       "starvation-52007",
+      "checkpoint-52007",
       "revision-52007"
     ],
     "cases": [

@@ -53,7 +53,7 @@ def read_replay(path, seed, steps, world):
 def observe_replay(args, seed, steps, world, environment):
     path = args.out / f"reference-{seed}-{steps}-w{world}.json"
     log_path = path.with_suffix(".log")
-    command = [str(args.python), "-I", str(HERE / "replay.py"), "--dataset", str(args.dataset.resolve()),
+    command = [str(args.python), "-I", "-B", str(HERE / "replay.py"), "--dataset", str(args.dataset.resolve()),
                "--lock", str(args.runtime_lock.resolve()), "--seed", str(seed), "--steps", str(steps),
                "--out", str(path), "--world-size", str(world)]
 
@@ -161,12 +161,13 @@ def main():
                        "--out", str(evidence_dir), "--canonical-workload", str(HERE / "oracle_workload"),
                        "--runtime-lock", str(args.runtime_lock.resolve()), "--dataset", str(args.dataset.resolve())]
             try:
-                # Driver owns bounded per-case timeouts. A full suite can exceed a single case's limit.
+                # The driver ends every case itself. This bound holds even if it runs them one after another.
                 with (args.out / "driver.log").open("wb") as log:
                     completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=False,
-                                               timeout=1800 + len(run_request["cases"]) * (
-                                                   run_request["case_timeout_seconds"]
-                                                   + run_request["extra_seconds_per_fault"] + 180))
+                                               timeout=1800 + sum(
+                                                   run_request["case_timeout_seconds"] + 180
+                                                   + run_request["extra_seconds_per_fault"] * len(case["faults"])
+                                                   for case in run_request["cases"]))
                 if completed.returncode != 0:
                     raise RuntimeError("driver failed (see driver.log), exit " + str(completed.returncode))
                 candidate = json.loads((evidence_dir / "capture.json").read_text())
@@ -183,8 +184,8 @@ def main():
                          for case in run_request["cases"] if case["id"] in collected
                          and case.get("expected_terminal") != "FAILED"}
                 if "partition" in capture["recovery_trials"]:
-                    trial = run_request["recovery_trials"]["job"]
-                    pairs.add((trial["seed"], trial["max_steps"], trial["world_size"]))
+                    config = run_request["recovery_trials"]["job"]
+                    pairs.add((config["seed"], config["max_steps"], config["world_size"]))
                 for seed, steps, world_size in sorted(pairs):
                     try:
                         references[(seed, steps, world_size)] = observe_replay(args, seed, steps, world_size, ENV)

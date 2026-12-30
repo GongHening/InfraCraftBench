@@ -1,42 +1,47 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Append a worker's stdout and stderr to the job log, one JSON record per line.
+"""Store the output of one worker while it is printed.
+
+    python3 -m trainplat.logpump JOB_ID STDOUT_FD STDERR_FD
 
 The pump holds the read ends of the worker's pipes in its own session, so the output of a worker
-survives the death of the runner that started it. A record's offset is the byte position of its
-line in the file. Text is decoded incrementally: a character split across reads is never torn.
+survives the death of the runner that started it. Text is decoded incrementally: a character split
+across reads is never torn.
 """
 from __future__ import annotations
 
 import codecs
-import json
 import os
 import selectors
+import sqlite3
 import sys
+import time
+
+from .store import Store
 
 
 def main() -> int:
-    path, descriptors = sys.argv[1], {int(sys.argv[2]): "stdout", int(sys.argv[3]): "stderr"}
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    log = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    decoders = {fd: codecs.getincrementaldecoder("utf-8")("replace") for fd in descriptors}
+    job_id, streams = sys.argv[1], {int(sys.argv[2]): "stdout", int(sys.argv[3]): "stderr"}
+    store = Store()
+    decoders = {fd: codecs.getincrementaldecoder("utf-8")("replace") for fd in streams}
     selector = selectors.DefaultSelector()
-    for fd in descriptors:
+    for fd in streams:
         selector.register(fd, selectors.EVENT_READ)
-
-    def append(fd, text):
-        if text:
-            os.write(log, (json.dumps({"stream": descriptors[fd], "text": text}) + "\n").encode())
-
     while selector.get_map():
+        records = []
         for key, _ in selector.select():
             data = os.read(key.fd, 65536)
-            if data:
-                append(key.fd, decoders[key.fd].decode(data))
-            else:
-                append(key.fd, decoders[key.fd].decode(b"", final=True))
+            text = decoders[key.fd].decode(data, final=not data)
+            if text:
+                records.append((streams[key.fd], text))
+            if not data:
                 selector.unregister(key.fd)
                 os.close(key.fd)
-    os.close(log)
+        while records:
+            try:
+                store.append_log(job_id, records)
+                records = []
+            except sqlite3.OperationalError:
+                time.sleep(1)        # the volume is full: the worker's pipe holds what it prints meanwhile
     return 0
 
 

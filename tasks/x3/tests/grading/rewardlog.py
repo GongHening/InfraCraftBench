@@ -84,6 +84,3 @@ class RewardLog:
                 require(gap + TOLERANCE_NS >= wait_ns, "reward retry %d of %s after %.3f s, required %.3f s"
                         % (number, key, gap / 1e9, wait_ns / 1e9))
         return summary
-
-    def fatal_requests(self, view):
-        return [e for e in self.for_job(view.job_id) if e.get("status") == 500 and e.get("retryable") is False]

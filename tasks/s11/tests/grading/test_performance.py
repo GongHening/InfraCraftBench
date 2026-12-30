@@ -12,10 +12,10 @@ import predicates
 
 
 class PerformanceChecks(unittest.TestCase):
-    def test_worst_per_seed_and_no_fabricated_samples(self):
+    def test_worst_observation_and_no_fabricated_samples(self):
         declarations = {"sdk_close_ms": {"check": "S11-SDK-002", "direction": "lower"}}
-        seeds = [{"seed": seed, "detail": {"python": {"sdk_close_ms": a}, "typescript": {"sdk_close_ms": b}}}
-                 for seed, (a, b) in zip(evidence.SEEDS, [(2, 7), (4, 3), (3000, 9)])]
+        seeds = [{"seed": seed, "detail": {"python": {"sdk_close_ms": 2}, "typescript": {"sdk_close_ms": 7}}}
+                 for seed in evidence.SEEDS]
         row = {"id": "S11-SDK-002", "gate": True, "seeds": seeds}
         self.assertEqual(grader.performance_metrics([row], declarations), {"sdk_close_ms": 7})
         self.assertEqual(grader.performance_metrics([dict(row, seeds=seeds[:-1])], declarations), {})
@@ -24,7 +24,7 @@ class PerformanceChecks(unittest.TestCase):
             self.assertEqual(grader.performance_metrics([row], declarations), {})
 
     def test_engine_kill_requires_observed_signal_and_model_unload(self):
-        row = dict(kind="ENGINE_KILL", target="n2", pid=42, start_ms=10, first_effect_ms=11, effects=1)
+        row = dict(kind="ENGINE_KILL", target="n2", pid=42, start_ms=10, first_effect_ms=11, effects=1, follows=None)
         self.assertEqual(predicates._faults(SimpleNamespace(faults=[row]), "ENGINE_KILL", 1), [row])
         for invalid in ({"pid": None}, {"pid": 0}, {"first_effect_ms": None}, {"first_effect_ms": 9}, {"effects": 0}):
             view = SimpleNamespace(faults=[dict(row, **invalid)])
@@ -34,26 +34,24 @@ class PerformanceChecks(unittest.TestCase):
     def test_native_performance_uses_only_observed_timings(self):
         measured = dict(ttft_p50=120, ttft_p90=450, tpot_p90=15, gap_p99=80)
         with patch.object(predicates, "_measured_latencies", return_value=measured):
-            self.assertEqual(predicates.tpot_improvement(None, None), {"tpot_p90_ms": 15, "gap_p99_ms": 80})
-            self.assertEqual(predicates.ttft_not_worse(None, None), {"ttft_p50_ms": 120, "ttft_p90_ms": 450})
+            self.assertEqual(predicates.tpot_improvement(None), {"tpot_p90_ms": 15, "gap_p99_ms": 80})
+            self.assertEqual(predicates.ttft_not_worse(None), {"ttft_p50_ms": 120, "ttft_p90_ms": 450})
 
     def test_population_mismatch_is_still_a_violation(self):
         call = {"id": "x", "oracle": {}}
         with patch.object(predicates, "mismatch", return_value="wrong token"):
             with self.assertRaises(evidence.Violation):
-                predicates._latencies([call], {"x": None}, baseline=False)
-            with self.assertRaises(evidence.Missing):
-                predicates._latencies([call], {"x": None}, baseline=True)
+                predicates._latencies([call], {"x": None})
 
     def test_slow_flush_and_resource_leak_are_distinct(self):
         stats = dict(kv_blocks_allocated=0, seqs_open=0, exports_open=0, imports_in_flight=0)
         devices = [dict(node=n, stats=dict(stats), exports=[]) for n in evidence.ENGINE_NODES]
         point = dict(label="end", devices=devices, flush=dict(status=200, sent_ms=5, ended_ms=15005))
         view = SimpleNamespace(run={"quiesce": [point]})
-        self.assertEqual(predicates.quiescent_leaks(None, view)["flush_max_ms"], 15000)
+        self.assertEqual(predicates.quiescent_leaks(view)["flush_max_ms"], 15000)
         devices[0]["stats"]["seqs_open"] = 1
         with self.assertRaises(evidence.Violation):
-            predicates.quiescent_leaks(None, view)
+            predicates.quiescent_leaks(view)
 
     def test_fast_plan_still_supplies_the_required_observations(self):
         workload = evidence.WORKLOAD
@@ -69,7 +67,7 @@ class PerformanceChecks(unittest.TestCase):
 
         mixed = schedules["mixed"]
         timed = [dict(call, scheduled_ms=call["offset_ms"]) for call in mixed]
-        population = predicates._population(timed, {}, "disagg", 0)
+        population = predicates._population(timed, "disagg", 0)
         self.assertGreaterEqual(len(population), 300)
         self.assertGreaterEqual(sum(call["body"]["max_tokens"] >= 16 for call in population), 100)
         self.assertEqual(sum(call["kind"] == "burst" for call in mixed), 30)
@@ -92,6 +90,8 @@ class PerformanceChecks(unittest.TestCase):
         self.assertEqual([(fault["kind"], fault["target"].split("-")[0]) for fault in devices["faults"]],
                          [("DEVICE_ERROR", "prefill"), ("ENGINE_KILL", "prefill"),
                           ("DEVICE_ERROR", "busiest"), ("ENGINE_KILL", "busiest")])
+        self.assertEqual([fault.get("then") for fault in devices["faults"]],
+                         [None, None, {"kind": "DEVICE_ERROR", "target": "relief-device"}, None])
         for fault in devices["faults"][2:]:
             # Placement binds long requests only. 12 of them still decoding on 3 devices put 4 on one of them.
             before = [call for call in schedules["fault-recovery"] if call["phase"] == devices["name"]
@@ -102,7 +102,11 @@ class PerformanceChecks(unittest.TestCase):
                 # The payload alone is one token per byte, and a decoded token takes at least 8.68 ms.
                 self.assertGreaterEqual(len(text.rsplit("\n", 1)[1]), 1024)
                 self.assertTrue(call["body"]["stream"])
-                self.assertGreater(call["body"]["max_tokens"] * 8.68, fault["start_ms"] - call["offset_ms"])
+                # A second failure can wait 3000 ms for streams that have not resumed yet.
+                still_open = fault["start_ms"] - call["offset_ms"] + (3000 if "then" in fault else 0)
+                self.assertGreater(call["body"]["max_tokens"] * 8.68, still_open)
+            drawn = [call["body"] for call in before if "seed" not in call["body"] and call["body"]["temperature"] > 0]
+            self.assertEqual(len(drawn), 6)
         for index, fault in enumerate(link["faults"]):
             start = fault["start_ms"]
             end = fault["end_ms"]
@@ -114,7 +118,13 @@ class PerformanceChecks(unittest.TestCase):
         cancels = [call for call in schedules["cancel"] if call["kind"] == "cancel"]
         self.assertGreaterEqual(len(cancels), 200)
         self.assertGreaterEqual(sum(call["cancel"]["mode"] == "transfer" for call in cancels), 40)
-        self.assertEqual(len(schedules["decode-migrate"]), 81)
+        migrate = schedules["decode-migrate"]
+        leading, second = [call for call in migrate if call["kind"] == "migration"]
+        self.assertEqual((len(migrate), migrate[0], migrate[-1]), (82, leading, second))
+        self.assertEqual((leading["cancel"], second["cancel"]["mode"]), (None, "migration"))
+        self.assertNotEqual(leading["body"]["messages"], second["body"]["messages"])
+        slowdowns = [fault["stream"] for fault in workload.PLANS["decode-migrate"]["faults"] if fault["kind"] == "SLOW"]
+        self.assertEqual(slowdowns, ["leading", "second"])
 
     def test_late_send_keeps_the_original_schedule(self):
         generated = dict(id="x", phase="p", kind="trace", body={"stream": True}, tenant="x",

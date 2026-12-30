@@ -74,6 +74,13 @@ void ChunkServer::corruption(const std::string& path, const Header& header) {
   std::thread([this, details, event] { scrub_alert(details, event); }).detach();
 }
 
+// The report ends with the damaged file, not with the next scrub: metadata orders another
+// repair for as long as it finds the report.
+void ChunkServer::corruption_resolved(const std::string& path) {
+  std::lock_guard<std::mutex> lock(corruption_mu_);
+  corruptions_.erase(path);
+}
+
 Response ChunkServer::corruption_inventory() {
   std::lock_guard<std::mutex> lock(corruption_mu_);
   std::string body = "[";
@@ -86,9 +93,12 @@ Response ChunkServer::corruption_inventory() {
 
 void ChunkServer::scrub_loop() {
   lower_background_priority();
-  const auto interval = std::chrono::seconds(std::max<int64_t>(1, inventory_.setting("scrub_period_s", 86400)));
+  const auto period = std::chrono::seconds(std::max<int64_t>(1, inventory_.setting("scrub_period_s", 86400)));
+  auto next = std::chrono::steady_clock::now();
   while (true) {
-    std::this_thread::sleep_for(interval);
+    // The period runs from the beginning of one pass to that of the next, however long a pass takes.
+    next = std::max(next + period, std::chrono::steady_clock::now());
+    std::this_thread::sleep_until(next);
     bool complete = false;
     auto paths = store_.containers(&complete);
     std::set<std::string> active;

@@ -82,6 +82,25 @@ is required for every canary before soaking ends.
 `aborting` or `rolled_back`; idempotent; 409
 `TERMINAL` once completed.
 
+## Restart
+
+All state that these answers show lives in `controller.state_dir`. A controller that
+is started again on that directory after a SIGKILL continues where it stopped
+(REQ-S9-CTL-001 and REQ-S9-CTL-002):
+
+* `GET /v1/rollouts` lists every rollout that was answered with 201, in order of
+  creation, with the same `id`, `model`, `version`, `root`, `strategy`, `canary`,
+  `soak_seconds`, `created_ms` and `previous_root`. A terminal rollout also keeps
+  its `state` and the `state` and `active` of its nodes.
+* In a rollout that is not terminal, `nodes` may lag until the daemons have reported
+  again. It never shows a state that the node has not reached.
+* A new rollout gets an `id` that no earlier rollout had.
+* Once `/healthz` reports ready, a request gets the answer that it would get without
+  the restart. The controller may take up to 10 s for it, to learn the state of the
+  nodes. Of several concurrent `POST /v1/rollouts` for one model at most one gets 201
+  and the others get 409 `ROLLOUT_ACTIVE`, and `previous_root` in the 201 is complete
+  and correct.
+
 ## Nodes
 
 `GET /v1/nodes` -> `{"nodes":[{"active":{"<model>":"<root>"},"id":"n01","last_report_ms":T,"releases":["<root>"],"state":"up"}]}`.

@@ -57,6 +57,12 @@ class RecordingResult(unittest.TestResult):
         super().addSkip(test, reason)
         self._record(test, "skipped", reason)
 
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:  # unittest reports no result for the test itself then
+            status = "failure" if issubclass(err[0], test.failureException) else "error"
+            self._record(subtest, status, self._exc_info_to_string(err, test))
+
 
 def python_suite():
     sys.path[:0] = [str(ROOT / "codebase/trainer"), str(ROOT / "codebase/workload")]

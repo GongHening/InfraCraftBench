@@ -1,48 +1,16 @@
-"""Evaluate the frozen S19 predicates and the declared single-host timing window."""
+"""Evaluate the predicates of evaluator/checks.json on one sealed capture."""
 import importlib
 
-import checks_ckpt
-import checks_obs
 import evidence
-from evidence import require
-
-PERF_FIRST, PERF_LAST = 4, 15
-
-
-def throughput(e, seed):
-    return checks_obs.throughput(e, seed, PERF_FIRST, PERF_LAST)
-
-
-def bubble_ratio(e, seed):
-    return checks_obs.bubble_ratio(e, seed, PERF_FIRST, PERF_LAST)
-
-
-def manifest_validation(e, seed):
-    detail = checks_ckpt.manifest_validation(e, seed)
-    case = e.case(f"corrupt-{seed}")
-    fault = e.faults(case, "byte_flip")[0]
-    originals = [commit for commit in case["commits"]
-                 if commit["step"] == fault["checkpoint_step"] and commit["rename_ns"] <= fault["at_ns"]]
-    require(len(originals) == 1, f"{case['id']}: cannot identify the original corrupted commit")
-    original = e.copied_json(originals[0]["manifest_copy"], "corrupted checkpoint before injection")
-    bad_file = e.job_root(case) + original["shards"][fault["stage"]]["dir"] + "/optim.safetensors"
-    reads = [row for row in e.jsonl(case, "hooks_path") if row["kind"] == "tensor_deserialize"
-             and row["path"] == bad_file and row["at_ns"] >= fault["at_ns"]]
-    require(not reads, f"{case['id']}: corrupted file was deserialized before fallback")
-    return detail + ". Corrupted optimizer bytes were never deserialized"
 
 
 def evaluate(request, raw, capture, source, references, reference_errors, declarations, performance_metrics,
              performance_metadata=None):
-    evaluator = evidence.Evidence(request, raw, capture, references, reference_errors, "unavailable")
-    evaluator.submission = source
+    evaluator = evidence.Evidence(request, raw, capture, references, reference_errors, source)
     rows = []
     for declaration in declarations:
         module, entrypoint = declaration["entrypoint"].split(":")
-        if declaration["id"] in {"S19-CKP-002", "S19-PRF-001", "S19-PRF-002"}:
-            predicate = globals()[entrypoint]
-        else:
-            predicate = getattr(importlib.import_module(module), entrypoint)
+        predicate = getattr(importlib.import_module(module), entrypoint)
         observations = []
         for seed in request["seeds"]:
             try:

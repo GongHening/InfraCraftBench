@@ -111,6 +111,7 @@ func startServerCap(t *testing.T, capacity int64, mod ...func(*Config)) *testSer
 	}
 	log := newFakeLog()
 	eng := engine.New(capacity)
+	eng.OwnValues()
 	eng.SetLog(log.append)
 	cfg := Config{Schema: sc, Engine: eng, Metrics: NewMetrics("kv_", "op", "code", 3), ServerName: "test",
 		Log: NewLogger("kv", "test"), Durable: log.wait, DurableLSN: log.durableLSN, LastLSN: log.lastLSN}
@@ -987,7 +988,7 @@ func (fakeCluster) Write(cmd []byte, done func(replica.Outcome)) {
 }
 
 // TestReplicatedTaskKeepsItsPath: with a cluster the log is not waited for in the server (the cluster answers
-// when the write is applied), and the write budget is used as before.
+// when the write is applied), and a write holds its share of the write budget until it is answered.
 func TestReplicatedTaskKeepsItsPath(t *testing.T) {
 	ts := startServer(t, func(cfg *Config) { cfg.Cluster = fakeCluster{} })
 	if ts.dur != nil {
@@ -1004,7 +1005,7 @@ func TestReplicatedTaskKeepsItsPath(t *testing.T) {
 	eventually(t, "the budget is returned", func() bool { return ts.budgetFree() == maxWriteBytes })
 }
 
-// TestBacklogBoundByTask: a replicated task keeps the bound of REQ-F1-RES-003 as it was, 16 MiB; a crash-recovery
+// TestBacklogBoundByTask: a replicated task uses the whole bound of REQ-F1-RES-003, 16 MiB; a crash-recovery
 // task, which keeps a private copy of what it holds, stops reading earlier.
 func TestBacklogBoundByTask(t *testing.T) {
 	d3 := startServer(t)
@@ -1051,6 +1052,7 @@ func TestWithTheRealLog(t *testing.T) {
 	persist.SegmentBytes = 2 << 20
 	t.Cleanup(func() { persist.SegmentBytes = old })
 	eng := engine.New(1 << 30)
+	eng.OwnValues()
 	store, err := persist.Open(t.TempDir(), true, eng, persist.Hooks{
 		Fatal: func(event string, err error) { panic(fmt.Sprint("log failed: ", event, ": ", err)) }})
 	if err != nil {

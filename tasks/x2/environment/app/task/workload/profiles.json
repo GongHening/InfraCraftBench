@@ -4,7 +4,7 @@
   "common": {
     "freshness_probe": "query = exact text of chunk 0 of the target version",
     "deletion_probe": "same query, sent 2000 ms or more after the removal acknowledgement",
-    "retries": "in WL-X2-BILLING, in the background load and session reads of WL-X2-UPGRADE, and in the pipeline-kill fault the evaluator retries definite-retryable errors and ambiguous failures with the same Idempotency-Key and request ID, at most 4 attempts within 5 s, with a deadline of 5 s; every other operation is a single attempt",
+    "retries": "in WL-X2-BILLING, in the background load, keyed writes and session reads of WL-X2-UPGRADE, for the writes and the session of WL-X2-REBUILD, for the requests that follow the fault in WL-X2-COMMITS, and in the pipeline-kill fault the evaluator retries definite-retryable errors and ambiguous failures with the same Idempotency-Key and request ID, at most 4 attempts within 5 s, with a deadline of 5 s; every other operation is a single attempt",
     "keys": "every evaluator operation carries an Idempotency-Key and X-Quarry-Request-Id",
     "gateways": "requests are spread over both gateways; sessions cross gateways"
   },
@@ -25,7 +25,9 @@
       "streaming_answers": 52,
       "answer_replays": 12,
       "prompt_too_long": 3,
-      "tombstone_documents": 20
+      "tombstone_documents": 20,
+      "long_streaming_answers": 8,
+      "long_answer_max_tokens": 128
     },
     "WL-X2-CHURN": {
       "tenant": "alpha",
@@ -66,8 +68,9 @@
       "retrieves_during_rebuild": 30,
       "recall_retrieves_after_switch": 24,
       "retrieve_concurrency": 8,
-      "ingests_during_rebuild": 1,
-      "deletes_during_rebuild": 1,
+      "documents_before": 24,
+      "writes": "one client, one write after the other with a pause of 50 ms, from before the request until the compaction has ended: overwrites, deletes, recreations and new documents",
+      "session": "one session during the same time, each request through the other gateway after a pause of 30 ms (300 ms after the first 1200 requests): create or overwrite one of ten one-sentence documents, retrieve it without a filter, retrieve all chunks of a document that does not change",
       "poll_ms": 250,
       "compact": "requested after SWITCHED, with one retrieve per poll"
     },
@@ -90,12 +93,13 @@
       "phases": [
         "upgrade to version 2",
         "rollback to version 1"
-      ]
+      ],
+      "keyed_writes": "one client creates, overwrites and deletes one-sentence documents of alpha throughout, one write after the other with a pause of 200 ms, through both gateways in turn"
     },
     "WL-X2-BILLING": {
       "tenant": "beta",
-      "ingests": 13,
-      "retrieves": 12,
+      "ingests": 37,
+      "retrieves": 36,
       "answers": 12,
       "streaming_answers": 6,
       "answer_max_tokens": 6,
@@ -103,7 +107,22 @@
         "reset_before_forward": 12,
         "reset_after_forward": 12,
         "reset_after_response": 12
-      }
+      },
+      "operations_during_ingest_kill": 48
+    },
+    "WL-X2-COMMITS": {
+      "tenant": "alpha",
+      "ingest_kills": 5,
+      "lost_blobstore_replies": 3,
+      "operations": 18,
+      "deadline_ms": 6000,
+      "sequence": [
+        "first attempt under the fault",
+        "read through the other gateway",
+        "repeat with the same key",
+        "read",
+        "repeat again"
+      ]
     },
     "WL-X2-VIEWS": {
       "tenant": "gamma",
@@ -138,6 +157,24 @@
         "late-follow-ups"
       ]
     },
+    "WL-X2-VIEW-RACE": {
+      "tenants": [
+        "alpha",
+        "beta",
+        "scale"
+      ],
+      "views_per_tenant": 2,
+      "clients_per_tenant": 4,
+      "documents": 44,
+      "overwrites": 14,
+      "deletes": 8,
+      "creates": 14,
+      "k": 50,
+      "follow_ups": [
+        "after the removal deadline",
+        "after the rebuild, the upgrade, the rollback and the purge"
+      ]
+    },
     "WL-X2-QUOTA": {
       "tenant": "delta",
       "neighbor": "alpha",
@@ -151,6 +188,7 @@
       },
       "byte_quota_ingests": 44,
       "count_quota_ingests": 46,
+      "overwrites_at_the_limits": 5,
       "rate_offered_factor": 2,
       "rate_duration_s": 6,
       "neighbor_retrieve_per_s": 8,

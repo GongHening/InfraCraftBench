@@ -142,10 +142,14 @@ class RecoveryTests(unittest.TestCase):
         end = 100 + 180_000_000_000
         attempt = SimpleNamespace(id="a2", started_ns=200, complete_steps=lambda: list(range(55, 59)),
                                   step_end_ns=lambda s: end - (58 - s))
-        events = dict(freeze=90, thaw=end + 1)
+        events = dict(freeze=90, coord_kill=95, thaw=end + 1, coord_start=end + 2)
         self.assertEqual(_cold_recovery(run, attempt, 55, events), 180.0)
-        with self.assertRaises(Failure):
-            _cold_recovery(run, attempt, 55, dict(events, thaw=end))
+        for early in ("thaw", "coord_start"):
+            with self.assertRaises(Failure):
+                _cold_recovery(run, attempt, 55, dict(events, **{early: end}))
+        for late in ("freeze", "coord_kill"):
+            with self.assertRaises(Missing):
+                _cold_recovery(run, attempt, 55, dict(events, **{late: 101}))
         end += 1
         self.assertGreater(_cold_recovery(run, attempt, 55, dict(events, thaw=end + 1)), 180.0)
 

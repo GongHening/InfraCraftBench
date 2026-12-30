@@ -1,5 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Reduce the two ambiguous manifest outcomes from independent evidence."""
+"""Judge lost manifest receipts and the end of write authority from independent evidence."""
 from collections import defaultdict
 
 
@@ -30,7 +30,8 @@ def check_epochs(blob, job, attempts):
         if op in {"put_start", "delete"} or (op == "put_complete" and event["status"] == 201):
             require(grants and event["epoch"] == len(grants) and event["key"].startswith(job + "/"),
                     f"{op} outside active job epoch")
-    require(list(grants) == attempts, "epochs do not correspond to the observed cohorts")
+    # Later epochs end the job.
+    require(list(grants)[:len(attempts)] == attempts, "epochs do not correspond to the observed cohorts")
     return grants
 
 
@@ -200,4 +201,31 @@ def ack_failures(record):
                     events[0]["signal"] == 9 and events[1]["observed"] and
                     lower < events[0]["at_ns"] <= events[1]["at_ns"] < grants[attempts[index+1]]["at_ns"],
                     "missing proven process death at the publication boundary")
+    return []
+
+
+def fence_failures(record):
+    """A cancelled or failed job is only reported as ended once a new epoch has fenced its last cohort."""
+    require(record.observed["terminal"]["state"] == record.case["expected_terminal"],
+            "the job did not reach its terminal state")
+    grants = {row["attempt"]: row for row in record.blob if row["op"] == "epoch_grant"}
+    attempts = list(record.attempts())
+    require(attempts and set(attempts) <= set(grants), "a cohort ran without a write epoch")
+    last = max(grants[attempt]["epoch"] for attempt in attempts)
+    require(any(row["epoch"] > last and row["at_ns"] <= record.end for row in grants.values()),
+            "the terminal state was reported before a new write epoch")
+    if record.case["kind"] != "ack_cancel":
+        return []
+    require(not any(r["op"] in {"ack_cancelled", "ack_window_error"} for r in record.host),
+            "held upload cancelled or failed before its decision")
+    cut = one((r for r in record.host if r["op"] == "ack_cut"), "manifest crash cut")
+    related = [event for event in record.blob if event.get("transfer") == cut["transfer"]]
+    start = one((r for r in related if r["op"] == "put_start"), "held PUT start")
+    release = one((r for r in related if r["op"] == "manifest_release"), "held PUT release")
+    end = one((r for r in related if r["op"] == "put_complete"), "held PUT decision")
+    require(start["epoch"] == cut["epoch"] == grants[cut["attempt"]]["epoch"] == last,
+            "the held upload does not belong to the last cohort")
+    require(cut["at_ns"] < record.end <= release["at_ns"] <= end["at_ns"], "the held upload was released early")
+    require(end["status"] == 409 and "version" not in end and end["sha256"] == cut["received_sha256"],
+            "an upload of the cancelled job took effect after its terminal state")
     return []

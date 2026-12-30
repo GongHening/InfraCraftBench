@@ -19,14 +19,14 @@ its first attempt and stays until the controller restarts.
 | osprey_checkpoint_commits_total | counter | job | committed checkpoints |
 | osprey_checkpoint_rejected_total | counter | job, reason | rejected checkpoints per validation code; all ten codes present (0 when none) |
 | osprey_checkpoint_bytes_total | counter | job | bytes of all files listed by committed manifests (shards, job-state and v3 parity when present) |
-| osprey_checkpoint_save_seconds | histogram | job | seconds from the `Engine.checkpoint` call that started a save to its commit; buckets le = 0.5, 1, 2, 5, 10, 30, 60, 120, +Inf |
+| osprey_checkpoint_save_seconds | histogram | job | seconds from the `Engine.checkpoint` call that started a save to its commit. If the attempt died before the commit was finished, `created_unix_ms` of the manifest may stand for the call; buckets le = 0.5, 1, 2, 5, 10, 30, 60, 120, +Inf |
 | osprey_reshard_total | counter | job | completed resizes |
 
 Consistency rules checked against evaluator observations (t = scrape time):
 
 * Every gauge/counter value must equal the evaluator-derived value at some
   instant in `[t - 5 s, t]` (step completion from audit records, commits from
-  manifest visibility, rejections from events, resizes from new attempts).
+  the checkpoint list, rejections from events, resizes from new attempts).
 * In every scrape `osprey_optimizer_state_bytes` has exactly one series for each
   rank 0..W-1, where W is `osprey_world_size` of the same scrape. Both change
   together on a resize.
@@ -42,4 +42,6 @@ Consistency rules checked against evaluator observations (t = scrape time):
 
 Successful XOR reconstruction changes neither the rejection counters nor the
 commit count. Failed v3 validation uses the existing ten reason labels. Count
-both the original and replacement transactions after a quarantine and re-save.
+both the original and replacement transactions after a quarantine and re-save. A
+commit that the platform finished after the death of its attempt
+(checkpoint-v2.md) counts like any other.

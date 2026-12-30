@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S2 standalone evaluator; run only inside the benchmark evaluator sandbox."""
+"""S2 evaluator; run only inside the benchmark evaluator sandbox."""
 import argparse
 import hashlib
 import json
@@ -136,13 +136,8 @@ def main():
         """Written after every step: a stop of this container keeps the results so far."""
         gates = [r for r in records.values() if r["gate"]]
         status = reduction(gates)
-        success = status == "PASS"
-        result = dict(schema="infracraftbench-standalone-result-v1",task="S2",version="1.0.0-dev",source_sha256=source_hash,
-                      oracle_sha256=oracle_hash,status=status,success=success,release_eligible=False,
-                      acceptance="development-suite-complete" if success else "not-accepted",build=build,
-                      release_blockers=["Standalone results do not certify the runtime or image.",
-                                        "The synthetic workload provides no production trace or independent realism assessment.",
-                                        "The report does not establish cross-language calibration."],
+        result = dict(schema="infracraftbench-standalone-result-v1",task="S2",source_sha256=source_hash,
+                      oracle_sha256=oracle_hash,status=status,success=status == "PASS",build=build,
                       gate={s:sum(r["status"] == s for r in gates) for s in ("PASS","FAIL","BLOCKED","INCONCLUSIVE")},
                       elapsed_s=time.monotonic()-start,checks=list(records.values()))
         (out/"result.json.tmp").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")

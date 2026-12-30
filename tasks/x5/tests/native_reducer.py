@@ -1,18 +1,18 @@
-"""Feed case-owned captures into the pinned, unmodified native X5 predicates."""
+"""Run the native X5 predicates over the capture of one case and save every verdict."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "native"))
-from common import Incomplete, Violation
+from common import Incomplete, Violation, verdict
 from dr import conflict_report, conflict_resolution, definite_refusals, epoch_binding, wan_partition_no_failover
 from dr import failback, failover_rpo_rto, runbook_drills, switchover_api, switchover_rpo_rto, switchover_continuity
 from evidence import Evidence
 from ledger import balances, exactly_once, quota
 from quota_rebalance import rebalance
 from platform_checks import format_rejection, isolation, object_api, replication_credentials, version_skew, worker_loss
+from recovery import crash_billing, crash_durability, interrupted_switchover, registry_divergence, witness_loss
 from replication import alias_history, consistent_prefix, control_priority, partition_catchup, pointer_order, registry_api, visibility
 from serving import device_fault_failover, failover_inference, forwarding_overhead
 from serving import oracle_responses, route_documents, version_presence
@@ -29,6 +29,7 @@ PREDICATES = {
     "X5-DEP-002": docker_placement,
     "X5-OBJ-001": object_api,
     "X5-OBJ-002": worker_loss,
+    "X5-OBJ-003": crash_durability,
     "X5-REP-001": visibility,
     "X5-REP-002": pointer_order,
     "X5-REP-003": consistent_prefix,
@@ -40,14 +41,18 @@ PREDICATES = {
     "X5-SWO-001": switchover_api,
     "X5-SWO-002": switchover_rpo_rto,
     "X5-SWO-003": switchover_continuity,
+    "X5-SWO-005": interrupted_switchover,
     "X5-FOV-001": failover_rpo_rto,
     "X5-FOV-002": failover_inference,
+    "X5-FOV-003": witness_loss,
     "X5-BIL-001": exactly_once,
     "X5-BIL-002": quota,
     "X5-BIL-003": balances,
     "X5-BIL-004": rebalance,
+    "X5-BIL-005": crash_billing,
     "X5-REG-001": registry_api,
     "X5-REG-002": alias_history,
+    "X5-REG-003": registry_divergence,
     "X5-INF-001": oracle_responses,
     "X5-INF-002": version_presence,
     "X5-INF-003": route_documents,
@@ -94,14 +99,13 @@ def evaluate(args):
     root = args.root
     metadata = json.loads((root / "case-index.json").read_text())
     family, seed = metadata["family"], metadata["seed"]
-    case = {path.stem: jsonl(root, path.stem) for path in root.glob("*.jsonl")
-            if path.stem not in ("witness-for-reduction",)}
+    case = {path.stem: jsonl(root, path.stem) for path in root.glob("*.jsonl")}
     case.update(metadata)
     facilities = {"runtime_lock": args.runtime_lock, "dataset": args.dataset, "submission": args.submission}
     if args.simulator:
         facilities.update(simaccel_lib=args.simulator / "libsimaccel.so", simtok_lib=args.simulator / "libsimtok.so",
                           simaccel_tree=args.sim_tree, salt_file=args.salt)
-    evidence = Evidence(root, {}, facilities, args.out)
+    evidence = Evidence(root, facilities, args.out)
     checks = json.loads((Path(__file__).resolve().parent / "native/checks.json").read_text())
     results = {}
     for entry in checks:
@@ -109,22 +113,17 @@ def evaluate(args):
         if family not in entry.get("cases", []) or seed not in entry["seeds"] or identity not in PREDICATES:
             continue
         predicate = PREDICATES[identity]
-        original = reduce(predicate, evidence, case)
+        outcome = reduce(predicate, evidence, case)
         if family == "regionloss" and identity in ("X5-FBK-003", "X5-OPS-003"):
-            def single_host(e, c):
-                effective, exempted = failback_obligations(e, c)
-                return {"failback": predicate(e, effective), "disposed_acknowledgements": exempted}
-            adapted = reduce(single_host, evidence, case)
-            adapted["pinned_native"] = original
-            verdict = adapted
+            def without_disposed(e, c):
+                effective, disposed = failback_obligations(e, c)
+                return {"failback": predicate(e, effective), "disposed_acknowledgements": disposed}
+            outcome = {**reduce(without_disposed, evidence, case), "with_every_write": outcome}
         elif family == "upgrade" and identity == "X5-VER-001":
             deadline = reduce(command_deadline, evidence, case)
-            status = "FAIL" if "FAIL" in (original["status"], deadline["status"]) else (
-                "PASS" if original["status"] == deadline["status"] == "PASS" else "INCONCLUSIVE")
-            verdict = {"status": status, "pinned_native": original, "command_deadline": deadline}
-        else:
-            verdict = original
-        results[identity] = settle(identity, family, verdict, case.get("steps", []))
+            outcome = {"status": verdict((outcome["status"], deadline["status"])), "predicate": outcome,
+                       "command_deadline": deadline}
+        results[identity] = settle(identity, family, outcome, case.get("steps", []))
         saved = args.out / "checks.tmp"
         saved.write_text(json.dumps(results, allow_nan=False, default=str))
         saved.replace(args.out / "checks.json")

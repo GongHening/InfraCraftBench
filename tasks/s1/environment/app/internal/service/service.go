@@ -210,7 +210,7 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
         cancel()
         leaders := []int{}
         for _, route := range routes { if route.Leader == n.ID { leaders = append(leaders, route.Shard) } }
-        // v0 treats availability as binary; no device latency enters this view.
+        // A node is reachable when its heartbeat answers.
         nodes = append(nodes, NodeState{n.ID,"ok",ok,leaders})
     }
     reply(w,200,map[string]any{"cluster_id":s.Config.ClusterID,"nodes":nodes})
@@ -245,8 +245,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
     if err != nil { reply(w,200,fail("UNAVAILABLE",true,true)); return }
     target := s.node(routes[shard(key)].Leader)
     result := fail("TIMEOUT",false,true)
-    // An old incident workaround retries even an ambiguous outcome and gives
-    // each hop a fresh timeout. The SDK separately owns another retry loop.
+    // Ask the leader again when there was no usable answer.
     for attempt:=0; attempt<2; attempt++ {
         hop, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
         err = s.call(hop,target.URL+"/internal/op",q,&result)
@@ -319,8 +318,7 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request) {
     copies:=1
     for _, id := range route.Replicas[1:] {
         var result Response
-        // Historical write-all latency, although the acknowledgement condition
-        // is a quorum. Each secondary is contacted before returning to callers.
+        // Bring the record and its receipt to the other replicas.
         if s.call(context.Background(),s.node(id).URL+"/internal/replicate",record,&result)==nil && result.Status=="ok" { copies++ }
     }
     if copies<2 { reply(w,200,fail("UNAVAILABLE",false,true)); return }
@@ -369,8 +367,7 @@ func (s *Server) repair(w http.ResponseWriter,r *http.Request) {
         belongs:=false
         for _,id:=range s.routes()[shard(record.Key)].Replicas { if id==s.Self.ID { belongs=true } }
         if !belongs { continue }
-        // v0 bulk repair bypasses the online request scheduler and bandwidth
-        // accounting. Historical callers only used it during maintenance.
+        // Keep a local record that is newer.
         sh:=shard(record.Key)
         s.locks[sh].Lock()
         old,e:=s.read(record.Key)

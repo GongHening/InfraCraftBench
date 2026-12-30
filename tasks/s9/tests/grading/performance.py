@@ -4,6 +4,14 @@ import statistics
 
 from evidence import NODES, PLANS
 
+# The evaluator samples most states a few times per second. Below this duration the moment of a sample and the
+# scheduling of the host decide the value, not the system, so both sides of a comparison report this duration.
+RESOLUTION_S = 2.0
+
+
+def reported(values):
+    return max(statistics.median(values), RESOLUTION_S)
+
 
 def collect(rows, seeds, declarations):
     """Export the median only for complete, correctly identified sample sets."""
@@ -27,7 +35,7 @@ def collect(rows, seeds, declarations):
                   if r.get("status") == "PASS" and isinstance(r.get("detail"), dict)]
         if len(values) == len(seeds) and values and all(
                 type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in values):
-            result[name] = statistics.median(values)
+            result[name] = reported(values)
     return result
 
 
@@ -134,6 +142,6 @@ def exemptions(rows, result, mode):
         if (not isinstance(sample, dict) or sample.get("seed") != seed or sample.get("status") != "PASS"
                 or not _published_at_readiness(sample.get("detail"))):
             return {}
-    if statistics.median(s["detail"]["restart_ready_s"] for s in samples) != metrics["restart_ready_s"]:
+    if reported([s["detail"]["restart_ready_s"] for s in samples]) != metrics["restart_ready_s"]:
         return {}
     return {"resume_request_s": "Verified r2 was already published at every restart readiness probe."}

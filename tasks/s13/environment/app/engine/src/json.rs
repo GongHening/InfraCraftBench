@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn decodes_surrogate_pairs() {
-        let v = parse(r#""😀　""#.as_bytes()).unwrap();
+        let v = parse(br#""\ud83d\ude00\u3000""#).unwrap();
         assert_eq!(v.as_str(), Some("\u{1F600}\u{3000}"));
     }
 

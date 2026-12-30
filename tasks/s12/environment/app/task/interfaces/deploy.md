@@ -99,8 +99,11 @@ one service of their node.
 
 * **SIGKILL** of a service: every process of the service is killed, children of its main process
   included, and its `$IDD_TMP_DIR` is emptied. The evaluator starts the service again at once with the
-  same command and environment. Other services of the node keep running. The engine fault kills the
-  service that listens on the node's `engine` address.
+  same command and environment. Other services of the node keep running, and new connections to the
+  ports of the killed one are refused until it listens again. The engine fault kills the service that
+  listens on the node's `engine` address. The three `ctl` faults go through the services of `ctl` in the
+  order of their names: one per fault, from the first name again if there are fewer than three; if there
+  are more, the third fault kills all remaining ones, one after the other.
 * **Node down** (`d1` .. `d4`): every process of the node is killed, `$IDD_TMP_DIR` is emptied,
   `$IDD_DATA_DIR` keeps its files (also partial downloads), the device is wiped (Reset, every model
   and adapter unloaded) and new connections to the node are refused. After 20 s the node is up and
@@ -109,6 +112,14 @@ one service of their node.
   0.3 loaded models and adapters stay loaded.
 * **SLOW(4)** on one device for 60 s; **weight corruption**: one byte of a file under
   `$IDD_DATA_DIR/juniper/adapters/<release>/` of an unloaded release is changed in place.
+* **Disturbed transfers**: while the fault lasts, the first request for `adapter-0000.bin` of each
+  listed release gets one of four answers. `refused`: `503` with an empty body. `cut`: the connection
+  closes after 5242880 body bytes. `altered`: all bytes arrive, one of them changed. `stalled`: 1048576
+  body bytes arrive and then nothing more, with the connection open, until the fault ends. The last three
+  start as a normal `200` with the `Content-Length` of the object. Every later request for the key, and
+  every request for another key, is answered normally.
+* The Reset, the engine fault and the node fault hit the device with the most open request sequences,
+  counted 1500 ms before the scheduled time of the fault; ties go to the lowest node name.
 
 ## 7. Selftest
 

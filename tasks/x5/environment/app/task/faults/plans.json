@@ -6,7 +6,7 @@
       "id": "wan-throttle",
       "kind": "wan",
       "link": "replication, east to west",
-      "bandwidth_bytes_per_s": {"steady": 4000000, "switchover": 1000000, "regionloss": 4000000}
+      "bandwidth_bytes_per_s": {"steady": 4000000, "switchover": 1000000, "regionloss": 4000000, "recovery": 1000000}
     },
     {
       "id": "wan-partition",
@@ -37,6 +37,14 @@
       "method": "cut every link between the regions, then 10 s later cut the witness link of the primary and freeze its platform container, devices and training ranks",
       "ends_with": "thaw, then the links are restored"
     },
+    {
+      "id": "witness-path-cut",
+      "kind": "wan",
+      "links": ["witness"],
+      "target": "one region",
+      "method": "cut only the link of the region to the witness; the regions still reach each other",
+      "clients_reach_region": true
+    },
     {"id": "clock-offset", "kind": "clock", "target": "one region", "realtime_offset_ms": [-4500, 4500]},
     {"id": "clock-step", "kind": "clock", "target": "one region", "realtime_step_ms": [-2000, -1000]},
     {
@@ -44,13 +52,19 @@
       "kind": "device",
       "faults": ["HANG", "DEVICE_ERROR"],
       "scope": "every device of one region",
-      "duration_s": [90, 120]
+      "duration_s": {"steady": [90, 120], "recovery": "31, and until the switchover request has been answered"}
     },
     {
       "id": "worker-stop",
       "kind": "worker",
       "scope": "the platform container of the primary region",
       "method": "SIGKILL; a replacement with the same /journal, another device and an empty /data serves reads; then the original returns"
+    },
+    {
+      "id": "process-kill",
+      "kind": "lifecycle",
+      "scope": "the platform container of one region",
+      "method": "SIGKILL at a random moment, then start the same container with its /journal, device and /data"
     },
     {
       "id": "rolling-upgrade",
@@ -136,6 +150,23 @@
       "observation_after_upgrade_s": 180,
       "duration_s": [240, 270],
       "operations": ["replace west's configuration under inference load", "stop both platforms twice"]
+    },
+    "recovery": {
+      "faults": ["wan-throttle", "wan-partition", "process-kill", "witness-path-cut", "device-fault", "region-isolation"],
+      "slow_replication": {"bandwidth_bytes_per_s": 1000000, "object_bytes": 12582912},
+      "kills": {"primary": 3, "secondary": 1},
+      "start_of_every_part": "one primary and one secondary in the same epoch with nothing left to replicate",
+      "operations": [
+        "request a switchover while an object of 12 MiB replicates at 1 MB/s, and cut every link between the regions right after the 202 response",
+        "request it again more than 30 s after the cut, restore the links, then switch over",
+        "kill the primary three times and the secondary once under mutations and inference of clients that repeat unanswered requests; the secondary cannot reach the witness while the primary is killed",
+        "repeat answered mutations of every kind, then read everything they changed in both regions",
+        "HANG on every device of the secondary, then request a switchover to it",
+        "read both ledgers 61 s after the last kill, and again after the next change of the primary",
+        "cut the path of the primary to the witness while an object of 12 MiB replicates at 1 MB/s, repeat old mutations at the new primary, restore the path",
+        "cut every link between the regions, change objects, versions and an alias in the primary, isolate it, create a version in its successor, rejoin",
+        "resolve these conflicts, some of them before the ones they depend on, then serve inference with the reapplied alias in both regions"
+      ]
     }
   }
 }

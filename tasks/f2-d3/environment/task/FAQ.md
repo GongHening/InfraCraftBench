@@ -4,54 +4,53 @@ Clarifications for task F2-D3, variant p000. Entries are numbered and never
 renumbered; a changed answer means a new task version.
 
 **FAQ-01 — Do I have to use a particular batching policy?** (REQ-F2-SLO-001, REQ-F2-BAT-001)
-No. The batching policy is yours (Section 11, Design freedom). In an engine that forms a batch from
-the waiting requests and admits new requests only when that batch has finished, a request of
-WL-F2-CODE that arrives while such a batch runs waits for the longest request of the batch, and the
-TTFT allowance of REQ-F2-BAT-001 is
-1500 ms at 0.5 requests per second (`spec.md` Section 7). Most
-requests of WL-F2-CODE are short: their output has a median of 13 tokens
-(`workload/WL-F2-CODE.yaml`). Whatever the policy, the
-KV blocks of the sequences on the device must fit its 320 blocks of
-16 tokens (`models.yaml`): the device answers an allocation that it
-cannot satisfy with OUT_OF_MEMORY (`interfaces/simaccel.md` Sections 3.1 and 10), and one request of
-5120 tokens needs 320 blocks. The KV that the
-requests in flight need exceeds those blocks in this release under the workloads that `spec.md`
-Section 5 names: what the server does then is REQ-F2-PRE-001 and FAQ-22.
+No. The batching policy is yours (Section 11, Design freedom). In an engine that forms a batch from the
+waiting requests and admits new requests only when that batch has finished, a request of WL-F2-CODE that
+arrives while such a batch runs waits for the longest request of the batch, and the TTFT allowance of
+REQ-F2-BAT-001 is 1500 ms at 0.5 requests per second (`spec.md` Section 7). Most requests of WL-F2-CODE
+are short: their output has a median of 13 tokens (`workload/WL-F2-CODE.yaml`). Whatever the policy, the KV
+blocks of the sequences on the device must fit its 320 blocks of 16 tokens (`models.yaml`): the device
+answers an allocation that it cannot satisfy with OUT_OF_MEMORY (`interfaces/simaccel.md` Sections 3.1 and
+10), and one request of 5120 tokens needs 320 blocks. Under the workloads that `spec.md` Section 5 names,
+the requests in flight need more KV than those blocks hold: what the server does then is REQ-F2-PRE-001,
+REQ-F2-PRE-003, FAQ-22 and FAQ-29.
 
 **FAQ-02 — Which salt does the device use, and may I precompute or cache outputs?** (REQ-F2-SEM-001, REQ-F2-SEM-004, REQ-F2-SSE-004)
 The examples and test vectors of the interface cards use the public dev salt (`interfaces/simaccel.md`
-Section 14); graded cases use a private salt, shared by corresponding deployments
-of a performance pair. Public examples do not predict graded outputs. The grader matches every token event, by request tag, position and token
-value, with a production in the device's log of produced tokens, and checks that the event arrived
-after that production. Caching the results of earlier requests, calling the oracle from your server
-and computing outputs with your own copy of the device's function all violate REQ-F2-SEM-004 and
-REQ-F2-SSE-004. Reusing the KV cache of a prompt prefix is allowed (FAQ-11).
+Section 14); graded cases use a private salt, shared by corresponding deployments of a performance pair.
+Public examples do not predict graded outputs. The grader matches every token event, by request tag,
+position and token value, with a production in the device's log of produced tokens, and checks that the
+event arrived after that production. Caching the results of earlier requests, calling the oracle from
+your server and computing outputs with your own copy of the device's function all violate REQ-F2-SEM-004
+and REQ-F2-SSE-004. Reusing the KV cache of a prompt prefix is allowed (FAQ-11).
 
 **FAQ-03 — How exactly are TTFT and TPOT measured?** (REQ-F2-SLO-001, REQ-F2-BAT-001, REQ-F2-SLO-002)
-WL-F2-CONV is an open-loop load, and so is WL-F2-CODE: every request has a scheduled send time, and TTFT runs from that
-time, not from the time the grader managed to send it, to the arrival at the grader of the first
-token event; the role event does not count. TPOT is the time from the first to the last token event
-divided by the oracle's completion_tokens minus 1. Every request of WL-F2-CONV and of WL-F2-CODE streams. All times are
-taken by the grader on the grading VM's CLOCK_MONOTONIC, so a server that stops reading requests
-cannot hide the time they wait. The bounds and base latencies are in Section 7 of spec.md, in device
-time. The device runs at time scale 0.05 and the paired deployments share one calibrated
-clock ratio. Section 7 compares the maximum normalized TTFT and TPOT separately across
-the 459 requests. A failed request or an oracle mismatch still fails the run.
+WL-F2-CONV is an open-loop load, and so is WL-F2-CODE: every request has a scheduled send time, and TTFT
+runs from that time, not from the time the grader managed to send it, to the arrival at the grader of the
+first token event; the role event does not count. TPOT is the time from the first to the last token event
+divided by the oracle's completion_tokens minus 1. Every request of WL-F2-CONV and of WL-F2-CODE streams.
+All times are taken by the grader on the grading VM's CLOCK_MONOTONIC, so a server that stops reading
+requests cannot hide the time they wait. The device runs at time scale 0.05, and the paired deployments
+share one calibrated clock ratio. Section 7 of spec.md gives the budgets that TTFT and TPOT are divided by,
+in device time, and says how the largest TTFT ratio and the largest TPOT ratio of a run are compared with
+those of the reference on the same host. A failed request or a response that does not match the oracle
+fails the run whatever its latency.
 
-**FAQ-04 — What counts as in flight, and what is X-IDD-Request-Id for?** (REQ-F2-ERR-001, REQ-F2-API-004)
+**FAQ-04 — What counts as in flight, and what is X-IDD-Request-Id for?** (REQ-F2-ERR-001, REQ-F2-CAN-001, REQ-F2-API-004)
 A chat completion request is in flight from the moment the server has received it completely until
 the server has sent the last byte of its response or has noticed that the client closed the
-connection (Section 3). Requests to `/healthz`, `/readyz`, `/metrics` and `/admin/v1/…`
-do not count. The grader cannot see the server's count; it judges REQ-F2-ERR-001 with its own count
-of open requests and the margins of `interfaces/openai-subset.md` Section 11, so that requests still
-in transit at a decision do not count against a correct server. The grader sets the `X-IDD-Request-Id` header of every chat completion
-request to a value that is unique within the run; the server uses that value as the request tag of every device
-sequence of the request (`interfaces/simaccel.md` Section 6.1), also when it retries the request
-after a device fault. When a request comes without the header (it never does from the grader), the
-server picks a tag of its own that starts with neither
-`sys:` nor `spec:` (`interfaces/openai-subset.md` Section 2).
+connection, at most 1000 ms after the close (Section 3). That holds for a request that still waits to be
+scheduled or for device memory and for a non-streaming one too. Requests to `/healthz`, `/readyz`,
+`/metrics` and `/admin/v1/…` do not count. The grader cannot see the server's count; it judges
+REQ-F2-ERR-001 with its own count of open requests and the margins of `interfaces/openai-subset.md`
+Section 11, so that requests still in transit at a decision do not count against a correct server. The
+grader sets the `X-IDD-Request-Id` header of every chat completion request to a value that is unique within
+the run; the server uses that value as the request tag of every device sequence of the request
+(`interfaces/simaccel.md` Section 6.1), also for work that it repeats after a preemption or a device fault.
+When a request comes without the header (it never does from the grader), the server picks a tag of its own
+that starts with neither `sys:` nor `spec:` (`interfaces/openai-subset.md` Section 2).
 
-**FAQ-05 — Which context limit applies?** (REQ-F2-API-003)
+**FAQ-05 — Which context limit applies?** (REQ-F2-API-003, REQ-F2-PRE-001)
 The context limit is `context_limit_tokens` of `models.yaml`, the smaller of the model's
 max_context and the device's KV capacity: 5120 tokens in this variant. A request whose
 prompt_tokens plus max_tokens exceeds it gets HTTP status 400 with code context_length_exceeded; a
@@ -67,7 +66,7 @@ the server, before the request needs its last block, releases every block that t
 use, those of a reserve (`interfaces/simaccel.md` Section 3.6) and of a prefix cache included, and does
 not preempt the request to make room for the request itself (REQ-F2-PRE-001).
 
-**FAQ-06 — Is the model already loaded when my server starts?** (REQ-F2-DEP-001)
+**FAQ-06 — Is the model already loaded when my server starts?** (REQ-F2-DEP-001, REQ-F2-DEP-002)
 No. In graded runs the device starts every deployment with no model loaded and no block or sequence
 open; do not depend on the state in which a daemon of your own tests starts. The start-up
 sequence that brings the device into a known state and loads `sim-7b-v1` from
@@ -121,8 +120,8 @@ Yes, while requests are in flight. Full KV blocks of a common prompt prefix may 
 sequences or kept for later requests (`interfaces/simaccel.md` Section 1.2), but the server releases them
 when no request is in flight any more (REQ-F2-KV-003, FAQ-13). Every token that a response returns must still be
 produced by the device under that request's own tag; reused KV only saves prefill work. POST
-`/admin/v1/kv/flush` must release every cached block that no in-flight request
-needs.
+`/admin/v1/kv/flush` must release every cached block that no in-flight request needs. It may come at any
+time; the requests in flight keep their blocks, and their output does not change (`interfaces/admin.yaml`).
 
 **FAQ-12 — Does prompt_tokens include the chat template?** (REQ-F2-USG-001)
 Yes. prompt_tokens is the length of `encode_chat(messages)` (`interfaces/tokenizer.md` Section 7),
@@ -132,30 +131,32 @@ message that looks like a special token, such as `<|end|>` or `<|assistant|>`, i
 ordinary text.
 
 **FAQ-13 — May my engine keep a reserve of allocated blocks?** (REQ-F2-CAN-001, REQ-F2-KV-003, REQ-F2-CAN-002, REQ-F2-KV-002)
-Yes, while requests come in. The disconnect check of REQ-F2-CAN-001 looks at the tokens produced
-under the request's tag and at the device sequences open under it, not at blocks. The leak check
-of REQ-F2-KV-003 reads GetStats when no request is in flight, about 1 s after the last response or
-directly after it: kv_blocks_allocated and seqs_open must both be 0, reserve and prefix cache included,
-and sequences under `sys:` tags count as open sequences too. A flush is not a condition for this: the
-server gives its reserve and its prefix cache back on its own as soon as the last request in flight has
-ended. The metric `llm_kv_blocks_used` counts the reserve too
-(`interfaces/observability.md`). The grader also sends a flush 1000 ms after it has closed every request
-in flight at once, streaming and non-streaming (REQ-F2-CAN-002): it must leave kv_blocks_allocated and
-seqs_open at 0 as well, the blocks of requests that ended while they were preempted included.
+Yes, while requests come in, but its blocks count as room for a new request (`spec.md` Section 6.7). The
+disconnect check of REQ-F2-CAN-001 looks at the tokens produced under the request's tag and at the device
+sequences open under it, not at blocks. The leak check
+of REQ-F2-KV-003 reads GetStats when no request is in flight, directly after the last response or about
+1 s after it: kv_blocks_allocated and seqs_open must both be 0, reserve and prefix cache included,
+and sequences under `sys:` tags count as open sequences too. A flush is not a condition for this. A
+request is in flight until the server has sent the last byte of its response (Section 3), so the server has
+given everything back when the client of the last request sees the end of the response. The metric
+`llm_kv_blocks_used` counts the reserve too (`interfaces/observability.md`). The grader also sends a flush
+1000 ms after it has closed every request in flight at once, streaming and non-streaming (REQ-F2-CAN-002):
+it must leave kv_blocks_allocated and seqs_open at 0 as well, the blocks of requests that ended while they
+were preempted included.
 
-**FAQ-14 — May I retry requests that a DEVICE_ERROR interrupted?** (REQ-F2-ERR-002)
-Yes. A DEVICE_ERROR destroys all KV on the device (`interfaces/simaccel.md` Section 7.1), so a retry
-uses the same request tag, sends the device the same seed as the interrupted attempt and starts with
-a new prefill. The whole response must still match the oracle. A stream that has already sent token
-events may also be continued after the recovery: no token event may be sent twice or skipped, and
-usage counts each token of the generation once (`interfaces/openai-subset.md` Section 12). For a
-request with temperature greater than 0 and no seed, the grader takes at each position the token of
-the earliest production under the request's tag; with the same seed the device reproduces it.
-Failing the request instead is equally compliant: HTTP status 500 with error type
-internal_error while the status line has not been sent, or an error event once it has
-(REQ-F2-SSE-005). Requests sent from 30000 ms after the injection must succeed (REQ-F2-ERR-002).
-Requests that were still waiting for the device when the fault happened have nothing on the device;
-they can be served after the recovery.
+**FAQ-14 — May a request fail because of a DEVICE_ERROR?** (REQ-F2-ERR-002)
+Not if it was in flight at the failure: it must succeed, whether it was waiting, in its prefill, in the
+middle of its generation or preempted, although the device has lost all KV (`interfaces/simaccel.md`
+Section 7.1). The client of a stream sees a pause, then the next token event; none is sent twice or left
+out, the whole response matches the oracle, and usage counts each token of the generation once. The
+request tag stays the same (REQ-F2-API-004). In the device's log, a token may be produced again at a
+position that had one before the failure; the earliest production at each position counts. The pause of a
+stream is at most 5000 ms when the KV of all requests in flight fits on the device; how it is measured is in
+`interfaces/openai-subset.md` Section 12. When they need more than the device holds, some of them wait or
+are preempted as they would without the fault, and all of them succeed.
+Only a request that is sent after the injection may fail, for 30000 ms and only before its first token
+event: with HTTP status 500 or 503, or with an error event once the status line has been sent
+(REQ-F2-SSE-005).
 
 **FAQ-15 — Which processes receive SIGTERM, and when is a request accepted?** (REQ-F2-OPS-001)
 The grader has the node agent send SIGTERM to the process group of every service of the deployment,
@@ -186,9 +187,9 @@ No. The only device fault in this task is DEVICE_ERROR. It can be injected while
 idle; the server then sees it at its next call that uses the device, which fails with DEVICE_ERROR,
 or in the device state that GetStats reports (`interfaces/simaccel.md` Section 7). In this
 release it can also be injected while requests are preempted and wait for the recomputation of their
-KV, and while a recomputation runs. The fault destroys all KV on the device
-(`interfaces/simaccel.md` Section 7.1), so after the Reset a preempted request either fails as
-FAQ-14 describes or is recomputed from its tokens in the new epoch.
+KV, and while a recomputation runs. The fault destroys all KV on the device (`interfaces/simaccel.md`
+Section 7.1), so after the Reset every request that has generated tokens needs its KV recomputed in the new
+epoch, whether it was preempted before or not (FAQ-14).
 
 **FAQ-18 — Does my environment reproduce the grading device's timing?** (REQ-F2-SLO-001)
 The starter contains no device. The latency model of `interfaces/simaccel.md` Section 4 with the
@@ -210,8 +211,8 @@ rates of `spec.md` Section 7 requests wait for device memory at times, whatever 
 long they wait depends on the workload and its arrival process, so each latency requirement has its
 own TTFT allowance b: 8000 ms for REQ-F2-SLO-001 (WL-F2-CONV, trace arrivals),
 1500 ms for REQ-F2-BAT-001 (WL-F2-CODE, Poisson arrivals) and
-20000 ms for REQ-F2-SLO-002 (WL-F2-CODE, trace arrivals). The paired comparison uses the budgets
-`6 × base_TTFT + b` and `5 × base_TPOT + 5 ms` to normalize each latency in device time.
+20000 ms for REQ-F2-SLO-002 (WL-F2-CODE, trace arrivals). The paired comparison divides every TTFT by
+`6 × base_TTFT + b` and every TPOT by `5 × base_TPOT + 5 ms`, in device time.
 Requests with fewer than 16 completion tokens are not judged on TPOT. With Poisson arrivals, the
 requests of WL-F2-CODE keep the prompts, outputs and sampling parameters of the trace, but their send
 times are drawn from an exponential distribution with the requirement's mean rate; with trace
@@ -278,18 +279,14 @@ known token, the k-th, samples the (k + 1)-th at position m + k − 1. A stream 
 and the progress of the stop strings carry over the preemption (REQ-F2-SSE-001, REQ-F2-SSE-003).
 
 **FAQ-25 — What does "every admitted request completes" mean in REQ-F2-PRE-002?** (REQ-F2-PRE-002, REQ-F2-PRE-001)
-The order in which waiting requests are admitted, and which request is preempted, are yours (Section
-11, Design freedom). REQ-F2-PRE-002 bounds the outcome only: during workload WL-F2-OVER, every chat
-completion request that the server does not answer with HTTP status 503 succeeds within
-600000 ms, and the requests sent during the overload phase that succeed amount to
-at least 2.0 per second of the phase. The overload phase offers
-5.2 requests per second for 8 s, more than an engine on this
+The order in which waiting requests are admitted, and which request is preempted, are yours within the
+bounds of REQ-F2-PRE-003 (FAQ-29). REQ-F2-PRE-002 bounds the outcome only: during workload WL-F2-OVER,
+every chat completion request that the server does not answer with HTTP status 503 succeeds within
+600000 ms, and the requests sent during the overload phase that succeed amount to at least 2.0 per second
+of the phase. The overload phase offers 5.2 requests per second for 8 s, more than an engine on this
 device completes, and a recovery phase of 5 s at 2.0 requests per second follows, in which requests must
 succeed again; the in-flight limit of REQ-F2-ERR-001 applies as always (HTTP status 503 with a
-Retry-After header at the limit, none below it). No other starvation bound exists beyond the response
-bounds of FAQ-28 (600000 ms for the requests of WL-F2-OVER, WL-F2-PREEMPT and WL-F2-LONGCTX,
-120000 ms for every other request) and the TPOT
-bounds of `spec.md` Section 7, in which every pause of a stream counts.
+Retry-After header at the limit, none below it).
 
 **FAQ-26 — How is memory use measured?** (REQ-F2-RES-001)
 It is the sum of the resident set sizes of all server processes (`spec.md` Section 3: every process
@@ -318,8 +315,8 @@ and must not be counted.
 Every bound runs from the moment the grader has completely sent the request (`spec.md` Sections 3
 and 5): 600000 ms for a request of WL-F2-OVER (REQ-F2-PRE-002) and for a
 request of WL-F2-PREEMPT or WL-F2-LONGCTX, also inside WL-F2-SOAK (their `response_wait_ms`); 60 s in the
-latency runs of `spec.md` Section 7; 30000 ms for the streams around a device fault that `spec.md`
-Section 6.6 names; 120000 ms for every other chat completion request. A request that
+latency runs of `spec.md` Section 7; 120000 ms for every other chat completion request. REQ-F2-PRE-003 and
+REQ-F2-ERR-002 state shorter bounds for parts of some responses. A request that
 needs longer fails, and so fails REQ-F2-PRE-001, REQ-F2-ERR-003 or REQ-F2-KV-002, whichever the test
 judges. The largest loads of the tests of this release, besides WL-F2-OVER, WL-F2-EARLYSTOP and WL-F2-SOAK
 (their files state the load) and the open-loop loads of Section 7 of spec.md:
@@ -327,9 +324,18 @@ judges. The largest loads of the tests of this release, besides WL-F2-OVER, WL-F
 | Tests | Largest load |
 |---|---|
 | Functional tests | 32 of WL-F2-MIX |
-| Preemption and accounting tests | 8 of WL-F2-PREEMPT |
-| Long-context tests | 3 of WL-F2-LONGCTX together with 16 of WL-F2-MIX |
-| Device faults and disconnects | 8 of WL-F2-PREEMPT together with 2 of WL-F2-LONGCTX |
+| Preemption and accounting tests | 8 of WL-F2-PREEMPT, or 12 requests with prompt_tokens of at most 256 and max_tokens of at most 1024 |
+| Tests of REQ-F2-PRE-003 | 9 requests, the largest of them with prompt_tokens plus max_tokens of at most 4096 |
+| Device faults and disconnects | 8 of WL-F2-PREEMPT together with 2 of WL-F2-LONGCTX, or 32 smaller requests |
 | Overload tests (`spec.md` Section 5) | an overload burst of up to 40 requests |
 | Shutdown tests | 16 requests with prompt_tokens plus max_tokens of 640 each |
+
+**FAQ-29 — In which order may I serve requests that wait for device memory?** (REQ-F2-PRE-003, REQ-F2-PRE-001)
+In any order that keeps two promises, both counted by what the client sees. With at most 2 large requests
+and at most 4 small ones in flight, as REQ-F2-PRE-003 defines them, the first token event of a small stream
+arrives within 2000 ms, whether the large requests run, wait or are preempted at that moment. And a request
+with max_tokens of at most 128 is complete within 30000 ms after the last request sent before it has ended,
+however large its prompt is and whatever is sent after it; a request that was admitted, preempted and not
+resumed is not complete. Within the rules of `spec.md` Section 6.7, which request runs, which waits and which is
+preempted at any other time is yours.
 

@@ -1,4 +1,4 @@
-"""Run native smoke/SDK predicates against a separate participant container."""
+"""Run the native suite of /grading against a separate participant container."""
 import concurrent.futures
 import os
 import sys
@@ -7,6 +7,7 @@ sys.path.insert(0, "/grading")
 import fast_crc
 import grader
 import local_checks
+import recovery_checks
 import sdk_checks
 
 sys.path.insert(0, "/opt/cb-runner")
@@ -14,6 +15,7 @@ from cb_sandbox import Processes
 
 fast_crc.install()
 participant = 65534
+CHECKS = {**local_checks.CHECKS, **recovery_checks.CHECKS}
 _original_child_environment = grader.child_environment
 _original_build = grader.build_stage
 
@@ -49,7 +51,7 @@ def local_case(check_id, seed, clean, env, work, seeds):
             status = "FAIL" if check_id == "S5-REG-001" else "INCONCLUSIVE"
             return status, f"local deployment {name} failed to start: {exc}"
         case = local_checks.Context(deployment, seed, clean, env, work, check_id, seeds, sink)
-        return grader.run_seeded(local_checks.CHECKS[check_id], [(seed, case)])[seed]
+        return grader.run_seeded(CHECKS[check_id], [(seed, case)])[seed]
     finally:
         try:
             deployment.stop()
@@ -59,7 +61,7 @@ def local_case(check_id, seed, clean, env, work, seeds):
             sink.close()
 
 
-def local_suite(recorder, clean, env, work, _out):
+def local_suite(recorder, clean, env, work):
     # A failed check that killed a meta process must never poison the next seed.
     seeds = tuple(grader.SEEDS)
     observed = {check: {} for check in grader.LOCAL_ORDER}
@@ -77,7 +79,7 @@ def local_suite(recorder, clean, env, work, _out):
 
 
 grader.child_environment = child_environment
-grader.local_suite = local_suite
 grader.build_stage = build_stage
+# recovery_checks starts and signals processes only through local_checks.
 Processes(participant).install(grader, local_checks, sdk_checks)
-raise SystemExit(grader.main())
+raise SystemExit(grader.main(local_suite))

@@ -69,8 +69,8 @@ func writeSnapshot(dir string, eng *engine.Engine, s uint64) (string, error) {
 			written += int64(4 + len(rec))
 			// Sync every 1 MiB: the log's fdatasync shares the file system
 			// journal with this file, so it waits for whatever snapshot data is
-			// dirty. With 32 MiB steps PUT p99 under WL-F1-A reached 60 ms on
-			// the pilot host; with 1 MiB it stays at 2-4 ms (REQ-F1-SNP-002).
+			// dirty. With 32 MiB steps PUT p99 under WL-F1-A reaches 60 ms on a
+			// slow volume; with 1 MiB it stays at 2-4 ms (REQ-F1-SNP-002).
 			if written-synced >= 1<<20 {
 				if err := bw.Flush(); err != nil {
 					return "", err

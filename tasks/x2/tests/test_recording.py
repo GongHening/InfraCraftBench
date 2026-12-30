@@ -9,14 +9,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from recording import Proxy, Recorder, RecordingHTTPServer
+from recording import EvaluatorHTTPServer, Proxy, Recorder
 
 
 class RecordingTests(unittest.TestCase):
     def test_proxy_queues_a_whole_client_burst(self):
         # Model a descheduled accept loop. The open-loop driver can issue
         # twenty simultaneous requests, each with a fresh proxy connection.
-        with RecordingHTTPServer(("127.0.0.1", 0), Proxy) as server, ExitStack() as stack:
+        with EvaluatorHTTPServer(("127.0.0.1", 0), Proxy) as server, ExitStack() as stack:
             server.socket.settimeout(1)
             pending = set()
             for _ in range(20):

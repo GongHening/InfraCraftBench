@@ -31,7 +31,7 @@ def fixture():
     run = v.run = dict(epoch_ms=epoch, capture_end_ms=90000, calls=[], sequences=[], control=[], metrics=[],
                        usage_queries=[], ledger_snapshots=[], record_queries=[])
     run["faults"] = [dict(scope="durable-replay", target="router", kind="SIGKILL", signal=9, started_ms=26000, pid=10)]
-    run["router_restarts"] = [dict(state="running", status=200, at_ms=27000,
+    run["router_restarts"] = [dict(scope="durable-replay", state="running", status=200, at_ms=27000,
                                    starts=[dict(pid=10, at_ms=-1000), dict(pid=11, at_ms=26500)])]
 
     def control(label, when, ident, state, status, weight=None):

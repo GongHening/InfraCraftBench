@@ -16,8 +16,8 @@ structure of `STATUS.yaml` given in the instructions.
 
 The evaluator builds from source and owns the workload, virtual disks, witness,
 control probes and stopped-volume audits. Every MUST check requires all applicable
-seeds. This includes the three load plans and a separate relay plan.
-Malformed responses, lost receipts, unsafe placement or a violated repair budget
+seeds. This includes the three load plans and the separate relay, control and interrupt
+plans. Malformed responses, lost receipts, unsafe placement or a violated repair budget
 fail functional checks, regardless of performance. SHOULD results are diagnostic.
 
 The reference run is judged on correctness alone. The supervisor compares
@@ -53,8 +53,9 @@ The three load plans use a scheduled 200 operations/s and measure the following.
 
 Relay compares foreground request p99, mean write time during the quorum gap,
 total synchronous repair and readmission time, and the slower of the two
-incidents for detection and safe placement. All are lower-is-better.
+incidents for detection and safe placement. All are lower-is-better. The control and
+interrupt plans have no performance measurements.
 
 The SDK's configured total deadlines are tested as API behavior. The sliding
 repair budget limits shared resources. Neither depends on reference speed.
-See `task/interfaces/deploy.md` for the schedule and `provenance.md` for the synthetic trace.
+For schedule details see `interfaces/deploy.md`. The development trace is synthetic.

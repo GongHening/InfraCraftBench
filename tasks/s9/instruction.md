@@ -9,15 +9,12 @@ every MUST requirement in `task/requirements.json` holds, while existing clients
 operators and engines keep working. In particular, two models can pin the
 same content under different labels while their canary decisions diverge.
 Preserve each model's identity and rollback history across daemon restarts,
-and reuse the verified bytes on each node.
+and reuse the verified bytes on each node. The controller can be killed at any
+moment, also right after it has acknowledged a request.
 
 All functional gates must pass. On each timed operation, reach at least
 95% of reference performance under the same configuration, as defined in
 [SCORING.md](SCORING.md).
-
-The evaluator skips the resumed-request delay only when the reference had
-already published the required revision at every restart readiness probe.
-When the reference reports a value, the submission must report one too.
 
 This is a legacy codebase, not a solution skeleton. You may restructure it,
 replace components or change implementation languages, provided the public

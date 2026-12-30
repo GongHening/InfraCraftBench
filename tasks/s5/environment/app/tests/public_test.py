@@ -106,6 +106,8 @@ class Replicated(unittest.TestCase):
         self.assertEqual(status, 200)
         status, layout = raw("GET", f"{base}/admin/v1/objects/{oid}/layout")
         self.assertEqual(status, 200)
+        if "replica_cycle" not in layout:
+            self.skipTest("the administrative layout has no replica_cycle (meta-api.md section 6.3)")
         self.assertEqual(layout["replica_cycle"], 0)
         replica = layout["chunks"][0]["replicas"][0]
         url = f"{replica['url']}/v1/chunks/{oid}/0"

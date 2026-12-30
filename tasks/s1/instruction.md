@@ -5,8 +5,9 @@ This is an existing sharded KV and object service. Implement the change request 
 [task/spec.md](task/spec.md), preserve its public API and durable data, and keep both
 SDKs working. Recover a lagging replica's session history and visible values
 after the gateway loses its local state. Keep serving when a different disk
-then slows down. Start from this legacy codebase. You may change internal
-boundaries and implementation languages.
+then slows down. Carry an incident through the loss of any one controller, and give
+every write that a power loss interrupted one final outcome. Start from this legacy
+codebase. You may change internal boundaries and implementation languages.
 
 Read the interface cards before changing behavior. Deliver source, an offline
 `build.sh`, a `deploy.sh` implementing both launch modes, a `selftest.sh`, and

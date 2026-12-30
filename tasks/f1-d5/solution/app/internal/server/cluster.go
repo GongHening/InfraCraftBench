@@ -11,7 +11,7 @@ import (
 	"kvref/internal/replica"
 )
 
-// Replicated tasks (F1-D4): data operations complete out of order — a write
+// Replicated operations complete out of order — a write
 // when its log entry is applied, a read once it may run linearizably — so a
 // connection gets a second goroutine that writes the responses. The reader
 // decodes and validates requests exactly as before, answers what it can

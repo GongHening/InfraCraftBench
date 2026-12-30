@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import nullcontext
 import hashlib
 import json
 import math
@@ -17,7 +16,18 @@ PORTS = {"api": 30080, "admin": 30081, "metrics": 30082, "replication": 30083}
 
 
 class ObservationUnavailable(RuntimeError):
-    pass
+    """There is no answer to judge. A poll goes on; a step that ends with it was not observed."""
+
+
+class Refused(ObservationUnavailable):
+    """The platform answered a valid request otherwise than documented. A poll goes on; a step that ends with it failed."""
+
+
+def expect(record, status, request):
+    if record["transport"] is not None:
+        raise ObservationUnavailable(f"no answer to {request}: exchange {record['id']}")
+    if record["status"] != status:
+        raise Refused(f"{request} answered {record['status']} instead of {status}: exchange {record['id']}")
 
 
 def action_url(base, endpoint):
@@ -49,13 +59,11 @@ class Client:
 
     def json(self, region, endpoint, credential, path, *, name):
         record, raw = self.call(region, endpoint, credential, "GET", path, name=name)
-        if record["status"] != 200 or record["transport"] is not None:
-            raise ObservationUnavailable(f"{name} could not read {region}:{path}: exchange {record['id']}")
+        expect(record, 200, f"GET {path} in {region}")
         try:
-            result = json.loads(raw)
+            return record, json.loads(raw)
         except ValueError as error:
-            raise ObservationUnavailable(f"invalid JSON in exchange {record['id']}") from error
-        return record, result
+            raise Refused(f"invalid JSON in exchange {record['id']}") from error
 
     def write(self, region, tenant, writer, namespace, key, payload, phase, *, idem, traceparent=None):
         checksum = hashlib.sha256(payload).hexdigest()
@@ -71,9 +79,8 @@ class Client:
         self.sink.append("writes.jsonl", record)
         return record, observation, reply
 
-    def marker_until(self, secondary, tenant, namespace, key, timeout_s=30, poll_s=0.2, executor=None):
-        if poll_s <= 0:
-            raise ValueError("the marker polling interval must be positive")
+    def marker_until(self, secondary, tenant, namespace, key, timeout_s=30, poll_s=0.2):
+        """The `visible` list of a marker: its first appearance, or nothing if it is still absent at the end."""
         started = time.monotonic()
         deadline = started + timeout_s
         deadline_ns = int(deadline * 1_000_000_000)
@@ -100,7 +107,7 @@ class Client:
                     observed.append(http)
             return any(row["status"] == 200 for row in observed)
 
-        with (ThreadPoolExecutor(slots) if executor is None else nullcontext(executor)) as pool:
+        with ThreadPoolExecutor(slots) as pool:
             while not done and (now := time.monotonic()) < deadline:
                 if now >= next_poll and len(pending) < slots:
                     pending.add(pool.submit(poll))
@@ -117,15 +124,16 @@ class Client:
                 record(finished)
         visible = [row for row in observed if row["status"] == 200]
         if not visible:
-            raise ObservationUnavailable(f"marker {key} was never visible in {secondary}")
+            if not any(row["end_ns"] >= deadline_ns - 10 * 10**9 for row in observed):
+                raise ObservationUnavailable(f"{secondary} did not answer the last reads of the marker {key}")
+            return []
         first = min(visible, key=lambda row: row["first_byte_ns"])
         at = first["first_byte_ns"]
         missing = [row for row in observed if row["status"] == 404 and row["first_byte_ns"] <= at]
         result = {"region": secondary, "first_visible_ns": at, "http_id": first["id"]}
         if missing:
-            last = max(missing, key=lambda row: row["send_ns"])
-            result.update(last_absent_ns=last["first_byte_ns"], last_absent_http_id=last["id"])
-        return result
+            result["last_absent_http_id"] = max(missing, key=lambda row: row["send_ns"])["id"]
+        return [result]
 
     def listing(self, region, tenant, namespace, http_ids):
         cursor = ""
@@ -141,7 +149,7 @@ class Client:
             cursor = data["next_cursor"]
             if cursor is None:
                 return
-        raise ObservationUnavailable(f"listing {namespace} repeated cursor {cursor!r}")
+        raise Refused(f"listing {namespace} repeated cursor {cursor!r}")
 
     def snapshot(self, region, purpose, regions_objects, catalogue, job_ids, known_groups):
         result = {"id": uuid.uuid4().hex, "region": region, "purpose": purpose, "start_ns": time.monotonic_ns(),
@@ -164,11 +172,10 @@ class Client:
                                                "manifest_sha256": version["manifest_sha256"]})
                 http, raw = self.call(region, "api", scope, "GET", f"/api/v1/registry/aliases/{alias}", name="snapshot")
                 http_ids.append(http["id"])
-                if http["status"] == 200 and http["transport"] is None:
+                if http["status"] != 404:
+                    expect(http, 200, f"the alias {alias} in {region}")
                     row = json.loads(raw)
                     result["aliases"].append({"tenant": tenant, **{k: row[k] for k in ("alias", "ref", "seq", "epoch")}})
-                elif http["status"] != 404:
-                    raise ObservationUnavailable(f"alias {alias} could not be read from {region}")
         for tenant, identity in job_ids:
             association = f"/api/v1/jobs/{identity}"
             scope = self.tenants[tenant]
@@ -186,9 +193,9 @@ class Client:
             for name, member in expected["members"].items():
                 record, body = self.call(region, "api", scope, "GET", "/api/v1/objects/checkpoints/"+member["key"],
                                          name="snapshot")
-                present = record["status"] == 200 and record["transport"] is None
-                if not present and record["status"] != 404:
-                    raise ObservationUnavailable(f"checkpoint member {name} could not be read from {region}")
+                present = record["status"] != 404
+                if present:
+                    expect(record, 200, f"the checkpoint member {name} in {region}")
                 members[name] = {"key": member["key"], "expected_sha256": member["sha256"],
                                  "present": present, "sha256": hashlib.sha256(body).hexdigest() if present else None,
                                  "get_http_id": record["id"]}

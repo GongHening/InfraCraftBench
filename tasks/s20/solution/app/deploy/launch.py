@@ -9,6 +9,8 @@ state directory.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 from pathlib import Path
 import shlex
@@ -19,7 +21,6 @@ import urllib.error
 import urllib.request
 
 COORD_PORT, WORKER_PORT = 7400, 7410
-DEFAULT_WEIGHTS = "web=5,books=3,code=2,forum=2"
 
 
 def ssh(node: dict, command: str, timeout: float = 60.0, check: bool = True) -> subprocess.CompletedProcess:
@@ -56,6 +57,13 @@ def start_service(node: dict, name: str, argv: list[str]) -> None:
     ssh(node, script)
 
 
+def in_parallel(*steps) -> None:
+    """Runs the steps on all nodes at once and raises the first error after the last one has ended."""
+    with ThreadPoolExecutor(len(steps)) as pool:
+        for step in [pool.submit(step) for step in steps]:
+            step.result()
+
+
 def coordinator_url(inv: dict) -> str:
     return f"http://{inv['coordinator']['host']}:{COORD_PORT}"
 
@@ -72,7 +80,8 @@ def start_coord(inv: dict) -> None:
     stop_service(node, "coord")
     start_service(node, "coord", [f"{inv['app_root']}/build/bin/wren-coord", "serve",
                                   "--listen", f"0.0.0.0:{COORD_PORT}", "--dataset", inv["dataset"],
-                                  "--state-dir", node["state_dir"], "--weights", DEFAULT_WEIGHTS])
+                                  "--state-dir", node["state_dir"],
+                                  "--workers", ",".join(n["id"] for n in inv["data_nodes"])])
 
 
 def start_worker(inv: dict, node_id: str, threads: int = 4, dataset: str | None = None) -> None:
@@ -87,13 +96,12 @@ def start_worker(inv: dict, node_id: str, threads: int = 4, dataset: str | None 
 
 
 def wait_ready(inv: dict, deadline: float) -> None:
-    urls = [coordinator_url(inv) + "/readyz"]
-    urls += [f"http://{n['host']}:{WORKER_PORT}/readyz" for n in inv["data_nodes"]]
-    while time.monotonic() < deadline:
-        if all(http_ok(url) for url in urls):
-            return
-        time.sleep(1.0)
-    raise SystemExit("deployment did not become ready in time: " + ", ".join(u for u in urls if not http_ok(u)))
+    waiting = [coordinator_url(inv) + "/readyz"]
+    waiting += [f"http://{n['host']}:{WORKER_PORT}/readyz" for n in inv["data_nodes"]]
+    while waiting := [url for url in waiting if not http_ok(url)]:
+        if time.monotonic() >= deadline:
+            raise SystemExit("deployment did not become ready in time: " + ", ".join(waiting))
+        time.sleep(0.2)
 
 
 def status(inv: dict) -> dict:
@@ -120,18 +128,16 @@ def main() -> int:
         if args.out is None:
             raise SystemExit("up requires --out")
         started = time.monotonic()
-        start_coord(inv)
-        for node in inv["data_nodes"]:
-            start_worker(inv, node["id"])
+        # A worker that comes up before the coordinator registers as soon as that answers.
+        in_parallel(partial(start_coord, inv), *(partial(start_worker, inv, n["id"]) for n in inv["data_nodes"]))
         wait_ready(inv, started + 180)
         endpoints = {"format": "s20-endpoints-v1", "coordinator": coordinator_url(inv),
                      "workers": {n["id"]: f"http://{n['host']}:{WORKER_PORT}" for n in inv["data_nodes"]}}
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(endpoints, indent=2) + "\n")
     elif args.command == "down":
-        for node in inv["data_nodes"]:
-            stop_service(node, "worker")
-        stop_service(inv["coordinator"], "coord")
+        in_parallel(partial(stop_service, inv["coordinator"], "coord"),
+                    *(partial(stop_service, node, "worker") for node in inv["data_nodes"]))
     elif args.command == "start-worker":
         start_worker(inv, args.node or "", args.threads, args.dataset)
     elif args.command == "stop-worker":

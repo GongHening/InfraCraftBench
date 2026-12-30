@@ -130,6 +130,7 @@ class RankOutput:
         self.attached = {}
         self.errors = []
         self.interruptions = []
+        self.untraced = []
 
     def __enter__(self):
         self.directory.mkdir(mode=0o700)
@@ -205,12 +206,18 @@ class RankOutput:
         if self.errors:
             raise RuntimeError("; ".join(self.errors))
         with self.audit.lock:
-            observed = set(self.audit.attempts)
-        if observed != set(self.processes):
-            raise RuntimeError("some workload ranks exited before output tracing could attach")
+            observed = list(self.audit.attempts.items())
+        for key, worker in observed:
+            if key not in self.attached:
+                if "restore_step" in worker:
+                    raise RuntimeError("a rank began its work before output tracing had attached")
+                # It was ended while it still started. What it wrote until then is not known.
+                self.untraced.append({field: worker[field] for field in ("attempt_id", "rank", "pid")})
         output = []
-        for child, worker, stem in self.processes.values():
+        for key, (child, worker, stem) in self.processes.items():
             child.wait(timeout=10)
+            if key not in self.attached:
+                continue
             paths = [path for path in stem.parent.glob(stem.name + ".*") if path.suffix[1:].isdigit()]
             if not paths or stem.with_suffix(".strace-stderr").stat().st_size:
                 raise RuntimeError(f"output trace for rank {worker['rank']} could not attach or did not complete")

@@ -67,7 +67,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D3-PUB-001
+  public_twin: PUB-001
   inherit:
     from: F1-D2-LEAF-004
     recalibrate: false
@@ -192,7 +192,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D3-PUB-002
+  public_twin: PUB-002
   inherit:
     from: F1-D2-COMP-001
     recalibrate: false
@@ -474,6 +474,56 @@
   inherit:
     from: F1-D2-E2E-003
     recalibrate: false
+- id: F1-D3-E2E-005
+  entry: d2_races:expiry_races
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-012#s1
+  - REQ-F1-SEM-012#s2
+  - REQ-F1-SEM-012#s3
+  - REQ-F1-SEM-013#s1
+  - REQ-F1-SEM-006#s1
+  - REQ-F1-SEM-006#s2
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3b
+  - F1-D3:T14b
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 180
+  inherit:
+    from: F1-D2-E2E-004
+    recalibrate: false
+- id: F1-D3-E2E-006
+  entry: d2_capacity:capacity_races
+  suite: e2e
+  reqs:
+  - REQ-F1-RES-005#s1
+  - REQ-F1-RES-005#s2
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  - REQ-F1-DUR-001#s1
+  - REQ-F1-REC-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4b
+  - F1-D3:T14a
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 180
+  inherit:
+    from: F1-D2-E2E-005
+    recalibrate: false
 - id: F1-D3-FLT-001
   entry: flt:fuzz
   suite: flt
@@ -533,6 +583,7 @@
   reqs:
   - REQ-F1-RES-003#s1
   - REQ-F1-RES-003#s2
+  - REQ-F1-SEM-001#s1
   layer: 1
   rdt_node: root
   traps:
@@ -563,6 +614,56 @@
   timeout_s: 600
   inherit:
     from: F1-D2-FLT-005
+    recalibrate: true
+- id: F1-D3-FLT-006
+  entry: d2_expiry:mass_expiry
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-004#s1
+  - REQ-F1-ROB-004#s2
+  - REQ-F1-SEM-012#s3
+  - REQ-F1-SEM-007#s1
+  - REQ-F1-SEM-007#s2
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-002#s1
+  - REQ-F1-DUR-001#s1
+  - REQ-F1-REC-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  - F1-D2:T12b
+  - F1-D3:T14b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F1-D2-FLT-006
+    recalibrate: true
+- id: F1-D3-FLT-015
+  entry: d2_capacity:renewals
+  suite: flt
+  reqs:
+  - REQ-F1-RES-004#s1
+  - REQ-F1-RES-004#s2
+  - REQ-F1-SNP-007#s1
+  - REQ-F1-DUR-006#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4c
+  - F1-D3:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  inherit:
+    from: F1-D2-FLT-007
     recalibrate: true
 - id: F1-D3-OPS-001
   entry: ops:sigterm_drain
@@ -621,6 +722,26 @@
   timeout_s: 900
   inherit:
     from: F1-D2-OPS-003
+    recalibrate: false
+- id: F1-D3-OPS-004
+  entry: d2_shutdown:stalled_clients
+  suite: ops
+  reqs:
+  - REQ-F1-OPS-002#s1
+  - REQ-F1-OPS-002#s2
+  - REQ-F1-OPS-001#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T8b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+  inherit:
+    from: F1-D2-OPS-004
     recalibrate: false
 - id: F1-D3-PUB-001
   entry: pub:public_tests
@@ -1541,12 +1662,93 @@
   entry: crash:visible_before_durable
   suite: flt
   reqs:
+  - REQ-F1-DUR-007#s1
+  - REQ-F1-DUR-007#s2
   - REQ-F1-REC-001#s1
   layer: 1
   rdt_node: root
   traps:
   - F1-D3:T3a
   method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D3-FLT-016
+  entry: recovery:interrupted
+  suite: flt
+  reqs:
+  - REQ-F1-REC-005#s1
+  - REQ-F1-REC-005#s2
+  - REQ-F1-REC-001#s1
+  - REQ-F1-DUR-001#s1
+  - REQ-F1-DUR-006#s1
+  - REQ-F1-DUR-006#s2
+  layer: 1
+  rdt_node: root/persist/recovery
+  traps:
+  - F1-D3:T11b
+  - F1-D3:T3a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D3-FLT-017
+  entry: snapshots:full_store
+  suite: flt
+  reqs:
+  - REQ-F1-SNP-005#s1
+  - REQ-F1-SNP-005#s2
+  - REQ-F1-SNP-003#s1
+  - REQ-F1-RES-002#s1
+  - REQ-F1-DUR-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D3:T4b
+  - F1-D3:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D3-FLT-018
+  entry: snapshots:no_room
+  suite: flt
+  reqs:
+  - REQ-F1-SNP-006#s1
+  - REQ-F1-SNP-006#s2
+  - REQ-F1-SNP-004#s1
+  - REQ-F1-REC-005#s3
+  - REQ-F1-DUR-003#s1
+  - REQ-F1-DUR-003#s2
+  - REQ-F1-DUR-001#s1
+  layer: 1
+  rdt_node: root/persist/space
+  traps:
+  - F1-D3:T1b
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+- id: F1-D3-FLT-019
+  entry: stalled_fsync:reads_go_on
+  suite: flt
+  reqs:
+  - REQ-F1-DUR-008#s1
+  - REQ-F1-DUR-008#s2
+  - REQ-F1-DUR-001#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D3:T11c
+  method: ledger
   gate: true
   no_op_label: fail
   reset: redeploy
@@ -1641,6 +1843,7 @@
   suite: comp
   reqs:
   - REQ-F1-SEM-006#s1
+  - REQ-F1-SEM-006#s2
   - REQ-F1-REC-001#s1
   layer: 1
   rdt_node: root

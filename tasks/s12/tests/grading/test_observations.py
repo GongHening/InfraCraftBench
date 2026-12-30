@@ -158,7 +158,7 @@ def catalog_view(broken=None):
     return SimpleNamespace(run={"catalog": observed.catalog, "probes": observed.probes, "capture_end_ms": math.inf},
                            ops=sorted(observed.admin_ops, key=lambda op: op["sent_ms"]),
                            versions={k: v["release"] for k, v in observed.by_version.items()},
-                           case=lambda *_: [{}] * 50, success=lambda _: True)
+                           case=lambda *_: [{}] * 72, success=lambda _: True)
 
 
 class Catalog(unittest.TestCase):
@@ -272,7 +272,7 @@ class Predicates(unittest.TestCase):
             response = SimpleNamespace(status=200, done=True, header=sent.get,
                                        adapter={"name": "tone", "version": 2, "release": "ja-r2", **adapter})
             return predicates.version_binding(SimpleNamespace(
-                run={"calls": calls, "probes": probes}, final=lambda _: response, reported=lambda _: (2, "ja-r2"),
+                run={"calls": calls, "probes": probes}, ops=[], final=lambda _: response, reported=lambda _: (2, "ja-r2"),
                 versions={("acme", "tone", 2): "ja-r2"}, served=lambda _: ({"ja-r2"}, {"d1"}),
                 bound_release=lambda _: ("ja-r2", False), device_matches=lambda *_: True))
 
@@ -354,7 +354,7 @@ def complete_run():
                                        "body": body, "case": op.get("case"), "race": op.get("race"), "response_b64": error, **times})
     for item in plan["faults"]:
         observed.faults.append({"id": item["id"], "plan_id": item["id"], "kind": item["kind"], "started_ms": item["at_ms"],
-                                "target": "d1" if item["target"] == "dynamic" else item["target"],
+                                "target": "d1" if item["target"] in ("dynamic", "busiest") else item["target"],
                                 "ended_ms": item.get("until_ms", item["at_ms"]) + 1, "detail": {"factor": item.get("factor", 0)}})
     observed.process_samples = [{"at_ms": WORKLOAD.WINDOWS["capture_end"], "ended_ms": WORKLOAD.WINDOWS["capture_end"], "processes": []}]
     observed.capture_end = WORKLOAD.WINDOWS["capture_end"] + 1
@@ -409,6 +409,15 @@ class Scope(unittest.TestCase):
             observed.errors.append({"channel": "device:d3", "error": "unreadable"})
 
         self.assertEqual({channel for channel, _ in self.judged(lost_fault)}, {"fault:SLOW", "device:d3"})
+
+        def fault_on(target):
+            def change(observed):
+                next(f for f in observed.faults if f["kind"] == "ENGINE_KILL")["target"] = target
+            return change
+
+        self.assertEqual(self.judged(fault_on("d4")), [])
+        with self.assertRaisesRegex(Missing, "fault without a device"):
+            self.judged(fault_on("busiest"))
 
     def test_unanswered_requests_are_observations(self):
         def unanswered(observed):
@@ -550,11 +559,11 @@ class Adapter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             runtime = Path(root, "runtime")
             runtime.mkdir()
-            (runtime / "SHA256SUMS").write_text("")
             out = Path(root, "out")
-            argv = ["run", "--repo", root, "--out", str(out), "--submission", str(submission), "--runtime", str(runtime)]
+            argv = ["driver.py", "--repo", root, "--out", str(out), "--submission", str(submission), "--runtime", str(runtime)]
             defaults = {"preflight": Mock(return_value=("image", None)), **patches}
-            with patch.object(sys, "argv", argv), patch.multiple(run, **defaults), redirect_stderr(io.StringIO()) as errors:
+            with patch.dict(run.os.environ, CB_S12_IMAGE="image"), patch.object(sys, "argv", argv), \
+                    patch.multiple(run, **defaults), redirect_stderr(io.StringIO()) as errors:
                 code = run.main()
             self.errors = errors.getvalue()
             path = out / "result.json"
@@ -573,7 +582,7 @@ class Adapter(unittest.TestCase):
 
     def failed_build(self, code, result):
         self.assertEqual((code, result["status"], result["success"]), (1, "FAIL", False))
-        self.assertEqual([row["status"] for row in result["checks"]], ["FAIL"] + ["INCONCLUSIVE"] * 34)
+        self.assertEqual([row["status"] for row in result["checks"]], ["FAIL"] + ["INCONCLUSIVE"] * 38)
         self.assertTrue(all(row["detail"] for row in result["checks"]))
 
     def test_build_failures(self):

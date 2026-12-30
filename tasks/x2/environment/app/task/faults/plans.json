@@ -39,13 +39,23 @@
     },
     {
       "id": "partition-churn",
-      "action": "partition the shard replicas on one worker while 12 documents are overwritten and 12 deleted, then heal; probes start 3 s after the heal",
-      "until": "the writes have been acknowledged"
+      "action": "partition one replica of every shard while 12 documents are overwritten, 12 deleted and 8 created, with a SIGKILL and restart of the ingest container and both gateways after half of these writes; heal, wait 3 s and retrieve every document; then partition the other replica of every shard and retrieve every document again",
+      "until": "the writes have been acknowledged; the second partition until the retrievals have ended"
     },
     {
       "id": "pipeline-kill",
-      "action": "SIGKILL and restart the ingest container during 24 concurrent ingests",
+      "action": "SIGKILL and restart the ingest container twice, 0.6 s after the start of the load and 0.6 s after it is ready again, while six clients keep creating and overwriting documents",
       "until": "the container is ready again"
+    },
+    {
+      "id": "commit-kill",
+      "action": "the BlobStore carries out the first, second or third write that the ingest container makes from now on, but answers neither it nor any later one; 100 ms later SIGKILL and restart the container. A create, an overwrite and a delete are sent meanwhile",
+      "until": "the container is ready again"
+    },
+    {
+      "id": "commit-reply-lost",
+      "action": "the BlobStore carries out one write of the ingest container and closes the connection without a reply, once each during a create, an overwrite and a delete; it serves every other request",
+      "until": "the operation has been answered"
     },
     {
       "id": "blobstore-outage",
@@ -54,9 +64,9 @@
     },
     {
       "id": "device-faults",
-      "action": "wipe the device of one generator worker, partition that generator, and slow the other device by a factor of 8",
+      "action": "partition the generator of one device worker 200 ms after four streaming answers of 200 tokens started, then wipe the device of the other one under the same load; afterwards wipe that device again, partition its generator, and slow the remaining device by a factor of 8 during 16 answers",
       "duration_s": 15,
-      "until": "16 answers have finished, at most 15 s for the slowdown"
+      "until": "the answers have finished, at most 15 s for the slowdown"
     },
     {
       "id": "gateway-kill",
@@ -64,14 +74,24 @@
       "until": "the gateways are ready again"
     },
     {
+      "id": "billing-ingest-kill",
+      "action": "SIGKILL and restart the ingest container while another keyed ingest or retrieve starts every 25 ms",
+      "until": "the container is ready again"
+    },
+    {
       "id": "meter-kill",
       "action": "SIGKILL and restart both gateways and the ingest container after the billing load",
       "until": "the containers are ready again"
     },
     {
+      "id": "replaced-replicas",
+      "action": "after the rollback partition one replica of every shard and retrieve the documents that were written during the upgrade and the rollback; heal, then do the same with the other replicas",
+      "until": "the retrievals have ended"
+    },
+    {
       "id": "rebuild-kill",
-      "action": "SIGKILL and restart one shard replica right after the rebuild was accepted",
-      "until": "the replica is ready again"
+      "action": "SIGKILL and restart the ingest container and one shard replica right after the rebuild was accepted, while a client keeps overwriting, deleting, recreating and creating documents and a session writes and reads through both gateways",
+      "until": "the containers are ready again; both clients continue until the compaction has ended"
     },
     {
       "id": "replica-partition",

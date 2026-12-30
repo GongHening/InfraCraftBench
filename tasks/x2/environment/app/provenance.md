@@ -21,9 +21,9 @@ Limits of realism:
   exact and reproducible, but they say nothing about answer quality.
 - Corpus sizes (about 1.1 million chunks at most), rates and resource limits are small enough
   for a kind cluster; production systems are larger.
-- Thresholds (freshness, deletion, purge, recall, latency, availability) are authored
-  workload settings without independent calibration.
+- Thresholds (freshness, deletion, purge, recall, availability) were chosen for this task. They
+  are not measurements of a production system.
 - The deletion check inspects raw bytes for markers; it requires plaintext storage, which a
   real system might replace with encryption plus key destruction.
-- The evaluator's collection driver, BlobStore and fault infrastructure are described by
-  contract; their integration and calibration are separate release work.
+- The BlobStore, the fault injection and the load driver are small programs written for this task.
+  They implement the contracts in `task/interfaces/`, not a commercial service.

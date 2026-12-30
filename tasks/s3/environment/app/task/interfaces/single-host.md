@@ -10,12 +10,12 @@ The driver supplies the scaled workload. Leave all workload sources intact.
 | --- | --- |
 | Job state_pad_mb, manifest pad_bytes | 16, 16777216 |
 | Per-rank padding length and starting offset | 4194304, rank * 4194304 |
-| ckpt_quota_gb | minimum 0.225, plans use 0.225 and 0.350 decimal GB |
+| ckpt_quota_gb | minimum 0.225, plans use 0.225 for 8 and 0.350 for 12 and 16 decimal GB |
 | Model width, feed-forward width | 64, 256 |
 | Padding term P of the memory budget | 16 MiB |
 | Clean and mixed jobs | 600 and 220 steps, original intervals, fault steps and fault durations, eval every 50 and at the last step |
 | Other jobs | 44 steps, interval 8, eval every 10 and at the last step |
-| Other fault step and checkpoint_step | floor(original / 5), zero based |
+| trigger_step, checkpoint_step and release_step of other jobs | floor(original / 5), zero based |
 | Timed faults in other jobs | max(2, original duration_seconds / 5) seconds |
 | Post-terminal observation | 7 seconds |
 | Case timeout | 480 seconds for clean and mixed, 180 for other jobs |
@@ -28,18 +28,35 @@ The mounted topology file keeps the original-scale `vcpus` and `shared_bytes`.
 Use the values above for capacity decisions. Pages of files written to `/data`,
 `/shared` and `/tmp` are charged to the memory cgroup of the node that writes them.
 
-The receipt cuts occur at completed step 15, with prior step 7. Recovery of
-step 7 starts at 8 and recovery of 15 starts at 16. The terminal step is 43.
-In the pre-install case the store waits for durable replacement before releasing
-the original upload. Elapsed times follow the relative rule in `measurements.md`.
-Case timeouts protect the driver against hangs. A job that is not terminal by
-then fails the checks that need its outcome. The grader observes cleanup for seven seconds, checks the
-live catalog, then verifies physical inventories after stopping all services.
+The receipt cuts of the `ack_before` and `ack_after` cases occur at completed step
+15, with prior step 7. Recovery of step 7 starts at 8 and recovery of 15 starts at
+16. The terminal step is 43. In the pre-install case the store waits for durable
+replacement before releasing the original upload. Elapsed times follow the
+relative rule in `measurements.md`. Case timeouts protect the driver against
+hangs. A job that is not terminal by then fails the checks that need its outcome.
+The grader observes cleanup for seven seconds, checks the live catalog, then
+verifies physical inventories after stopping all services.
 
 A BlobStore fault cuts the first shard PUT of its target step short and answers
 PUTs that arrive during the fault window with 503. The evidence for this fault
 includes at least one refused PUT, so keep attempting uploads while the window is
 open.
+
+In the `reader` cases the quota holds three generations and keep_last is 2. The
+driver opens a reader of generations 7, 15 and 31 right after the
+`manifest_durable` report of each. It closes the reader of
+
+* 7 one second after all four ranks have completed step 33,
+* 15 once it has captured the commit of 31,
+* 31 once it has observed the terminal state.
+
+In the `repair` cases the driver damages generation 15 after step 17 has completed.
+It changes one byte of `local_file` on the shared volume and one byte of the object
+of `remote_file`, both in place. It kills a worker at the start of step 18.
+
+In the `ack_cancel` cases the store holds the manifest upload of step 15 before
+installation. The driver kills the I/O service, but no rank, and cancels the job.
+It releases the upload after it has observed CANCELLED.
 
 ## Device observation protocol
 
@@ -80,7 +97,8 @@ This differs from the manifest role enum.
 
 A complete generation adopted unchanged after losing the reply is observed
 directly by the driver at BlobStore replacement. Do not report a new
-`manifest_durable` for that adoption. The workload emits step-boundary events
+`manifest_durable` for that adoption, nor for a generation whose damaged copies
+were rebuilt. The workload emits step-boundary events
 itself. Never synthesize those events or access the workload audit channel.
 The driver can hold any one rank just before the next step for up to 30 seconds
 until the writer reaches a crash cut. Writers must reach that boundary without

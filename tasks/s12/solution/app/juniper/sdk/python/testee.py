@@ -41,28 +41,30 @@ def decimal_strings(value):
     return value
 
 
+def integer(text):
+    """An optional integer argument, which arrives as a decimal string."""
+    return None if text is None else int(text)
+
+
 def run_op(client, op, args):
+    """Run one operation; returns (attempts, value)."""
     if op == "chat":
-        seed = args.get("seed")
         result = client.chat(args["model"], args["messages"], adapter=args.get("adapter"),
-                             max_tokens=int(args["max_tokens"]) if args.get("max_tokens") is not None else None, temperature=args.get("temperature"),
-                             top_p=args.get("top_p"), seed=int(seed) if seed is not None else None,
+                             max_tokens=integer(args.get("max_tokens")), temperature=args.get("temperature"),
+                             top_p=args.get("top_p"), seed=integer(args.get("seed")),
                              stream=args.get("stream", False), include_usage=args.get("include_usage", False),
                              idempotency_key=args.get("idempotency_key"), request_id=args.get("request_id"))
-        value = {"text": result.text, "finish_reason": result.finish_reason, "adapter": decimal_strings(result.adapter),
-                 "usage": decimal_strings(result.usage), "token_events": result.token_events,
+        value = {"text": result.text, "finish_reason": result.finish_reason, "adapter": result.adapter,
+                 "usage": result.usage, "token_events": result.token_events,
                  "request_id": result.request_id, "idempotency_key": result.idempotency_key}
-        return result.attempts, value
+        return result.attempts, decimal_strings(value)
     if op == "usage":
-        return 1, decimal_strings(client.usage(args.get("from"), args.get("to")))
-    if op in ("publish", "set_latest", "delete_version", "pin", "unpin"):
-        params = dict(args)
-        for field in ("version", "expected_version"):
-            if field in params:
-                params[field] = int(params[field])
-        attempts, value = client.admin(op, **params)
-        return attempts, decimal_strings(value)
-    raise JuniperError("unsupported", 0, False, attempts=0, message="operation %s is not supported" % op)
+        attempts, value = client.usage(args.get("from"), args.get("to"))
+    else:
+        details = dict(args, version=integer(args.get("version")),
+                       expected_version=integer(args.get("expected_version")))
+        attempts, value = client.admin(op, details.pop("adapter", None), **details)
+    return attempts, decimal_strings(value)
 
 
 def main():

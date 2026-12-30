@@ -6,11 +6,11 @@ import sys
 from threading import Barrier, get_ident
 from types import SimpleNamespace as Row
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context
-from model import Incomplete, InfraError
+from model import Incomplete, InfraError, Violation
 import replay
 
 
@@ -38,23 +38,22 @@ class ParallelReplay(unittest.TestCase):
 
     def view(self, case, job):
         self.assertEqual(get_ident(), self.main)
-        self.assertEqual(job["job_id"], "j-common")
-        return case.view
+        return case.views[job["job_id"]]
 
-    def add_case(self, family, seed, updates):
+    def add_case(self, family, seed, updates, symbols=("A",)):
         # Different clusters can legitimately choose the same job ID.
-        jobs = [{"job_id": "j-common", "symbol": "A"}]
+        jobs = [{"job_id": "j-" + symbol, "symbol": symbol} for symbol in symbols]
 
         def schedule():
             self.assertEqual(get_ident(), self.main)
             return [{"update": i, "groups": []} for i in range(updates)]
 
-        view = Row(initial=1, total=updates, spec={"seed": seed}, job_id="j-common", probes=[],
-                   schedule=schedule, extra_groups=lambda: [])
-        self.cases[family, seed] = Row(key=f"{family}:{seed}", view=view, jobs=lambda: jobs)
+        views = {job["job_id"]: Row(initial=1, total=updates, spec={"seed": seed}, job_id=job["job_id"], probes=[],
+                                    schedule=schedule, extra_groups=lambda: []) for job in jobs}
+        self.cases[family, seed] = Row(key=f"{family}:{seed}", view=views["j-A"], views=views, jobs=lambda: jobs)
         return {"family": family, "seed": seed}
 
-    def test_selects_planned_jobs_in_parallel_and_reuses_only_their_results(self):
+    def test_replays_planned_cases_in_parallel_and_reuses_only_their_results(self):
         small = self.add_case("adaptive_a", 13, 10)
         long = self.add_case("clean", 13, 16)
         self.add_case("clean", 29, 16)
@@ -74,13 +73,33 @@ class ParallelReplay(unittest.TestCase):
 
         with patch.object(context, "ThreadPoolExecutor", Pool), patch.object(replay, "run", side_effect=run) as calls:
             stats = self.ctx.prefetch_replays(plan)
-            self.assertEqual(stats["deferred"], {})
+            self.assertEqual(stats["deferred"], {"tenancy:13": "Incomplete: missing case"})
             self.assertEqual(stats["errors"], {})
             self.assertEqual(stats["completed"], 2)
-            self.assertEqual(submitted, [Path("out/replay/clean-13"), Path("out/replay/adaptive_a-13")])
+            self.assertEqual(submitted, [Path("out/replay/clean-13-0"), Path("out/replay/adaptive_a-13-0")])
             for family, total in (("clean", 16), ("adaptive_a", 10)):
                 case = self.cases[family, 13]
                 self.assertEqual(self.ctx.replay(case, case.view), {"updates": total})
+            self.assertEqual(calls.call_count, 2)
+
+    def test_every_job_of_a_case_has_its_own_replay(self):
+        planned = self.add_case("tenancy", 29, 4, symbols=("A", "B", "CO1"))
+        case = self.cases["tenancy", 29]
+        case.views["j-B"].schedule = Mock(side_effect=Violation("no attempt finished"))
+
+        def run(python, request, directory, *args):
+            if request["job_id"] == "j-CO1":
+                raise InfraError("launcher failed")
+            return {"directory": directory}
+
+        with patch.object(replay, "run", side_effect=run) as calls:
+            stats = self.ctx.prefetch_replays([planned])
+            self.assertEqual((stats["submitted"], stats["completed"]), (2, 1))
+            self.assertEqual((set(stats["deferred"]), set(stats["errors"])), ({"tenancy:29:B"}, {"tenancy:29:CO1"}))
+            self.assertEqual(self.ctx.replay(case, case.views["j-A"]), {"directory": Path("out/replay/tenancy-29-0")})
+            for name, error in (("j-B", Violation), ("j-CO1", InfraError)):
+                with self.assertRaises(error):
+                    self.ctx.replay(case, case.views[name])
             self.assertEqual(calls.call_count, 2)
 
     def test_missing_evidence_and_failed_worker_never_become_cache_hits(self):

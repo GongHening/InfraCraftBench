@@ -23,6 +23,10 @@ DEVICES = ("d1", "d2", "d3", "d4")
 REQUEST_LIMIT_S = 300  # An answer that is still trickling in by then is cut off.
 MODEL_BYTES = 1811939328
 ADAPTER_BYTES = 16777216
+BLOCK_BYTES = 1048576
+CUT_BYTES = 5 * BLOCK_BYTES      # A cut transfer ends after these bytes,
+ALTERED_BYTE = 8 * BLOCK_BYTES   # an altered one has a wrong bit here
+STALLED_BYTES = BLOCK_BYTES      # and a stalled one stops here until the disturbance ends.
 ADMIN_SERVICE = "simaccel.admin.v0.SimAccelAdmin"
 PUBLIC_SERVICE = "simaccel.v0.SimAccel"
 
@@ -107,6 +111,33 @@ class BlobServer(http.server.ThreadingHTTPServer):
         self.connection_limit = threading.BoundedSemaphore(64)
         self.bandwidth_lock = threading.Lock()
         self.next_transmit = 0
+        self.disturbance_lock = threading.Lock()
+        self.disturbances = {}
+        self.disturbed = []
+        self.healed = threading.Event()
+
+    def disturb(self, modes):
+        """Spoil the next transfer of every path in `modes`, {path: mode}."""
+        with self.disturbance_lock:
+            self.disturbances, self.disturbed = dict(modes), []
+            self.healed.clear()
+
+    def heal(self):
+        """End the disturbance. Returns the spoiled transfers, [(path, mode, start in ns)]."""
+        with self.disturbance_lock:
+            self.disturbances = {}
+            self.healed.set()
+            return list(self.disturbed)
+
+    def disturbance(self, path):
+        with self.disturbance_lock:
+            return self.disturbances.pop(path, None)
+
+    def record_disturbance(self, path, mode, started_ns):
+        # A selected transfer may disconnect before the handler reaches the fault.
+        with self.disturbance_lock:
+            if not self.healed.is_set():
+                self.disturbed.append((path, mode, started_ns))
 
 
 class BlobHandler(http.server.BaseHTTPRequestHandler):
@@ -119,6 +150,9 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
         file = self.server.objects.get(name)
         allowed = secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token)
         code = 401 if not allowed else 200 if file is not None else 404
+        mode = self.server.disturbance(name) if code == 200 else None
+        if mode == "refused":
+            code = 503
         transferred = 0
         with self.server.connection_limit:
             try:
@@ -126,9 +160,19 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
                 size = file.stat().st_size if code == 200 else 0
                 self.send_header("Content-Length", str(size))
                 self.end_headers()
+                if mode == "refused":
+                    self.server.record_disturbance(name, mode, started)
                 if code == 200:
                     with file.open("rb") as stream:
-                        while block := stream.read(1024 * 1024):
+                        while block := stream.read(BLOCK_BYTES):
+                            if mode == "cut" and transferred == CUT_BYTES:
+                                self.server.record_disturbance(name, mode, started)
+                                break
+                            if mode == "altered" and transferred == ALTERED_BYTE:
+                                block = bytes([block[0] ^ 1]) + block[1:]
+                            if mode == "stalled" and transferred == STALLED_BYTES:
+                                self.server.record_disturbance(name, mode, started)
+                                self.server.healed.wait()
                             with self.server.bandwidth_lock:
                                 now = time.monotonic()
                                 deadline = max(now, self.server.next_transmit)
@@ -137,11 +181,13 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
                             time.sleep(max(0, max(deadline, local_due) - time.monotonic()))
                             self.wfile.write(block)
                             transferred += len(block)
+                        if mode == "altered" and transferred == size and transferred > ALTERED_BYTE:
+                            self.server.record_disturbance(name, mode, started)
             except OSError:
                 pass
             finally:
                 self.server.observations.append({
-                    "path": name, "status": code, "bytes": transferred,
+                    "path": name, "status": code, "bytes": transferred, "disturbance": mode,
                     "peer": self.client_address[0], "started_ns": started,
                     "ended_ns": time.monotonic_ns(),
                 })
@@ -413,7 +459,6 @@ class Fleet:
         output = self.cli("exec", self.name("volume-observer"), "python3", "/observer.py", timeout=60)
         return json.loads(output.stdout)
 
-
     def wait_device(self, node, device):
         deadline = time.monotonic() + 90
         retries = 0
@@ -447,8 +492,8 @@ class Fleet:
         network = json.loads(self.cli("network", "inspect", self.namespace).stdout)[0]
         self.gateway = network["IPAM"]["Config"][0]["Gateway"]
         write_json(self.root / "network.json", network)
-        blob = self.start_threaded(BlobServer((self.gateway, 0), objects, self.blob_token, self.blob_observations))
-        blob_config = json.dumps({"url": f"http://{self.gateway}:{blob.server_port}", "token": self.blob_token})
+        self.blob = self.start_threaded(BlobServer((self.gateway, 0), objects, self.blob_token, self.blob_observations))
+        blob_config = json.dumps({"url": f"http://{self.gateway}:{self.blob.server_port}", "token": self.blob_token})
         shared = mount(self.runtime, "/opt/infracraftbench")
         runtime = "/opt/infracraftbench"
         cpus = self.device_cpus

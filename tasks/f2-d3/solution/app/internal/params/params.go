@@ -31,7 +31,7 @@ type Model struct {
 
 // Limits are the API limits.
 type Limits struct {
-	MaxInFlight      int   `json:"max_in_flight"`      // 256: more requests in flight get 503
+	MaxInFlight      int   `json:"max_in_flight"`      // 32: more requests in flight get 503
 	MaxTokensDefault int   `json:"max_tokens_default"` // 256
 	MaxTokensMax     int   `json:"max_tokens_max"`     // 4096
 	MaxStopStrings   int   `json:"max_stop_strings"`   // 4
@@ -53,7 +53,7 @@ type Errors struct {
 // Observability holds the metric names.
 type Observability struct {
 	MetricPrefix      string            `json:"metric_prefix"`       // "llm_"
-	Labels            map[string]string `json:"labels"`              // label key -> label name; D2 uses "model" and "code"
+	Labels            map[string]string `json:"labels"`              // label key -> label name; the keys are "model" and "code"
 	UnknownModelLabel string            `json:"unknown_model_label"` // "unknown"
 }
 

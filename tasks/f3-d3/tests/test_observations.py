@@ -42,7 +42,7 @@ class FieldTests(unittest.TestCase):
             data["recoveries"] = data["groups"]
         case = verify.Case(id="a", **data, unobserved=data.unobserved, violations=data.violations)
         self.assertEqual(verify.need(case, "events"), [1])
-        with self.assertRaisesRegex(verify.MissingEvidence, "a: groups: OSError: trace lost"):
+        with self.assertRaisesRegex(verify.MissingEvidence, "^groups: OSError: trace lost"):
             case["groups"]
         with self.assertRaisesRegex(verify.MissingEvidence, "recoveries.*trace lost"):
             verify.need(case, "recoveries")
@@ -55,7 +55,7 @@ class FieldTests(unittest.TestCase):
                 for plan, outcome in zip(plans, ("collected", "agent_fail", "infra_error"))]
         evidence = verify.Evidence(None, None, capture={"deployment": {"build_exit_code": 0}, "cases": rows})
         evidence.expected = {plan["id"]: plan for plan in plans}
-        self.assertEqual([case["id"] for case in evidence.all_cases()], [plans[0]["id"]])
+        self.assertEqual([case["id"] for case in evidence.all_cases("single")], [plans[0]["id"]])
         self.assertEqual((len(evidence.failed), len(evidence.missing)), (1, 1))
 
 
@@ -171,15 +171,15 @@ class FinishTests(unittest.TestCase):
         root = Path("/capture")
         live = object.__new__(training.LiveTraining)
         source = Mock(iterdir=lambda: [Path("9"), Path("final.safetensors")])
+        rank = {"pid": 1, "start_time_ticks": 2, "job_id": "j", "attempt_id": "a"}
         live.__dict__.update(
-            audit=SimpleNamespace(lock=threading.Lock(), attempts={(1, 2): {"pid": 1, "start_time_ticks": 2}}, rows=[],
-                                  out=root / "audit"),
+            audit=SimpleNamespace(lock=threading.Lock(), attempts={(1, 2): rank}, rows=[], out=root / "audit"),
             checkpoints=Mock(source=source, out=root / "survey"), capture_dir=root, controller=None, origin="http://c",
-            job="j", world=2, measure_gradients=True, nodes={}, network=Mock(), clean=None,
+            job="j", kind="single", world=2, measure_gradients=True, nodes={}, network=Mock(), clean=None,
             audit_timing=Mock(output=root / "send", tasks=[]), traffic=Mock(anchors=[]), sockets=None, gloo=None,
-            output=Mock(directory=root / "pipes", interruptions=[]), parser=Mock(output=root / "parser"),
+            output=Mock(directory=root / "pipes", interruptions=[], untraced=[]), parser=Mock(output=root / "parser"),
             collectives=Mock(output=root / "collectives"), _file_events=lambda: [], _groups=lambda attempts: ["group"],
-            _copy_final=lambda fs: {"snapshot": "final"})
+            _copy_final=lambda fs, faults: {"snapshot": "final"})
         live.checkpoints.finish.return_value = {"views": [{"http_steps": [9]}]}
         live.checkpoints.inspect.return_value = [9], []
         live.output.finish.return_value = []
@@ -193,7 +193,8 @@ class FinishTests(unittest.TestCase):
             "worker_intervals": Mock(return_value=([], [])), "process_birth_clock": Mock(),
             "gradient_collectives": Mock(return_value=[]), "tcp_packets": Mock(return_value=[]), **changes}
         with patch.multiple(training, **stand_ins), patch.object(training.time, "sleep"):
-            return live.finish([{"at_ns": 0, "value": {"state": "SUCCEEDED"}}])
+            return live.finish([{"at_ns": 0, "value": {"state": "SUCCEEDED"}}],
+                               SimpleNamespace(faults=[], rows=lambda: []))
 
     def test_complete_observation(self):
         data = self.finish()
@@ -232,7 +233,7 @@ class TerminalTests(unittest.TestCase):
             if final:
                 (root / "data/ckpt/j").mkdir(parents=True)
                 (root / "data/ckpt/j/final.safetensors").touch()
-            storage = SimpleNamespace(data=root / "data", keep_work_image=True)
+            storage = SimpleNamespace(data=root / "data", keep_work_image=True, gates=[])
             audit = SimpleNamespace(lock=threading.Lock(), attempts={}, rejected=[], out=root / case_id / "audit")
             nodes = MagicMock()
             started = MagicMock()
@@ -315,7 +316,7 @@ class ProbeTests(unittest.TestCase):
             return "Name:\tpython3\nNSpid:\t8\t2\n"
 
         with patch.object(queries.Path, "read_text", read_text):
-            self.assertEqual(queries._host_pid(SimpleNamespace(pids=lambda: [7, 8]), 2), 8)
+            self.assertEqual(queries.daemon_pid(SimpleNamespace(pids=lambda: [7, 8]), 2), 8)
 
     def test_slow_deploy_command_is_a_failed_command(self):
         node = SimpleNamespace(command=Mock(side_effect=subprocess.TimeoutExpired("deploy.sh", 20)))

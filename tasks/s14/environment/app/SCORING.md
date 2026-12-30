@@ -2,10 +2,10 @@
 # Public scoring contract
 
 The evaluator owns an immutable mapping from each requirement of `task/requirements.json` to one
-or more checks. Every MUST maps to at least one mandatory check; the three SHOULD requirements
-(REQ-S14-REV-005, REQ-S14-AUD-002, REQ-S14-OBS-002) are diagnostic, carry no points and never decide
-the result. Graded checks sample the requirements; a requirement without a dedicated check is still
-part of the contract.
+or more checks. Every MUST maps to at least one mandatory check; the two SHOULD requirements
+(REQ-S14-REV-005, REQ-S14-OBS-002) are diagnostic, carry no points and never decide the result.
+Graded checks sample the requirements; a requirement without a dedicated check is still part of the
+contract.
 
 ## Single-host profile
 
@@ -29,13 +29,17 @@ generic SimAccel card. Every token must still come from the device for its reque
 2. For each of three fixed seeds it deploys your build on a fresh topology once and runs the phases
    of spec §5.12: SDK end-to-end calls, existing-API regressions, shared namespace, capacity and
    republish checks, nine cold/warm pairs, deterministic isolation checks, changed-content prompts,
-   quota and pressure phases, three revocation trials with a gateway kill and an interrupted
-   control connection (§5.9), the tenant policy snapshot phase (§5.11), settlement with usage,
-   audit, metrics, ledger export and admin routes (§5.10), both SDK testee programs against its own
-   scripted HTTP servers, and your `deploy.sh` against simulated node agents. S14-SNP-001 requires every snapshot probe on every seed.
-   The evaluator pauses two dispatches before forwarding them and checks the overlap and release
-   order from proxy timestamps, admission prices from its own PATCH history, cache reads from
-   device records, and ledger and audit rows by request ID.
+   quota and pressure phases, changed quotas, a new tenant and one tenant's burst (§5.13), three
+   revocation trials with a gateway kill and an interrupted control connection (§5.9), the tenant
+   policy snapshot phase (§5.11), broken dispatches, billing faults and a second gateway kill (§5.14),
+   settlement with usage, audit, metrics, ledger export and admin routes (§5.10), both SDK testee
+   programs against its own scripted HTTP servers, and your `deploy.sh` against simulated node agents.
+   S14-SNP-001 requires every snapshot probe on every seed. The evaluator pauses two dispatches
+   before forwarding them and checks the overlap and release order from proxy timestamps, admission
+   prices from its own PATCH history, cache reads from device records, and ledger and audit rows by
+   request ID. S14-EVC-005 orders the requests of the burst by their device admission. S14-OUT-002
+   and S14-BIL-004 compare what the clients received with the dispatches at the proxies, the device
+   records and the ledger export.
 3. Decisions come only from what the evaluator observes: raw HTTP bytes and timings captured by its
    own clients and proxies, the SimAccel admin records of every device (sequence, entry, step and
    token records, per-tag accounting, `GetStats`), the SimAccel oracle, its own fault records and the
@@ -56,8 +60,8 @@ generic SimAccel card. Every token must still come from the device for its reque
 - S14-BLD-001 is observed once per run, every other check once per seed. A check passes only if it
   passes for every seed.
 - All six snapshot requests and the two overlapping updates must be observed. The pressure
-  burst requires at least 12 successes among 24 requests, with valid definite refusals for
-  the rest.
+  burst requires at least 12 successes among 24 requests, and the burst of §5.13 at least 24 among
+  48, with valid definite refusals for the rest.
 - Strict success requires every scored item to pass, performance items included.
 
 ## Relative performance

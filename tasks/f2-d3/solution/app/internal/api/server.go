@@ -131,7 +131,7 @@ type call struct {
 	created      int64  // the Unix time in seconds at which the request had been received
 	accepted     time.Time
 	includeUsage bool
-	finished     bool // the job has ended: its last event, or its failure, has been received
+	finished     bool // the job has ended: its events, or its failure, have been received to the end
 }
 
 func (s *Server) serve(rw http.ResponseWriter, r *http.Request) {
@@ -242,7 +242,7 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 
 	seed := req.Seed
 	if !req.HasSeed && req.TempPositive {
-		seed = rand.Uint64() // the server's choice; a retry after a device fault sends the engine's copy of it again
+		seed = rand.Uint64() // the server's choice; the job keeps it, so a device failure does not change what is sampled next
 	}
 	job := &shared.Job{
 		Tag:       tag,
@@ -374,9 +374,9 @@ const (
 	closed                  // the engine closed the events without a last event
 )
 
-// waitFirst waits for the first event of the job, or for the client to go away. Also while the job is still queued, so a request
-// that has had no byte of answer yet is noticed: Go cancels the context of the request as soon as the connection is closed.
-func (s *Server) waitFirst(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
+// next waits for the next event of the job, or for the client to go away. A client that leaves is noticed at once, also while the
+// job is still queued and no byte of an answer has been written: net/http cancels the context when the connection is closed.
+func (s *Server) next(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
 	select {
 	case ev, ok := <-h.Events:
 		if !ok {
@@ -388,17 +388,12 @@ func (s *Server) waitFirst(ctx context.Context, h *shared.Handle) (shared.Event,
 	}
 }
 
-// next waits for a later event of the job, or for the client to go away.
-func (s *Server) next(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
-	select {
-	case ev, ok := <-h.Events:
-		if !ok {
-			return shared.Event{}, closed
-		}
-		return ev, gotEvent
-	case <-ctx.Done():
-		return shared.Event{}, gone
-	}
+// ended waits for the end of a job whose last token event has been received. The engine closes the events when the device has got back
+// what the job held, so a response that ends after this leaves nothing behind. It is false when the client goes away meanwhile.
+func (s *Server) ended(ctx context.Context, c *call) bool {
+	_, how := s.next(ctx, c.h)
+	c.finished = how != gone
+	return c.finished
 }
 
 // stamp is the time at which the engine received the reply that carried the event.
@@ -414,7 +409,7 @@ func (s *Server) writeCompletion(c *call) {
 	ctx := c.r.Context()
 	var t tally
 	var first, last time.Time
-	ev, how := s.waitFirst(ctx, c.h)
+	ev, how := s.next(ctx, c.h)
 	for {
 		switch how {
 		case gone:
@@ -435,10 +430,12 @@ func (s *Server) writeCompletion(c *call) {
 		}
 		last = stamp(ev)
 		if ev.Final {
-			c.finished = true
 			break
 		}
 		ev, how = s.next(ctx, c.h)
+	}
+	if !s.ended(ctx, c) {
+		panic(http.ErrAbortHandler)
 	}
 
 	prompt, completion, total := t.usage(c.job)

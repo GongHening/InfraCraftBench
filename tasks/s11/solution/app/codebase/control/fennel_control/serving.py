@@ -8,7 +8,8 @@ import threading
 from pathlib import Path
 
 MODES = ("colocated", "disaggregated")
-PREFILL_CHUNK_TOKENS = 512
+CHUNK_TOKENS = 512
+PREFILL_CHUNK_TOKENS = 4096  # nothing on a prefill device waits for the next token of a stream
 MAX_RUNNING = 48
 
 
@@ -25,7 +26,7 @@ class ServingConfigStore:
     def __init__(self, path: Path, engines: list[str]):
         self.path = path
         self.engines = sorted(engines)
-        self.acked = set()
+        self.acked: set[str] = set()
         self._lock = threading.RLock()
         self.version = 1
         self.mode = "colocated"
@@ -48,12 +49,19 @@ class ServingConfigStore:
                 self.state = "applying"
 
     def _save(self) -> None:
+        """Replaces the stored document; a crash leaves the old one or the new one."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": self.version, "mode": self.mode, "prefill": self.prefill, "decode": self.decode}))
-        with open(tmp, "rb") as handle:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"version": self.version, "mode": self.mode, "prefill": self.prefill, "decode": self.decode}, handle)
+            handle.flush()
             os.fsync(handle.fileno())
         tmp.replace(self.path)
+        directory = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def role_of(self, node: str) -> str:
         if self.mode == "colocated":
@@ -79,7 +87,7 @@ class ServingConfigStore:
                 "prefill": self.prefill or 0,
                 "decode": self.decode or 0,
                 "roles": {n: self.role_of(n) for n in self.engines},
-                "prefill_chunk_tokens": 4096 if self.mode == "disaggregated" and self.role_of(node) == "prefill" else PREFILL_CHUNK_TOKENS,
+                "prefill_chunk_tokens": PREFILL_CHUNK_TOKENS if self.role_of(node) == "prefill" else CHUNK_TOKENS,
                 "max_running": MAX_RUNNING,
             }
             if node is not None:
@@ -109,9 +117,13 @@ class ServingConfigStore:
             if self.state == "applying":
                 raise ConfigError(409, "conflict_error", "config_change_in_progress", "engines are applying a change")
             if (mode, prefill, decode) != (self.mode, self.prefill, self.decode):
-                self.mode, self.prefill, self.decode = mode, prefill, decode
-                self.version += 1
+                current = (self.version, self.mode, self.prefill, self.decode)
+                self.version, self.mode, self.prefill, self.decode = self.version + 1, mode, prefill, decode
+                try:
+                    self._save()
+                except OSError:
+                    self.version, self.mode, self.prefill, self.decode = current
+                    raise
                 self.state = "applying"
                 self.acked.clear()
-                self._save()
             return self.public_view(self.engines)

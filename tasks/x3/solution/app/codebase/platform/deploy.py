@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Translate the X3 inventory into namespace-scoped Kubernetes resources."""
 from __future__ import annotations
 
@@ -51,10 +52,15 @@ def workload(inventory, role, kind, cpu, memory, rpc_host):
         for name in ('RLPOST_SLOT', 'RLPOST_NODE'):
             container['env'].append({'name': name, 'valueFrom': {'fieldRef': {'fieldPath': 'spec.nodeName'}}})
     if role == 'control':
-        container['readinessProbe'] = {'httpGet': {'path': '/readyz', 'port': 8080}}
+        # The only control Pod gets no traffic before a probe succeeds, and every other Pod waits for it. Ask each second
+        # instead of every ten, and give up after the usual 30 seconds.
+        container['readinessProbe'] = {'httpGet': {'path': '/readyz', 'port': 8080}, 'periodSeconds': 1,
+                                       'failureThreshold': 30}
     labels = APP | {COMPONENT: role}
     spec = {'selector': {'matchLabels': labels}, 'template': {'metadata': {'labels': labels}, 'spec': {
         'nodeSelector': {ROLE_LABEL: role}, 'automountServiceAccountToken': False,
+        # Every URL holds a full service name. Look it up as it is instead of trying the search domains first.
+        'dnsConfig': {'options': [{'name': 'ndots', 'value': '1'}]},
         'terminationGracePeriodSeconds': 10, 'containers': [container], 'volumes': volumes}}}
     if kind == 'Deployment':
         spec['strategy'] = {'type': 'Recreate'}

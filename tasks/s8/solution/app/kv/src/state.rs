@@ -12,6 +12,9 @@ use std::ops::Bound;
 pub const EXPECT_ABSENT: u64 = 0;
 /// Condition expectation: the key must exist with any version.
 pub const EXPECT_PRESENT: u64 = u64::MAX;
+/// A scan page ends once it holds this many bytes. The records of large files
+/// would otherwise add up to more than one reply frame can carry.
+const SCAN_PAGE_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mutation {
@@ -185,7 +188,8 @@ impl State {
         Outcome::Committed(index)
     }
 
-    /// Keys with `prefix`, strictly after `after` (or from the prefix start), at most `limit`.
+    /// Keys with `prefix`, strictly after `after` (or from the prefix start). A page has at least
+    /// one key if there is any, at most `limit`, and no more than `SCAN_PAGE_BYTES` plus one value.
     pub fn scan(&self, prefix: &[u8], after: &[u8], limit: usize) -> (Vec<(Vec<u8>, u64, Vec<u8>)>, bool) {
         let start: Bound<Vec<u8>> = if after.is_empty() || after < prefix {
             Bound::Included(prefix.to_vec())
@@ -193,15 +197,17 @@ impl State {
             Bound::Excluded(after.to_vec())
         };
         let mut out = Vec::new();
+        let mut bytes = 0;
         let mut more = false;
         for (key, entry) in self.map.range((start, Bound::Unbounded)) {
             if !key.starts_with(prefix) {
                 break;
             }
-            if out.len() >= limit {
+            if out.len() >= limit || bytes >= SCAN_PAGE_BYTES {
                 more = true;
                 break;
             }
+            bytes += key.len() + entry.value.len();
             out.push((key.clone(), entry.version, entry.value.clone()));
         }
         (out, more)
@@ -235,6 +241,19 @@ mod tests {
         let t = Txn { conds: vec![], mutations: vec![put("d/1/a", "x"), put("d/1/b", "y"), put("d/2/a", "z")] };
         s.apply(1, &t);
         let (rows, more) = s.scan(b"d/1/", b"", 1);
+        assert_eq!(rows.len(), 1);
+        assert!(more);
+        let (rows, more) = s.scan(b"d/1/", &rows[0].0, 10);
+        assert_eq!(rows[0].0, b"d/1/b".to_vec());
+        assert!(!more);
+    }
+
+    #[test]
+    fn scan_page_is_bounded_by_size() {
+        let mut s = State::new();
+        let large = "x".repeat(SCAN_PAGE_BYTES);
+        s.apply(1, &Txn { conds: vec![], mutations: vec![put("d/1/a", &large), put("d/1/b", "y")] });
+        let (rows, more) = s.scan(b"d/1/", b"", 10);
         assert_eq!(rows.len(), 1);
         assert!(more);
         let (rows, more) = s.scan(b"d/1/", &rows[0].0, 10);

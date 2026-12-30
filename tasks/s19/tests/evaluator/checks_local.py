@@ -2,7 +2,7 @@
 """Judge the split-update incident using observer evidence and the serial oracle."""
 from collections import defaultdict
 
-from checks_obs import _scrapes
+from checks_obs import scrapes
 from evidence import PAYLOAD_MIN_BYTES, compare_trajectory, need, require
 import promtext
 import schedule_model as model
@@ -192,7 +192,7 @@ def _public(e, case, fault, t):
             and all(r.get("attempt") == 1 and r.get("attempt_id") == fault["attempt_id"]
                     for r in status if r.get("state") in ("RUNNING", "SUCCEEDED")),
             "status changed attempt or counted a whole relaunch")
-    metrics = _scrapes(e, case)[-1][1]
+    metrics = scrapes(e, case)[-1][1]
     count = promtext.value(metrics, "heron_restarts_total", job_id=case["job_id"], reason="worker_failed")
     require(count == 1, "local replacement was not counted exactly once")
 

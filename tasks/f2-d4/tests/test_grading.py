@@ -44,7 +44,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((code, rows["F2-D4-FLT-003"], rows["F2-D4-FLT-004"], rows["F2-D4-SLO-001"]),
                          (1, "FAIL", "INCONCLUSIVE", "PASS"))
         code, rows = self.report({**passed, "F2-D4-FLT-004": "ERROR_INFRA"})
-        self.assertEqual((code, sorted(rows.values()).count("PASS")), (2, 69))
+        self.assertEqual((code, list(rows.values()).count("PASS")), (2, len(passed) - 1))
         code, rows = self.report({})
         self.assertEqual((code, set(rows.values())), (2, {"INCONCLUSIVE"}))
 
@@ -192,6 +192,22 @@ class ClusterTests(unittest.TestCase):
                 cluster.time.sleep(.05)
                 ctx.cluster = None
         self.assertEqual(notes["rss_peak_bytes"], {"n1": 7})
+
+    def test_unobserved_node_is_not_reported_as_zero_rss(self):
+        def agent(node, *args, **kwargs):
+            if node.name == "n2":
+                raise OSError("procstat unavailable")
+            return {"total_rss_bytes": 0}
+
+        nodes = [SimpleNamespace(name=name) for name in ("n1", "n2")]
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = {}
+            ctx = SimpleNamespace(cal={"node_rss_budget_bytes": 10}, out=Path(tmp),
+                                  cluster=SimpleNamespace(nodes=nodes, agent=agent),
+                                  note=notes.__setitem__, check=self.assertTrue)
+            with self.assertRaisesRegex(cluster.InfraError, "n2"), cluster.sample_rss(ctx):
+                pass
+        self.assertEqual(notes["rss_peak_bytes"], {"n1": 0, "n2": None})
 
     def test_second_up_that_fails_is_a_failure_of_the_submission(self):
         node = SimpleNamespace(name="n1", container="c", down=True)

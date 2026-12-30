@@ -9,7 +9,9 @@ behavior. No other parity value is valid. Importing `osprey-ckpt-v3` requires
 the option. The schema and API errors are in job.schema.json and jobs.md.
 A valid import may contain prior optimizer counters and random states different
 from those obtained by replaying this job from scratch. Use the imported state
-and start at its completed step plus one. The import directory is read-only.
+and start at its completed step plus one. An attempt that starts before the job
+has a committed checkpoint of its own imports it again. The import directory is
+read-only.
 
 The canonical workload, block ownership, v2 shard binary format (including its
 version 2 header, CRC-32C, offsets and SHA-256 index), v2 job-state format,
@@ -35,12 +37,13 @@ padding. A rank with j >= block_count contributes B zero bytes. Do not include
 shard headers or indexes. Stripes with the same j in different sections are
 independent.
 
-Apply checkpoint-v2.md commit rules 1–5 to parity as a referenced file. Count
-its bytes in checkpoint_committed and osprey_checkpoint_bytes_total. Publish
-the catalog format as osprey-ckpt-v3. A completed save contains just the
-manifest, job state, W original shards and one parity file. Do not retain
-shadow copies or auxiliary recovery data. Retention, fencing, idempotence,
-asynchronous saves, performance measurements and memory limits apply to the entire operation.
+Apply the commit rules and the deletion order of checkpoint-v2.md to parity as a
+referenced file. Count its bytes in checkpoint_committed and
+osprey_checkpoint_bytes_total. Publish the catalog format as osprey-ckpt-v3. A
+completed save contains just the manifest, job state, W original shards and one
+parity file. Do not retain shadow copies or auxiliary recovery data. Retention,
+fencing, idempotence, asynchronous saves, performance measurements and memory
+limits apply to the entire operation.
 Compute XOR in bounded chunks. No rank may materialize all optimizer moments.
 
 ## Validation and read-only reconstruction

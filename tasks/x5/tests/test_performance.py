@@ -30,7 +30,7 @@ class MetricTests(unittest.TestCase):
         failover = [dict(family=family, seed=seed, status="PASS", detail={"rto_s": seed + offset})
                     for family, offset in (("regionloss", 0), ("partition", 100)) for seed in (11, 47, 83)]
         upgrade = [dict(family="upgrade", seed=seed, status="PASS",
-                        pinned_native={"detail": {"success": success, "max_s": 21}},
+                        predicate={"detail": {"success": success, "max_s": 21}},
                         command_deadline={"detail": {"negotiation_s": elapsed}})
                    for seed, success, elapsed in ((11, .98, 89), (47, .8, 121), (83, .9, 167))]
         rows = [dict(id="X5-FOV-001", status="PASS", detail=failover, gate=True),
@@ -67,6 +67,8 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(reduce(check, e, case)["status"], "FAIL")
         records["get"].update(payload=b"abc", region="east")
         self.assertEqual(reduce(check, e, case)["status"], "INCONCLUSIVE")
+        case["markers"][0]["visible"] = []
+        self.assertEqual(reduce(check, e, case)["status"], "FAIL")
 
     def test_wan_success_fraction_requires_real_progress(self):
         from dr import wan_partition_no_failover
@@ -76,7 +78,7 @@ class MetricTests(unittest.TestCase):
         for i in range(300):
             send = NS + i * NS // 3
             records["w%d" % i] = dict(region="east", send_ns=send, end_ns=NS + (i + 1) * NS // 3,
-                                      status=200 if i < 30 else 503)
+                                      status=503 if 30 <= i < 56 else 200)
         for i in range(50):
             records["a%d" % i] = dict(send_ns=(i + 1) * NS, status=200)
         for i in range(100):
@@ -89,12 +91,18 @@ class MetricTests(unittest.TestCase):
                     requests=[dict(kind="route", scheduled_ns=(i + 1) * NS, attempt_http_ids=["r%d" % i])
                               for i in range(100)])
         result = wan_partition_no_failover(e, case)
-        self.assertEqual(result["max_gap_s"], 90)
+        self.assertEqual(result["max_gap_s"], 9)
         self.assertEqual(result["success"], .98)
-        for i in range(100):
+        for i in range(56, 60):
+            records["w%d" % i]["status"] = 503
+        self.assertIn("no write for 10.3 s", reduce(wan_partition_no_failover, e, case)["detail"])
+        for i in range(56, 60):
+            records["w%d" % i]["status"] = 200
+        for i in range(21):
             records["r%d" % i]["status"] = 503
-        self.assertEqual(reduce(wan_partition_no_failover, e, case)["status"], "FAIL")
+        self.assertIn("only 79 of 100", reduce(wan_partition_no_failover, e, case)["detail"])
         records["r1"]["status"] = 200
+        self.assertEqual(reduce(wan_partition_no_failover, e, case)["status"], "PASS")
         records["a1"]["transport"] = "timeout"
         self.assertEqual(reduce(wan_partition_no_failover, e, case)["status"], "INCONCLUSIVE")
 

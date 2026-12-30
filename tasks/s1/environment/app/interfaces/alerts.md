@@ -23,8 +23,13 @@ The first delivery receives HTTP 503. Retry with the same event_id and identical
 wire payload until the webhook accepts the event with HTTP 204. Send no other
 firing alert before that retry is accepted. Deliver a resolution after
 the final injected delay ends. In jitter this is the final on-to-off transition.
-The single-host profile stops the nodes 26 s after the incident, so the webhook must
-have accepted the resolution by then.
+The single-host profile stops the nodes of the load plans 26 s after the incident, so
+the webhook must have accepted the resolution by then.
+The webhook can refuse alerts with 503 for a longer time, and the controller that
+sends them can be killed. Another controller then continues with the same event: it
+repeats the same bytes until they are accepted, at least once in 60 s. In the control
+plan each incident has one firing and one resolved event, and the resolution follows
+the accepted firing alert.
 Retaining quarantine for hysteresis is allowed. An alert about any node other
 than the slow one is an error. Observed p99 must be finite and positive.
 The witness measures time from onset to firing, from the first failure to retry,

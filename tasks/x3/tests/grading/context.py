@@ -7,13 +7,9 @@ import json
 from pathlib import Path
 
 from lineage import job_view
-from model import Incomplete, InfraError, Stopped, require, strict_json
+from model import Incomplete, InfraError, Stopped, require
 import plan as plan_module
 import replay as replay_module
-
-
-# Only these live families need an independent training replay.
-REPLAY_FAMILIES = {"clean", *plan_module.ADAPTIVE}
 
 
 class Context:
@@ -76,9 +72,6 @@ class Context:
     def view(self, case, job):
         return job_view(case, job, self.views)
 
-    def main_view(self, case):
-        return self.view(case, self.jobs(case)[0])
-
     # ---------------------------------------------------------------- final API listings
     def final_job(self, case, job):
         exchange = case.http("final.job.%s" % job["job_id"])
@@ -128,32 +121,33 @@ class Context:
             return stats
 
         # Read and verify artifacts and build lineage caches on this thread only.
-        tasks = {}
+        tasks, labels = {}, {}
         for item in planned:
-            family, seed = item["family"], item["seed"]
-            if family not in REPLAY_FAMILIES:
-                continue
-            key = None
+            label = "%s:%d" % (item["family"], item["seed"])
             try:
-                case = self.case(family, seed)
+                case = self.case(item["family"], item["seed"])
                 jobs = self.jobs(case)
-                job = jobs[0]
-                view = self.view(case, job)
-                key = case.key, view.job_id
+            except Exception as error:
+                # A missing case still fails at its usual access points.
+                stats["deferred"][label] = f"{type(error).__name__}: {error}"[:500]
+                continue
+            for index, job in enumerate(jobs):
+                key = case.key, job["job_id"]
                 if key in tasks or key in self.replays or key in self.replay_errors:
                     continue
-                request = self.replay_request(view)
-                samples = 32 * len(request["schedule"]) + 8 * len(request["extra_groups"]) + len(request["probes"])
-                # The launcher mounts only this case's directory writable. Never
-                # derive a path from a participant's job identifier.
-                directory = self.out / "replay" / f"{family}-{seed}"
-                tasks[key] = samples, request, directory
-            except Exception as error:
-                # Missing cases still fail at their usual access points. If the
-                # request itself failed, surface that error at replay() as well.
-                if key is not None:
+                labels[key] = label if len(jobs) == 1 else "%s:%s" % (label, job.get("symbol", index))
+                try:
+                    request = self.replay_request(self.view(case, job))
+                except Exception as error:
+                    # Surface this error at replay() as well.
                     self.replay_errors[key] = error
-                stats["deferred"][f"{family}:{seed}"] = f"{type(error).__name__}: {error}"[:500]
+                    stats["deferred"][labels[key]] = f"{type(error).__name__}: {error}"[:500]
+                    continue
+                samples = 32 * len(request["schedule"]) + 8 * len(request["extra_groups"]) + len(request["probes"])
+                # The launcher mounts only this job's directory writable. Never
+                # derive a path from a participant's job identifier.
+                directory = self.out / "replay" / "%s-%d-%d" % (item["family"], item["seed"], index)
+                tasks[key] = samples, request, directory
 
         # Each worker runs a separate frozen single-CPU container. Start the
         # longest requests first to minimize the remaining replay time.
@@ -169,7 +163,7 @@ class Context:
             # An exhausted host must not abort grading after live collection.
             for key in tasks.keys() - set(futures.values()):
                 self.replay_errors[key] = InfraError(f"could not schedule replay: {error}")
-                stats["errors"][key[0]] = str(self.replay_errors[key])[:500]
+                stats["errors"][labels[key]] = str(self.replay_errors[key])[:500]
 
         stats["submitted"] = len(futures)
         try:
@@ -183,7 +177,7 @@ class Context:
         for future, key in futures.items():
             if not future.done() or future.cancelled():
                 self.replay_errors[key] = Incomplete("the time limit of the run expired during the replay")
-                stats["errors"][key[0]] = str(self.replay_errors[key])
+                stats["errors"][labels[key]] = str(self.replay_errors[key])
                 continue
             try:
                 self.replays[key] = future.result()
@@ -192,7 +186,7 @@ class Context:
                 # Retain the original error for every consuming check. A
                 # partial file from a failed process must never become a hit.
                 self.replay_errors[key] = error
-                stats["errors"][key[0]] = f"{type(error).__name__}: {error}"[:500]
+                stats["errors"][labels[key]] = f"{type(error).__name__}: {error}"[:500]
         return stats
 
     def replay(self, case, view):
@@ -215,19 +209,24 @@ class Context:
         require(shown == state, "job %s ended %s, expected %s" % (job["job_id"], shown, state))
         return body
 
+    def usage(self, case, job):
+        """The counters of a job that has to have succeeded."""
+        usage = self.require_terminal(case, job).get("usage")
+        require(isinstance(usage, dict), "job %s shows no usage" % job["job_id"])
+        return usage
 
-    def require_ended(self, case, symbols=None):
-        """The planned jobs ran to their end, so records about the whole case are not cut short."""
+    def require_workload(self, case, symbols=("A", "B", "CO1")):
+        """The planned jobs did their work, so a record without a violation means something.
+
+        The checks of the tenancy faults decide whether each of its jobs reaches its end. The others
+        only need these jobs to have trained, by default one of every tenant.
+        """
         if case.family != "tenancy":
             self.require_terminal(case, self.jobs(case)[0])
             return
         jobs = {job.get("symbol"): job for job in self.jobs(case)}
-        for symbol in symbols or self.plan.TENANCY_JOBS:
+        for symbol in symbols:
             if symbol not in jobs:
                 raise Incomplete("%s: planned job %s was not created" % (case.key, symbol))
-            body, _ = self.final_job(case, jobs[symbol])
-            require(isinstance(body, dict) and body.get("state") == "SUCCEEDED", "job %s did not succeed" % jobs[symbol]["job_id"])
-
-
-def load_json(path: Path):
-    return strict_json(Path(path).read_bytes())
+            require(self.view(case, jobs[symbol]).committed_before(case["ended_ns"]) > 0,
+                    "job %s committed no update" % jobs[symbol]["job_id"])

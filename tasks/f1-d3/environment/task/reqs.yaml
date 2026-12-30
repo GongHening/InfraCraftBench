@@ -66,7 +66,8 @@
     order.
   interfaces:
   - interfaces/kvp.md#pipelining
-  faq: []
+  faq:
+  - FAQ-01
   introduced_at: 2
 - id: REQ-F1-API-004
   level: MUST
@@ -185,6 +186,17 @@
   - interfaces/kvp.md#scan
   faq: []
   introduced_at: 2
+- id: REQ-F1-SEM-013
+  level: MUST
+  ears: ubiquitous
+  text: Every entry that a SCAN returns MUST carry a version of its key and the value of that version,
+    and the key MUST have been live with them at some moment between the first page request and the last
+    page response, also if the key is written, is deleted or expires in the meantime.
+  interfaces:
+  - interfaces/kvp.md#scan
+  faq:
+  - FAQ-12
+  introduced_at: 2
 - id: REQ-F1-SEM-005
   level: MUST
   ears: event-driven
@@ -194,7 +206,8 @@
     \ of the key intervenes; times are measured by the grader."
   interfaces:
   - interfaces/kvp.md#ttl
-  faq: []
+  faq:
+  - FAQ-03
   introduced_at: 2
 - id: REQ-F1-SEM-011
   level: MUST
@@ -204,6 +217,20 @@
   interfaces:
   - interfaces/kvp.md#ttl
   faq: []
+  introduced_at: 2
+- id: REQ-F1-SEM-012
+  level: MUST
+  ears: ubiquitous
+  text: "The expiry of a key MUST take effect at one instant for all operations, no earlier than t \u2212\
+    \ 50 ms after the PUT with TtlMs = t was issued and no later than t + 100 ms after its response arrived.\
+    \ GET, SCAN, PUT and DELETE, conditional or not, MUST treat the key as live before that instant and\
+    \ as tombstoned from then on, so that no operation issued after a response has shown the key as expired\
+    \ finds it live with the expired version. An expiry MUST NOT remove or change what a later write of\
+    \ the key has stored."
+  interfaces:
+  - interfaces/kvp.md#ttl
+  faq:
+  - FAQ-12
   introduced_at: 2
 - id: REQ-F1-RES-001
   level: MUST
@@ -216,11 +243,35 @@
   - interfaces/deploy.md#inventory
   faq: []
   introduced_at: 2
+- id: REQ-F1-RES-005
+  level: MUST
+  ears: ubiquitous
+  text: 'The capacity check of a PUT and the change of the used bytes MUST be one atomic step: the statuses
+    of PUTs and DELETEs that are in flight at the same time MUST be those of some order in which they
+    are executed one after the other, each judged by REQ-F1-RES-001. A PUT that is answered with NO_SPACE
+    MUST NOT take space from another one at any time.'
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 2
 - id: REQ-F1-RES-002
   level: MUST
   ears: ubiquitous
   text: The resident set size of all server processes together MUST stay at or below the capacity plus
-    16 MiB per open connection plus 512 MiB.
+    16 MiB per open connection plus 512 MiB, with up to 1,700,000 keys in the store, tombstones included.
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq:
+  - FAQ-04
+  introduced_at: 2
+- id: REQ-F1-RES-004
+  level: MUST
+  ears: ubiquitous
+  text: The memory of the server MUST NOT grow with the number of times that the same keys are written.
+    Over twenty consecutive rounds that write the same 1000 keys, 450,000 writes in each round (300,000
+    PUTs with a TTL of one hour and 150,000 DELETEs) with `config.sync` = `batch`, with the resident set
+    size of the server processes measured after each round, the smallest measurement of the last five
+    rounds MUST NOT exceed the largest measurement of the first five rounds by more than 64 MiB.
   interfaces:
   - interfaces/kvp.md#capacity
   faq: []
@@ -260,18 +311,40 @@
 - id: REQ-F1-ROB-003
   level: MUST
   ears: state-driven
-  text: "While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses."
+  text: While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99
+    latency of GET and of PUT under workload WL-F1-A at 12000 operations per second, measured client-side
+    by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired
+    speed rule of Section 7, with no error responses.
   interfaces:
   - workload/WL-F1-A.yaml
   faq: []
   introduced_at: 2
+- id: REQ-F1-ROB-004
+  level: MUST
+  ears: state-driven
+  text: While workload WL-F1-A runs at 12000 operations per second and up to 200,000 keys expire at the
+    same moment, or their tombstones are reclaimed, or SCANs read a range that holds up to 400,000 tombstones,
+    the server MUST in every second answer at least 99% of the GETs and at least 99% of the PUTs of other
+    keys with OK within 100 ms. Under the same workload it MUST execute 200,000 PUTs with a TTL, sent
+    128 at a time over each of eight connections, within 15 s.
+  interfaces:
+  - workload/WL-F1-A.yaml
+  - interfaces/kvp.md#ttl
+  - interfaces/kvp.md#scan
+  faq:
+  - FAQ-11
+  introduced_at: 2
 - id: REQ-F1-SLO-001
   level: MUST
   ears: ubiquitous
-  text: "Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND."
+  text: Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately,
+    of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after
+    warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return
+    any status other than OK and NOT_FOUND.
   interfaces:
   - workload/WL-F1-A.yaml
-  faq: []
+  faq:
+  - FAQ-05
   introduced_at: 2
 - id: REQ-F1-SLO-002
   level: SHOULD
@@ -287,12 +360,29 @@
   level: MUST
   ears: event-driven
   text: When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response
-    to every request frame it had fully received (that is, whose bytes the server process had read), and
-    MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it
-    exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+    to every request frame it had fully received (that is, whose bytes the server process had read; REQ-F1-OPS-002
+    covers clients that do not take their responses), and MUST exit with code 0 within 5000 ms. From 500
+    ms after a server process receives SIGTERM until it exits, its readiness endpoint MUST NOT answer
+    200 (it MAY not answer at all).
   interfaces:
   - interfaces/deploy.md#signals
-  faq: []
+  faq:
+  - FAQ-13
+  introduced_at: 2
+- id: REQ-F1-OPS-002
+  level: MUST
+  ears: event-driven
+  text: When a server process receives SIGTERM, clients that send nothing, clients that do not read their
+    responses and clients that never stop sending MUST NOT delay its exit beyond 5000 ms and MUST NOT
+    cost any other client a response. A client that reads its responses, or begins to read them again
+    within 2000 ms of the SIGTERM, MUST receive the complete responses to all requests that the server
+    process has read, even if the client is still sending when the server stops reading. Responses that
+    a client has not taken when the process has to exit MAY be lost.
+  interfaces:
+  - interfaces/deploy.md#signals
+  - interfaces/kvp.md#connection-lifecycle
+  faq:
+  - FAQ-13
   introduced_at: 2
 - id: REQ-F1-OBS-001
   level: MUST
@@ -331,7 +421,9 @@
     admin and metrics.
   interfaces:
   - interfaces/deploy.md
-  faq: []
+  faq:
+  - FAQ-06
+  - FAQ-07
   introduced_at: 2
 - id: REQ-F1-DUR-001
   level: MUST
@@ -341,8 +433,10 @@
     Status OK MUST still be in effect after the server restarts.
   interfaces:
   - interfaces/deploy.md#inventory
-  - FAQ.md
-  faq: []
+  faq:
+  - FAQ-02
+  - FAQ-08
+  - FAQ-09
   introduced_at: 3
 - id: REQ-F1-DUR-002
   level: MUST
@@ -353,7 +447,8 @@
     such call MAY cover more than one write.'
   interfaces:
   - interfaces/deploy.md#inventory
-  faq: []
+  faq:
+  - FAQ-08
   introduced_at: 3
 - id: REQ-F1-DUR-006
   level: MUST
@@ -375,7 +470,8 @@
     and DELETE MUST succeed within 10000 ms, without a restart of any server process.
   interfaces:
   - interfaces/kvp.md#capacity
-  faq: []
+  faq:
+  - FAQ-10
   introduced_at: 3
 - id: REQ-F1-DUR-004
   level: MUST
@@ -383,8 +479,9 @@
   text: If an fsync or fdatasync that a write depends on fails, then the server MUST NOT answer that write
     with Status OK.
   interfaces:
-  - FAQ.md
-  faq: []
+  - interfaces/kvp.md#errors
+  faq:
+  - FAQ-08
   introduced_at: 3
 - id: REQ-F1-DUR-005
   level: SHOULD
@@ -395,6 +492,33 @@
   - interfaces/deploy.md#signals
   faq: []
   introduced_at: 3
+- id: REQ-F1-DUR-007
+  level: MUST
+  ears: ubiquitous
+  text: With `config.sync` = `always`, a response on the KVP port MUST NOT depend on a write that a power
+    loss can still undo. This covers the version, the value and the absence of a key in the responses
+    to GET, SCAN, PUT and DELETE, the statuses VERSION_MISMATCH and NO_SPACE, and the numbers of STATS.
+    The server MAY hold such a response back until the write is durable, or answer from the state before
+    the write.
+  interfaces:
+  - interfaces/kvp.md#durability
+  faq:
+  - FAQ-14
+  introduced_at: 3
+- id: REQ-F1-DUR-008
+  level: MUST
+  ears: state-driven
+  text: 'While an fsync or fdatasync has not returned, however long it takes and however many writes
+    wait for it, the server MUST go on answering reads that have nothing to do with these writes: a GET
+    of a key and a SCAN of a range that no unanswered PUT or DELETE concerns, sent on a connection
+    without an unanswered PUT or DELETE, MUST be answered within 5000 ms. The same holds for the HELLO
+    on a new connection.'
+  interfaces:
+  - interfaces/kvp.md#durability
+  faq:
+  - FAQ-09
+  - FAQ-16
+  introduced_at: 3
 - id: REQ-F1-REC-001
   level: MUST
   ears: event-driven
@@ -404,7 +528,8 @@
     either taken full effect or no effect, so that the whole history stays linearizable.
   interfaces:
   - interfaces/kvp.md#semantics
-  faq: []
+  faq:
+  - FAQ-08
   introduced_at: 3
 - id: REQ-F1-REC-002
   level: MUST
@@ -439,6 +564,22 @@
   - interfaces/observability.md#logs
   faq: []
   introduced_at: 3
+- id: REQ-F1-REC-005
+  level: MUST
+  ears: unwanted
+  text: 'If every server process is killed or the node loses power at any moment of a recovery, then the
+    next start MUST recover as the interrupted one would have: the server MUST become ready, and with
+    `config.sync` = `always` every acknowledged write MUST be in effect. Every write that is in effect
+    when the readiness endpoint answers 200 after a restart MUST survive a later power loss, with either
+    value of `config.sync`. A data volume without free space MUST NOT prevent any of this: the server
+    MUST become ready on it and serve as REQ-F1-DUR-003 describes.'
+  interfaces:
+  - interfaces/deploy.md#signals
+  faq:
+  - FAQ-08
+  - FAQ-09
+  - FAQ-10
+  introduced_at: 3
 - id: REQ-F1-SNP-001
   level: MUST
   ears: ubiquitous
@@ -452,7 +593,11 @@
 - id: REQ-F1-SNP-002
   level: MUST
   ears: state-driven
-  text: "While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole measurement window (each request is sent 5000 ms after the previous one was answered), and the whole window is judged."
+  text: While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations
+    per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For
+    this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole
+    measurement window (each request is sent 5000 ms after the previous one was answered), and the whole
+    window is judged.
   interfaces:
   - interfaces/admin.yaml
   - workload/WL-F1-A.yaml
@@ -478,11 +623,50 @@
   - interfaces/admin.yaml
   faq: []
   introduced_at: 3
+- id: REQ-F1-SNP-005
+  level: MUST
+  ears: state-driven
+  text: While a snapshot is being written, the server MUST go on executing PUTs and DELETEs and MUST keep
+    to REQ-F1-RES-002, also if the store is nearly full and clients overwrite every key during the snapshot.
+    With `config.sync` = `always`, a power loss at any moment after the 200 to `POST /admin/v1/snapshot`
+    MUST NOT lose a write that was acknowledged before, during or after the snapshot.
+  interfaces:
+  - interfaces/admin.yaml
+  - interfaces/kvp.md#capacity
+  faq:
+  - FAQ-04
+  introduced_at: 3
+- id: REQ-F1-SNP-006
+  level: MUST
+  ears: unwanted
+  text: If a snapshot cannot be persisted because the data volume has no room for it, then `POST /admin/v1/snapshot`
+    MUST be answered with a status from 500 to 599, the snapshots counter and `snapshot_index` MUST NOT
+    change, no server process may exit, no acknowledged write may be lost, and what the attempt has written
+    MUST leave the volume within 10000 ms. A later request MUST succeed once there is room for the snapshot.
+  interfaces:
+  - interfaces/admin.yaml
+  - interfaces/kvp.md#capacity
+  faq:
+  - FAQ-10
+  - FAQ-15
+  introduced_at: 3
+- id: REQ-F1-SNP-007
+  level: MUST
+  ears: ubiquitous
+  text: From 30000 ms after the last write on, the files under `$IDD_DATA_DIR` MUST occupy at most three
+    times the used bytes plus 256 MiB, however often the same keys have been overwritten, deleted or have
+    expired, and however often the server has been killed and restarted.
+  interfaces:
+  - interfaces/kvp.md#capacity
+  faq: []
+  introduced_at: 3
 - id: REQ-F1-SEM-006
   level: MUST
   ears: ubiquitous
-  text: Expiry MUST keep the meaning of REQ-F1-SEM-005 across server restarts, measured against the time
-    of the original PUT.
+  text: Expiry MUST keep the meaning of REQ-F1-SEM-005 and REQ-F1-SEM-012 across server restarts, measured
+    against the time of the original PUT. A key whose expiry time passes while no server process is running,
+    or before recovery has finished, MUST be a tombstone with its version after the restart, as if it
+    had expired on a running server.
   interfaces:
   - interfaces/kvp.md#ttl
   faq: []
@@ -499,7 +683,9 @@
 - id: REQ-F1-SLO-003
   level: MUST
   ears: ubiquitous
-  text: "Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the successful PUT throughput and the p99 latency of PUT MUST both meet the paired speed rule of Section 7 in the same window."
+  text: Under workload WL-F1-W (closed loop, 64 connections, `config.sync` = `always`), the successful
+    PUT throughput and the p99 latency of PUT MUST both meet the paired speed rule of Section 7 in the
+    same window.
   interfaces:
   - workload/WL-F1-W.yaml
   faq: []

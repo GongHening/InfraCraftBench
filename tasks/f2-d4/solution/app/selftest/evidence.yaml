@@ -1,8 +1,11 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# REQ -> selftest case IDs (classname.name), used to fill STATUS.yaml evidence (scripts/status.py).
-# A requirement that no case of the self-test can observe from outside (device accounting, faults, disconnects, overload, SIGTERM,
-# SLO) has no entry.
+# Reference implementation assessment. A complete source path may be marked done.
+# Partial marks a limitation or a material gap in what the cases can establish.
+# p_pass is a subjective estimate, never a measured pass rate. Cases are JUnit IDs.
 REQ-F2-API-001:
+  status: done
+  p_pass: 0.85
+  cases:
   - api.Validation.model_and_messages_required
   - api.Validation.non_json_body
   - api.Validation.unknown_model
@@ -23,51 +26,321 @@ REQ-F2-API-001:
   - api.Accepts.null_members
   - api.Accepts.body_at_limit
 REQ-F2-API-002:
+  status: done
+  p_pass: 0.85
+  cases:
   - api.Response.non_stream_fields
   - api.Examples.two_messages
 REQ-F2-API-003:
+  status: done
+  p_pass: 0.85
+  cases:
   - context.Limit.exact
   - context.Limit.plus_one
   - context.Limit.default_max_tokens
 REQ-F2-API-004:
+  status: partial
+  p_pass: 0.7
+  note: Header validation is visible. Tag preservation across retries needs device
+    records.
+  cases:
   - api.Validation.request_id_header
   - api.Accepts.request_id_charset
 REQ-F2-API-005:
+  status: done
+  p_pass: 0.85
+  cases:
   - api.Accepts.unknown_members
 REQ-F2-SSE-001:
+  status: done
+  p_pass: 0.85
+  cases:
   - stream.Events.grammar
   - stream.Usage.include_usage
   - stream.Examples.e1_split_character
 REQ-F2-SSE-002:
+  status: done
+  p_pass: 0.8
+  cases:
   - stream.Events.concat_equals_nonstream
 REQ-F2-SSE-003:
+  status: done
+  p_pass: 0.8
+  cases:
   - stream.Examples.e1_split_character
   - stream.Examples.e2_max_tokens_inside_character
+REQ-F2-SSE-004:
+  status: partial
+  p_pass: 0.7
+  note: The SSE writer consumes engine events. Production order needs device timestamps.
+REQ-F2-SSE-005:
+  status: partial
+  p_pass: 0.7
+  note: TestFailureAfterTheStatusLine covers the error path with a test engine.
 REQ-F2-SEM-001:
+  status: partial
+  p_pass: 0.7
+  note: The worked examples use the dev salt. Oracle cases skip when the oracle is
+    unavailable.
+  cases:
   - oracle.Match.greedy
   - oracle.Match.seeded
   - stream.Examples.e1_split_character
   - api.Examples.two_messages
 REQ-F2-SEM-002:
+  status: done
+  p_pass: 0.8
+  cases:
   - stream.Examples.e3_stop_across_tokens
   - stream.Examples.e4_held_text_released_at_max_tokens
   - stream.Examples.e5_earliest_stop_wins
   - stream.Examples.e6_stop_ends_inside_character
 REQ-F2-SEM-003:
+  status: done
+  p_pass: 0.8
+  cases:
   - stream.Examples.e1_split_character
   - stream.Examples.e3_stop_across_tokens
+REQ-F2-SEM-004:
+  status: partial
+  p_pass: 0.7
+  note: The engine forwards sampled tokens. Attribution needs per-tag device logs.
 REQ-F2-SEM-005:
+  status: done
+  p_pass: 0.8
+  cases:
   - api.Accepts.lone_surrogate_in_content
 REQ-F2-USG-001:
+  status: done
+  p_pass: 0.8
+  cases:
   - stream.Usage.include_usage
   - api.Response.non_stream_fields
   - api.Examples.two_messages
+REQ-F2-USG-002:
+  status: partial
+  p_pass: 0.7
+  note: The number of device tokens per request tag cannot be observed at the endpoints.
+REQ-F2-CAN-001:
+  status: partial
+  p_pass: 0.65
+  note: Disconnects exercise cleanup and shared KV. Device work after close needs
+    a separate trace.
+  cases:
+  - together.Disconnect.memory_comes_back
+  - prefix.Together.early_and_midstream_disconnects
 REQ-F2-KV-003:
+  status: partial
+  p_pass: 0.7
+  note: The idle flush checks use admin and metric views. Open device sequences are
+    invisible.
+  cases:
   - admin.Flush.schema
+  - together.Disconnect.memory_comes_back
+REQ-F2-ERR-001:
+  status: partial
+  p_pass: 0.65
+  note: The burst checks one address at the limit. The 100 ms deadline needs a deployed
+    system.
+  cases:
+  - together.Overload.refused_at_once
+REQ-F2-ERR-002:
+  status: partial
+  p_pass: 0.6
+  note: TestGenerationsGoOnAfterADeviceError covers engine recovery. Live failover
+    timing is unmeasured.
+REQ-F2-ERR-003:
+  status: partial
+  p_pass: 0.6
+  note: The burst includes a timed recovery stream. Process survival under device
+    faults needs monitoring.
+  cases:
+  - together.Overload.refused_at_once
+REQ-F2-SLO-001:
+  status: partial
+  p_pass: 0.5
+  note: Conversation latency needs paired measurements and device production timestamps.
+REQ-F2-OPS-001:
+  status: partial
+  p_pass: 0.6
+  note: Fleet.Settle preserves in-flight work on global shutdown. Signal timing and
+    exits need node observation.
 REQ-F2-OBS-001:
+  status: partial
+  p_pass: 0.7
+  note: Metrics are summed across endpoints. The generated token count needs independent
+    device logs.
+  cases:
   - metrics.Names.present
   - metrics.Counters.match_requests
 REQ-F2-OBS-003:
+  status: partial
+  p_pass: 0.65
+  note: The client checks counters and histogram counts. Timing accuracy and device
+    occupancy remain unverified.
+  cases:
   - metrics.Counters.match_requests
 REQ-F2-DEP-001:
+  status: partial
+  p_pass: 0.7
+  note: The self-test starts after deployment. It cannot observe the unloaded interval.
+  cases:
   - admin.Readyz.ok
+REQ-F2-DEP-002:
+  status: partial
+  p_pass: 0.7
+  note: deploy/deployctl.py implements deployment. Publication before model load requires
+    startup observation.
+REQ-F2-BAT-001:
+  status: partial
+  p_pass: 0.6
+  note: The admission case exercises nine long streams. The paired Poisson workload
+    is separate.
+  cases:
+  - together.Batching.late_request_joins
+REQ-F2-SLO-002:
+  status: partial
+  p_pass: 0.5
+  note: The code trace needs a paired deployment.
+REQ-F2-KV-001:
+  status: partial
+  p_pass: 0.6
+  note: The scheduler sizes by current KV needs. Early-stop first-token latency requires
+    the workload.
+REQ-F2-KV-002:
+  status: partial
+  p_pass: 0.6
+  note: Short cleanup cases do not cover sustained traffic and cancellations under
+    the soak workload.
+REQ-F2-PRE-001:
+  status: partial
+  p_pass: 0.65
+  note: The pressure case compares selected streams with isolated output. Preemption
+    needs device traces.
+  cases:
+  - together.Memory.output_survives_preemption
+REQ-F2-PRE-002:
+  status: partial
+  p_pass: 0.5
+  note: The overload workload must measure successful throughput and phase completion
+    times.
+REQ-F2-PRE-003:
+  status: partial
+  p_pass: 0.65
+  note: TestAWaitingJobKeepsItsRoom exercises reservation. Client cases time short
+    streams and completion after the last predecessor. Device memory waits need independent
+    confirmation.
+  cases:
+  - together.Memory.small_request_passes_large_ones
+  - together.Memory.older_request_finishes_under_load
+REQ-F2-CAN-002:
+  status: partial
+  p_pass: 0.65
+  note: TestCancelWhilePreempted covers the engine path. The self-test sees aggregate
+    KV after a flush only.
+  cases:
+  - together.Disconnect.memory_comes_back
+REQ-F2-RES-001:
+  status: partial
+  p_pass: 0.5
+  note: The 3 GiB budget applies to all server processes on each node. No RSS samples
+    are available.
+REQ-F2-OBS-004:
+  status: partial
+  p_pass: 0.6
+  note: The self-test checks a counter increase. Counting preemptions independently
+    needs device records.
+  cases:
+  - together.Memory.output_survives_preemption
+REQ-F2-PFX-001:
+  status: partial
+  p_pass: 0.65
+  note: Warm and cold answers are compared. The prefill reduction needs independent
+    accounting.
+  cases:
+  - prefix.Cache.reused_by_the_next_request
+  - prefix.Together.early_and_midstream_disconnects
+REQ-F2-PFX-002:
+  status: partial
+  p_pass: 0.5
+  note: The workload hit rate requires device accounting including system tags.
+REQ-F2-PFX-003:
+  status: partial
+  p_pass: 0.65
+  note: The KV view and flush are observable. Sustained retention under the prefix
+    workload needs a longer run.
+  cases:
+  - admin.Flush.schema
+  - prefix.Cache.reused_by_the_next_request
+REQ-F2-PFX-004:
+  status: partial
+  p_pass: 0.65
+  note: TestTheNextJobGoesOnWhenTheWriterLeaves covers shared blocks. The client checks
+    surviving streams after cancellation. The aggregate prefill bound needs all device
+    records.
+  cases:
+  - prefix.Together.cold_shared_prefix
+  - prefix.Together.early_and_midstream_disconnects
+REQ-F2-RTR-001:
+  status: partial
+  p_pass: 0.6
+  note: The client checks every address and active tenant. Replica work shares require
+    device time.
+  cases:
+  - cluster.Endpoints.every_address
+REQ-F2-RTR-002:
+  status: partial
+  p_pass: 0.6
+  note: TestAWorkerThatIsGoneAndBack covers loss and rejoin. Actual node loss needs
+    external injection.
+REQ-F2-RTR-003:
+  status: partial
+  p_pass: 0.55
+  note: The router uses measured slowdown. The fraction served by the slowed device
+    requires token logs.
+REQ-F2-RTR-004:
+  status: partial
+  p_pass: 0.6
+  note: TestAJobGoesOnAtAnotherWorker covers broken connections. Kill and restart
+    times need external observation.
+REQ-F2-RTR-005:
+  status: partial
+  p_pass: 0.6
+  note: TestExpiredAssignmentIsNeverSubmitted covers stale work. The stream case skips
+    without an injector. Device ownership and stale Steps after resume need device
+    logs.
+  cases:
+  - cluster.Continuity.paused_worker
+REQ-F2-RTR-006:
+  status: partial
+  p_pass: 0.6
+  note: TestWorkerDrainRespectsScopeOfSIGTERM distinguishes rolling and global shutdown.
+    The stream case skips without an injector. Exit codes and the 20 s deadline need
+    node records.
+  cases:
+  - cluster.Continuity.rolling_restart
+REQ-F2-CHK-001:
+  status: partial
+  p_pass: 0.5
+  note: Chunked prefill limits decode stalls. The p99 gap needs paired long-mix measurements.
+REQ-F2-SLO-003:
+  status: partial
+  p_pass: 0.5
+  note: Prefix workload timing needs a paired deployment.
+REQ-F2-OBS-005:
+  status: partial
+  p_pass: 0.65
+  note: The client observes reported hits. Device flags and exact prefill counts require
+    independent accounting.
+  cases:
+  - prefix.Cache.reused_by_the_next_request
+  - prefix.Together.cold_shared_prefix
+REQ-F2-SEC-001:
+  status: partial
+  p_pass: 0.75
+  note: Key validation and error precedence are visible. Zero device work on rejected
+    requests needs device logs.
+  cases:
+  - auth.Keys.refused
+  - auth.Keys.checked_first
+  - auth.Keys.accepted

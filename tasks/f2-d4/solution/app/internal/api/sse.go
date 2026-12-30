@@ -73,8 +73,8 @@ func appendJSONString(dst []byte, s string) []byte {
 
 // sseWriter writes the events of one streaming response. The events are collected in buf and go out with flush, which writes them
 // in one call and flushes the response, so that every token event leaves the process at once (openai-subset.md Section 8.2) and the
-// events that belong together (the role event with the first token event; the last token event with the finish event, the usage
-// event and [DONE]) share one write.
+// events that belong together (the role event with the first token event; the finish event with the usage event and [DONE]) share
+// one write.
 type sseWriter struct {
 	w    http.ResponseWriter
 	rc   *http.ResponseController
@@ -171,12 +171,12 @@ func failureMessage(err error) string {
 }
 
 // respondStream answers a streaming request (openai-subset.md Section 8). The status line is not written before the first token
-// event is there, so a failure before it is still an HTTP 500 (Section 8.3); from then on a failure ends the stream with exactly one
-// error event. Every token event is written and flushed as soon as the engine has delivered it, and the engine delivers it only
-// after the device has returned the token (Section 8.2).
+// event is there, so a failure before it still has a status of its own (Section 8.3); from then on a failure ends the stream with
+// exactly one error event. Every token event is written and flushed as soon as the engine has delivered it, and the engine delivers it
+// only after the device has returned the token (Section 8.2). The finish event waits for the end of the job.
 func (s *Server) respondStream(c *call) {
 	ctx := c.r.Context()
-	ev, how := s.waitFirst(ctx, c.h)
+	ev, how := s.next(ctx, c.h)
 	switch how {
 	case gone:
 		panic(http.ErrAbortHandler) // nothing has been sent and nobody is there to read it; chat cancels the job
@@ -190,7 +190,7 @@ func (s *Server) respondStream(c *call) {
 	}
 	if ev.Err != nil {
 		c.finished = true
-		s.deviceFailure(c, ev.Err)
+		s.failure(c, ev.Err)
 		return
 	}
 
@@ -198,19 +198,19 @@ func (s *Server) respondStream(c *call) {
 	out.begin()
 	out.role()
 	var t tally
-	var first time.Time // when the first token event had been written
+	var first, last time.Time // when the first and the latest token event had been written
 	for {
 		t.add(ev)
 		out.token(ev.Text)
-		if ev.Final {
-			c.finished = true
-			break
-		}
 		if out.flush() != nil {
 			return // the client is gone; chat cancels the job
 		}
+		last = time.Now()
 		if first.IsZero() {
-			first = time.Now()
+			first = last
+		}
+		if ev.Final {
+			break
 		}
 		ev, how = s.next(ctx, c.h)
 		switch how {
@@ -227,6 +227,9 @@ func (s *Server) respondStream(c *call) {
 			return
 		}
 	}
+	if !s.ended(ctx, c) {
+		return
+	}
 	out.finish(ev.Finish)
 	if c.includeUsage {
 		prompt, completion, total := t.usage(c.job)
@@ -237,10 +240,6 @@ func (s *Server) respondStream(c *call) {
 		return
 	}
 	// The response is complete: the request succeeded, and only now are TTFT and TPOT observed (observability.md Section 1).
-	last := time.Now()
-	if first.IsZero() {
-		first = last
-	}
 	s.obs.TTFT(first.Sub(c.accepted))
 	if n := t.completion; n >= 2 {
 		s.obs.TPOT(last.Sub(first) / time.Duration(n-1))

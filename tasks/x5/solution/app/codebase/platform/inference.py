@@ -17,7 +17,7 @@ import simaccel
 from lease import APIError
 
 REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,48}")
-REFERENCE = re.compile(r"([a-z0-9-]{1,32})@([1-9][0-9]{0,8})")
+REFERENCE = re.compile(r"([a-z0-9-]{1,32})@([1-9][0-9]{0,15})")
 STEP_DEADLINE_MS = 2000
 IDLE_PROBE_INTERVAL_S = 4
 
@@ -31,9 +31,13 @@ class Inference:
         self.region = config["region"]
         self.tenants = tuple(config["credentials"]["tenants"])
         self.socket = config["simaccel_socket"]
-        self.data = Path(config["device_data"])
+        self.staging = Path(config["device_data"]) / "twl-weights"
+        self.staging.mkdir(parents=True, exist_ok=True)
+        for unfinished in self.staging.glob("stage-*"):    # left by a killed predecessor
+            shutil.rmtree(unfinished, ignore_errors=True)
         self.tokenizer = simtok.load(config["simtok_vocab"])
         self.device = None
+        self.taken_over = False
         self.device_lock = threading.Lock()
         self.health_lock = threading.Lock()
         self.recheck = 0.
@@ -51,6 +55,11 @@ class Inference:
                 self.recheck = time.monotonic() + 0.75
                 try:
                     with self.connection() as client:
+                        if not self.taken_over:
+                            # Blocks and sequences of a killed predecessor would block every later load.
+                            client.device_info()
+                            client.reset()
+                            self.taken_over = True
                         stats = client.stats()
                         # GetDeviceInfo can report READY during a HANG. An in-flight
                         # Step beyond its execution deadline cannot serve requests.
@@ -170,7 +179,8 @@ class Inference:
         references = {}
         if version:
             references = {Path(obj["key"]).name: obj for obj in version["objects"]}
-            manifest = references["MANIFEST.json"]
+            # The manifest object may have any name.
+            manifest = next(obj for obj in version["objects"] if obj["sha256"] == version["manifest_sha256"])
         else:
             prefix = "releases/" + release + "/"
             with self.journal.lock:
@@ -179,12 +189,10 @@ class Inference:
         data = json.loads(source.read_text())
         if data["release"] != release:
             raise APIError("NOT_SERVING")
-        root = self.data / "twl-weights"
-        root.mkdir(exist_ok=True)
-        target = root / manifest["sha256"]
+        target = self.staging / manifest["sha256"]
         if target.is_dir():
             return str(target)
-        with tempfile.TemporaryDirectory(prefix="stage-", dir=root) as staging:
+        with tempfile.TemporaryDirectory(prefix="stage-", dir=self.staging) as staging:
             saving = Path(staging) / "manifest"
             saving.mkdir()
             shutil.copyfile(source, saving / "MANIFEST.json")

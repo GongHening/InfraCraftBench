@@ -7,7 +7,7 @@
 //
 //	header  magic u32 | count u32 | firstLSN u64 | bodyLen u32 | bodyCRC u32 | headerCRC u32   (28 bytes)
 //	body    count records: kind u8 | keyLen u32 | key | valLen u32 | value | version u64 | expireAt i64 | tombAt i64
-//	trailer commitMagic u32 | trailerCRC u32 (CRC of header+body)                            (8 bytes)
+//	trailer trailerCRC u32 (CRC of header+body) | commitMagic u32                            (8 bytes)
 //
 // A batch is acknowledged only after it has been written and fdatasync'ed.
 // A power loss leaves a prefix of the bytes written since the last fsync, so
@@ -15,7 +15,9 @@
 // segments are preallocated). On recovery such a batch is dropped, never
 // acknowledged: its trailer is missing, or holds only the first bytes of the
 // trailer the batch was written with. Any other damage is corruption, and
-// the server refuses to start (exit code 3).
+// the server refuses to start (exit code 3). A changed bit in a complete
+// batch never looks torn: the last byte of the trailer belongs to commitMagic,
+// and has three bits set.
 package persist
 
 import (
@@ -48,8 +50,8 @@ var SegmentBytes int64 = 64 << 20
 // syncFile makes the data of a segment durable. Tests replace it to see what is on disk at that moment.
 var syncFile = func(f *os.File) error { return f.Sync() }
 
-// fallocate reserves the space of a preallocated segment; it is only called with preallocMu held, which is also
-// what a test holds to replace it (to make the volume refuse or delay a segment).
+// fallocate reserves the space of a segment; it is only called with preallocMu held, which is also what a test holds
+// to replace it (to make the volume refuse or delay a segment).
 var fallocate = syscall.Fallocate
 
 // retryEvery is how often the log tries again to preallocate a segment the volume refused. Tests shorten it,
@@ -61,12 +63,13 @@ var syncEvery = 200 * time.Millisecond
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
-// reserveSpace reserves size bytes for f with call (fallocate), again if a signal interrupts it: a filesystem that
-// checks for signals while it allocates (tmpfs does, and a segment takes a while) fails the call with EINTR, and that
-// is not a volume that refuses the space (writes would be answered NO_SPACE until the next try).
-func reserveSpace(call func(fd int, mode uint32, off, length int64) error, f *os.File, size int64) error {
+// reserveSpace makes f, which ends at from, a segment of full size with its space reserved by call (fallocate). It
+// calls again if a signal interrupts it: a filesystem that checks for signals while it allocates (tmpfs does, and a
+// segment takes a while) fails the call with EINTR, and that is not a volume that refuses the space (writes would be
+// answered NO_SPACE until the next try).
+func reserveSpace(call func(fd int, mode uint32, off, length int64) error, f *os.File, from int64) error {
 	for i := 0; ; i++ {
-		if err := call(int(f.Fd()), 0, 0, size); err != syscall.EINTR || i == 100 {
+		if err := call(int(f.Fd()), 0, from, SegmentBytes-from); err != syscall.EINTR || i == 100 {
 			return err
 		}
 	}
@@ -87,9 +90,10 @@ func (e *CorruptionError) Error() string {
 }
 
 type Hooks struct {
-	ObserveFsync func(time.Duration)
-	SnapshotDone func()
-	Fatal        func(event string, err error) // must not return (exit code 4)
+	ObserveFsync   func(time.Duration)
+	SnapshotDone   func()
+	SnapshotFailed func(err error)
+	Fatal          func(event string, err error) // must not return (exit code 4)
 }
 
 type pending struct {
@@ -106,18 +110,17 @@ type WAL struct {
 
 	mu       sync.Mutex
 	cond     *sync.Cond // signals the writer
-	room     *sync.Cond // signals Append: the room changed, or the volume refused the next segment
+	room     *sync.Cond // signals awaitRoom: the room changed, or the volume refused the next segment
 	queue    []pending
 	nextLSN  uint64
 	reserved int64 // bytes queued but not yet written
 	spill    int64 // of reserved, the bytes the writer will put in the next segment (see reserve)
 	seg      *os.File
-	segFirst uint64
 	segOff   int64
 	next     *os.File    // preallocated next segment (temporary name), or nil
 	full     bool        // the volume refused the next segment: the last attempt to preallocate it failed
 	filling  bool        // the next segment is being preallocated (and zero-filled: up to a second): nobody asks for another
-	waiters  int         // writes in Append waiting for room
+	waiters  int         // writes waiting for room (awaitRoom)
 	hurry    atomic.Bool // the log needs the segment being zero-filled now: the fill stops early (zerofill.go)
 	snapping atomic.Bool // a snapshot is being written: the zero-fill waits (zerofill.go)
 	retry    time.Duration
@@ -140,31 +143,23 @@ type segInfo struct {
 
 func segName(first uint64) string { return fmt.Sprintf("wal-%020d.log", first) }
 
-// append is the engine's LogFunc: called under the engine lock.
+// Append is the engine's LogFunc: called under the engine lock.
 //
 // A write is admitted only into space the log has reserved already, so that it can be made durable even when the
-// volume is full. When there is no such space yet, Append waits for it, unless the volume has refused it. The engine
-// lock is held meanwhile, so reads wait too, for as long as the segment is late; refusing the write instead would
-// answer NO_SPACE on a volume that has room.
+// volume is full. When there is no such space yet the write has to wait for it (backpressure), unless the volume has
+// refused it: NO_SPACE on a volume that has room would be wrong. The engine waits without its lock (LogBusy), because the
+// space can be as late as the fsync that the writer is in.
 func (w *WAL) Append(m *engine.Mutation) (uint64, error) {
 	// Reserve conservatively: every record as if it were a batch of its own,
 	// so an admitted write always fits even when the volume is full.
 	size := int64(recordSize(m)) + headerBytes + trailerBytes
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for !w.reserve(size) {
-		// A record that fits in no segment, a log that is closing and a volume that refused the next segment are
-		// the end of it: NO_SPACE, without effect. In every other case a segment is on its way (being
-		// preallocated, or to be once the writer has moved on): the write waits for it (backpressure).
-		if w.closed || size > SegmentBytes || (w.next == nil && w.full) {
-			return 0, ErrNoSpace
+	if !w.reserve(size) {
+		if w.refuses(size) {
+			return 0, ErrNoSpace // without effect
 		}
-		if w.next == nil {
-			w.hurry.Store(true) // the room it waits for is the segment being filled
-		}
-		w.waiters++
-		w.room.Wait()
-		w.waiters--
+		return 0, engine.LogBusy(func() { w.awaitRoom(size) })
 	}
 	lsn := w.nextLSN
 	w.nextLSN++
@@ -183,20 +178,48 @@ func (w *WAL) Append(m *engine.Mutation) (uint64, error) {
 // the tail of the current segment and the next segment as one pool of space would admit up to a record that the
 // writer then finds no room for, and it would wait for a segment it is never given.
 //
-// What reserve reads changes when a batch is written, when a preallocation ends and when the log closes, and Append
+// What reserve reads changes when a batch is written, when a preallocation ends and when the log closes, and awaitRoom
 // is woken then (w.room). A rotation changes it too, but never in favour of a record that waits: the records queued
 // for the next segment are queued for the new current one, the same sum, and room for more comes with the next
 // segment, whose preallocation (started by the rotation) ends with a wake-up.
 func (w *WAL) reserve(size int64) bool {
 	switch {
-	case w.spill == 0 && w.segOff+w.reserved+size <= SegmentBytes:
-	case w.next != nil && w.spill+size <= SegmentBytes:
+	case w.fitsHere(size):
+	case w.fitsNext(size):
 		w.spill += size
 	default:
 		return false
 	}
 	w.reserved += size
 	return true
+}
+
+// fitsHere and fitsNext are the two places of reserve: the current segment and the next one (w.mu held).
+func (w *WAL) fitsHere(size int64) bool {
+	return w.spill == 0 && w.segOff+w.reserved+size <= SegmentBytes
+}
+func (w *WAL) fitsNext(size int64) bool { return w.next != nil && w.spill+size <= SegmentBytes }
+
+// refuses reports whether a record that does not fit is given up (w.mu held): it fits in no segment, the log is
+// closing, or the volume has refused the next segment. In every other case a segment is on its way, being preallocated
+// or to be once the writer has moved on.
+func (w *WAL) refuses(size int64) bool {
+	return w.closed || size > SegmentBytes || (w.next == nil && w.full)
+}
+
+// awaitRoom returns when a record whose reservation is size bytes fits, or is refused. Another record may take the room
+// before the caller gets back to Append.
+func (w *WAL) awaitRoom(size int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for !w.fitsHere(size) && !w.fitsNext(size) && !w.refuses(size) {
+		if w.next == nil {
+			w.hurry.Store(true) // the room it waits for is the segment being filled
+		}
+		w.waiters++
+		w.room.Wait()
+		w.waiters--
+	}
 }
 
 func recordSize(m *engine.Mutation) int {
@@ -215,6 +238,7 @@ func encodeRecord(b []byte, m *engine.Mutation) []byte {
 	return b
 }
 
+// decodeRecord parses the record at the start of b and returns what follows it. The value of the mutation is still in b.
 func decodeRecord(b []byte) (engine.Mutation, []byte, bool) {
 	var m engine.Mutation
 	if len(b) < 1+4 {
@@ -232,8 +256,8 @@ func decodeRecord(b []byte) (engine.Mutation, []byte, bool) {
 	if len(b) < vl+24 {
 		return m, nil, false
 	}
-	if vl > 0 || m.Kind == engine.MutPut {
-		m.Value = append([]byte{}, b[:vl]...)
+	if m.Kind == engine.MutPut {
+		m.Value = b[:vl:vl]
 	}
 	b = b[vl:]
 	m.Version = binary.BigEndian.Uint64(b)
@@ -257,7 +281,6 @@ func (w *WAL) WaitDurable(lsn uint64) {
 func (w *WAL) LastLSN() uint64    { return w.appended.Load() }
 func (w *WAL) DurableLSN() uint64 { return w.durable.Load() }
 func (w *WAL) WALBytes() int64    { return w.walBytes.Load() }
-func (w *WAL) Full() bool         { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
 
 // run is the group-commit loop.
 func (w *WAL) run() {
@@ -314,9 +337,8 @@ func (w *WAL) run() {
 		}
 		binary.BigEndian.PutUint32(buf[20:], crc32.Checksum(buf[headerBytes:], castagnoli))
 		binary.BigEndian.PutUint32(buf[24:], crc32.Checksum(buf[:24], castagnoli))
-		total := crc32.Checksum(buf, castagnoli)
+		buf = binary.BigEndian.AppendUint32(buf, crc32.Checksum(buf, castagnoli))
 		buf = binary.BigEndian.AppendUint32(buf, commitMagic)
-		buf = binary.BigEndian.AppendUint32(buf, total)
 		if _, err := w.seg.WriteAt(buf, w.segOff); err != nil {
 			w.hooks.Fatal("wal_write_failed", err)
 		}
@@ -332,6 +354,7 @@ func (w *WAL) run() {
 		last := take[len(take)-1].lsn
 		w.mu.Lock()
 		w.segOff += int64(len(buf))
+		clear(w.queue[:len(take)]) // the array stays in use, and must not keep values that clients replace
 		w.queue = w.queue[len(take):]
 		w.reserved -= res
 		w.spill = min(w.spill, w.reserved) // the records for the next segment are the last in the queue
@@ -374,26 +397,43 @@ func fdatasync(f *os.File) error {
 func (w *WAL) syncLoop() {
 	for range time.Tick(w.syncGap) {
 		w.mu.Lock()
-		f, closed := w.seg, w.closed
+		closed := w.closed
 		w.mu.Unlock()
 		if closed {
 			return
 		}
-		t0 := time.Now()
-		if err := fdatasync(f); err != nil {
-			w.hooks.Fatal("fsync_failed", err)
-		}
-		if w.hooks.ObserveFsync != nil {
-			w.hooks.ObserveFsync(time.Since(t0))
-		}
+		w.syncWritten()
 	}
+}
+
+// syncWritten makes durable what the writer has written. With sync=always the writer has done that itself.
+func (w *WAL) syncWritten() {
+	if w.sync {
+		return
+	}
+	w.mu.Lock()
+	f := w.seg
+	w.mu.Unlock()
+	t0 := time.Now()
+	if err := fdatasync(f); err != nil {
+		w.hooks.Fatal("fsync_failed", err)
+	}
+	if w.hooks.ObserveFsync != nil {
+		w.hooks.ObserveFsync(time.Since(t0))
+	}
+}
+
+// Settle returns once every write applied so far is durable, with either value of sync.
+func (w *WAL) Settle() {
+	w.WaitDurable(w.LastLSN())
+	w.syncWritten()
 }
 
 var preallocMu sync.Mutex
 
 // preallocate creates the next segment ahead of time: it reserves the space (fallocate) and zero-fills the segment
 // (zeroFill, up to about a second), and only then is the segment next. While it is under way, writes that find no room
-// wait for it (Append), and so does the writer if it needs the segment (rotate waits for preallocMu); either makes the
+// wait for it (awaitRoom), and so does the writer if it needs the segment (rotate waits for preallocMu); either makes the
 // fill stop early (hurry), so they wait about as long as for the fallocate alone. If the volume refuses it (a full
 // volume), or the zero-fill fails, Append rejects them until a later attempt succeeds.
 func (w *WAL) preallocate() {
@@ -409,7 +449,7 @@ func (w *WAL) preallocate() {
 	tmp := filepath.Join(w.dir, "wal-next.tmp")
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	if err == nil {
-		err = reserveSpace(fallocate, f, SegmentBytes)
+		err = reserveSpace(fallocate, f, 0)
 		if err == nil {
 			// The space is reserved: a fill that fails (an I/O error on a volume that has the space) leaves a segment
 			// as good as one that was never filled, once it is synced. Only a volume that refuses the space, or the
@@ -489,7 +529,7 @@ func (w *WAL) rotate() error {
 		return err
 	}
 	w.mu.Lock()
-	w.seg, w.next, w.segFirst, w.segOff = next, nil, first, 0
+	w.seg, w.next, w.segOff = next, nil, 0
 	w.spill = 0 // the records queued for the next segment are queued for this one now
 	// The hurry was for the segment just taken. The next one may take its time, unless writes wait for room still
 	// (they then wait for it: rotation gives them none, see reserve).
@@ -532,11 +572,8 @@ func (w *WAL) Close() {
 	w.hurry.Store(true) // a fill under way ends at its next chunk
 	w.cond.Broadcast()
 	w.room.Broadcast() // a write waiting for room is refused
-	f := w.seg
 	w.mu.Unlock()
-	if f != nil {
-		fdatasync(f)
-	}
+	w.syncWritten()
 }
 
 func syncDir(dir string) error {

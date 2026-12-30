@@ -112,13 +112,59 @@
     ],
     "gate": true,
     "description": "Kills",
-    "procedure": "In one job SIGKILL the worker during initialization and the controller during compute; in another the worker during a checkpoint publication and after a commit. Record the actual signals, recoveries and restore sources.",
-    "expected": "All four phase witnesses, delivered SIGKILLs and automatic recoveries within 30s are observed. Every recovery uses the newest valid commit, or step 0 without one.",
+    "procedure": "In one job SIGKILL the worker during initialization and the runner during compute; in another, which keeps one checkpoint, the worker while shards are written and after a commit. Record the actual signals, recoveries and restore sources.",
+    "expected": "All four phase witnesses, delivered SIGKILLs and automatic recoveries within 30s are observed. Every recovery uses the newest valid commit, or step 0 without one, and no old worker still runs when it starts.",
     "seeds": [
       17
     ],
     "layer": 1,
     "entrypoint": "verify.py:check_kills"
+  },
+  {
+    "id": "F3D2-TAKEOVER",
+    "requirements": [
+      "REQ-F3-REC-001"
+    ],
+    "gate": true,
+    "description": "Takeover",
+    "procedure": "SIGKILL the worker during compute and then the runner while it puts the replacement worker in place: at the runner's next write once that worker runs, or one second later. Record every worker process with its attempt, the overlaps, the restart events and the restore source.",
+    "expected": "The unfinished replacement is replaced within 30s by one that resumes from the newest valid commit; two workers of the job never run at once; the event log holds exactly one restart event per replaced attempt, in order; the job succeeds.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_takeover"
+  },
+  {
+    "id": "F3D2-COMMIT-WINDOWS",
+    "requirements": [
+      "REQ-F3-CKP-001",
+      "REQ-F3-REC-001"
+    ],
+    "gate": true,
+    "description": "Commit windows",
+    "procedure": "In a job that keeps one checkpoint, SIGKILL the worker at the operation that gave a finished checkpoint directory its name, before the flush behind it, and again after the last commit while the previous checkpoint is removed or the final model is written. Record flushes, restore reads, listings and what is left on the volume.",
+    "expected": "The visible but unflushed checkpoint is flushed before it is read or listed, or not used at all; every recovery resumes from the newest valid commit; the job succeeds; exactly the newest checkpoint is left and nothing incomplete.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_commit_windows"
+  },
+  {
+    "id": "F3D2-POWER-LOSS",
+    "requirements": [
+      "REQ-F3-DUR-001"
+    ],
+    "gate": true,
+    "description": "Power loss",
+    "procedure": "Twice in one job read events, metrics and logs, then end every process of the platform at once, once between checkpoints and once while shards are written; keep only an arbitrary prefix of the unflushed bytes of every file, empty /tmp and run deploy.sh start. Submit a second job right before the first loss and cancel it after. Compare what was shown and answered before with the state after it.",
+    "expected": "The platform becomes ready without help; the job keeps its identity and resumes within 30s of readiness from the newest valid commit; no event, log text or metric row that was shown is missing or changed, except rows of recomputed steps; the second job still waits after the first loss, never launches and stays CANCELLED after the next; states, counters and metrics of the finished job are exact.",
+    "seeds": [
+      17
+    ],
+    "layer": 1,
+    "entrypoint": "verify.py:check_power_loss"
   },
   {
     "id": "F3D2-CORRUPTION",
@@ -127,7 +173,7 @@
     ],
     "gate": true,
     "description": "Corruption",
-    "procedure": "Flip one byte in the optimizer shard of the only checkpoint and kill the worker; later in the same job flip one in each of the two newest and kill the worker again.",
+    "procedure": "Flip one byte in the manifest of the only checkpoint and kill the worker; later in the same job flip one in the optimizer shard of each of the two newest and kill the worker again.",
     "expected": "Reject every corrupt commit before restoring, emit corruption events before the recovery event, recover from the newest intact commit, and from step 0 when none is left.",
     "seeds": [
       17
@@ -202,7 +248,7 @@
     ],
     "gate": true,
     "description": "Operations",
-    "procedure": "Observe a second PENDING job while the first runs, check it never launches, cancel pending/running jobs, cancel twice, resume cancelled/failed jobs, and reject active/successful resume and cancellation after success.",
+    "procedure": "Observe a second PENDING job while the first runs, check it never launches, cancel pending/running jobs, cancel twice, cancel once more while the worker waits to repeat a checkpoint write that found the volume full, resume cancelled/failed jobs, and reject active/successful resume and cancellation after success.",
     "expected": "CANCELLED <=30s, no live worker; repeated cancel stable; resume retains ID/source; invalid operations error; resumed trajectory exact.",
     "seeds": [
       17

@@ -6,15 +6,14 @@
 The grader re-executes itself inside a private user + network + mount
 namespace: the build and every test run without any outside network, node
 addresses are loopback IPs private to the run, and concurrent runs cannot
-collide. Stages follow spec §10.2: 0 static, 2 build, 3 provision,
-4 deploy + readiness gate, 5 suites, 7 summary (6 STM and 8/9 are not part of
-the P1a slice).
+collide. The grader checks the submission, builds it, provisions the node,
+deploys the service, checks readiness, runs the suites and summarizes the results.
 
 With --backend containers the grader instead runs as root on the grading host, and every node is a
 container (cbtools.runtime.containers), with a locally available Docker daemon.
 
 With --build docker, stage 2 runs before
-the namespace is entered, in a fresh container of the agent image (spec §19.2)
+the namespace is entered, in a fresh container of the agent image
 on the grading host: unprivileged, read-only root, empty caches and offline by default.
 CB_BUILD_IMAGE selects the build image; CB_BUILD_NETWORK can select a separately
 configured registry allowlist network. VM provisioning and agent orchestration are external.
@@ -756,7 +755,7 @@ def http_status(url: str) -> int:
 
 def raise_nofile() -> None:
     """Connection tests hold thousands of sockets open in this process; a sudo session in the grading VM
-    starts with the 1024-descriptor default (the P1a host had 1048576)."""
+    starts with the 1024-descriptor default."""
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1 << 20, 1 << 20))

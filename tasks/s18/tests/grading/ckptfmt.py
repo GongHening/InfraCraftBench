@@ -42,10 +42,6 @@ class Invalid(Exception):
         self.code, self.detail = code, detail
 
 
-class CaptureError(Exception):
-    """Evaluator capture is internally inconsistent (never a submission verdict)."""
-
-
 def _crc32c_table():
     table = []
     for i in range(256):
@@ -170,9 +166,9 @@ def check_job_state(value) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------- sources
+# ---------------------------------------------------------------- source
 class DirSource:
-    """A real step directory (fixtures, full captured copies)."""
+    """A step directory: a fixture or the copy of a committed checkpoint."""
 
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -245,77 +241,6 @@ class DirSource:
                     raise Invalid("shard_size_mismatch", name + " ended early")
                 remaining -= len(data)
                 yield data
-
-    def full(self, name: str) -> bool:
-        return self.exists(name)
-
-
-class SnapshotSource:
-    """A driver capture of a committed checkpoint."""
-
-    def __init__(self, directory, name: str):
-        self.directory = Path(directory)
-        self._name = name
-        hashes = strict_json((self.directory / "hashes.json").read_bytes())
-        if not isinstance(hashes, dict) or not isinstance(hashes.get("files"), dict):
-            raise CaptureError("hashes.json lacks files")
-        self.files = hashes["files"]
-        self.blocks = hashes.get("blocks", {})
-        self._full = DirSource(self.directory / "shards") if (self.directory / "shards").is_dir() else None
-
-    @property
-    def name(self) -> str:
-        return self._name
-
-    def exists(self, name: str) -> bool:
-        return name in self.files
-
-    def size(self, name: str) -> int:
-        return self.files[name]["bytes"]
-
-    def sha256(self, name: str) -> str:
-        recorded = self.files[name]["sha256"]
-        if self.full(name) and self._full.sha256(name) != recorded:
-            raise CaptureError("driver hash differs from captured bytes: " + name)
-        return recorded
-
-    def read_all(self, name: str) -> bytes:
-        path = self.directory / name
-        if not path.is_file():
-            raise CaptureError("small checkpoint file not captured: " + name)
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != self.files[name]["sha256"] or len(data) != self.files[name]["bytes"]:
-            raise CaptureError("captured bytes differ from recorded hash: " + name)
-        return data
-
-    def head(self, name: str, count: int) -> bytes:
-        if self.full(name):
-            return self._full.head(name, count)
-        path = self.directory / "heads" / (name + ".head")
-        if not path.is_file():
-            raise CaptureError("shard head not captured: " + name)
-        data = path.read_bytes()
-        return data[:count]
-
-    def block_digests(self, name: str, block_count: int) -> dict:
-        if self.full(name):
-            computed = self._full.block_digests(name, block_count)
-            recorded = self.blocks.get(name)
-            if recorded is not None and recorded != computed:
-                raise CaptureError("driver block hashes differ from captured bytes: " + name)
-            return computed
-        recorded = self.blocks.get(name)
-        if not isinstance(recorded, dict) or any(len(recorded.get(s, [])) != block_count for s in L.SECTIONS):
-            raise CaptureError("driver block hashes missing: " + name)
-        return recorded
-
-    def section_chunks(self, name: str, block_count: int, index: int):
-        if not self.full(name):
-            raise CaptureError("section bytes not captured: " + name)
-        return self._full.section_chunks(name, block_count, index)
-
-    def full(self, name: str) -> bool:
-        return self._full is not None and self._full.exists(name)
 
 
 # ---------------------------------------------------------------- v2 validation

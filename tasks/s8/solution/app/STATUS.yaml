@@ -19,6 +19,10 @@ claims:
   status: done
   p_pass: 0.75
   evidence: ["meta/internal/kv/transaction.go","meta/internal/ns/service.go","kv/src/raft.rs"]
+- req: REQ-S8-TXN-005
+  status: done
+  p_pass: 0.7
+  evidence: ["meta/internal/kv/transaction.go","meta/internal/ns/service.go","client/src/lmp.cc"]
 - req: REQ-S8-NS-001
   status: done
   p_pass: 0.75
@@ -43,10 +47,18 @@ claims:
   status: done
   p_pass: 0.75
   evidence: ["meta/internal/ns/paths.go","meta/internal/ns/rename.go","meta/internal/ns/service.go"]
+- req: REQ-S8-NS-007
+  status: done
+  p_pass: 0.75
+  evidence: ["meta/internal/kv/transaction.go","meta/internal/ns/service.go"]
 - req: REQ-S8-IO-001
   status: done
   p_pass: 0.75
-  evidence: ["client/src/fs.cc","chunk/store.cc","chunk/chunkd.cc"]
+  evidence: ["client/src/fs.cc","meta/internal/ns/layout.go","chunk/store.cc","chunk/chunkd.cc"]
+- req: REQ-S8-IO-002
+  status: done
+  p_pass: 0.75
+  evidence: ["client/src/fs.cc","chunk/store.cc"]
 - req: REQ-S8-OUL-001
   status: done
   p_pass: 0.75
@@ -66,15 +78,15 @@ claims:
 - req: REQ-S8-GC-001
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/intents.go","meta/internal/ns/clone.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/layout.go","meta/internal/ns/intents.go","meta/internal/ns/clone.go","ops/latgc/latgclib/collector.py"]
 - req: REQ-S8-GC-002
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/intents.go","meta/internal/ns/clone.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/layout.go","meta/internal/ns/intents.go","meta/internal/ns/clone.go","ops/latgc/latgclib/collector.py"]
 - req: REQ-S8-GC-003
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/intents.go","meta/internal/ns/clone.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/handles.go","meta/internal/ns/publish.go","meta/internal/ns/intents.go","ops/latgc/latgclib/collector.py"]
 - req: REQ-S8-PUB-001
   status: done
   p_pass: 0.75
@@ -98,7 +110,7 @@ claims:
 - req: REQ-S8-CHK-001
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/service.go","client/src/fs.cc","chunk/chunkd.cc"]
+  evidence: ["meta/internal/ns/chunkservers.go","meta/internal/ns/layout.go","client/src/fs.cc","chunk/chunkd.cc"]
 - req: REQ-S8-FSCK-001
   status: done
   p_pass: 0.75
@@ -122,23 +134,23 @@ claims:
 - req: REQ-S8-PERF-001
   status: done
   p_pass: 0.5
-  evidence: ["meta/internal/kv/transaction.go","meta/internal/ns/publish.go","client/src/lmp.cc"]
+  evidence: ["meta/internal/kv/transaction.go","kv/src/raft.rs","client/src/lmp.cc"]
 - req: REQ-S8-PERF-002
   status: done
   p_pass: 0.5
-  evidence: ["meta/internal/kv/transaction.go","meta/internal/ns/publish.go","client/src/lmp.cc"]
+  evidence: ["meta/internal/kv/transaction.go","kv/src/raft.rs","client/src/lmp.cc"]
 - req: REQ-S8-OBS-001
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/metrics.go","meta/internal/ns/capacity.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/metrics.go","chunk/chunkd.cc","ops/latgc/latgclib/collector.py"]
 - req: REQ-S8-OBS-002
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/metrics.go","meta/internal/ns/capacity.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/capacity.go","meta/internal/ns/chunkservers.go","chunk/store.cc"]
 - req: REQ-S8-OBS-003
   status: done
   p_pass: 0.75
-  evidence: ["meta/internal/ns/metrics.go","meta/internal/ns/capacity.go","ops/latgc/latgclib/collector.py"]
+  evidence: ["meta/internal/ns/metrics.go","chunk/chunkd.cc","ops/latgc/latgclib/collector.py"]
 - req: REQ-S8-REG-001
   status: done
   p_pass: 0.75
@@ -154,8 +166,12 @@ claims:
 - req: REQ-S8-CLONE-001
   status: done
   p_pass: 0.5
-  evidence: ["meta/internal/ns/clone.go","meta/internal/ns/handles.go","meta/internal/ns/service.go","tests/public_test.py"]
+  evidence: ["meta/internal/ns/clone.go","meta/internal/ns/layout.go","meta/internal/ns/handles.go","tests/public_test.py"]
 - req: REQ-S8-CLONE-002
   status: done
   p_pass: 0.5
-  evidence: ["meta/internal/ns/clone.go","meta/internal/ns/handles.go","meta/internal/ns/service.go","tests/public_test.py"]
+  evidence: ["meta/internal/ns/clone.go","meta/internal/ns/layout.go","meta/internal/ns/handles.go","tests/public_test.py"]
+- req: REQ-S8-CLONE-003
+  status: done
+  p_pass: 0.6
+  evidence: ["meta/internal/ns/clone.go","meta/internal/ns/layout.go","meta/internal/kv/transaction.go","ops/latgc/latgclib/collector.py"]

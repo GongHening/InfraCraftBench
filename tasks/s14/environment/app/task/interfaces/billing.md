@@ -12,11 +12,11 @@ does not change its discounts, rates or attribution. Historical totals sum the o
 ## 2. One row per billable request
 
 A billable request (spec §3) produces exactly one ledger row, written for the requesting tenant,
-with exactly these fields:
+also when billing or a gateway fails in between (REQ-S14-BIL-004). A row has exactly these fields:
 
 | Field | Meaning |
 |---|---|
-| `request_id` | the public `X-LF-Request-Id` |
+| `request_id` | the public `X-LF-Request-Id`; several rows carry the same one if clients repeat it |
 | `tenant_id` | the requesting tenant's ID (64-bit integer) |
 | `model` | `sim-7b-v1` |
 | `admitted_ms` | epoch milliseconds of gateway admission, before the first dispatch and equal to audit `ts_ms` when present |
@@ -36,7 +36,8 @@ no rows for any tenant other than the requester.
 `GET /v1/usage` and `GET /admin/v1/usage` sum the rows of one tenant with `admitted_ms` in the
 window: `requests` (number of rows), `prompt_tokens`, `cached_tokens`, `shared_cached_tokens`,
 `completion_tokens` and `charge_nano`. A row is visible in these totals within 5000 ms after its
-request completed.
+request completed. If billing cannot be reached or the gateway is down at that time, it is visible
+within 10 s after billing can be reached and all gateways are ready again.
 
 ## 4. Ledger export
 

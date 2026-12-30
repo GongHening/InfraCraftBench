@@ -1,16 +1,26 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package engine is the generation engine of the F2-D2 reference: one goroutine that owns the SimAccel device. Static batches,
-// whole-request reservation of KV blocks, FIFO without overtaking.
+// Package engine is the generation engine of the F2-D3 reference: one goroutine that owns the SimAccel device. Continuous batching:
+// jobs join the batch and leave it between two Steps, and hold KV blocks only for what they have written. When they outgrow the
+// device the youngest one gives its blocks up and recomputes its KV later; schedule.go decides who gets the memory.
 //
 // Concurrency model. The engine goroutine owns all device state (blocks, tables, sequences, epoch, reserve, batch) and issues every
 // device call itself, one at a time, so there is never more than one Step in flight and the calls reach the device in program
-// order. Other goroutines (the HTTP handlers) touch only: the FIFO queue, the table of jobs and the queue-depth counter, all
-// under e.mu, and the atomic cancelled flag of a job. A job is at any time in exactly one of four places: in the queue (queued),
-// in formation (taken from the queue, not yet in the batch), in the batch, or finished (not in byID).
+// order. Other goroutines (the HTTP handlers) touch only: the queue, the table of jobs and the queue-depth counter, all under e.mu,
+// and the atomic cancelled flag of a job. A job is at any time in exactly one of five places: in the queue (queued), in admission
+// (taken from the queue, not yet in the batch), in the batch, among those that ended and are still to be released, or finished (not
+// in byID).
 //
 // Device calls use contexts derived from the engine's own root context, never from an HTTP request: an abandoned FreeBlocks
 // leaks blocks until the next Reset.
+//
+// To lose its place on the device costs a job time, not its result, whether it had to make room or the device failed. What a job has
+// generated, its tokens and the state of its text stream, lives here and outlives the KV. With its next place the engine writes the
+// prompt and the tokens sampled so far into new blocks and samples on from there: the same content at the same positions with the
+// same sampling gives the same tokens (simaccel.md Section 1.2), so the client sees a pause and nothing else.
+//
+// The last token of a job goes out at once, but its events end only when the device has got back what the job held, and everything
+// when no other job is left (release). The API ends the response after them, so the client of the last response finds the device empty.
 package engine
 
 import (
@@ -48,13 +58,10 @@ var _ Device = (*device.Client)(nil)
 
 // Config is the configuration of the engine. Zero values stand for the defaults named in the comments.
 type Config struct {
-	Continuous         bool   // Admit waiting requests between Steps and allocate KV as sequences grow.
 	ModelID, ModelPath string // the served model release ("sim-7b-v1": family + "-" + version) and the path LoadModel gets
 	VocabFingerprint   uint64 // must equal GetDeviceInfo.vocab_fingerprint
 	NewStream          func(stops []string) shared.TextStream
-	PrefillChunk       int           // prompt tokens per Step across all prefill entries; default 2048
-	ReserveCap         int           // blocks kept allocated after a request ends; default kv_blocks_total/4
-	FormWindow         time.Duration // wait before a batch is formed after the engine woke from idle; default 5 ms
+	PrefillChunk       int           // the most prefill tokens in one Step, all entries together; default 2048
 	IdlePoll           time.Duration // GetStats period while the engine is idle; default 500 ms
 	CheckInvariants    bool          // check the bookkeeping at the start of every round and panic on a violation (tests)
 	Obs                shared.EngineObserver
@@ -71,48 +78,37 @@ var ErrBadJob = errors.New("engine: the job has no prompt or no tokens to genera
 
 const (
 	defaultPrefillChunk = 2048
-	defaultFormWindow   = 5 * time.Millisecond
 	defaultIdlePoll     = 500 * time.Millisecond
 	infoTimeout         = 5 * time.Second // GetDeviceInfo, GetStats, Reset
 	startupWait         = 5 * time.Minute // how long the device may be unreachable at start-up
 )
 
-type retireReason int
-
-const (
-	retireFinished retireReason = iota
-	retireCancelled
-)
-
 // req is the engine's side of a job.
 type req struct {
-	id        uint64
+	id        uint64 // counts up in the order of arrival: a job with a lower id is older
 	job       *shared.Job
-	need      int               // reserved blocks: ceil((len(Prompt)+MaxTokens-1) / blockTokens)
+	need      int               // the most blocks it can fill: ceil((len(Prompt)+MaxTokens-1) / blockTokens)
 	events    chan shared.Event // capacity MaxTokens+1
 	cancelled atomic.Bool       // Cancel sets it first, wherever the job is
 	queued    bool              // in e.queue; read and written under e.mu only
 
-	// the device state of the current attempt; all of it is cleared when the job goes back to the queue
-	seq           uint64
-	blocks        []uint32 // the whole reservation; the first prefill entry attaches it to the table in one go
-	tableLen      int
-	prefilled     int  // prompt tokens already written on the device
-	stepped       bool // some Step that was sent included this attempt
-	n             int  // tokens sampled so far
-	last          uint32
-	ts            shared.TextStream
-	final         bool
-	history       []uint32 // Sampled token IDs, independent of streamed text.
-	resumePending bool     // The next successful Step recomputes previously written KV.
-	waitFor       uint64   // Resume when this older active job has freed its KV.
+	// the generation: it outlives the place on the device
+	stepped   bool              // some Step that was sent included the job
+	history   []uint32          // the tokens sampled so far
+	ts        shared.TextStream // the text that is held back
+	final     bool              // the event of the last token has been sent
+	preempted bool              // KV was given up to make room, and no Step has written any of it again yet
+	stalls    int               // failures of the device since the last token
+
+	// the place on the device: empty while the job is queued
+	seq      uint64
+	blocks   []uint32 // what is written, and the entry of the Step in flight, fill them
+	tableLen int      // the blocks that the device has in the table of the sequence
+	written  int      // input tokens that are written: those of the prompt, then those of history
 }
 
-func (r *req) resetAttempt() {
-	r.seq, r.blocks, r.tableLen, r.prefilled = 0, nil, 0, 0
-	r.stepped, r.n, r.last, r.ts, r.final = false, 0, 0, nil, false
-	r.history, r.resumePending, r.waitFor = nil, false, 0
-}
+// leaveDevice empties the place of the job on the device: it was lost, or it has been handed to the lists of what is released.
+func (r *req) leaveDevice() { r.seq, r.blocks, r.tableLen, r.written = 0, nil, 0, 0 }
 
 type flushReq struct{ done chan flushRes }
 
@@ -160,16 +156,15 @@ type Engine struct {
 	maxOpenSeqs    int
 	maxStepTokens  int
 	eos            uint32
-	reserveCap     int
 	stepTimeout    time.Duration // Step; also the deadline of the calls that wait behind a Step
 	cleanupTimeout time.Duration // AllocBlocks, FreeBlocks, OpenSeq, CloseSeq
 	startupWait    time.Duration
 	startupRetry   time.Duration // between two attempts to reach the device at start-up
 	deviceFree     int           // the blocks that the engine believes are free on the device
-	reserve        []uint32
-	batch          []*req
-	closeList      []uint64 // sequences of the jobs that ended this round
-	freeList       []uint32 // their blocks
+	reserve        []uint32      // blocks that the engine has taken from the device and no job holds
+	batch          []*req        // the jobs with a place on the device, the oldest first
+	closeList      []uint64      // sequences of jobs that have left the batch
+	ended          []*req        // jobs with all their tokens whose sequences are in closeList
 	faulted        bool
 	pendingFlush   []*flushReq
 	lastPoll       time.Time
@@ -182,6 +177,7 @@ type nopObserver struct{}
 func (nopObserver) TokensGenerated(int) {}
 func (nopObserver) SetQueueDepth(int)   {}
 func (nopObserver) SetKVBlocksUsed(int) {}
+func (nopObserver) Preempted()          {}
 
 // New returns an engine that has not started: Start runs the start-up sequence and the main loop in a goroutine of its own.
 func New(dev Device, cfg Config) *Engine {
@@ -190,9 +186,6 @@ func New(dev Device, cfg Config) *Engine {
 	}
 	if cfg.PrefillChunk <= 0 {
 		cfg.PrefillChunk = defaultPrefillChunk
-	}
-	if cfg.FormWindow <= 0 {
-		cfg.FormWindow = defaultFormWindow
 	}
 	if cfg.IdlePoll <= 0 {
 		cfg.IdlePoll = defaultIdlePoll
@@ -269,12 +262,13 @@ func (e *Engine) Submit(j *shared.Job) (*shared.Handle, error) {
 	if e.closing {
 		return nil, shared.ErrShuttingDown
 	}
-	need := (len(j.Prompt) + j.MaxTokens - 1 + e.blockTokens - 1) / e.blockTokens
+	need := e.blockCount(len(j.Prompt) + j.MaxTokens - 1)
 	if need > e.kvTotal || need > e.maxBlocksPerSeq {
 		return nil, ErrTooLarge
 	}
 	e.nextID++
-	r := &req{id: e.nextID, job: j, need: need, events: make(chan shared.Event, j.MaxTokens+1), queued: true}
+	r := &req{id: e.nextID, job: j, need: need, events: make(chan shared.Event, j.MaxTokens+1), queued: true,
+		ts: e.cfg.NewStream(j.Stops)}
 	e.queue = append(e.queue, r)
 	e.byID[r.id] = r
 	e.queueDepth++
@@ -283,8 +277,9 @@ func (e *Engine) Submit(j *shared.Job) (*shared.Handle, error) {
 	return &shared.Handle{ID: r.id, Events: r.events}, nil
 }
 
-// Cancel marks the job cancelled wherever it is. A queued job leaves the queue at once; a job in formation or in the batch is taken
-// off by the engine before the next Step is built (dropCancelled), so only the Step that is in flight can still include it.
+// Cancel marks the job cancelled wherever it is. A queued job leaves the queue at once; a job in admission or in the batch is in no
+// Step that is built from now on (plan) and is taken off the device in the next round (dropCancelled), so only the Step that is in
+// flight can still include it.
 func (e *Engine) Cancel(h *shared.Handle) {
 	if h == nil {
 		return
@@ -342,7 +337,7 @@ func (e *Engine) Idle() bool {
 	return len(e.byID) == 0
 }
 
-// Close stops the engine once its jobs have ended: no new job is accepted, the reserve is freed and the device client is closed.
+// Close stops the engine once its jobs have ended and the device is empty: no new job is accepted and the device client is closed.
 // When ctx ends first the device calls are cancelled, the jobs that are left fail, and Close returns ctx.Err().
 func (e *Engine) Close(ctx context.Context) error {
 	e.startOnce.Do(func() { // never started: nothing to drain
@@ -384,21 +379,23 @@ func (e *Engine) loop() {
 
 // round is one round of the main loop; it reports that the engine is to stop. A panic in a round is a bug of the engine, and a
 // server that exits breaks every request in flight and every later one (the node agent does not restart it): outside the tests it
-// is logged and handled like a failed device call, which brings the engine back to a known state.
+// is logged, the jobs that the round may have left half done fail, and the recovery brings the device back to a known state.
 func (e *Engine) round() (stop bool) {
 	defer func() {
-		if r := recover(); r != nil {
-			if e.cfg.CheckInvariants {
-				panic(r)
-			}
-			e.log.Error("engine panic", "panic", r, "stack", string(debug.Stack()))
-			func() {
-				defer func() { _ = recover() }()
-				e.onFailure("round", fmt.Errorf("panic: %v", r))
-			}()
-			e.faulted = true
-			stop = false
+		p := recover()
+		if p == nil {
+			return
 		}
+		if e.cfg.CheckInvariants {
+			panic(p)
+		}
+		e.log.Error("engine panic", "panic", p, "stack", string(debug.Stack()))
+		func() {
+			defer func() { _ = recover() }()
+			e.failTaken()
+		}()
+		e.onFailure("round", fmt.Errorf("panic: %v", p))
+		stop = false
 	}()
 	if e.aborted() {
 		return true
@@ -407,8 +404,8 @@ func (e *Engine) round() (stop bool) {
 		e.recover()
 		return false
 	}
-	e.dropCancelled() // jobs of the batch that Cancel has marked, also those marked while the batch was being formed
-	e.flushRetired()  // CloseSeq of the sequences that ended, then their blocks to the reserve or back to the pool
+	e.dropCancelled()
+	e.release()
 	if e.faulted {
 		return false
 	}
@@ -420,19 +417,15 @@ func (e *Engine) round() (stop bool) {
 	if e.stopping() {
 		return true
 	}
-	if e.cfg.Continuous {
-		e.continuousRound()
+	if !e.admit() {
+		return false // the device refused: the next round tries again, or recovers
+	}
+	if len(e.batch) == 0 { // nothing waits either: the oldest job always gets a place
+		e.waitIdle()
 		return false
 	}
-	if len(e.batch) == 0 {
-		if !e.formBatch() && !e.faulted {
-			e.waitIdle()
-		}
-		return false // a new batch first goes round the loop: the jobs cancelled while it was formed never reach a Step
-	}
 	p := e.buildStep()
-	if len(p.ents) == 0 { // cannot happen: a batch always has an entry for the Step
-		e.onFailure("Step", errors.New("engine bug: a Step without entries"))
+	if p == nil {
 		return false
 	}
 	resp, err := e.step(p)
@@ -454,21 +447,30 @@ func (e *Engine) stopping() bool {
 	return e.closing && len(e.byID) == 0
 }
 
-// finish runs when the loop ends: jobs that are left (only after an abort) fail, the reserve goes back to the pool, the client closes.
+// finish runs when the loop ends: jobs that are left (only after an abort) fail, and the client closes. The device is empty: the round
+// after the last job has released everything.
 func (e *Engine) finish() {
 	e.abortAll()
-	if !e.faulted && !e.aborted() && e.started.Load() && len(e.reserve) > 0 {
-		ctx, cancel := e.callCtx(e.cleanupTimeout)
-		if _, err := e.dev.FreeBlocks(ctx, e.reserve, e.epoch); err != nil {
-			e.log.Warn("the reserve could not be freed at exit", "err", err)
-		}
-		cancel()
-		e.reserve = e.reserve[:0]
-	}
 	e.publishHeld()
 	e.loaded.Store(false)
 	if err := e.dev.Close(); err != nil {
 		e.log.Warn("closing the device client", "err", err)
+	}
+}
+
+// failTaken fails every job that has left the queue, whether it has reached the batch or not. After a panic the state of these jobs
+// cannot be trusted: a token may have been noted whose event was not sent. A job that has all its tokens ends as if nothing had been.
+func (e *Engine) failTaken() {
+	var taken []*req
+	e.locked(func() {
+		for _, r := range e.byID {
+			if !r.queued {
+				taken = append(taken, r)
+			}
+		}
+	})
+	for _, r := range taken {
+		e.fail(r)
 	}
 }
 
@@ -477,6 +479,7 @@ func (e *Engine) abortAll() {
 	for _, r := range slices.Clone(e.batch) {
 		e.fail(r)
 	}
+	e.endResponses()
 	e.mu.Lock()
 	rest := e.queue
 	e.queue = nil
@@ -492,48 +495,40 @@ func (e *Engine) abortAll() {
 	e.pendingFlush = nil
 }
 
-// dropCancelled takes the cancelled jobs off the batch: the sequence is closed and the blocks go back (flushRetired).
+// dropCancelled takes the jobs that Cancel has marked off the batch. Nobody waits for the end of their events.
 func (e *Engine) dropCancelled() {
 	for _, r := range slices.Clone(e.batch) {
 		if r.cancelled.Load() {
-			e.retire(r, retireCancelled)
+			e.vacate(r)
+			e.log.Debug("job cancelled", "id", r.id, "tag", r.job.Tag, "tokens", len(r.history))
+			e.drop(r)
 		}
 	}
 }
 
-// retire ends a job whose device state is intact: its sequence is to be closed and its blocks to be released (the reserve takes
-// them first). The blocks stop belonging to the job in this one assignment, so a block is never released twice.
-func (e *Engine) retire(r *req, why retireReason) {
-	if r.seq != 0 {
-		e.closeList = append(e.closeList, r.seq)
-	}
-	e.freeList = append(e.freeList, r.blocks...)
-	r.seq, r.blocks = 0, nil
-	e.log.Debug("job ended", "id", r.id, "tag", r.job.Tag, "tokens", r.n, "cancelled", why == retireCancelled)
-	e.detach(r)
+// vacate takes a job out of the batch whose place on the device is intact: its sequence is to be closed and its blocks go to the
+// reserve. The blocks stop belonging to the job in this one assignment, so a block never has two owners. Before a Step uses them
+// again, the sequence has to be closed (closeSeqs).
+func (e *Engine) vacate(r *req) {
+	e.closeList = append(e.closeList, r.seq)
+	e.reserve = append(e.reserve, r.blocks...)
+	r.leaveDevice()
+	e.batch = slices.DeleteFunc(e.batch, func(x *req) bool { return x == r })
 }
 
-// forget ends a job that has nothing on the device any more (after a fault, or when the blocks were handed on elsewhere): neither
-// the sequence is closed nor the blocks released.
-func (e *Engine) forget(r *req) {
-	r.seq, r.blocks = 0, nil
-	e.detach(r)
-}
-
-// fail ends a job with an error event.
+// fail ends a job with an error event, unless it has its last token already. It has nothing on the device that is still to be
+// released: its place was lost with the state of the device, or has been handed on.
 func (e *Engine) fail(r *req) {
-	e.send(r, shared.Event{Err: shared.ErrDevice, At: time.Now()})
-	e.forget(r)
+	if !r.final {
+		e.send(r, shared.Event{Err: shared.ErrDevice, At: time.Now()})
+	}
+	r.leaveDevice()
+	e.batch = slices.DeleteFunc(e.batch, func(x *req) bool { return x == r })
+	e.drop(r)
 }
 
-// detach takes the job off the batch and the table of jobs and closes its event channel. A job that no Step has included was
-// still counted in the queue depth.
-func (e *Engine) detach(r *req) {
-	if i := slices.Index(e.batch, r); i >= 0 {
-		e.batch = slices.Delete(e.batch, i, i+1)
-	}
-	e.locked(func() { e.dropLocked(r) })
-}
+// drop forgets a job that is not queued and closes its events.
+func (e *Engine) drop(r *req) { e.locked(func() { e.dropLocked(r) }) }
 
 // locked runs f under e.mu; the lock is released even if f panics (a round that panics is contained, see round).
 func (e *Engine) locked(f func()) {
@@ -567,36 +562,27 @@ func (e *Engine) send(r *req, ev shared.Event) {
 	}
 }
 
-// requeue puts jobs back at the head of the queue in their original order. They have nothing on the device (or it was lost);
-// the attempt state is cleared and the job keeps its tag and seed. A job that was cancelled meanwhile is dropped.
-func (e *Engine) requeue(ms []*req) {
-	if len(ms) == 0 {
-		return
-	}
+// requeue puts jobs that have no place on the device back in the queue, each at its old position, with what they have generated. A job
+// that was cancelled meanwhile is dropped.
+func (e *Engine) requeue(jobs ...*req) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	back := make([]*req, 0, len(ms)+len(e.queue))
-	for _, r := range ms {
-		if i := slices.Index(e.batch, r); i >= 0 {
-			e.batch = slices.Delete(e.batch, i, i+1)
-		}
+	for _, r := range jobs {
 		if r.cancelled.Load() {
-			r.seq, r.blocks = 0, nil
 			e.dropLocked(r)
 			continue
 		}
-		r.resetAttempt()
 		r.queued = true
-		back = append(back, r)
+		at, _ := slices.BinarySearchFunc(e.queue, r, older)
+		e.queue = slices.Insert(e.queue, at, r)
 	}
-	e.queue = append(back, e.queue...)
 }
 
-// ---- blocks and sequences that ended ----
+// ---- what the jobs leave behind ----
 
-// held is the number of blocks the engine holds on the device: the reserve, the blocks of the jobs and those waiting to be released.
+// held is the number of blocks the engine holds on the device: the reserve and the blocks of the jobs.
 func (e *Engine) held() int {
-	n := len(e.reserve) + len(e.freeList)
+	n := len(e.reserve)
 	for _, r := range e.batch {
 		n += len(r.blocks)
 	}
@@ -605,40 +591,67 @@ func (e *Engine) held() int {
 
 func (e *Engine) publishHeld() { e.obs.SetKVBlocksUsed(e.held()) }
 
-// flushRetired closes the sequences that ended this round, then gives their blocks to the reserve (up to its cap) and the rest
-// back to the pool. Any error puts the engine on the way to a Reset.
-func (e *Engine) flushRetired() {
-	if len(e.closeList) > 0 {
-		ctx, cancel := e.callCtx(e.cleanupTimeout)
-		_, err := e.dev.CloseSeq(ctx, e.closeList)
-		cancel()
-		if err != nil {
-			e.onFailure("CloseSeq", err)
-			return
-		}
-		e.closeList = e.closeList[:0]
+// release gives the device back what is not needed any more: the sequences of the jobs that have left the batch and, when no job is
+// left, every block. After that the jobs that have all their tokens end.
+func (e *Engine) release() {
+	e.closeSeqs()
+	if !e.faulted && e.resting() {
+		e.freeReserve()
 	}
-	if len(e.freeList) > 0 {
-		take := min(max(e.reserveCap-len(e.reserve), 0), len(e.freeList))
-		e.reserve = append(e.reserve, e.freeList[:take]...)
-		e.freeList = e.freeList[take:]
-		if len(e.freeList) > 0 {
-			ctx, cancel := e.callCtx(e.cleanupTimeout)
-			resp, err := e.dev.FreeBlocks(ctx, e.freeList, e.epoch)
-			cancel()
-			if err != nil {
-				e.onFailure("FreeBlocks", err)
-				return
-			}
-			e.deviceFree = int(resp.BlocksFree)
-			e.freeList = e.freeList[:0]
-		}
+	if e.faulted {
+		return
 	}
 	e.publishHeld()
+	e.endResponses()
 }
 
-// serveFlushes answers the flush requests: the reserve goes back to the pool and the engine says how many blocks it still holds
-// (those of the jobs that run). After a fault it recovers first and answers then.
+// resting reports that no job runs and none waits.
+func (e *Engine) resting() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.batch) == 0 && len(e.queue) == 0
+}
+
+func (e *Engine) closeSeqs() {
+	if len(e.closeList) == 0 {
+		return
+	}
+	ctx, cancel := e.callCtx(e.cleanupTimeout)
+	_, err := e.dev.CloseSeq(ctx, e.closeList)
+	cancel()
+	if err != nil {
+		e.onFailure("CloseSeq", err)
+		return
+	}
+	e.closeList = e.closeList[:0]
+}
+
+func (e *Engine) freeReserve() {
+	if len(e.reserve) == 0 {
+		return
+	}
+	ctx, cancel := e.callCtx(e.cleanupTimeout)
+	resp, err := e.dev.FreeBlocks(ctx, e.reserve, e.epoch)
+	cancel()
+	if err != nil {
+		e.onFailure("FreeBlocks", err)
+		return
+	}
+	e.deviceFree = int(resp.BlocksFree)
+	e.reserve = e.reserve[:0]
+}
+
+// endResponses ends the events of the jobs that have all their tokens.
+func (e *Engine) endResponses() {
+	for _, r := range e.ended {
+		e.log.Debug("job ended", "id", r.id, "tag", r.job.Tag, "tokens", len(r.history))
+		e.drop(r)
+	}
+	e.ended = nil
+}
+
+// serveFlushes answers the flush requests: the reserve goes back to the device and the engine says how many blocks it still holds
+// (those of the jobs that run). When the device fails here it is recovered first and the answer comes in a later round.
 func (e *Engine) serveFlushes() {
 	for {
 		select {
@@ -652,16 +665,9 @@ func (e *Engine) serveFlushes() {
 	if len(e.pendingFlush) == 0 {
 		return
 	}
-	if len(e.reserve) > 0 {
-		ctx, cancel := e.callCtx(e.cleanupTimeout)
-		resp, err := e.dev.FreeBlocks(ctx, e.reserve, e.epoch)
-		cancel()
-		if err != nil {
-			e.onFailure("FreeBlocks", err)
-			return
-		}
-		e.deviceFree = int(resp.BlocksFree)
-		e.reserve = e.reserve[:0]
+	e.freeReserve()
+	if e.faulted {
+		return
 	}
 	e.publishHeld()
 	used := e.held()
@@ -675,29 +681,17 @@ func (e *Engine) serveFlushes() {
 
 // waitIdle blocks until there is something to do: a job, a cancel, a flush, Close, or the next poll of the device.
 func (e *Engine) waitIdle() {
-	wait := max(e.cfg.IdlePoll-time.Since(e.lastPoll), time.Millisecond)
-	t := time.NewTimer(wait)
+	t := time.NewTimer(max(e.cfg.IdlePoll-time.Since(e.lastPoll), time.Millisecond))
+	defer t.Stop()
 	e.parked.Store(true)
 	defer e.parked.Store(false)
 	select {
 	case <-e.kick:
-		t.Stop()
-		e.mu.Lock()
-		waiting := len(e.queue) > 0
-		e.mu.Unlock()
-		if waiting { // woke from idle: let requests that arrive almost together join the same batch
-			e.sleep(e.cfg.FormWindow)
-		}
 	case fr := <-e.flushCh:
-		t.Stop()
 		e.pendingFlush = append(e.pendingFlush, fr)
 	case <-t.C:
-	case <-e.rootCtx.Done():
-		t.Stop()
-		return
-	}
-	if time.Since(e.lastPoll) >= e.cfg.IdlePoll {
 		e.pollDevice()
+	case <-e.rootCtx.Done():
 	}
 }
 

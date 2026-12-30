@@ -110,7 +110,7 @@ class AliasObserverTests(unittest.TestCase):
         case.serving = object()
         for family, tenants in (("steady", ("alpha", "delta")), ("regionloss", ("alpha", "delta", "beta")),
                                 ("partition", ("alpha", "delta", "beta")), ("switchover", ("alpha",)),
-                                ("upgrade", ("alpha",))):
+                                ("upgrade", ("alpha",)), ("recovery", ())):
             case.family = family
             self.assertCountEqual(case.alias_targets(), [(t, r) for t in tenants for r in REGIONS])
         case.driver.bootstrap = True
@@ -141,7 +141,7 @@ class AliasEvidenceTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.sink = Artifacts(self.root)
-        self.evidence = Evidence(self.root, {}, {}, self.root)
+        self.evidence = Evidence(self.root, {}, self.root)
         inventory = {"tenants": {t: {"key": t + "-key"} for t in ("alpha", "beta")}}
         self.case = {"family": "regionloss", "inventory": self.put(inventory), "http": [],
                      "requests": [], "alias_polls": [], "devices": [
@@ -218,7 +218,7 @@ class QuotaProbeTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.sink = Artifacts(self.root)
-        self.evidence = Evidence(self.root, {}, {}, self.root)
+        self.evidence = Evidence(self.root, {}, self.root)
         self.tenants = {TENANT: "test-credential"}
         self.serving = Serving(SimpleNamespace(seed=11, family="partition", client=self, sink=self.sink))
         self.output = dict(prompt_tokens=11, completion_tokens=1, tokens=[88], text="H", finish_reason="length")

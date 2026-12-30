@@ -70,7 +70,7 @@ class Client:
                 "X-Fennel-Request-Id": request_id, "Accept": "application/json, text/event-stream"}
 
     def _send(self, body: dict, request_id: str | None) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection, str, int]:
-        """POSTs a completion; retries transient failures. Returns (response, connection, id, attempts)."""
+        """POSTs a completion; retries definite refusals. Returns (response, connection, id, attempts)."""
         payload = json.dumps(body, ensure_ascii=False).encode()
         attempts = 0
         rid = request_id or new_request_id()
@@ -80,32 +80,29 @@ class Client:
             try:
                 conn.request("POST", "/v1/chat/completions", body=payload, headers=self._headers(rid))
                 response = conn.getresponse()
+                if response.status == 200:
+                    return response, conn, rid, attempts
+                raw = response.read()
             except TimeoutError as exc:
                 conn.close()
                 raise Timeout(str(exc), attempts=attempts) from exc
             except (OSError, http.client.HTTPException) as exc:
                 conn.close()
                 raise ConnectionFailed(str(exc), attempts=attempts) from exc
-            if response.status == 200:
-                return response, conn, rid, attempts
-            raw = response.read()
             conn.close()
             code, message = None, raw[:200].decode("utf-8", "replace")
             try:
                 error = json.loads(raw)["error"]
                 code, message = error.get("code"), error.get("message", message)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, LookupError, TypeError, AttributeError):
                 pass
             definite = response.getheader("X-Fennel-Definite", "").lower() == "true"
             delay = response.getheader("Retry-After", "")
+            retry_after = float(delay) if delay.isdecimal() else None
             if definite and response.status in RETRY_STATUSES and attempts <= self.max_retries:
-                time.sleep(max(0.25, int(delay) if delay.isdigit() else 0))
+                time.sleep(max(0.25, retry_after or 0))
                 continue
-            retry_after = response.getheader("Retry-After")
-            raise APIError(response.status, code, message,
-                           definite=response.getheader("X-Fennel-Definite", "").lower() == "true",
-                           retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
-                           attempts=attempts)
+            raise APIError(response.status, code, message, definite=definite, retry_after=retry_after, attempts=attempts)
 
 
 class _Chat:
@@ -116,18 +113,18 @@ class _Chat:
         body = dict(body, stream=False)
         response, conn, rid, attempts = self._client._send(body, request_id)
         try:
-            raw = response.read()
+            doc = json.loads(response.read())
+            choice = doc["choices"][0]
+            done = ChatCompletion(request_id=rid, content=choice["message"]["content"], finish_reason=choice["finish_reason"],
+                                  usage=doc.get("usage") or {}, attempts=attempts, raw=doc)
         except TimeoutError as exc:
             conn.close()
             raise Timeout(str(exc), attempts=attempts) from exc
-        except OSError as exc:
+        except (ValueError, LookupError, TypeError, OSError, http.client.HTTPException) as exc:
             conn.close()
-            raise ConnectionFailed(str(exc), attempts=attempts) from exc
+            raise StreamError(str(exc), attempts=attempts) from exc
         self._client._release(conn)
-        doc = json.loads(raw)
-        choice = doc["choices"][0]
-        return ChatCompletion(request_id=rid, content=choice["message"]["content"], finish_reason=choice["finish_reason"],
-                              usage=doc.get("usage") or {}, attempts=attempts, raw=doc)
+        return done
 
     def stream(self, *, request_id: str | None = None, **body) -> "ChatStream":
         return ChatStream(self._client, dict(body, stream=True), request_id)

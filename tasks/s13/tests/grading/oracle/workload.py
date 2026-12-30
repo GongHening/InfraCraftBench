@@ -286,6 +286,73 @@ def subtrials(seed, plan):
         probe("rpl-route", "sticky-s", 0, "s", prompt(True))
         probe("rpl-route", "first-t", 1, "t", prompt(model="sim-7b:support"), 500)
         probe("rpl-route", "fresh-u", 1, "u", prompt(True), 1000)
+    # Recovery phases of both plans: see Section 12 of the task specification. A repeated call has the
+    # key and the body of its original and a request tag of its own.
+    other = "sim-7b-v2" if stable == "sim-7b-v1" else "sim-7b-v1"
+    support = "sim-7b:support"
+    prefix = f"s13-{rng.getrandbits(64):016x}-"
+
+    def turn(phase, case, account, session, offset=0, model="sim-7b", tokens=32, stream=False, abort=None,
+             original=None):
+        tenant, language = languages[account]
+        body = original["body"] if original else body_for(
+            rng, model, [dict(role="user", content=words(rng, 9, 18))], tokens, stream)
+        row = add("rec-" + phase, case, offset, tenant, language, body, session=prefix + session)
+        if original:
+            row["key"] = original["key"]
+        if abort:
+            row["abort_after_events"] = abort
+        return row
+
+    bound = ((0, "high-0", "sim-7b"), (1, "high-1", support), (0, "low-0", "sim-7b"), (1, "low-1", "sim-7b"))
+    begun = (0, "begun", "sim-7b")  # The first call of this session is cut.
+    turn("low", "low-0", 0, "low-0", stream=True)
+    turn("low", "low-1", 1, "low-1", 400)
+    first = turn("high", "high-0", 0, "high-0")
+    turn("high", "high-1", 1, "high-1", 400, support, stream=True)
+    turn("outage", "outage-low-0", 0, "low-0")
+    turn("outage", "outage-low-1", 1, "low-1", 200, stream=True)
+    turn("outage", "outage-high-0", 0, "high-0", 400, stream=True)
+    unbilled = turn("outage", "outage-high-1", 1, "high-1", 600, support)
+    turn("outage", "outage-replay", 0, "high-0", 1200, original=first)
+    aborted = [turn("outage", "aborted-0", 0, "high-0", 1400, tokens=64, stream=True, abort=5),
+               turn("outage", "aborted-1", 1, "high-1", 1600, support, 64, True, 6)]
+    cut = [turn("cut", f"cut-{index}", account, session, index * 100, model, 256, True)
+           for index, (account, session, model) in enumerate((*bound, begun))]
+    last = turn("cut", "last", 0, "last", 600, tokens=8)
+    turn("restored", "restored-low-0", 0, "low-0")
+    turn("restored", "restored-low-1", 1, "low-1", 100, stream=True)
+    turn("restored", "fresh-0", 0, "fresh-0", 200, stream=True)
+    turn("restored", "fresh-1", 1, "fresh-1", 300)
+    turn("restored", "pin-old", 0, "pin-old", 400, stable)
+    turn("restored", "pin-new", 1, "pin-new", 500, other)
+    turn("restored", "again-last", 0, "last", 700, original=last)
+    turn("restored", "again-outage", 1, "high-1", 800, original=unbilled)
+    turn("restored", "again-aborted", 0, "high-0", 900, original=aborted[0])
+    for index, (account, session, _) in enumerate(bound):
+        turn("restored", f"again-cut-{index}", account, session, 1100 + index * 100, original=cut[index])
+    # Another body under the key of a call that has not completed.
+    turn("restored", "conflict-cut", 0, "other-0", 1500)["key"] = cut[4]["key"]
+    turn("restored", "conflict-aborted", 1, "other-1", 1600)["key"] = aborted[1]["key"]
+    turn("new", "new-0", 0, "new-0", stream=True)
+    turn("new", "new-1", 1, "new-1", 200)
+    turn("new", "kept-high-0", 0, "high-0", 400)
+    turn("new", "kept-high-1", 1, "high-1", 600, support)
+    turn("new", "kept-last", 0, "last", 800)
+    turn("new", "kept-begun", 0, "begun", 1000)
+    turn("new", "again-cut-4", 0, "begun", 1200, original=cut[4])
+    for index in range(60):
+        session, step = divmod(index, 3)
+        turn("transition", "moving", session % 2, f"moving-{session}", session * 1000 + step * 2000,
+             support if session % 5 == 4 else "sim-7b", stream=step != 1)
+    for index in range(16):
+        account, session, model = bound[index % 4]
+        turn("transition", "bound", account, session, 500 + index * 1500, model, stream=index % 3 == 0)
+    turn("final", "final-fresh", 0, "final-0", stream=True)
+    turn("final", "final-fresh", 1, "final-1", 200)
+    for index, (account, session, model) in enumerate(bound):
+        turn("final", "final-bound", account, session, 400 + index * 200, model, stream=index == 3)
+    turn("final", "final-pin", 0, "final-pin", 1200, "sim-7b-v2")
     return out
 
 

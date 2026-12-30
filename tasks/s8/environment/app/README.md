@@ -50,12 +50,8 @@ The clone test requires the change request and will fail on the legacy code.
 
 This is the code that ran during the incident described in `task/spec.md`. It works
 for its original purpose (single-client checkpoint writes, same-directory renames,
-reads of quiet files) and targets the original regression scenarios. It does not implement
-the change request: cross-shard operations are not atomic, open files lose their
-data after unlink, the collector leaks or deletes the wrong chunks, the client
-library caches stale entries and closes asynchronously, ABI v1 lacks staging,
-cloning and publication, errors are mapped inconsistently, fsck checks almost nothing, and the
-metrics do not follow the observability card. See `provenance.md` for the scenario’s
-origin and limitations.
+reads of quiet files). Its public API lacks staging, cloning and publication.
+The change request covers concurrent clients, faults, damaged data, load,
+`fsck` and metrics. See `provenance.md` for the scenario’s origin and limitations.
 
 Start with the assignment, then read `task/spec.md` and the cards in `task/interfaces/`.

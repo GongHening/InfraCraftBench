@@ -181,6 +181,8 @@ class BlobStore:
                         raise ValueError()
                 except (TypeError, ValueError):
                     return self.reply(400)
+                if owner.manifest_window:
+                    owner.manifest_window.before_grant(job, attempt)
                 epoch = owner.grant(job, attempt)
                 if epoch is None:
                     return self.reply(409)

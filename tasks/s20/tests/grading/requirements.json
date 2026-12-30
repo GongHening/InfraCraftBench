@@ -195,6 +195,19 @@
     ]
   },
   {
+    "id": "REQ-S20-CKP-001",
+    "level": "MUST",
+    "text": "Treat a checkpoint directory whose manifest or files were damaged after the commit as no checkpoint, whatever its step number: never restore it, never count it toward keep_last and never remove a committed checkpoint because of it. Restore the newest committed checkpoint on every rank, or start from step 0 when none is left. Commit a damaged step again when training reaches it and leave no damaged directory in a finished job.",
+    "checks": [
+      "S20-CKP-001"
+    ],
+    "section": "Exactly-once",
+    "interfaces": [
+      "checkpoint.md",
+      "loader.md"
+    ]
+  },
+  {
     "id": "REQ-S20-STA-001",
     "level": "MUST",
     "text": "For jobs without a revision, loader state is complete and exact: state_dict() at every step boundary and every checkpoint rank state equal the normative wren-loader-state-v2 for the consumed position (prefetched samples are not consumed), including phase, credits, source cursors, plan and dataset identity.",
@@ -264,6 +277,21 @@
     ]
   },
   {
+    "id": "REQ-S20-FLT-004",
+    "level": "MUST",
+    "text": "Judge workers by their effect on trainers. When the responses of one worker reach all trainers late although its heartbeats, health endpoint and CPU share are normal, report it slow, reassign its shards (worker_slow), fetch almost nothing from it and use it again once its responses are timely. When only the trainers are short of CPU, report every worker up. Keep the trajectory exact in both cases.",
+    "checks": [
+      "S20-FLT-004"
+    ],
+    "section": "Faults",
+    "interfaces": [
+      "coordinator-api.md",
+      "worker-api.md",
+      "metrics.md",
+      "measurements.md"
+    ]
+  },
+  {
     "id": "REQ-S20-CRD-001",
     "level": "MUST",
     "text": "After a coordinator SIGKILL and restart during training or plan construction, recover durable plan, ownership and counters. Preserve plan_id and keeper lists, keep counters monotonic and process every position exactly once.",
@@ -319,7 +347,7 @@
   {
     "id": "REQ-S20-MET-001",
     "level": "MUST",
-    "text": "The coordinator exports the metric families of metrics.md with exact names, types and labels whose values reconcile with ground truth: dedup decisions and plan samples equal the plan, worker_up and reassignment counters follow faults, fallback samples are zero in healthy runs and positive under fallback, counters never decrease across restarts, and wren_coordinator_restarts_total counts recoveries.",
+    "text": "The coordinator exports the metric families of metrics.md with exact names, types and labels whose values reconcile with ground truth: dedup decisions and plan samples equal the plan, worker_up and reassignment counters follow faults, every sample that a trainer consumes without having received it from a worker is counted as a fallback sample and healthy runs have none, counters never decrease across restarts, and wren_coordinator_restarts_total counts recoveries.",
     "checks": [
       "S20-MET-001"
     ],
@@ -359,7 +387,7 @@
   {
     "id": "REQ-S20-RES-001",
     "level": "MUST",
-    "text": "Stay within the graded topology: no OOM kill; coordinator memory.peak at most 1 GiB, each worker at most 1.5 GiB, each trainer at most 3 GiB; local /data use at most 2 GiB per node; writes only under /data, /tmp and /shared/ckpt; no process outside its node cgroup.",
+    "text": "Stay within the graded topology: no OOM kill; coordinator memory.peak at most 1 GiB, each worker at most 1.5 GiB, each trainer at most 3 GiB; local /data use at most 2 GiB per node; writes only under /data, /tmp and /shared/ckpt.",
     "checks": [
       "S20-RES-001"
     ],
@@ -387,7 +415,7 @@
   {
     "id": "REQ-S20-REV-002",
     "level": "MUST",
-    "text": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Complete the first four B steps while workers are frozen, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
+    "text": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Start the new attempt and complete the first four B steps while the coordinator is down and every worker is frozen, report the samples packed meanwhile once the coordinator is back, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
     "checks": [
       "S20-REV-002"
     ],
@@ -398,6 +426,21 @@
       "loader.md",
       "checkpoint.md",
       "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S20-REV-003",
+    "level": "MUST",
+    "text": "Make publication atomic under concurrency and crashes. Of different valid proposals that arrive together accept exactly one. After a SIGKILL of the coordinator at any moment of a publication recover plan A and either the complete publication or none of it, keep every acknowledged one and accept the same proposal again. Where nothing was published accept any other valid proposal too. A loader delivers everything before the first B sample without a publication, although B is visible, and waits for the matching publication before it uses B.",
+    "checks": [
+      "S20-REV-003"
+    ],
+    "section": "Online corpus revision",
+    "interfaces": [
+      "revision.md",
+      "coordinator-api.md",
+      "loader.md",
+      "deploy.md"
     ]
   },
   {

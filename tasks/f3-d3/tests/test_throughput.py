@@ -45,7 +45,7 @@ def side(origin, seconds):
 
 class DistributedDiagnostics(unittest.TestCase):
     def test_original_schedule_and_global_batch_once_per_update(self):
-        self.assertEqual(len(request()["cases"]), 13)
+        self.assertEqual(len(request()["cases"]), 14)
         ref, sub = side(SECOND, 2), side(20 * SECOND, 4)
         self.assertEqual(ref["measurements"][-1]["first_step_ns"], 11 * SECOND)
         rows = trial.pair("F3-D3", ref, sub)

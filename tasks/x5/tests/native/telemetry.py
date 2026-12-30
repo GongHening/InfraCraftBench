@@ -213,10 +213,6 @@ def measured_lag(e, c):
                          and absent["status"] == 404 and absent["transport"] is None,
                          "invalid absence sample for marker")
                 last_absent = absent["send_ns"]
-            elif "last_absent_ns" in visible:
-                # The older observer only kept the first byte of a 404 with
-                # an 800 ms client deadline, which bounds its send time.
-                last_absent = visible["last_absent_ns"] - 800 * MS
         spans.append((ack["end_ns"], last_absent, first_visible, target))
 
     def lag(at, target):

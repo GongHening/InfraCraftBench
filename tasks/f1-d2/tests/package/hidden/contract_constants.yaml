@@ -40,6 +40,7 @@ kvp:
     CONDITIONAL: 1
     SCAN: 2
 semantics:
+  max_keys: 1700000
   tombstone_min_retention_ms: 60000
   ttl_early_tolerance_ms: 50
   ttl_late_tolerance_ms: 100
@@ -49,6 +50,11 @@ resources:
   rss_overhead_bytes: 536870912
   rss_per_conn_bytes: 16777216
   rss_cycle_growth_bytes: 67108864
+  rss_rewrite_growth_bytes: 67108864
+  rewritten_keys: 1000
+  rewrite_rounds: 20
+  rewrites_per_round: 750000
+  rewrite_ttl_ms: 3600000
 robustness:
   idle_connections: 1000
   slowloris_connections: 10
@@ -59,8 +65,15 @@ robustness:
   conn_cycle_size: 1000
   conn_cycle_settle_ms: 1000
   slow_reader_max_s: 60
+  expiring_keys: 200000
+  scanned_tombstones: 600000
+  store_expiring_keys_s: 10
+  other_keys_ms: 25
+  other_keys_in_time: 0.99
+  other_keys_in_time_slowest_second: 0.8
 operations:
   sigterm_exit_ms: 5000
+  sigterm_resume_reading_ms: 2000
   readiness_stability_s: 30
   status_poll_s: 2
   quiescence_ms: 2000

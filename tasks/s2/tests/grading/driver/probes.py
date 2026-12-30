@@ -1,8 +1,10 @@
 """Generate and capture independent S2 deadline and existing-API probes."""
 from contextlib import ExitStack
+import hmac
 import http.client
 import json
 import random
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -18,6 +20,23 @@ SDKS = ('python', 'typescript')
 
 def message(body, text):
     return {**body, 'messages': [{'role': 'user', 'content': text}]}
+
+
+def private_draws(trial_key, label):
+    """Random conditions of one part of a trial that no submission can know. A comparison pair shares them."""
+    if trial_key is None:
+        trial_key = secrets.token_bytes(32)
+    return random.Random(hmac.digest(trial_key, label.encode(), 'sha256'))
+
+
+def full_length(oracle, draw):
+    """The first drawn body whose answer reaches `max_tokens`. A call that stops early could end before its phase needs it."""
+    for _ in range(32):
+        body = draw()
+        expected, _ = oracle.expected(body, release=body['model'])
+        if expected['completion_tokens'] == body['max_tokens']:
+            return body
+    raise RuntimeError('no full-length salted fixture')
 
 
 def expired_rows(seed, first_ms):

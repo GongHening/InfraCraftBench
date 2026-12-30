@@ -19,6 +19,12 @@ from prepare import sha
 from observations import count_files, occupancy
 
 
+SHARDS = tuple(f"rank-{rank}/{name}" for rank in range(4) for name in
+               ("model.safetensors", "optim.safetensors", "extra.json", "padding.bin"))
+# A reader that waits for progress of the job closes after this time even without it.
+READER_LIMIT_SECONDS = 60
+
+
 def tensor_hash(path):
     dtype = {"F32": "torch.float32", "I64": "torch.int64", "U8": "torch.uint8"}
     digest = hashlib.sha256()
@@ -52,6 +58,9 @@ class PhaseObserver:
         self.signaled = []
         self.captures = []
         self.captured = set()
+        self.readers = {}
+        self.inspected = set()
+        self.ended = threading.Event()
         self.hashing = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self.cv = threading.Condition()
         self.io_fault_until = 0
@@ -124,7 +133,18 @@ class PhaseObserver:
             raise ValueError(f"phase path escaped the shared mount: {container_path}")
         return path
 
+    def settle(self):
+        """Let go of everything that is held until the driver has seen the terminal state."""
+        self.ended.set()
+        if self.cluster.blob.manifest_window:
+            self.cluster.blob.manifest_window.settle()
+        for reader in self.readers.values():
+            reader.join(10)
+
     def close(self):
+        self.ended.set()
+        for reader in self.readers.values():
+            reader.join(10)
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
@@ -198,9 +218,7 @@ class PhaseObserver:
         local_manifest = store / "manifest.json"
         remote = self.cluster.blob.objects / row["job"] / str(row["step"])
         manifest = json.loads(local_manifest.read_text())
-        expected_paths = {f"rank-{rank}/{name}" for rank in range(4) for name in
-                          ("model.safetensors", "optim.safetensors", "extra.json", "padding.bin")}
-        if {item["path"] for item in manifest["files"]} != expected_paths or len(manifest["files"]) != 16:
+        if {item["path"] for item in manifest["files"]} != set(SHARDS) or len(manifest["files"]) != 16:
             raise ValueError("manifest is missing shard bytes")
         streams = contextlib.ExitStack()
         tiers = {}
@@ -257,22 +275,100 @@ class PhaseObserver:
                 "local_manifest_sha256": sha(store["manifest.json"]), "remote_manifest_sha256": sha(remote["manifest.json"]),
                 "at_ns": observed_ns}
 
+    @staticmethod
+    def flip(path, fault):
+        """Change one stored byte in place."""
+        before = sha(path)
+        with path.open("r+b", buffering=0) as stream:
+            stream.seek(fault["byte_offset"])
+            original = stream.read(1)
+            if len(original) != 1:
+                raise ValueError("corruption offset is outside the file")
+            stream.seek(fault["byte_offset"])
+            stream.write(bytes([original[0] ^ fault["xor"]]))
+            os.fsync(stream.fileno())
+        return {"before": before, "after": sha(path)}
+
     def corrupt(self, row, fault):
         key = Path(row["job"]) / str(fault["checkpoint_step"]) / fault["file"]
-        edits = []
-        for root in (self.cluster.shared / "ckpt", self.cluster.blob.objects):
-            path = root / key
-            before = sha(path)
-            with path.open("r+b", buffering=0) as stream:
-                stream.seek(fault["byte_offset"])
-                original = stream.read(1)
-                if len(original) != 1:
-                    raise ValueError("corruption offset is outside the shard")
-                stream.seek(fault["byte_offset"])
-                stream.write(bytes([original[0] ^ fault["xor"]]))
-                os.fsync(stream.fileno())
-            edits.append({"before": before, "after": sha(path)})
+        edits = [self.flip(root / key, fault) for root in (self.cluster.shared / "ckpt", self.cluster.blob.objects)]
         self.cluster.trace.record(op="corrupt_both_tiers", step=row["step"], edits=edits, key=str(key))
+
+    def identities(self, key):
+        """Local inode and digest, and remote version and digest, of each file of a generation."""
+        blob, found = self.cluster.blob, {}
+        for rel in ("manifest.json", *SHARDS):
+            name, row = f"{key}/{rel}", [None] * 4
+            local, remote = self.cluster.shared / "ckpt" / name, blob.objects / name
+            with contextlib.suppress(FileNotFoundError):
+                row[:2] = local.stat().st_ino, sha(local)
+            with blob.lock:
+                version = blob.index.get(name, {}).get("version")
+            with contextlib.suppress(FileNotFoundError):
+                row[2:] = version, sha(remote)
+            found[rel] = row
+        return found
+
+    def damage(self, row, fault):
+        """Damage one local file and another object. Each still has an intact copy in the other tier."""
+        key = f"{row['job']}/{fault['checkpoint_step']}"
+        edits = [self.flip(self.cluster.shared / "ckpt" / key / fault["local_file"], fault),
+                 self.flip(self.cluster.blob.objects / key / fault["remote_file"], fault)]
+        self.cluster.trace.record(op="damage_one_copy", step=row["step"], key=key, edits=edits,
+                                  files=self.identities(key))
+
+    @staticmethod
+    def pin(directory):
+        """Lock a published generation as checkpoint.md tells readers to, or return None after ten seconds."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with contextlib.suppress(BlockingIOError, FileNotFoundError), contextlib.ExitStack() as opened:
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                opened.callback(os.close, fd)
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if os.path.samestat(os.fstat(fd), os.stat(directory)):
+                    return opened.pop_all()
+            time.sleep(.01)
+        return None
+
+    def read_generation(self, row, fault):
+        """Be an external reader of a published generation until the planned release."""
+        key = f"{row['job']}/{row['step']}"
+        try:
+            pin = self.pin(self.cluster.shared / "ckpt" / key)
+            if pin is None:
+                self.cluster.trace.record(op="reader_blocked", requested=fault)
+                return
+            with pin:
+                with self.cv:
+                    self.fired.append(fault)
+                self.cluster.trace.record(op="fault", received=row, requested=fault)
+                reached = self.await_release(fault)
+                self.cluster.trace.record(op="reader_release", requested=fault, reached=reached,
+                                          files=self.identities(key))
+        except Exception as error:
+            self.reject("reader", error)
+
+    def await_release(self, fault):
+        """Wait for the planned end of a reader. Return whether the job got that far in time."""
+        step = fault["release_step"]
+        if fault["release"] == "terminal":
+            return self.ended.wait()
+        if fault["release"] == "commit":
+            def reached():
+                return any(entry["step"] == step for entry in self.commits)
+        else:
+            def reached():
+                return {record["rank"] for _, _, record in list(self.cluster.audit.rows)
+                        if record["event"] == "step_end" and record["step"] == step} == set(range(4))
+        deadline = time.monotonic() + READER_LIMIT_SECONDS
+        while not reached():
+            if time.monotonic() > deadline or self.ended.wait(.05):
+                return False
+        if fault["release"] == "step_end":
+            # A platform that does not wait for the reader now has the time to show it.
+            self.ended.wait(1)
+        return True
 
     def held_writer(self, pid, row, stage, original):
         def identity(stamp):
@@ -363,16 +459,27 @@ class PhaseObserver:
             finally:
                 os.close(fd)
             self.capture_adopted(row)
+            if any(fault["kind"] == "damage" for fault in self.faults):
+                with self.cv:
+                    first = row["attempt"] not in self.inspected
+                    self.inspected.add(row["attempt"])
+                if first:
+                    self.cluster.trace.record(op="repair_read", attempt=row["attempt"], step=step,
+                                              files=self.identities(f"{row['job']}/{step}"))
         if phase == "shard_fsync":
             path = self.local(row["path"])
             self.shards.append({**row, "inode": path.stat().st_ino, "bytes": path.stat().st_size})
         if phase == "manifest_durable":
             self.capture(row)
+            for fault in self.faults:
+                if fault["kind"] == "reader" and fault["trigger_step"] == step and step not in self.readers:
+                    self.readers[step] = threading.Thread(target=self.read_generation, args=(row, fault), daemon=True)
+                    self.readers[step].start()
         if self.cluster.blob.manifest_window:
             self.cluster.blob.manifest_window.phase(role, pid, row)
         aliases = {"manifest_durable": "manifest_durable_before_next_step"}
         for fault in self.faults:
-            if fault["kind"] == "manifest_ack":
+            if fault["kind"] in {"manifest_ack", "reader"}:
                 continue
             if (aliases.get(phase, phase), step) != (fault["phase"], fault["trigger_step"]):
                 continue
@@ -397,9 +504,12 @@ class PhaseObserver:
                 if phase == "manifest_durable":
                     # The target is blocked at the next-step gate until signal delivery.
                     time.sleep(.02)
-            if kind == "corrupt":
+            if kind in {"corrupt", "damage"}:
                 self.await_condition(lambda: any(entry["step"] == fault["checkpoint_step"] for entry in self.commits))
-                self.corrupt(row, fault)
+                if kind == "corrupt":
+                    self.corrupt(row, fault)
+                else:
+                    self.damage(row, fault)
             if kind in {"hold_storage", "hold_restore"}:
                 if kind == "hold_restore":
                     local = self.cluster.shared / "ckpt" / row["job"] / str(step) / "manifest.json"

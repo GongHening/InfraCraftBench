@@ -11,7 +11,6 @@ pub const MAX_BODY: usize = 4 * 1024 * 1024;
 pub struct Request {
     pub method: String,
     pub path: String,
-    pub query: String,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
@@ -35,11 +34,7 @@ pub fn read_request(stream: &TcpStream) -> io::Result<Request> {
     let request_line = line.trim_end().to_string();
     let mut parts = request_line.splitn(3, ' ');
     let method = parts.next().unwrap_or("").to_string();
-    let target = parts.next().unwrap_or("").to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((path, query)) => (path.to_string(), query.to_string()),
-        None => (target.clone(), String::new()),
-    };
+    let path = parts.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
     let mut headers = HashMap::new();
     loop {
         let mut header = String::new();
@@ -63,7 +58,7 @@ pub fn read_request(stream: &TcpStream) -> io::Result<Request> {
     }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
-    Ok(Request { method, path, query, headers, body })
+    Ok(Request { method, path, headers, body })
 }
 
 pub fn status_text(status: u16) -> &'static str {
@@ -80,30 +75,20 @@ pub fn status_text(status: u16) -> &'static str {
     }
 }
 
-pub fn respond(stream: &mut TcpStream, status: u16, content_type: &str, extra: &[(&str, String)],
-               body: &[u8]) -> io::Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+pub fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) -> io::Result<()> {
+    let message = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         status,
         status_text(status),
         content_type,
-        body.len()
+        body.len(),
+        body
     );
-    for (name, value) in extra {
-        head.push_str(&format!("{}: {}\r\n", name, value));
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
-    stream.flush()
+    stream.write_all(message.as_bytes())
 }
 
 /// GET `base` + `path` with HTTP/1.0 and return the status and the body.
-pub fn get(base: &str, path: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
-    get_with_token(base, path, timeout, None)
-}
-
-pub fn get_with_token(base: &str, path: &str, timeout: Duration, token: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+pub fn get(base: &str, path: &str, timeout: Duration, token: &str) -> Result<(u16, Vec<u8>), String> {
     let authority = base
         .strip_prefix("http://")
         .ok_or_else(|| format!("unsupported URL {}", base))?
@@ -116,8 +101,10 @@ pub fn get_with_token(base: &str, path: &str, timeout: Duration, token: Option<&
     let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())?;
     stream.set_read_timeout(Some(timeout)).map_err(|error| error.to_string())?;
     stream.set_write_timeout(Some(timeout)).map_err(|error| error.to_string())?;
-    let auth = token.map(|secret| format!("Authorization: Bearer {secret}\r\n")).unwrap_or_default();
-    let request = format!("GET {} HTTP/1.0\r\nHost: {}\r\nAccept: application/json\r\n{}\r\n", path, authority, auth);
+    let request = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nAccept: application/json\r\nAuthorization: Bearer {}\r\n\r\n",
+        path, authority, token
+    );
     stream.write_all(request.as_bytes()).map_err(|error| error.to_string())?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|error| error.to_string())?;
@@ -132,17 +119,4 @@ pub fn get_with_token(base: &str, path: &str, timeout: Duration, token: Option<&
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| "malformed status line".to_string())?;
     Ok((status, raw[split + 4..].to_vec()))
-}
-
-/// Value of `key` in an application/x-www-form-urlencoded query (no percent-decoding needed for
-/// the names the engine uses).
-pub fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        if name == key {
-            Some(value)
-        } else {
-            None
-        }
-    })
 }

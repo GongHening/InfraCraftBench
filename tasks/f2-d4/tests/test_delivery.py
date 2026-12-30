@@ -35,7 +35,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(response.status, 503)
         self.assertFalse(response.undelivered)
 
-    def chat(self, first, endpoints=('one', 'two')):
+    def chat(self, first, endpoints=('one', 'two'), address=None):
         ctx = object.__new__(context.InferenceContext)
         ctx.params = {'headers': {'request_id': 'tag'}}
         ctx.rng = random.Random(1)
@@ -46,7 +46,7 @@ class DeliveryTests(unittest.TestCase):
         ctx.headers = Mock(return_value=[('Auth', 'example')])
         second = wire.Response(endpoint='two', sent_ns=12, undelivered=True)
         with patch.object(context, 'wire', wire), patch.object(wire, 'request', side_effect=[first, second]) as send:
-            result = ctx.chat({'messages': []}, address='one', verify=False)
+            result = ctx.chat({'messages': []}, address=address, verify=False)
         self.assertEqual(ctx.records, [result])
         return send.call_args_list, result
 
@@ -67,13 +67,16 @@ class DeliveryTests(unittest.TestCase):
                          wire.Response(error='TimeoutError')):
             self.assertEqual(len(self.chat(response)[0]), 1)
         self.assertEqual(len(self.chat(wire.Response(undelivered=True), ('one',))[0]), 1)
+        calls, _ = self.chat(wire.Response(undelivered=True), address='one')
+        self.assertEqual([call.args[0] for call in calls], ['one'])
 
     def test_orphan_tokens_count_under_same_tag_only_after_completed_send(self):
         ctx = object.__new__(context.InferenceContext)
         ctx.depth = 4
         ctx._get_cluster = Mock(return_value=Mock())
         ctx.oracle.expected.return_value = ({'tokens': [4], 'completion_tokens': 1, 'prompt_tokens': 3}, [])
-        ctx.oracle.release_ids.return_value = (1, 0)
+        ctx.oracle.model_id.return_value = 1
+        ctx.faults = []
         evidence = [dict(position=2, token=4, produced_ns=i, model_release=1, lora_release=0)
                     for i in [3, 10]]
         ctx.tokens = Mock(return_value=evidence)
@@ -121,6 +124,34 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(row['status'], 'INCONCLUSIVE')
         self.assertEqual(row['passes'], 2)
         self.assertEqual([note['case_seed'] for note in row['notes']], [1992, 2992, 3992])
+
+    def test_retry_preserves_fault_evidence_without_a_second_vote(self):
+        grader = object.__new__(Grader)
+        grader.a = SimpleNamespace(quick=False, tests=None)
+        grader.shared, grader.endpoints = True, {}
+        grader.pkg = grader.schema = grader.hidden = grader.constants = None
+        grader.grader_cpus = grader.tools_bin = grader.logf = None
+        grader.out = Path('.')
+        grader.deploy = Mock()
+        first = [{'fault': 'service_stop_unconfirmed'}]
+
+        def observe(ctx):
+            if not grader.deploy.called:
+                ctx.notes.update(node_events=first, requirement_results={'r': {'status': 'FAIL'}})
+                raise context.InfraError('no thread view')
+
+        grader.load_entry = Mock(return_value=observe)
+
+        def fixture(**kwargs):
+            return SimpleNamespace(notes={'case_seed': kwargs['seed']})
+
+        with patch('native_grader.f2.context.InferenceContext', fixture), patch('native_grader.run.log'):
+            row = grader.run_test({'id': 'F2-D4-FLT-022', 'entry': 'test', 'method': 'tokens'})
+        self.assertEqual(row['status'], 'PASS')
+        self.assertNotIn('requirements', row)
+        scored, = row['notes']
+        self.assertEqual(row['interrupted_node_observations'], [
+            {'seed': scored['case_seed'], 'attempt': 1, 'error': 'no thread view', 'node_events': first}])
 
     def test_plan_is_not_proof_of_seed_execution(self):
         profile = {'checks': [{'id': 'c', 'gate': True}], 'coverage': {'case_ids': ['c:1', 'c:2']},

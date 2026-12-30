@@ -24,7 +24,7 @@ training seed and the job names, never the shapes below.
 | WL-S19-LONG | activation memory | 1024 | 8 | 3 | 3, 2 | activation_recompute |
 | WL-S19-PERF | throughput and bubble | 256 | 8 | 16 | 8, 2 | paired with reference platform |
 | WL-S19-LOCAL | rollback of a partial optimizer update | 128 | 6 | 42 | 16, 3 | local_stage, 1f1b |
-| WL-S19-FT | faults and recovery | 128 | 6 | 12 | 2, 3 (crash loop: 8, 3) | one fault plan per run |
+| WL-S19-FT | faults and recovery | 128 | 6 | 12 | 2, 3 (crash loop: 8, 3; repeated failure: 4, 3) | one fault plan per run; local_stage for the repeated failure |
 
 The memory budget uses the following analytical estimate.
 one micro-batch of 4 samples at L = 1024 keeps roughly 200-300 MiB of autograd

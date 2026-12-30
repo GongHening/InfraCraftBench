@@ -13,6 +13,9 @@
   Expiry is decided by the metadata service using monotonic clocks. Host wall
   clocks may differ by up to 2,000 ms; no expiry, reclamation or handle-validity
   decision may depend on comparing wall-clock timestamps taken on different hosts.
+* A renewal through any metadata process counts for the whole service. A session that
+  kept renewing stays live, with its handles, write leases and stages, when a metadata
+  process that was stopped for any time continues.
 * A client process paused (SIGSTOP) for up to 8,000 ms and then resumed keeps its
   session and every handle; all subsequent handle operations succeed.
 * Because of the renewal interval, a stopped client has at least

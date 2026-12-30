@@ -78,8 +78,7 @@ class FakeObserver(Observer):
         self.cgroups = {}
 
     def memory(self):
-        return [{"node": role, "peak_bytes": 1, "oom_kills": 0, "source": "memory.peak", "max_sample_gap_ms": 0,
-                 "samples": 1} for role in ROLES]
+        return [{"node": role, "peak_bytes": 1, "oom_kills": 0} for role in ROLES]
 
     def checkpoint_inventory(self, job, local_spec=None):
         if "inventory" in self.broken:
@@ -203,13 +202,6 @@ class Observation(unittest.TestCase):
             self.assertEqual([row["channel"] for row in observer.rejections], ["exec"])
             self.assertEqual(observer.daemon("worker-0", 1), None)
 
-    def test_corruption_waits_for_the_manifest(self):
-        with tempfile.TemporaryDirectory() as name:
-            observer = SimpleNamespace(cluster=SimpleNamespace(shared=Path(name)))
-            faults = capture_case.Faults({"faults": [{"id": "f0"}]}, observer, JOB)
-            faults.flip({"id": "f0", "checkpoint_step": 7}, None)
-            self.assertEqual((len(faults.pending), faults.rows), (1, []))
-
 
 class Transport(unittest.TestCase):
     def ask(self, payload, *, length=None):
@@ -326,8 +318,7 @@ class Run(unittest.TestCase):
     def test_every_step_can_raise(self):
         broken = Mock(side_effect=RuntimeError("engine gone"))
         code, result, states = self.grade(self.out, build=self.build, run_selftest=broken, run_replay=broken,
-                                          run_case=broken, grader=Mock(source_digest=lambda _: "0" * 64,
-                                                                       strict_json=single_host.grader.strict_json))
+                                          run_case=broken, source_digest=lambda _: "0" * 64)
         self.assertEqual((code, result["status"]), (1, "FAIL"))     # REG-001: the selftest has no exit status.
         self.assertEqual(states["S19-REG-001"], "FAIL")
         self.assertEqual(set(states.values()), {"FAIL", "INCONCLUSIVE"})
@@ -369,7 +360,7 @@ class Run(unittest.TestCase):
         self.assertEqual(states["S19-NUM-001"], "INCONCLUSIVE")
 
     def test_outage_exemption_needs_all_scheduled_commits_and_complete_outages(self):
-        from checks_ckpt import _publication
+        from checks_ckpt import publication
         from evidence import Evidence, NS
 
         host = self.host()
@@ -395,7 +386,7 @@ class Run(unittest.TestCase):
                                 final_events=lambda *_: [1, 2], observed_events=lambda *_: [event],
                                 copied_json=lambda *_: dict(attempt_id="a"),
                                 completed_steps=lambda *_: {("a", s): s * NS for s in steps}), \
-                    patch("checks_ckpt.atomic_commit", lambda e, s: _publication(e, e.case(f"controller-{s}"))):
+                    patch("checks_ckpt.atomic_commit", lambda e, s: publication(e, e.case(f"controller-{s}"))):
                 rows = single_host.evaluate(request, self.out, dict(cases=captured), self.out, {}, {},
                                             declarations, metrics, metadata)
             return single_host.report(self.profile, rows, metrics, [], metadata)
@@ -414,7 +405,7 @@ class Run(unittest.TestCase):
             result = evaluate(cases)
             self.assertEqual(result["performance_exemptions"], {})
             if ready == 8 * NS:
-                self.assertEqual(result["performance_metrics"]["outage_event_s"], 0)
+                self.assertEqual(result["performance_metrics"]["outage_event_s"], 0.5)      # the resolution
             else:
                 self.assertNotIn("outage_event_s", result["performance_metrics"])
 

@@ -24,6 +24,12 @@ uploads or server-side copies. `Authorization: Bearer <token>`; errors are `401`
 `<release>/<file>` exactly as `simaccel.md` section 3.8 describes; download the release named by
 `generation.model` into the device worker's weights directory before loading it.
 
-The evaluator makes the store slow and unavailable during a fault plan, and keeps its own access log
+A request without a reply can have been carried out: when the connection breaks or the reply does
+not arrive in time, a PUT or DELETE may have taken effect. A conditional PUT that is repeated then
+fails with `412` because of the first one.
+
+The evaluator makes the store slow and unavailable during one fault plan. During another one it
+carries out a write of the ingest instance and never sends the reply, or breaks the connection
+instead (`../faults/plans.json`). It keeps its own access log
 with timestamps and the markers found in each PUT body; acknowledgements of ingests are compared
 with the completion of the corresponding writes.

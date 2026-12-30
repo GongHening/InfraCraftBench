@@ -245,7 +245,7 @@ def _run(ctx, plan):
                 finally:
                     probes.join()
         healed_at = healed["t_mono_ns"] / 1e9
-        availability(ctx, members, "recovered", healed_at + 10)
+        availability(ctx, members, "recovered", healed_at + 10, check_reads=True)
         fixture.replay()
         probes.verify()
         ledger.verify()

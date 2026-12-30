@@ -2,16 +2,19 @@
 """Tenant object, multipart and version registry operations on the regional journal."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-import time
 import uuid
 
 from journal import change
 from lease import APIError
 
 NAME = r"[a-z0-9-]{1,32}"
+UPLOAD_LIFETIME_MS = 600_000
+# Version numbers of epoch e start above (e - 1) * EPOCH_STRIDE. A lost primary may have acknowledged
+# versions that this region never saw, and their references must not come to mean other content. The nine
+# digits that the route schema allows last for a thousand epochs.
+EPOCH_STRIDE = 1_000_000
 
 
 def object_name(ns, key):
@@ -33,6 +36,11 @@ class Store:
     def object_record(self, ns, key, sha, size, epoch):
         return {"namespace": ns, "key": key, "version_id": uuid.uuid4().hex,
                 "sha256": sha, "bytes": str(size), "epoch": str(epoch)}
+
+    @staticmethod
+    def deletion(ns, key, version_id, epoch):
+        response = {"namespace": ns, "key": key, "deleted_version_id": version_id, "epoch": str(epoch)}
+        return mutation(200, response, [change("objects/" + ns, key, None)])
 
     def file(self, tenant, ref):
         space, key = object_name(ref["namespace"], ref["key"])
@@ -72,10 +80,14 @@ class Store:
         return method == "POST" and (path == "/api/v1/commit-groups" or
                 re.fullmatch(r"/api/v1/uploads/[0-9a-f]{32}/complete", path) is not None)
 
-    def upload_parts(self, tenant, upload_id, expected_parts=None):
+    def open_upload(self, tenant, upload_id):
         upload = self.journal.get(tenant, "uploads", upload_id)
-        if time.monotonic() - upload["started"] >= 600:
+        if self.journal.value_age(tenant, "uploads", upload_id) >= UPLOAD_LIFETIME_MS:
             raise APIError("NOT_FOUND")
+        return upload
+
+    def upload_parts(self, tenant, upload_id, expected_parts=None):
+        upload = self.open_upload(tenant, upload_id)
         entries, _ = self.journal.items(tenant, "upload-parts/" + upload_id, limit=10000)
         entries.sort(key=lambda member:member["n"])
         if not entries:
@@ -157,21 +169,17 @@ class Store:
                 row = self.object_record(ns, key, sha, size, epoch)
                 return mutation(200, row, [change(space, key, row)], [sha])
             if method == "DELETE":
-                row = self.journal.get(tenant, space, key)
-                response = {"namespace": ns, "key": key, "deleted_version_id": row["version_id"], "epoch": str(epoch)}
-                return mutation(200, response, [change(space, key, None)])
+                return self.deletion(ns, key, self.journal.get(tenant, space, key)["version_id"], epoch)
         if method=="POST" and path=="/api/v1/uploads":
             args=json.loads(body)
             object_name(args["namespace"], args["key"])
             uid = uuid.uuid4().hex
-            row = {"namespace":args["namespace"],"key":args["key"],"started":time.monotonic()}
+            row = {"namespace":args["namespace"],"key":args["key"]}
             return mutation(201, {"upload_id": uid}, [change("uploads", uid, row)])
         match = re.fullmatch(r"/api/v1/uploads/([0-9a-f]{32})/parts/([1-9][0-9]*)", path)
         if match and method=="PUT":
             uid, n=match[1], int(match[2])
-            upload = self.journal.get(tenant, "uploads", uid)
-            if time.monotonic() - upload["started"] >= 600:
-                raise APIError("NOT_FOUND")
+            self.open_upload(tenant, uid)
             if n>10000 or not headers.get("x-content-sha256"):
                 raise APIError("BAD_REQUEST")
             sha, size = stored if stored is not None else self.journal.publish_blob([body], headers["x-content-sha256"])
@@ -242,10 +250,14 @@ class Store:
             objects.append(obj)
         if sum(int(obj["bytes"]) for obj in objects[1:]) != data["total_bytes"]:
             raise APIError("CHECKSUM_MISMATCH")
-        space="model/"+model
-        versions,_=self.journal.items(tenant,space,limit=1_000_000)
-        version=max((v["version"] for v in versions),default=0)+1
-        props=("namespace","key","version_id","sha256","bytes")
-        row={"model":model,"version":version,"ref":model+"@"+str(version),"native_release":native,"adapter":adapter,
-             "manifest_sha256":manifest["sha256"],"objects":[{k:r[k] for k in props} for r in objects],"epoch":str(epoch)}
-        return mutation(201,row,[change(space,str(version),row)],[r["sha256"] for r in objects])
+        return self.new_version(tenant, model, native, adapter, manifest["sha256"], objects, epoch)
+
+    def new_version(self, tenant, model, native, adapter, manifest_sha, objects, epoch):
+        space = "model/" + model
+        versions, _ = self.journal.items(tenant, space, limit=1_000_000)
+        version = max([(epoch - 1) * EPOCH_STRIDE, *(row["version"] for row in versions)]) + 1
+        props = ("namespace", "key", "version_id", "sha256", "bytes")
+        row = {"model": model, "version": version, "ref": f"{model}@{version}", "native_release": native,
+               "adapter": adapter, "manifest_sha256": manifest_sha,
+               "objects": [{name: record[name] for name in props} for record in objects], "epoch": str(epoch)}
+        return mutation(201, row, [change(space, str(version), row)], [record["sha256"] for record in objects])

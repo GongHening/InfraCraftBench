@@ -13,6 +13,7 @@ from urllib.parse import quote,urlsplit
 from pathlib import Path
 import wire
 from model import require, Incomplete, check_history
+from shard_state import Transition
 
 SCHEMA=wire.Schema.load(Path(__file__).with_name('kvp.json'))
 def enc(b):return base64.b64encode(b).decode()
@@ -66,6 +67,81 @@ def http(addr,path,method='GET',body=None,timeout=10,redirects=0):
         raw=e.read()
         return e.code,decode(raw)
 
+
+def transfer_leader(probe, shard, *, target=None, record=None):
+    """Select an eligible voter, then confirm leadership locally and in the shard table."""
+    record = record or getattr(probe, "record", lambda row: None)
+    sid = shard["id"]
+    query = "?shard_id=" + quote(sid)
+
+    def sample():
+        current = next(row for row in probe.table()["shards"] if row["id"] == sid)
+        leader = current["leader"]
+        if leader not in shard["replicas"]:
+            return None
+        code, view = http(probe.data_addr(leader, "admin"), "/admin/v1/cluster" + query, timeout=2)
+        record({"kind": "leader_sample", "shard": current, "role": leader,
+                "status": code, "local": view, "at_ns": time.monotonic_ns()})
+        if code != 200 or view["leader"] != leader:
+            return None
+        require(view["shard_id"] == sid, "cluster reply names another shard")
+        return view
+
+    deadline = time.monotonic() + 10
+    confirming = False
+    while time.monotonic() < deadline:
+        try:
+            view = sample()
+        except OSError as error:
+            record({"kind": "leader_sample", "shard_id": sid, "error": repr(error)})
+            view = None
+        if view is not None and view["leader"] == target:
+            return target
+        if not view or confirming:
+            # Allow a stale control view to converge without sending a second mutation.
+            time.sleep(.05)
+            continue
+        leader = view["leader"]
+        selected = next((member["id"] for member in view["members"]
+                         if member["id"] in shard["replicas"] and member["id"] != leader
+                         and target in (None, member["id"])
+                         and int(view["commit_index"]) - int(member["applied_index"]) <= 1000), None)
+        if selected is None:
+            time.sleep(.05)
+            continue
+        admin = probe.data_addr(leader, "admin")
+        start = time.monotonic_ns()
+        code, result = http(admin, "/admin/v1/leader/transfer" + query, "POST", {"id": selected})
+        end = time.monotonic_ns()
+        record({"kind": "leader_transfer", "shard_id": sid, "from": leader, "to": selected,
+                "start_ns": start, "end_ns": end, "status": code, "result": result})
+        if code == 409 or (code == 503 and result.get("error", {}).get("retryable") is True):
+            time.sleep(.1)
+            continue
+        require(code == 200 and result["shard_id"] == sid and result["leader"] == selected
+                and end - start <= 5_000_000_000, "shard leader transfer failed")
+        target = selected
+        confirming = True
+        deadline = time.monotonic() + 10
+    raise Incomplete(f"could not confirm an eligible leader on {sid}")
+
+
+def require_snapshot_deadline(attempt):
+    if attempt["status"] == 200:
+        elapsed = attempt["end_ns"] - attempt["start_ns"]
+        require(0 <= elapsed <= 8_000_000_000, f"snapshot response exceeded 8 s ({elapsed} ns)")
+
+
+def scrape(addr):
+    with urllib.request.urlopen("http://" + addr + "/metrics", timeout=5) as response:
+        return response.read().decode()
+
+
+def snapshot_count(addr):
+    return sum(float(line.rsplit(" ", 1)[1]) for line in scrape(addr).splitlines()
+               if re.match(r"^kv_snapshots_total(?:\{| )", line))
+
+
 class Probe:
     def __init__(self,endpoints,inventory,seed):
         self.e=endpoints['services'];self.inv=inventory;self.seed=seed;self.rng=random.Random(seed)
@@ -77,8 +153,10 @@ class Probe:
         for _ in range(4):
             with self.conn(target) as c:r=c.call(op,fields,flags)
             if r.status not in ('NOT_LEADER','WRONG_SHARD'):return r
-            hint=r.fields.get('LeaderHint',r.fields.get('OwnerHint',b'')).decode()
-            require(hint in self.e['data']+self.e['kv'],'redirect outside published endpoints')
+            leader = r.status == 'NOT_LEADER'
+            hint = r['LeaderHint' if leader else 'OwnerHint'].decode('ascii')
+            allowed = self.e['data'] if leader else self.e['data'] + self.e['kv']
+            require(hint in allowed, 'redirect outside published endpoints')
             target=hint
             if time.monotonic()>deadline:break
         raise AssertionError('routing did not converge within 4 attempts/5 s')
@@ -90,14 +168,25 @@ class Probe:
     def get(self,k):return self.call('GET',{'Key':k})
     def table(self,addr=None):
         code,t=http(addr or self.e['control'][0],'/admin/v1/shards');require(code==200,'shard table HTTP status');return t
-    def wait_op(self,result,timeout):
-        require(isinstance(result.get('operation_id'),str),'missing operation_id');end=time.monotonic()+timeout
-        while time.monotonic()<end:
-            code,o=http(self.e['control'][0],'/admin/v1/operations/'+quote(result['operation_id']))
-            require(code==200,'operation lookup failed')
-            if o['state']=='done':return o
-            require(o['state']=='running','operation failed or invalid state');time.sleep(.05)
-        raise AssertionError('admin operation deadline exceeded')
+    def wait_op(self, result, timeout, *, accepted_ns):
+        operation = result.get("operation_id")
+        require(isinstance(operation, str), "missing operation_id")
+        deadline = accepted_ns + int(timeout * 1e9)
+        while True:
+            start = time.monotonic_ns()
+            code, status = http(self.e["control"][0], "/admin/v1/operations/" + quote(operation))
+            end = time.monotonic_ns()
+            require(code == 200 and status.get("id") == operation, "operation lookup failed")
+            if status["state"] == "done":
+                if end > deadline:
+                    raise Incomplete(f"{operation}: first completion observed after the {timeout} s deadline")
+                return status
+            require(status["state"] == "running", "operation failed or invalid state")
+            # A poll that straddles the deadline can reflect an earlier state.
+            # Only a new poll started after it can prove the operation is late.
+            require(start <= deadline, f"{operation}: still running after the {timeout} s deadline")
+            time.sleep(min(.05, max(0, deadline - end) / 1e9))
+
     def admit(self,path,body=None,method='POST'):
         # The service's own operations can conflict or advance the table epoch; a 409 had no effect.
         end=time.monotonic()+10
@@ -107,8 +196,11 @@ class Probe:
             time.sleep(.2)
             if body and 'expected_epoch' in body:body={**body,'expected_epoch':self.table()['epoch']}
         require(code==202,f'{path}: HTTP {code}');return result
-    def mutate(self,path,body=None,method='POST',timeout=120):
-        return self.wait_op(self.admit(path,body,method),timeout)
+    def mutate(self, path, body=None, method="POST", timeout=None):
+        if timeout is None:
+            timeout = 35 if path.endswith("/split") else 40 if path.endswith("/move") else 45
+        result = self.admit(path, body, method)
+        return self.wait_op(result, timeout, accepted_ns=time.monotonic_ns())
     def data_addr(self,node,kind='data'):
         return self.e[kind][[n['id'] for n in self.inv['nodes'] if n['role']=='data'].index(node)]
 
@@ -164,9 +256,20 @@ class Probe:
         time.sleep(max(0,ack+1.100-time.monotonic()));require(self.get(k).status=='NOT_FOUND','late TTL still live')
         require(self.put(k,b'new',expected=0)['Version']==2,'expiry incremented version')
         k2=self.prefix+b'clear';require(self.call('PUT',{'Key':k2,'Value':b'a','TtlMs':300},['TTL']).ok,'TTL clear setup');require(self.put(k2,b'b').ok,'TTL clear overwrite');time.sleep(.45);require(self.get(k2)['Value']==b'b','overwrite did not clear TTL')
-        k3=self.prefix+b'tomb';require(self.put(k3,b'x').ok,'tomb setup');require(self.call('DELETE',{'Key':k3})['Version']==2,'tomb delete');start=time.monotonic();time.sleep(59)
-        if time.monotonic()-start>=60:raise Incomplete('scheduler missed 60 s tombstone retention boundary')
-        require(self.put(k3,b'x')['Version']==3,'tombstone reclaimed before 60 s');return {'tombstone_probe_s':59}
+        return self.retained_tombstone(self.prefix + b"tomb")
+
+    def retained_tombstone(self, key):
+        require(self.put(key, b"x").ok, "tomb setup")
+        start = time.monotonic()
+        deleted = self.call("DELETE", {"Key": key})
+        require(deleted.ok and deleted["Version"] == 2, "tomb delete")
+        # Leave two seconds for scheduling and the entire recreation request.
+        time.sleep(max(0, start + 58 - time.monotonic()))
+        revived = self.put(key, b"x")
+        if time.monotonic() - start >= 60:
+            raise Incomplete("missed the 60 s tombstone retention interval")
+        require(revived.ok and revived["Version"] == 3, "tombstone reclaimed before 60 s")
+        return {"tombstone_probe_s": 58}
 
     def scan(self):
         keys=[self.prefix+x for x in [b'\0',b'\0\xff',b'A',b'\x7f',b'\x80',b'\xff']]
@@ -250,38 +353,78 @@ class Probe:
             require(r.status=='NOT_FOUND',f"shard {shard['id']} is not served through its leader")
         return {'epochs':epochs,'shards':len(tables[0]['shards'])}
 
-    def reshard(self, *, session_client=None):
+    def reshard(self, *, session_client=None, check_state=True):
         table = self.table()
         shard = table['shards'][0]
         lo = dec(shard['start_b64'])
         hi = dec(shard['end_b64']) if shard['end_b64'] is not None else None
         split, keys = plan_split_fixture(lo, hi, self.prefix)
         client=(1<<54)+self.seed if session_client is None else session_client
+        changes = {}
+
+        def change(action, target, body):
+            path = f"/admin/v1/shards/{target['id']}/{action}"
+            if not check_state:
+                self.mutate(path, body)
+                return None
+            anchors = [keys[i] + action.encode() for i in (0, 4)]
+            if max(map(len, anchors)) + len(b"ttl-60000") > 1024:
+                raise Incomplete("published range too narrow for transition keys")
+            current = self.table()
+            leaders = [self.data_addr(shard_of(current, key)["leader"]) for key in anchors]
+            state = Transition(self, action, anchors, client + (16 if action == "split" else 32), leaders)
+            return state, state.race(path, body)
+
+        def finish(change, *, target=None):
+            if change is not None:
+                state, observations = change
+                changes[state.action] = state.verify(*observations, target=target)
+
+        sessions_started = time.monotonic_ns()
         for i,k in enumerate(keys):require(self.put(k,b'v'+bytes([i]),session=(client,i+1)).ok,'reshard setup')
         first=self.call('SCAN',{'Start':lo,'End':hi or b'','Limit':1,'Cursor':b''});require(first.ok and first['NextCursor'],'saved cursor setup');got=first['Entries'];cursor=first['NextCursor']
         epoch = split_fixture_epoch(self.table(), shard)
-        self.mutate('/admin/v1/shards/'+shard['id']+'/split',{'split_key_b64':enc(split),'expected_epoch':epoch})
+        splitting = change("split", shard, {"split_key_b64": enc(split), "expected_epoch": epoch})
         new=self.table();require(int(new['epoch'])>int(epoch),'split did not advance epoch');require(shard['id'] not in [s['id'] for s in new['shards']],'parent retained');validate_table(new,self.node_by_id)
         code,_=http(self.e['control'][0],'/admin/v1/shards/'+quote(next(s['id'] for s in new['shards'] if dec(s['start_b64'])==split))+'/split','POST',{'split_key_b64':enc(keys[5]),'expected_epoch':epoch})
         require(code==409 and {s['id'] for s in self.table()['shards']}=={s['id'] for s in new['shards']},'a stale expected_epoch was accepted')
-        if any(n['id']=='n5' and n['state']=='spare' for n in new['nodes']):self.mutate('/admin/v1/nodes',{'id':'n5'},timeout=600)
+        left, right = (shard_of(new, key) for key in (keys[0], keys[4]))
+        require(left["start_b64"] == shard["start_b64"] and left["end_b64"] == enc(split)
+                and right["start_b64"] == enc(split) and right["end_b64"] == shard["end_b64"],
+                "split did not produce both requested ranges")
+        finish(splitting)
+        if any(n['id']=='n5' and n['state']=='spare' for n in new['nodes']):self.mutate('/admin/v1/nodes',{'id':'n5'},timeout=45)
         new=self.table();child=next(s for s in new['shards'] if dec(s['start_b64'])==split)
         to=next(n['id'] for n in new['nodes'] if n['state']=='active' and n['id'] not in child['replicas'])
         from_node=next(n for n in child['replicas'] if len({self.node_by_id[x]['zone'] for x in child['replicas'] if x!=n}|{self.node_by_id[to]['zone']})>=2)
-        self.mutate('/admin/v1/shards/'+child['id']+'/move',{'from':from_node,'to':to,'expected_epoch':new['epoch']})
+        moving = change("move", child, {"from": from_node, "to": to, "expected_epoch": new["epoch"]})
         end=time.monotonic()+2
         while True:
             with self.conn(self.data_addr(from_node)) as c:status=c.get(keys[4]).status
             if status=='WRONG_SHARD':break
             require(time.monotonic()<end,f'the former voter answers {status} after the move');time.sleep(.1)
         moved=self.table();validate_table(moved,self.node_by_id);require(int(moved['epoch'])>int(new['epoch']),'move epoch')
+        owner = shard_of(moved, keys[4])
+        require(owner["id"] == child["id"] and set(owner["replicas"]) ==
+                (set(child["replicas"]) - {from_node}) | {to}, "requested child replica was not replaced")
+        if moving is not None:
+            # A healthy old voter can hide damage confined to the newly copied replica.
+            state, (_, histories) = moving
+            state.before_transfer(histories)
+            transfer_leader(self, owner, target=to)
+            finish(moving, target=self.data_addr(to))
         for _ in range(10000):
             r=self.call('SCAN',{'Start':lo,'End':hi or b'','Limit':3,'Cursor':cursor});require(r.ok,'cursor invalid after reshard');got+=r['Entries'];cursor=r['NextCursor']
             if not cursor:break
         else:raise AssertionError('reshard scan unbounded')
         observed=[x['Key'] for x in got];require(observed==sorted(set(observed)),'reshard scan duplicate/order');require(all(observed.count(k)==1 for k in keys),'reshard scan omission')
-        for i,k in enumerate(keys):r=self.put(k,b'v'+bytes([i]),session=(client,i+1));require(r.ok and r['Version']==1,'session lost across split/move');require(self.get(k)['Version']==1,'duplicate reshard write')
-        return {'parent':shard['id'],'child':child['id'],'keys':len(keys)}
+        for i, key in enumerate(keys):
+            replay = self.put(key, b"v" + bytes([i]), session=(client, i + 1))
+            if time.monotonic_ns() - sessions_started >= 600_000_000_000:
+                raise Incomplete("missed the 600000 ms session retention interval")
+            require(replay.ok and replay["Version"] == 1, "session lost across split/move")
+            require(self.get(key)["Version"] == 1, "duplicate reshard write")
+        return {'parent':shard['id'],'child':child['id'],'keys':len(keys),'changes':changes}
 
     def membership(self):
         t=self.table();s=t['shards'][0];sid=quote(s['id']);path='?shard_id='+sid;data_ids=[n['id'] for n in self.inv['nodes'] if n['role']=='data'];addr=self.e['admin'][data_ids.index(s['leader'])]
@@ -293,10 +436,8 @@ class Probe:
         start=time.monotonic();code,res=http(addr,'/admin/v1/leader/transfer'+path,'POST',{'id':target});require(code==200 and time.monotonic()-start<=5 and res['leader']==target,'leader transfer contract')
         return {'transferred_to':target}
 
-    def observability(self):
+    def observability(self, record=None):
         names=['kv_requests_total','kv_request_duration_seconds','kv_keys','kv_bytes','kv_connections','kv_wal_fsync_duration_seconds','kv_snapshots_total','kv_cluster_leader_changes_total','kv_cluster_is_leader','kv_replication_lag_entries','kv_shards','kv_shard_moves_total','kv_route_refresh_total']
-        def scrape(addr):
-            with urllib.request.urlopen('http://'+addr+'/metrics',timeout=5) as r:return r.read().decode()
         for addr in self.e['metrics']:
             text=scrape(addr)
             for name in names:
@@ -313,21 +454,52 @@ class Probe:
             before=ping_counter(scrape(metric))
             for _ in range(8):require(c.ping().ok,'metric PING')
             time.sleep(2);after=ping_counter(scrape(metric));require(after-before==8,'request counter delta')
-        shard=self.table()['shards'][0];path='?shard_id='+quote(shard['id']);key=self.fixture_key(shard,b'indexed')
-        for i in range(200):require(self.put(key,b'%d'%i).ok,'snapshot index setup')
-        deadline=time.monotonic()+10
+        shard = self.table()["shards"][0]
+        key = self.fixture_key(shard, b"indexed")
+        for i in range(200):
+            require(self.put(key, b"%d" % i).ok, "snapshot index setup")
+        snapshot = self.snapshot(shard["id"], 200, record)
+        return {"ping_delta": 8, "snapshot_index": snapshot["result"]["snapshot_index"],
+                "snapshot": snapshot}
+
+    def snapshot(self, shard_id, acknowledged, record=None):
+        """Each successful leader POST has its own deadline and local before/after ledger."""
+        record = record or getattr(self, "record", lambda row: None)
+        query = "?shard_id=" + quote(shard_id)
+        deadline = time.monotonic() + 10
         while True:
-            leader=next(s['leader'] for s in self.table()['shards'] if s['id']==shard['id']);snapshot_admin=self.data_addr(leader,'admin')
-            before_text=scrape(snapshot_admin);code,before=http(snapshot_admin,'/admin/v1/stats'+path);require(code==200,'stats failed')
-            code,result=http(snapshot_admin,'/admin/v1/snapshot'+path,'POST',{},timeout=30)
-            # 409: the server's own snapshot is running, or the leader just changed.
-            if code!=409 or time.monotonic()>=deadline:break
+            shard = next(row for row in self.table()["shards"] if row["id"] == shard_id)
+            leader = shard["leader"]
+            admin = self.data_addr(leader, "admin")
+            counter = snapshot_count(admin)
+            code, before = http(admin, "/admin/v1/stats" + query)
+            require(code == 200, "stats failed")
+            attempt = {"kind": "snapshot", "shard_id": shard_id, "leader": leader, "admin": admin,
+                       "acknowledged": acknowledged, "counter_before": counter, "stats_before": before,
+                       "start_ns": time.monotonic_ns()}
+            try:
+                code, result = http(admin, "/admin/v1/snapshot" + query, "POST", {}, timeout=10)
+                attempt.update(end_ns=time.monotonic_ns(), status=code, result=result)
+                if code == 409:
+                    # Refresh the leader and both baselines after an overlap.
+                    require(time.monotonic() < deadline, "snapshot endpoint kept returning 409")
+                else:
+                    require(code == 200, f"snapshot endpoint returned HTTP {code}")
+                    require_snapshot_deadline(attempt)
+                    code, after = http(admin, "/admin/v1/stats" + query)
+                    attempt.update(stats_after=after, counter_after=snapshot_count(admin))
+                    require(code == 200 and int(after["snapshot_index"]) >= int(before["snapshot_index"]),
+                            "snapshot index regressed")
+                    require(min(int(after["snapshot_index"]), int(result["snapshot_index"])) >= acknowledged,
+                            "snapshot index is below the number of acknowledged writes")
+                    require(attempt["counter_after"] >= counter + 1, "snapshot counter missing completion")
+                    return attempt
+            finally:
+                if "end_ns" not in attempt:
+                    attempt["end_ns"] = time.monotonic_ns()
+                record(attempt)
             time.sleep(.2)
-        require(code==200,'snapshot endpoint');code,after=http(snapshot_admin,'/admin/v1/stats'+path);require(code==200 and int(after['snapshot_index'])>=int(before['snapshot_index']),'snapshot index regressed')
-        require(min(int(after['snapshot_index']),int(result['snapshot_index']))>=200,'snapshot index is below the number of acknowledged writes')
-        def snapshots(txt):return sum(float(l.rsplit(' ',1)[1]) for l in txt.splitlines() if re.match(r'^kv_snapshots_total(?:\{| )',l))
-        require(snapshots(scrape(snapshot_admin))>=snapshots(before_text)+1,'snapshot counter missing completion')
-        return {'ping_delta':8,'snapshot_index':result['snapshot_index']}
+
 
 def shard_of(table,key):
     return next(s for s in table['shards'] if dec(s['start_b64'])<=key and (s['end_b64'] is None or key<dec(s['end_b64'])))

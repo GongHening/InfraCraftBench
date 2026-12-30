@@ -18,7 +18,7 @@ import time
 
 from training import driver as native
 from training.observe import DETERMINISM, Waitable, Workers, environment, still_running
-from training.sandbox import Assets, LAUNCHER, PROBE, Sandbox, Shared, Volume, WORKER
+from training.sandbox import Assets, LAUNCHER, PROBE, Sandbox, SCRIPT, Shared, Volume, WORKER
 
 RUNTIME = "/opt/infracraftbench/f3rt"
 LABEL = "org.infracraftbench.run=" + os.environ["CB_SINGLE_HOST_RUN"]
@@ -29,6 +29,9 @@ ENGINE = ("docker", "--host", os.environ["CB_F3D2_ENGINE_ENDPOINT"])
 DETACHED = ("run", "--detach", "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--ipc", "none", "--pids-limit", "4096")
 LIBC = ctypes.CDLL(None, use_errno=True)
+# What the API can have told an operator before a loss of power: the arguments of Case.everything.
+STREAMS = {"events": ("events", "next_seq", -1, "after_seq"), "metrics": ("metrics", "next_step", 0, "from_step"),
+           "logs": ("logs", "next_offset", -1, "after_offset")}
 
 
 def record(row):
@@ -45,6 +48,17 @@ def namespace_pid(pid):
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("NSpid:"):
                 return int(line.split()[-1])
+    except OSError:
+        pass
+    return None
+
+
+def process_of(tid):
+    """The process that a thread the volume reports belongs to; None when it is gone."""
+    try:
+        for line in Path(f"/proc/{tid}/status").read_text().splitlines():
+            if line.startswith("Tgid:"):
+                return int(line.split()[1])
     except OSError:
         pass
     return None
@@ -410,6 +424,12 @@ class ContainerNode(native.Node):
                 row["api_url"] = None
         return row
 
+    def on_durable(self, entry):
+        """Keep the publications of the case job. A second job that trains although it has to wait is judged from
+        its worker processes, and its checkpoints must not be taken for those of the first one."""
+        if self.job_id in (None, entry["job_id"]):
+            super().on_durable(entry)
+
     def http(self, path, method="GET", timeout=10):
         if not self.api_url or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", self.api_url):
             return None, None
@@ -455,6 +475,51 @@ class ContainerNode(native.Node):
         if observed is not None:
             self.proclog.ends.add({"pid": pid, "signal": observed, "status": None, "at_ns": time.monotonic_ns()})
         return {"signal": 9, "syscall_result": result, "wait_status_signal": observed, "at_ns": sent, "pid": pid}
+
+    def held(self):
+        """The armed gate: whether it holds an operation of the volume, and which one."""
+        return self.sandbox.data.call("GET", "/block", timeout=5)
+
+    def abandon(self):
+        """Release a held operation as failed: one that was held before it took effect never does."""
+        self.sandbox.data.call("POST", "/unblock", {"abandon": True})
+
+    def cut_power(self, seed):
+        """End every process of the platform at once, then lose what only existed in memory: the
+        contents of /tmp and the bytes of the data volume that were never flushed, of which an
+        arbitrary prefix of every file's survives."""
+        freezer = self.sandbox.cgroup / "cgroup.freeze"
+        killed, deadline = set(), time.monotonic() + 20
+        # Frozen, so that no process sees another one die and acts on it. The frozen state is not waited
+        # for: a process inside a held operation reaches it only after its release. A fatal signal
+        # ends a frozen process of cgroup v2.
+        freezer.write_text("1")
+        cut = time.monotonic_ns()
+        try:
+            while True:
+                alive = [pid for pid in self.sandbox.sut_pids()
+                         if (native.process_state(pid) or ("X",))[0] not in "ZX"]
+                if not alive:
+                    break
+                if time.monotonic() > deadline:
+                    raise native.InfraError(f"processes survived the loss of power: {alive}")
+                for pid in alive:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        killed.add(pid)
+                    except ProcessLookupError:
+                        pass
+                self.abandon()
+                time.sleep(0.005)
+        finally:
+            freezer.write_text("0")
+        volume = self.sandbox.data.call("POST", "/crash", {"mode": "torn", "seed": seed})
+        for path in self.sandbox.tmp.iterdir():
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        return {"at_ns": cut, "killed": sorted(killed), "volume": volume}
 
 
 def share_snapshot(directory):
@@ -518,6 +583,278 @@ def resolve_staged_flushes(records, rows):
 
 
 class ContainerCase(native.Case):
+    # ---------------------------------------------------------------- faults
+    def target_pid(self, target):
+        """The process a fault is aimed at. A runner that the fault before ended is waited for, as long as
+        a deployment is: until it is back, deploy.sh status reports none."""
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                return super().target_pid(target)
+            except native.AgentFailure:
+                if target == "worker" or time.monotonic() > deadline:
+                    raise
+            time.sleep(0.2)
+
+    def kill_fault(self, fault):
+        """The kills that need this observer's hold on the container and its volume. The native driver
+        delivers the others."""
+        if fault["target"] == "node":
+            return self.power_loss(fault)
+        if fault["phase"] in ("published", "completion"):
+            return self.window_kill(fault)
+        if fault["phase"] == "relaunch":
+            if not self.faults or self.faults[-1].get("phase") != "relaunch":
+                raise native.InfraError("the runner was not killed while it replaced the worker")
+            return None                                  # delivered together with the kill before it
+        plan = self.plan["faults"]
+        following = plan[plan.index(fault) + 1:][:1]
+        if following and following[0].get("phase") == "relaunch":
+            return self.takeover(fault, following[0])
+        return super().kill_fault(fault)
+
+    def deliver(self, fault, delivered, witness, reason):
+        """Record one delivered fault and the attempt that has to follow it."""
+        self.faults.append({"kind": "SIGKILL", "target": fault["target"], "phase": fault["phase"], **delivered,
+                            "observed_trigger_step": fault["trigger_step"], "phase_witness": witness})
+        self.fault_targets.append({"at_ns": delivered["at_ns"], "reason": reason})
+
+    def takeover(self, first, second):
+        """SIGKILL the worker during a step, and the runner while it puts a replacement in place.
+
+        The second signal waits until the replacement worker runs, so that its attempt is known. It
+        is sent at the first change the runner makes to the data volume from then on, which is held
+        and never takes effect, or one second later when the runner makes none. The changes it makes
+        while the training process is still starting are held until that process runs, for three
+        seconds in all.
+        """
+        step = first["trigger_step"]
+        # Asked before the step: deploy.sh status starts a process, which can take longer than the step.
+        runner = self.target_pid("runner")
+        born = native.start_ticks(runner)
+        begin = self.audit_wait("step_begin", step, self.timeout)
+        if not still_running({"pid": runner, "start_time_ticks": born}):
+            runner = self.target_pid("runner")           # replaced while the driver waited for the step
+        worker = self.worker(timeout=60)
+        known = {entry["pid"] for entry in list(self.node.workers.attempts)}
+        gate = dict(ops=native.MUTATING, path_substr="/", path_not_substr="/ckpt/", when="before")
+
+        def armed():
+            self.node.gate(**gate)                       # before the platform can notice the loss
+            self.node.freeze(False)
+
+        try:
+            self.node.freeze(True)
+            delivered = self.node.kill(worker["pid"], release=armed)
+            if any(row["record"]["event"] == "step_end" and row["record"].get("step") == step
+                   and row["pid"] == begin["pid"] and row["at_ns"] <= delivered["at_ns"]
+                   for row in list(self.node.audit.records.items)):
+                raise native.InfraError("the step had ended before the signal was delivered")
+            self.deliver(first, delivered, {"kind": "audit", "event": "step_begin", "step": step,
+                                            "seq": begin["record"]["seq"], "pid": begin["pid"],
+                                            "at_ns": begin["at_ns"]}, "worker_killed")
+            deadline, seen, patience = time.monotonic() + 60, None, None
+            while True:
+                replacement = next((entry for entry in list(self.node.workers.attempts)
+                                    if entry["job_id"] == self.job_id and entry["start_ns"] > delivered["at_ns"]), None)
+                held = self.node.held()
+                own = held["hit"] and process_of(held["pid"]) == runner
+                if replacement is not None:
+                    seen = seen or time.monotonic()
+                    if own or time.monotonic() - seen >= 1:
+                        break
+                elif time.monotonic() > deadline:
+                    raise native.AgentFailure("no replacement worker within 60 s of the kill")
+                starting = own and (patience is None or time.monotonic() < patience) and any(
+                    SCRIPT in word for pid in self.node.sandbox.sut_pids() if pid not in known
+                    for word in native.command_line(pid))
+                if starting:
+                    patience = patience or time.monotonic() + 3
+                elif held["hit"]:
+                    self.node.gate(**gate)               # let it go and hold the next one
+                time.sleep(0.002)
+            delivered = self.node.kill(runner, release=self.node.abandon if own else self.node.ungate)
+            self.deliver(second, delivered, {
+                "kind": "replacement", "attempt_id": replacement["attempt_id"], "pid": replacement["pid"],
+                "at_ns": replacement["start_ns"],
+                "held": {"op": held["op"], "path": "/data" + held["path"]} if own else None}, "runner_killed")
+        except BaseException:
+            native.done(lambda: self.node.freeze(False))
+            native.done(self.node.ungate)                # never leave the platform frozen or held
+            raise
+
+    def window_kill(self, fault):
+        """SIGKILL the worker between the operations of a publication.
+
+        published   the operation that gave the checkpoint its name has taken effect and is held: the
+                    flush that makes the name durable has not begun
+        completion  the last checkpoint is durable, and the first operation after it that removes a
+                    checkpoint or names the final model has taken effect and is held
+
+        A platform whose worker has already ended when it does that work has nothing to kill: the
+        fault is recorded without a signal.
+        """
+        step, phase = fault["trigger_step"], fault["phase"]
+        gate = dict(ops=["rename", "fsync"], path_substr="/", when="after") if phase == "published" else \
+            dict(ops=["unlink", "rmdir", "rename"], path_substr=f"/ckpt/{self.job_id}/", when="after")
+
+        def reached():
+            if phase == "published":
+                return any((job, named) == (self.job_id, step) for _, job, named in list(self.node.oplog.published))
+            return any(commit["step"] == step for commit in list(self.node.commits))
+
+        begin = self.audit_wait("step_begin", step, self.timeout)
+        deadline = time.monotonic() + 600
+        try:
+            self.node.gate(**gate)
+            while True:
+                held = self.node.held()
+                if held["hit"] and not self.node.oplog.drain():
+                    raise native.InfraError("the operation log follower did not catch up")
+                live = self.node.workers.live(self.job_id)
+                # A name that was given while the gate held another operation is not waited for again.
+                if reached() and (held["hit"] or not live or phase == "published"):
+                    break
+                if held["hit"]:
+                    self.node.gate(**gate)               # let it go and hold the next one
+                reason = self.stalled()
+                if reason or time.monotonic() > deadline:
+                    raise native.AgentFailure(f"phase {phase} of checkpoint {step} was never reached: "
+                                              + (reason or "600 s passed"))
+                time.sleep(0.005)
+            witness = {"kind": "volume-gate", "op": held["op"], "path": "/data" + held["path"], "pid": held["pid"],
+                       "at_ns": held["t_ns"], "when": "after"} if held["hit"] else \
+                {"kind": "volume-log", "step": step, "at_ns": native.now()}
+            witness["step_begin_seq"] = begin["record"]["seq"]
+            if live:
+                self.deliver(fault, self.node.kill(live[-1], release=self.node.ungate), witness, "worker_killed")
+            else:
+                self.node.ungate()
+                self.faults.append({"kind": "SIGKILL", "target": "worker", "phase": phase, "signal": None,
+                                    "at_ns": native.now(), "observed_trigger_step": step,
+                                    "phase_witness": {**witness, "kind": "no-worker"}})
+        except BaseException:
+            native.done(self.node.ungate)                # never leave the node's operation held
+            raise
+
+    def power_loss(self, fault):
+        """Cut the power of the node during a step or while the shards of its checkpoint are written,
+        and start the platform again with nothing but deploy.sh start.
+
+        What the API shows of the job just before is kept: it has to be true afterwards as well. So has the
+        answer to a command: a second job, submitted right before the first cut, still has to wait after it. It
+        is cancelled then, and the next cut must not bring it back.
+        """
+        step, phase, first = fault["trigger_step"], fault["phase"], self.secondary is None
+        begin = self.audit_wait("step_begin", step, self.timeout)
+        if first:
+            self.queue_second_job()
+        witness = {"kind": "audit", "event": "step_begin", "step": step, "seq": begin["record"]["seq"],
+                   "pid": begin["pid"], "at_ns": begin["at_ns"]}
+        with self.view_lock:                             # no trainctl of this driver is running in the node
+            shown = {name: self.everything(*query) for name, query in STREAMS.items()}
+            if phase == "publication":
+                gate = dict(ops=["write"], path_substr="safetensors", when="after")
+                try:
+                    self.node.gate(**gate)
+                    held = self.hold(phase, step, gate)
+                except BaseException:
+                    native.done(self.node.ungate)
+                    raise
+                witness = {"kind": "commit", "step": step} if held is None else {
+                    "kind": "volume-gate", "op": held["op"], "path": "/data" + held["path"], "pid": held["pid"],
+                    "at_ns": held["t_ns"], "when": "after"}
+            cut = self.node.cut_power(seed=step)
+        self.deliver(fault, {"signal": 9, **cut, "shown": shown}, witness, "runner_killed")
+        row = self.faults[-1]
+        row["start_ns"] = native.now()
+        try:
+            self.node.deploy(label="power")
+        except native.AgentFailure as error:
+            row["deploy_error"] = str(error)
+            raise
+        row["ready_ns"] = native.now()
+        if first:
+            self.cancel_second_job()
+
+    def queue_second_job(self):
+        """Submit another job while the case job trains, as the operations case does."""
+        second = dict(self.plan["job"], name=self.plan["job"]["name"] + "-queued")
+        (self.node.sandbox.tmp / "second.json").write_text(json.dumps(second))
+        answer = self.node.cli("submit", "/tmp/second.json", "--json")
+        self.secondary = self.accepted_id(answer)
+        self.extra["queued_probe"] = {"submit": {key: answer[key] for key in ("exit_code", "stdout", "stderr")}}
+
+    def cancel_second_job(self):
+        """Ask for both jobs, then cancel the one that waits. A platform that has lost it cannot answer, which
+        is recorded for the probe."""
+        for name, job in (("pending", self.secondary), ("primary", self.job_id)):
+            self.extra["queued_probe"][name] = self.answer("queued_probe", lambda: self.node.get("/api/v1/jobs/" + job))
+        self.operate("cancel_pending", "cancel", self.secondary, settle=("CANCELLED",))
+
+    def corrupt_fault(self, fault):
+        """Freeze the node during the trigger step, flip one bit of the named file in every requested
+        checkpoint (in its first byte or in its middle one), and kill the worker."""
+        self.audit_wait("step_begin", fault["trigger_step"], self.timeout)
+        worker, mutations = self.worker(timeout=30), []
+        parent = self.node.backing(f"/ckpt/{self.job_id}")
+        with self.view_lock:
+            self.node.freeze(True)
+            try:
+                # The freeze waits for a listing in progress. If the job got past the next checkpoint
+                # meanwhile, the steps to corrupt are no longer the newest ones, or are already deleted.
+                newer = sorted(int(path.name) for path in (parent.iterdir() if parent.is_dir() else [])
+                               if path.name.isdigit() and int(path.name) > fault["trigger_step"])
+                if newer:
+                    raise native.InfraError(f"the node was frozen too late: checkpoint {newer[0]} already exists")
+                for step in fault["steps"]:
+                    durable = parent / str(step) / fault["file"]
+                    if not durable.is_file():
+                        raise native.AgentFailure(f"checkpoint {step} to corrupt is not on the volume")
+                    before = native.sha256_file(durable)
+                    # Through the mount, so that no cache keeps serving the old bytes.
+                    visible = self.node.sandbox.data.mount / f"ckpt/{self.job_id}/{step}" / fault["file"]
+                    with visible.open("r+b") as stream:
+                        offset = 0 if fault["byte"] == "first" else os.fstat(stream.fileno()).st_size // 2
+                        stream.seek(offset)
+                        byte = stream.read(1)
+                        stream.seek(offset)
+                        stream.write(bytes([byte[0] ^ 0x01]))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    stamp = native.now()
+                    target = self.node.capture / "mutated" / str(step)
+                    shutil.copytree(durable.parent, target)
+                    mutations.append({"step": step, "file": fault["file"], "at_ns": stamp, "offset": offset,
+                                      "before_sha256": before, "after_sha256": native.sha256_file(durable),
+                                      "after_snapshot": target.relative_to(self.node.run.capture).as_posix()})
+            except BaseException:
+                self.node.freeze(False)
+                raise
+            self.extra.setdefault("mutations", []).extend(mutations)
+            delivered = self.node.kill(worker["pid"], release=lambda: self.node.freeze(False))
+        self.faults.append({"kind": "corrupt_then_kill", "target": "worker", **delivered,
+                            "observed_trigger_step": fault["trigger_step"]})
+        self.fault_targets.append({"at_ns": delivered["at_ns"], "reason": "worker_killed"})
+
+    def enospc_fault(self, fault):
+        if self.plan["kind"] != "operations":            # there it comes between two of the actions
+            super().enospc_fault(fault)
+
+    def operate(self, name, command, job_id, settle=()):
+        """One command of the native driver's list. Before the job may run to its end, the volume fills up, and
+        the job is cancelled once more while its worker waits to repeat the failed write."""
+        row = super().operate(name, command, job_id, settle)
+        if name == "resume_running_rejected":
+            for fault in self.plan["faults"]:
+                super().enospc_fault(fault)
+                self.operate("cancel_blocked", "cancel", self.job_id, settle=("CANCELLED",))
+                # A cancellation that came late is on record, and so is a job that had failed. It goes on either way.
+                self.wait_state(("CANCELLED", "FAILED"), 120)
+                self.operate("resume_blocked", "resume", self.job_id, settle=("PENDING", "RUNNING"))
+        return row
+
+    # --------------------------------------------------------------- collect
     def fs_events(self):
         rows = super().fs_events()
         resolve_staged_flushes(self.node.oplog.records.items, rows)
@@ -538,6 +875,16 @@ class ContainerCase(native.Case):
             evidence = super().collect(submit, steps)
         finally:
             self.node.sandbox.capture = platform_streams
+        # The native driver reports a recovery for every kill that a later attempt followed, in the order
+        # of the kills. Say which kill each belongs to.
+        delivered = [index for index, fault in enumerate(self.faults) if fault["signal"] is not None]
+        followed = [index for index, target in zip(delivered, self.fault_targets)
+                    if any(attempt["start_ns"] > target["at_ns"] for attempt in evidence["attempts"])]
+        for index, recovery in zip(followed, evidence["recoveries"]):
+            recovery["fault"] = index
+        for fault in self.faults:
+            if fault.get("phase") == "published":        # every listing that named the interrupted checkpoint
+                fault["listed_ns"] = list(self.listed.get(fault["observed_trigger_step"], []))
         for commit in evidence["commits"]:
             share_snapshot(self.node.run.capture / commit["snapshot"])
         for mutation in evidence.get("mutations", []):

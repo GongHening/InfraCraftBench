@@ -26,10 +26,10 @@ The optional driver/runtime/dataset arguments have environment equivalents:
 `INFRACRAFTBENCH_F3_DATASET`. These are evaluator configuration, not submission inputs.
 The driver must be outside the submission. It implements the exact protocol in
 [DRIVER.md](DRIVER.md), executes real jobs/faults, and returns observations, not
-judgments. `audit_collector.py` implements the UNIX peer-validated collection
-component. Kernel/cgroup/flush/fault-volume orchestration is an external harness
-integration; this directory does not pretend a local subprocess can prove those
-properties. A missing or incomplete driver produces explicit INCONCLUSIVE results.
+judgments. Audit collection and kernel/cgroup/flush/fault-volume orchestration are an
+external harness integration; this directory does not pretend a local subprocess can
+prove those properties. A missing or incomplete driver produces explicit INCONCLUSIVE
+results.
 
 `replay.py` independently runs the canonical GPT math and sampling without loading
 any submitted module. It has its own optimizer, scheduler, RNGs, and data cursor,
@@ -42,11 +42,12 @@ Neither source of truth is imported from `--submission` or its neighboring
 participant base directory. The model definition is deliberately the same frozen
 workload; the platform implementation is entirely independent.
 
-The default suite requests seven 61-step scenarios at seed 17: one clean run,
-two kill runs with two kills each, one run with two corruptions, two ENOSPC policy runs
-and one operations run. Additional schema and CLI probes use the submitted entrypoints. The
-ENOSPC fail case records the failed state and then explicitly resumes. The
-automatic-kill cases recover without a manual command.
+The default suite requests eight 61-step scenarios at seed 17: one clean run, two kill
+runs with four kills each, one run with two losses of power, one run with two
+corruptions, two ENOSPC policy runs and one operations run. Additional schema and CLI
+probes use the submitted entrypoints. The ENOSPC fail case records the failed state and
+then explicitly resumes. The kill cases recover without a manual command, the power
+case with `deploy.sh start` alone.
 
 Reference trajectories are computed for the (seed,max_steps) pairs of the collected
 cases, as independent parallel replay processes. `--reference-cache DIR` (or

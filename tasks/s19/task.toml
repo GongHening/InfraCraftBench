@@ -8,7 +8,7 @@ kind = "scenario"
 depth = 6
 
 [verifier]
-profile = "single-host-v6"
+profile = "single-host-v7"
 performance = "separate"
 
 [verifier.host]

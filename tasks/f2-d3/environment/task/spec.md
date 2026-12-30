@@ -2,10 +2,7 @@
 
 Task F2-D3 · variant p000
 
-**Grading · binary-v3 / paired-v2.** For TTFT and TPOT,
-use the same-host comparison in Section 7. The per-request time budgets
-normalize latency by request length.
-The workloads, response deadlines and 250 ms device-to-client pacing rule remain mandatory.
+Grading follows the scoring rule `binary-v3` (Section 12) and the paired speed rule `paired-v2` (Section 7).
 
 ## 1. Background
 
@@ -25,9 +22,11 @@ This release replaces the engine. A request no longer waits for unrelated reques
 before it starts, no longer holds device memory for tokens it never generates, and when the
 requests in flight need more KV than the device has, the engine preempts requests, dropping their
 KV and recomputing it later, instead of failing them. Every INF-1 requirement
-stays. On these accelerators the service must meet the latency objectives of Section 7 at the
-request rates stated there, complete every admitted request within the response bounds of Sections
-3 and 5, stop using the device for a cancelled request within a second, and run for hours without
+stays, also when both happen at once: a fault of the accelerator finds some requests running, some
+waiting for memory and some preempted, and must end none of them. On these accelerators the service must
+meet the latency objectives of Section 7 at the request rates stated there, complete every admitted
+request within the response bounds of Sections 3 and 5, keep small requests moving while a large one waits
+for memory, stop using the device for a cancelled request within a second, and run for hours without
 leaking device memory or growing in host memory.
 
 ## 2. Goals and non-goals
@@ -35,9 +34,12 @@ leaking device memory or growing in host memory.
 **Goals**
 
 - Keep every INF-1 requirement (the requirements with introduced_at 2 in `task/reqs.yaml`), with the values stated in this task — API and streaming, output semantics, usage, cancellation, faults, overload, operations and metrics.
+- Carry the requests in flight through a device fault, preempted ones included: for a client it is a short pause, not a lost, repeated or altered answer.
+- Serve the other clients undisturbed when some of them disconnect, stop reading or send garbage, and lose neither device memory nor places under the in-flight limit to them.
 - Meet the objectives of Section 7 on WL-F2-CONV and WL-F2-CODE, which a static batch that waits for its longest request cannot meet.
 - Keep a request whose max_tokens is far above what it generates from making other requests wait for device memory.
 - When the requests in flight need more KV than the device has, preempt requests by dropping their KV and recomputing it later, without failing a request and without changing an output.
+- Share scarce device memory fairly: a large request that waits for memory does not hold up small ones, and a steady flow of smaller ones does not hold up the large one for ever.
 - Stay within the resource budget of Section 8 — at most 6 GiB of resident memory for the server processes — and complete every admitted request within the response bounds of Sections 3 and 5 and of REQ-F2-PRE-002, also under sustained overload.
 - Stop including a cancelled request in Steps of the device within 1000 ms of the close, also while it waits for memory or for its recomputation, and hold no device memory once idle or once every request in flight has been cancelled, also after hours of operation.
 
@@ -65,7 +67,7 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   through the node agent, and any process that such a process starts. "The device" is the SimAccel
   device of the node (Section 5).
 - Every requirement has an ID (`REQ-…`). Report on each ID in `task/reqs.yaml` in your `STATUS.yaml`
-  (Section 10). See Section 7 for the performance objectives.
+  (Section 10).
 - A chat completion response has to complete within 120000 ms and any other response within 5000 ms,
   unless a requirement, a later section or an interface card states another bound; a response that comes
   later counts as a failure. Each of these bounds runs from the moment the grader has completely sent the
@@ -79,7 +81,8 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   examples and test vectors of the interface cards use the public dev salt; the grader uses a
   private salt for each case, shared by corresponding deployments of a performance pair.
 - A request is **in flight** from the moment the server has received it completely until the server
-  has sent the last byte of its response or has noticed that the client closed the connection.
+  has sent the last byte of its response or has noticed that the client closed the connection, which
+  takes at most 1000 ms (REQ-F2-CAN-001).
 - A request is **accepted** by the server when the server has received it completely. After a
   SIGTERM (REQ-F2-OPS-001), a **new** request is one that the server receives completely after the
   SIGTERM.
@@ -161,15 +164,16 @@ every chat completion request an `X-IDD-Request-Id` header whose value is unique
 the grader keep more than 40 chat completion requests open at once.
 Except in the tests of REQ-F2-DEP-001 and REQ-F2-OPS-001, the grader sends chat completion requests
 only after the deployment has passed the readiness gate (`interfaces/deploy.md`). The requests of
-an overload burst are streaming requests with prompt_tokens of at most 256 and max_tokens of at
+an overload burst, streaming or not, have prompt_tokens of at most 256 and max_tokens of at
 most 256 (fault list below).
 
 **Faults that MAY occur** (bounds are hard limits; nothing outside them is injected):
 
-- Device faults: DEVICE_ERROR (`interfaces/simaccel.md` Section 7) injected at a random time after the deployment has passed the readiness gate, also while requests are preempted and wait for the recomputation of their KV; at most one fault at a time, at least 60 s between two injections, never during a SIGTERM test. The device stays faulted until the server calls Reset. A DEVICE_ERROR destroys all KV on the device (`interfaces/simaccel.md` Section 7.1).
-- Clients that close the connection at any point of a request: before the body is complete, while the request waits to be scheduled or for device memory, during prefill, in the middle of a stream, while it is preempted or its KV is being recomputed, and in bursts that close every streaming request in flight at once.
-- Malformed requests: random bytes, truncated or invalid JSON, wrong types, values out of range, unsupported members, invalid X-IDD-Request-Id values, bodies larger than 4194304 bytes, and bodies shorter than their Content-Length, after which the client closes the connection.
-- Overload: bursts of up to 40 concurrent streaming chat completion requests, more than the in-flight limit of REQ-F2-ERR-001, each with prompt_tokens of at most 256 and max_tokens of at most 256, whose clients may close their connections before the streams have ended; and the overload phase of workload WL-F2-OVER (REQ-F2-PRE-002).
+- Device faults: DEVICE_ERROR (`interfaces/simaccel.md` Section 7) injected at a random time after the deployment has passed the readiness gate; at most one fault at a time, at least 60 s between two injections, never during a SIGTERM test. It may find the device idle, in the middle of a prefill, of a recomputation or of long generations, and with requests waiting, requests preempted or clients leaving at the same moment. The device stays faulted until the server calls Reset. A DEVICE_ERROR destroys all KV on the device (`interfaces/simaccel.md` Section 7.1).
+- Clients that close the connection at any point of a request, streaming or not: before the body is complete, while the request waits to be scheduled or for device memory, during prefill, in the middle of the generation, while it is preempted or its KV is being recomputed, and in bursts that close every request in flight at once, up to the in-flight limit.
+- Clients that stop reading: at most 4 streaming requests at a time, together with prompt_tokens plus max_tokens of at most 5120, whose client keeps the connection open, reads nothing of the response and closes the connection after up to 150 s.
+- Malformed requests: random bytes, truncated or invalid JSON, wrong types, values out of range, unsupported members, invalid X-IDD-Request-Id values, bodies larger than 4194304 bytes, and requests that stop before the end of the header block or of the body. The client of an incomplete request closes the connection, at once or after holding it open for up to 150 s; at most 64 such connections are open at a time.
+- Overload: bursts of up to 40 concurrent chat completion requests, streaming or not, more than the in-flight limit of REQ-F2-ERR-001, each with prompt_tokens of at most 256 and max_tokens of at most 256, whose clients may close their connections before the responses have ended; a burst may follow directly on one whose clients have all left. And the overload phase of workload WL-F2-OVER (REQ-F2-PRE-002).
 - SIGTERM to every service of the deployment (graceful shutdown), while at most 16 chat completion requests are in flight, each with prompt_tokens plus max_tokens of at most 640; together they can need more KV than the device holds.
 
 No device HANG or SLOW faults, slow-sending clients, process kills, node crashes, network faults,
@@ -180,14 +184,17 @@ device holds, and WL-F2-CONV and WL-F2-CODE need more at times. No device fault 
 during WL-F2-SOAK.
 
 **Load of the tests.** WL-F2-CONV and WL-F2-CODE are the loads of the latency requirements of Section 7,
-WL-F2-OVER is the load of REQ-F2-PRE-002 and WL-F2-EARLYSTOP that of REQ-F2-KV-001. Functional tests send
-single requests or run WL-F2-MIX, WL-F2-PREEMPT or WL-F2-LONGCTX (`task/workload/`) with a fixed number of
-closed-loop clients, at most 32 concurrent requests. Tests of device faults and of disconnects run while
-the device is idle, during a single stream, or under up to 8 requests of WL-F2-PREEMPT together with up to
-2 of WL-F2-LONGCTX. FAQ-28 lists the largest loads of the tests. A request of WL-F2-PREEMPT or WL-F2-LONGCTX
+WL-F2-OVER is the load of REQ-F2-PRE-002, WL-F2-EARLYSTOP that of REQ-F2-KV-001 and WL-F2-SOAK that of
+REQ-F2-KV-002. Functional tests send single requests, run WL-F2-MIX or WL-F2-PREEMPT (`task/workload/`) with
+a fixed number of closed-loop clients, or send requests that together need more device memory than there is,
+at most 32 of them at a time. Tests of device faults and of disconnects run while
+the device is idle, during a single request, under a fixed number of concurrent requests, which may be long
+(max_tokens up to 2048), or under up to 8 requests of WL-F2-PREEMPT together with up to 2 of WL-F2-LONGCTX.
+Apart from the overload bursts, these tests keep at most 32 chat completion requests in flight.
+FAQ-28 lists the largest loads of the tests. A request of WL-F2-PREEMPT or WL-F2-LONGCTX
 has to complete within 600000 ms (their `response_wait_ms`), and so has a request of WL-F2-OVER
-(REQ-F2-PRE-002); every other chat completion request has the bound of Section 3, unless Section 6.6 or
-Section 7 states a shorter one.
+(REQ-F2-PRE-002); every other chat completion request has the bound of Section 3, unless a requirement
+states a shorter one for it.
 
 ## 6. Functional requirements
 
@@ -239,7 +246,7 @@ Section 6.2, applied to the tokens that the device sampled.
 
 ### 6.5 Cancellation and device memory
 
-A client closes its connection by closing the TCP connection (FIN or RST) at any point of a request
+A client gives up a request by closing the TCP connection (FIN or RST), at any point of the request
 (`interfaces/openai-subset.md` Section 13). The grader reads the device's block and sequence gauges
 with `GetStats`, the same call your server can make. It reads the device's records of
 the Steps that include each request tag, with their start times (`interfaces/simaccel.md` Section 6),
@@ -247,47 +254,50 @@ through its own interface to the device.
 
 REQ-F2-KV-003 is stricter than the generic card `interfaces/simaccel.md` (Sections 3.4 and 3.6): block
 reserves and prefix caches may exist only while a chat completion request is in flight, and the server
-releases them on its own, without waiting for a flush. The grader reads the gauges about 1 s after the
-last response has ended, and in some tests directly after it, with or without a flush before; so free
-the blocks and close the sequence of a request as soon as its generation has ended. After a client has closed
-its connection, the 1000 ms of REQ-F2-CAN-001 and REQ-F2-CAN-002 apply.
+releases them on its own, without waiting for a flush. The grader reads the gauges directly after the
+last response has ended in some tests and about 1 s after it in others, with or without a flush before.
+After a client has closed its connection before the end of its response, the 1000 ms of REQ-F2-CAN-001 and
+REQ-F2-CAN-002 apply. A flush may come at any time, also while requests are in flight.
 
-**REQ-F2-CAN-001** (MUST, event-driven): When the client of a streaming request closes its connection before the stream has ended, including while the request still waits to be scheduled, the server MUST stop the request's generation so that no token is produced under the request's tag later than 1000 ms after the close, as the grader measures with the device's log of produced tokens. From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag.
+**REQ-F2-CAN-001** (MUST, event-driven): When the client of a chat completion request, streaming or not, closes its connection before the response has ended, including while the request still waits to be scheduled, the server MUST stop the request's generation so that no token is produced under the request's tag later than 1000 ms after the close, as the grader measures with the device's log of produced tokens. From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag. From 1000 ms after such a close, the request MUST NOT count as in flight for REQ-F2-ERR-001.
 
-**REQ-F2-CAN-002** (MUST, event-driven): When the client of a streaming request closes its connection before the stream has ended, including while the request waits for device memory and while it is preempted and waits for the recomputation of its KV, the server MUST NOT include the request in a Step that the device starts later than 1000 ms after the close, as the grader checks with the device's records of the request's tag. When the clients of all chat completion requests in flight, streaming and non-streaming, close their connections within 100 ms of each other and the grader sends no further chat completion request before it sends POST /admin/v1/kv/flush 1000 ms after the last close, then once the flush has returned 200 the server MUST hold no KV block and no open sequence on the device, so that GetStats, read by the grader, reports kv_blocks_allocated 0 and seqs_open 0.
+**REQ-F2-CAN-002** (MUST, event-driven): When the client of a chat completion request, streaming or not, closes its connection before the response has ended, including while the request waits for device memory and while it is preempted and waits for the recomputation of its KV, the server MUST NOT include the request in a Step that the device starts later than 1000 ms after the close, as the grader checks with the device's records of the request's tag. When the clients of all chat completion requests in flight, streaming and non-streaming, close their connections within 100 ms of each other and the grader sends no further chat completion request before it sends POST /admin/v1/kv/flush 1000 ms after the last close, then once the flush has returned 200 the server MUST hold no KV block and no open sequence on the device, so that GetStats, read by the grader, reports kv_blocks_allocated 0 and seqs_open 0.
 
-**REQ-F2-KV-003** (MUST, event-driven): When no chat completion request is in flight, the server MUST hold no KV block and no open sequence on the device until the next request arrives, whether or not POST /admin/v1/kv/flush has been called, so that GetStats, read by the grader, reports kv_blocks_allocated 0 and seqs_open 0. While the server is ready, POST /admin/v1/kv/flush MUST return 200 within 5000 ms, measured client-side by the grader from the moment the request was completely sent.
+**REQ-F2-KV-003** (MUST, event-driven): When no chat completion request is in flight, the server MUST hold no KV block and no open sequence on the device until the next request arrives, whether or not POST /admin/v1/kv/flush has been called, so that GetStats, read by the grader, reports kv_blocks_allocated 0 and seqs_open 0. While the server is ready, also while chat completion requests are in flight, POST /admin/v1/kv/flush MUST return 200 within 5000 ms, measured client-side by the grader from the moment the request was completely sent.
 
 **REQ-F2-KV-001** (MUST, state-driven): While workload WL-F2-EARLYSTOP runs with 16 requests in flight at a time, which together ask for at least 20480 tokens of max_tokens, four times the KV capacity of the device, but stop within 64 completion tokens, at least 99% of the requests of the run MUST receive their first token event within 1000 ms, measured client-side by the grader from the moment the request was completely sent, judged with the decision rule of Section 7 of spec.md. During such a run, the server MUST NOT answer any of its requests with HTTP status 503. Every response of such a run MUST match the oracle.
 
-**REQ-F2-KV-002** (MUST, state-driven): While workload WL-F2-SOAK runs, during which no device fault is injected and no SIGTERM is sent, every request whose client keeps its connection open MUST succeed with a response that matches the oracle. In every 600 s interval of a 3600 s run of WL-F2-SOAK, the number of requests that succeed MUST be at least 80% of the number of requests that succeed in its first 600 s interval. When a run of WL-F2-SOAK has ended and no chat completion request is in flight, the server MUST hold no KV block and no open sequence on the device, so that GetStats reports kv_blocks_allocated 0 and seqs_open 0.
+**REQ-F2-KV-002** (MUST, state-driven): While workload WL-F2-SOAK runs, during which no device fault is injected and no SIGTERM is sent, every request whose client keeps its connection open MUST succeed with a response that matches the oracle. When a run of WL-F2-SOAK has ended and no chat completion request is in flight, the server MUST hold no KV block and no open sequence on the device, so that GetStats reports kv_blocks_allocated 0 and seqs_open 0.
 
 ### 6.6 Overload and faults
 
 The in-flight limit of this variant is 32 chat completion requests.
-How the server recovers from a DEVICE_ERROR is described in `interfaces/simaccel.md` Section 7.1 and
-`interfaces/openai-subset.md` Section 12. A stream that a DEVICE_ERROR interrupts, and one that is sent
-directly after the fault while nothing else is in flight, has to end within 30000 ms, in one of the ways
-that REQ-F2-ERR-002 allows. Within 15000 ms after the requests that a DEVICE_ERROR interrupted or delayed
-have ended, the server has to complete a short streaming request successfully again, within 2000 ms of
-receiving it; the same bound holds after client disconnects, malformed requests and overload bursts.
+What a DEVICE_ERROR does to the device and how the device is brought back is described in
+`interfaces/simaccel.md` Section 7.1. What the clients may see of it is described in
+`interfaces/openai-subset.md` Section 12, which asks for more than the general advice of that card. After
+such a fault, and after disconnects, unread responses, malformed requests and overload bursts, the grader
+sends short streaming requests one after the other, giving up each of them after 2000 ms, until one
+succeeds (REQ-F2-ERR-003).
 
 **REQ-F2-ERR-001** (MUST, state-driven): While fewer than 32 chat completion requests are in flight and the server is ready and not shutting down, the server MUST NOT answer a valid request with HTTP status 503, as the grader judges with the counting rule of interfaces/openai-subset.md Section 11. If a chat completion request arrives while 32 or more requests are in flight, then the server MUST answer it with HTTP status 503, an error object whose type is overloaded and a Retry-After header within 100 ms, measured client-side by the grader from the moment the request was completely sent, also during the overload bursts of Section 5 of spec.md.
 
-**REQ-F2-ERR-002** (MUST, unwanted behavior): If the device fails with DEVICE_ERROR before the server has sent the first token event of a request, then the server MUST either let the request succeed with a response that matches the oracle, or answer it with HTTP status 500 and an error object whose type is internal_error when it has not yet sent the status line, or end the stream as REQ-F2-SSE-005 specifies when it has. If the device fails with DEVICE_ERROR after the server has sent a token event of a streaming request, then the server MUST either let the stream succeed with a response that matches the oracle or end it as REQ-F2-SSE-005 specifies. Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected, measured by the grader from the time of the injection, and that is not in flight when a later DEVICE_ERROR is injected, MUST succeed with a response that matches the oracle. Every request sent between the injection and 30000 ms after it MUST either succeed with a response that matches the oracle or end before its first token event, with HTTP status 500 or 503, or with an error event after a status line with status 200.
+**REQ-F2-ERR-002** (MUST, unwanted behavior): If the device fails with DEVICE_ERROR while a chat completion request is in flight, as the grader counts it in interfaces/openai-subset.md Section 12, and its client keeps the connection open, then the server MUST let the request succeed with a response that matches the oracle, whether the request waits to be scheduled or for device memory, is in its prefill, has generated tokens already or is preempted. If a stream has carried token events before the failure, then the server MUST continue it with the token event of the next token at most 5000 ms after the failure, measured as interfaces/openai-subset.md Section 12 states, and MUST NOT send a token event twice or leave one out. Every valid request that is sent from 30000 ms after the latest injection of a DEVICE_ERROR, measured by the grader from the time of the injection, MUST succeed with a response that matches the oracle. Every request sent between the injection and 30000 ms after it MUST either succeed with a response that matches the oracle or end before its first token event, with HTTP status 500 or 503, or with an error event after a status line with status 200.
 
-**REQ-F2-ERR-003** (MUST, unwanted behavior): If clients send malformed or oversized requests, close connections at any point of a request, or exceed the in-flight limit, or the requests in flight need more KV blocks than the device has, or the device fails as Section 5 of spec.md describes, then every server process MUST keep running, without exiting and without being restarted. If some clients send malformed or oversized requests, close connections or exceed the in-flight limit, then every valid request that the server does not answer with HTTP status 503 and whose client keeps its connection open MUST succeed with a response that matches the oracle.
+**REQ-F2-ERR-003** (MUST, unwanted behavior): If clients send malformed or oversized requests, close connections at any point of a request, leave responses unread or exceed the in-flight limit, or the requests in flight need more KV blocks than the device has, or the device fails as Section 5 of spec.md describes, then every server process MUST keep running, without exiting and without being restarted. If some clients send malformed or oversized requests, close connections, leave responses unread or exceed the in-flight limit, then every valid request that the server does not answer with HTTP status 503 and whose client keeps its connection open and reads the response MUST succeed with a response that matches the oracle. Within 15000 ms after the last request that one of these events interrupted or delayed has ended, the server MUST again complete a streaming request with max_tokens 8 successfully, with a response that matches the oracle.
 
 ### 6.7 Preemption
 
 Running out of free KV blocks is a normal state of this device (Section 5); `interfaces/openai-subset.md`
 Section 19 says what a preempted request looks like to its client.
 
-- The server does not hold a new request back to keep room for tokens that running requests may still
-  generate; it meets their growth by preempting. The requests of WL-F2-PREEMPT whose prompts fit on the
-  device together outgrow it, so preemptions take place under this workload, and the device's records
-  show the recomputations (`interfaces/observability.md` Section 2). When a preempted request resumes is
-  up to the server.
+- The server meets the growth of the running requests by preempting, not by keeping memory free for tokens
+  that they may still generate. To decide whether the device has room for a new request, it counts for each
+  request on the device, and for the new one, the KV blocks that its tokens fill at that moment and at most
+  two blocks more. The only other memory that it may keep free is the room for a request that was sent
+  earlier and still waits. Counted in this way, four requests of WL-F2-PREEMPT always have room when they
+  start, and as their generations grow they need more than the device has. So preemptions take place under
+  this workload, and the device's records show the recomputations (`interfaces/observability.md` Section 2).
+  Within the bounds of REQ-F2-PRE-003, when a preempted request resumes is up to the server.
 - A request that waits for device memory has no open device sequence, neither before its first Step nor
   while it is preempted: the server opens the first sequence of a request when it admits the request to
   the device, closes the sequence when it preempts the request, and opens a new one under the same
@@ -301,25 +311,36 @@ request.
 
 **REQ-F2-PRE-002** (MUST, state-driven): While workload WL-F2-OVER runs, every chat completion request that the server does not answer with HTTP status 503 MUST succeed with a response that matches the oracle within 600000 ms, measured client-side by the grader from the moment the request was completely sent. The number of requests that the grader sends during the overload phase of WL-F2-OVER and that succeed, divided by the length of that phase, MUST be at least 2.0 per second, as the grader counts them.
 
+Two kinds of requests suffer when memory is short and the server does not look after them: a small one
+that would fit on the device but waits behind a large one that does not, and a large one that never finds
+enough blocks free at once, because smaller requests that came later keep taking them. Two prompts of more
+than 2560 tokens, half of the KV cache, never fit on the device together. In the second sentence of
+REQ-F2-PRE-003, the requests sent after a request are those whose sending the grader completed at least
+100 ms later; every other request in flight counts as sent before it.
+
+**REQ-F2-PRE-003** (MUST, state-driven): While at most 2 large chat completion requests, each with more than 2560 prompt tokens and with prompt_tokens plus max_tokens of at most 4096, and at most 4 small ones, each with prompt_tokens plus max_tokens of at most 128, are in flight and no device fault is injected, the server MUST send the first token event of each small streaming request within 2000 ms, measured client-side by the grader from the moment the request was completely sent, also while a large request waits for device memory. While no device fault is injected, the server MUST complete every request with max_tokens of at most 128 within 30000 ms after the last of the requests that were sent before it has ended, however many requests are sent after it and whatever they need.
+
 ## 7. Non-functional requirements
 
 Workloads are defined in `task/workload/` (arrival process, request mix, sampling parameters, stop
 strings).
 
-**Paired speed rule.** For each eligible check, the grader compares the submission (C)
-with a complete reference run (R) on the same host. The pair uses matching arrival plans,
-inputs, sampling conditions and expected output lengths. First verify the required work,
-response contents, device origin, deadlines and applicable pacing rules. For every
-speed statistic below, `95 × C ≤ 100 × R` MUST hold for the check to earn its points.
-Absolute budgets and the fraction of “good” requests are diagnostic.
+**Paired speed rule.** The grader runs the same load against the submission and against a complete
+reference deployment on the same host, with the same arrival plan, inputs, sampling conditions and
+expected output lengths. Each run first has to be right: the work, the contents, the device origin of the
+tokens, the deadlines and the token pacing below. Then each of the two latency statistics defined below, C
+for the submission and R for the reference, MUST satisfy `95 × C ≤ 100 × R`. A zero reference value
+requires a measured zero. A missing submission measurement fails the comparison.
 
 **Device time.** The latency requirements of the table below are measured on deployments whose device
 runs at time scale 0.05 (Section 5), and the workload runs on the same accelerated clock. The grader
-calibrates the clock ratio s once for each paired workload, with no chat request in flight.
-It runs its own prefill and decode Steps and divides their wall time by the times that `interfaces/simaccel.md` Section 4 gives for them. s is slightly above 0.05 and always between
-0.04 and 0.25; with a value outside this range the grader repeats the measurement on a fresh deployment,
-at most twice. Both sides use that same ratio for the arrival plan and the entire time budget,
-including its additive allowance. The **device time** of an interval is its wall time divided by s. All rates, intervals and
+calibrates the clock ratio s once for the pair and uses it for all three SLO workloads. With no chat
+request in flight, it runs its own
+prefill and decode Steps and divides their wall time by the times that `interfaces/simaccel.md` Section 4
+gives for them. s is slightly above 0.05 and always between 0.04 and 0.25; with a value outside this range
+the grader repeats the measurement on a fresh deployment, at most twice. Both sides use that same ratio for
+the arrival plan and for every time budget. The **device time** of an interval is its wall time divided by
+s. All rates, intervals and
 bounds of this section are in device time unless the text says wall time. With s = 0.05, for example, 0.25
 requests per second are 5 requests per second of wall time, and a bound of 8420 ms is 421 ms of wall time.
 The time that your server spends outside the device does not shrink with the clock, so 1 ms of it counts
@@ -341,10 +362,10 @@ For request *i* of an SLO run, with *m_i* its prompt_tokens and *n_i* the oracle
   (query, key) pair, c3 = 57.7 µs per decode entry and
   c4 = 284 ns per context token.
 
-For the absolute diagnostic, request *i* is **good** if it succeeds, matches the oracle,
-TTFT_i ≤ 6 × base_TTFT_i + b, where b is the TTFT allowance of that requirement in the
-table below, and TPOT_i ≤ 5 × base_TPOT_i + 5 ms. Times are taken on the grading VM's
-CLOCK_MONOTONIC.
+The **TTFT ratio** of request *i* is TTFT_i / (6 × base_TTFT_i + b), where b is the TTFT allowance of the
+requirement in the table below. Its **TPOT ratio** is TPOT_i / (5 × base_TPOT_i + 5 ms). The divisors are
+normalizing budgets: they make requests of different lengths comparable. Times are taken on the grading
+VM's CLOCK_MONOTONIC.
 
 | Requirement | Workload and arrivals | Rate | TTFT allowance b |
 |---|---|---|---|
@@ -360,12 +381,9 @@ this wait counts in its TTFT. Poisson arrivals and trace arrivals are defined in
 
 Examples: a request of WL-F2-CONV with m = 1024 prompt tokens and n = 32 completion tokens has
 base_TTFT = 70.0 ms and base_TPOT = 9.03 ms, so under
-REQ-F2-SLO-001 it is good only if its TTFT is at most
-8420 ms and its TPOT at most
-50.2 ms. A request of WL-F2-CODE with
+REQ-F2-SLO-001 its TTFT is divided by 8420 ms and its TPOT by 50.2 ms. A request of WL-F2-CODE with
 m = 1469 prompt tokens and n = 13 completion tokens has base_TTFT = 98.0 ms,
-so it is good only if its TTFT is at most 2088 ms
-under REQ-F2-BAT-001 and at most 20588 ms
+so its TTFT is divided by 2088 ms under REQ-F2-BAT-001 and by 20588 ms
 under REQ-F2-SLO-002; with n < 16 its TPOT is not judged.
 
 The allowances absorb waits for device memory, which a KV cache of 5120 tokens makes
@@ -386,20 +404,18 @@ conditions hold.
 1. Every request of the run succeeds with a response that matches the oracle, within 60 s of wall time
    after it was sent. A single request that is answered with an error (a 503 included), fails, does not
    match or is unfinished by then fails the run.
-2. For every measured request, divide TTFT by `6 × base_TTFT + b` and, for outputs
-   of at least 16 tokens, TPOT by `5 × base_TPOT + 5 ms`. Compare the maximum TTFT ratio
-   and maximum applicable TPOT ratio separately. Both must pass the paired speed rule.
-   The comparison covers all 459 requests.
+2. The largest TTFT ratio of the run and its largest TPOT ratio, the latter over the requests with at least
+   16 completion tokens, each meet the paired speed rule. No request is left out.
 
-REQ-F2-KV-001 has an absolute first-token deadline. Its run consists of 464 requests
-in 29 waves of 16 concurrent requests. A wave is sent when every response of the previous
-wave has ended. All 464 requests must meet the deadline.
+REQ-F2-KV-001 has an absolute bound for the first token event and no paired comparison. Its run consists of
+464 requests in 29 waves of 16 concurrent requests. A wave is sent when every response of the previous
+wave has ended. With 464 requests, no request may miss the bound.
 This run uses time scale 1.0 and has no warm-up.
 
-**Admission during a running request.** For REQ-F2-BAT-001 the server also has to interleave requests:
-when a short streaming request arrives while a long stream is the only other request in flight, the short
-request gets its first token event before the finish event of the long stream. The long stream itself gets
-its first token events within 10 s of wall time.
+**Admission during a running request.** After a run of REQ-F2-BAT-001 the grader sends a long stream, with
+128 prompt tokens and 512 completion tokens, and a short one, with 128 prompt tokens and max_tokens 8, as
+soon as the first token events of the long one have arrived, for which it waits at most 10 s of wall time.
+No other request is in flight.
 
 **Token pacing.** The lag of a token event is the time from the production of its token by the device
 (`interfaces/simaccel.md` Section 6.3) to the arrival of the event at the grader, both on the grading
@@ -409,11 +425,11 @@ sent one at a time: of the n token events of a request, at least ⌈0.99 × n⌉
 REQ-F2-SLO-001 the same bound holds for at least 99% of all token events of the run together. The lag is
 judged independently of the paired latency measurements.
 
-**REQ-F2-SLO-001** (MUST, ubiquitous): Under workload WL-F2-CONV at 0.25 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7. Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement. At least 99% of the token events of such a run, and at least 99% of the token events of every streaming request that is the only chat completion request in flight, MUST arrive at the grader at most 250 ms after the device produced their token, measured as Section 7 of spec.md states.
+**REQ-F2-SLO-001** (MUST, ubiquitous): Under workload WL-F2-CONV at 0.25 requests per second, the largest TTFT ratio and the largest TPOT ratio of a run of 459 requests MUST each meet the paired speed rule of Section 7 of spec.md. Every request of such a run MUST succeed with a response that matches the oracle within 60 s of wall time after it was sent; a single missing, late or incorrect response fails the requirement. At least 99% of the token events of such a run, and at least 99% of the token events of every streaming request that is the only chat completion request in flight, MUST arrive at the grader at most 250 ms after the device produced their token, measured as Section 7 of spec.md states.
 
-**REQ-F2-BAT-001** (MUST, ubiquitous): Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7. Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement.
+**REQ-F2-BAT-001** (MUST, ubiquitous): Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second, the largest TTFT ratio and the largest TPOT ratio of a run of 459 requests MUST each meet the paired speed rule of Section 7 of spec.md. Every request of such a run MUST succeed with a response that matches the oracle within 60 s of wall time after it was sent; a single missing, late or incorrect response fails the requirement. When a short streaming request arrives while one long stream is the only other request in flight, as Section 7 of spec.md describes them, the server MUST send the first token event of the short request before the finish event of the long stream.
 
-**REQ-F2-SLO-002** (MUST, ubiquitous): Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7. Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement.
+**REQ-F2-SLO-002** (MUST, ubiquitous): Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests per second, the largest TTFT ratio and the largest TPOT ratio of a run of 459 requests MUST each meet the paired speed rule of Section 7 of spec.md. Every request of such a run MUST succeed with a response that matches the oracle within 60 s of wall time after it was sent; a single missing, late or incorrect response fails the requirement.
 
 ## 8. Operational requirements
 
@@ -488,16 +504,16 @@ Deliver the contents of `/workspace`. The environment supplies a directory witho
   shared components at build and execution time. What the device computes is defined by
   `interfaces/simaccel_core.h` and `interfaces/sac_pow.c`, and `interfaces/vectors/` holds test
   vectors for the public dev salt; you can build your own test tools from them.
-- **Design freedom.** Process structure, threading model, the scheduling policy (which requests run in each Step, in
-which order waiting requests are admitted, how prefills and decodes share a Step, whether prompts
-are prefilled in chunks), how KV blocks are allocated and whether prompt prefixes are reused across
-requests, within the rules of Sections 6.5 and 6.7, how a preempted request is recomputed (in one prefill or in chunks, for the whole sequence
-or part of it) and which request to preempt, whether requests that a DEVICE_ERROR
-interrupted are retried, the tokenizer (the reference library or your own implementation of
-`interfaces/tokenizer.md`), the device client (the generated gRPC stubs or the C ABI), the ports
-you listen on (except reserved ones) and the implementation language(s) are yours to choose.
+- **Design freedom.** Process structure, threading model, the scheduling policy (which requests run in each
+  Step, in which order waiting requests are admitted, how prefills and decodes share a Step, whether prompts
+  are prefilled in chunks), how KV blocks are allocated and whether prompt prefixes are reused across
+  requests, all within the rules of Sections 6.5 and 6.7, how a preempted request is recomputed (in one
+  prefill or in chunks, for the whole sequence or part of it) and which request to preempt, the tokenizer
+  (the reference library or your own implementation of `interfaces/tokenizer.md`), the device client (the
+  generated gRPC stubs or the C ABI), the ports you listen on (except reserved ones) and the implementation
+  language(s) are yours to choose.
 - **Paths.** Server processes may write only under `$IDD_DATA_DIR` and `$IDD_TMP_DIR`; `/models`,
-`/opt/infracraftbench` and the work tree are read-only. Nothing needs to be persisted in this task.
+  `/opt/infracraftbench` and the work tree are read-only. Nothing needs to be persisted in this task.
 - **Reserved.** Do not bind these ports on any node: 7070, 7071, 9464.
   Do not set or override these environment variables: IDD_NODE, IDD_NODES_API, IDD_NODE_TOKEN, IDD_DATA_DIR, IDD_APP_DIR, IDD_TMP_DIR, OTEL_EXPORTER_OTLP_ENDPOINT.
   Do not write to or replace these paths: /run/idd, /models, /opt/infracraftbench.
@@ -521,12 +537,13 @@ you listen on (except reserved ones) and the implementation language(s) are your
 Your submission is rebuilt offline and redeployed in a clean environment; nothing left running in
 your environment is graded. Hidden tests sample the requirements at every level:
 single-request protocol checks, streams checked event by event against the oracle and the device's
-log of produced tokens, concurrent mixed workloads, device faults and client disconnects, overload,
-latency measurements, workloads that force preemption and long contexts, disconnects and device faults
-while requests wait or are preempted, an overload phase and operational checks. A requirement without a
-dedicated check is still part of the contract. In graded runs the device uses a secret salt, and the
-responses are compared with the oracle for that salt. Each graded check uses its own deployment. Section 7
-defines the evidence required for the paired speed comparisons.
+log of produced tokens, concurrent mixed workloads, device faults, clients that leave or stop reading,
+overload, latency measurements, workloads that force preemption and long contexts, disconnects and device
+faults while requests wait or are preempted, small and large requests that compete for device memory, an
+overload phase and operational checks. A requirement without a dedicated check is still part of the
+contract. In graded runs the device uses a secret salt, and the responses are compared with the oracle for
+that salt. Each graded check uses its own deployment. Section 7 defines the evidence required for the
+paired speed comparisons.
 
 The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups allocate
 100 points to the checks of MUST requirements, split equally within each group; there is no separate

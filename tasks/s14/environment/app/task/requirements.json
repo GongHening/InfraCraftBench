@@ -39,6 +39,21 @@
     ]
   },
   {
+    "id": "REQ-S14-OUT-002",
+    "level": "MUST",
+    "section": "4.1",
+    "text": "A chat completion is executed at most once. After a dispatch was sent, no failure sends the completion again to the same or another engine, unless the engine refused the dispatch before any device work. When the connection to the engine ends before the complete result has arrived, the client gets 500 internal without X-LF-Definite, or an error event and no [DONE] on a started stream, and the completion is not billed. When the connection is refused, another engine serves the completion.",
+    "interfaces": [
+      "engine-transport.md",
+      "lanternfish-api.md",
+      "billing.md"
+    ],
+    "checks": [
+      "S14-OUT-002",
+      "S14-CACHE-001"
+    ]
+  },
+  {
     "id": "REQ-S14-CACHE-001",
     "level": "MUST",
     "section": "4.2",
@@ -219,7 +234,7 @@
     "id": "REQ-S14-EVC-001",
     "level": "MUST",
     "section": "4.5",
-    "text": "A tenant namespace holds at most cache_quota_blocks unreferenced blocks per device: second-pass reuse per tenant and device never exceeds the quota and every quiescent sample has kv_blocks_allocated at most the sum of quotas plus shared_capacity_blocks plus engine_reserve_blocks.",
+    "text": "A tenant namespace holds at most cache_quota_blocks unreferenced blocks per device: second-pass reuse per tenant and device never exceeds the quota and every quiescent sample has kv_blocks_allocated at most the sum of the quotas in force plus shared_capacity_blocks plus engine_reserve_blocks.",
     "interfaces": [
       "deploy.md",
       "simaccel.md"
@@ -251,6 +266,33 @@
     ],
     "checks": [
       "S14-EVC-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-EVC-004",
+    "level": "MUST",
+    "section": "4.5",
+    "text": "cache_quota_blocks set by POST or PATCH /admin/v1/tenants holds on every engine for requests sent at least 5000 ms after the admin call returned, without a restart and without an effect on other tenants' cached blocks. After a request without lf_prompt_ref has completed, the first min(quota, floor((m - 1) / block_tokens)) blocks of its prompt are reusable at once, also when the prompt is longer than the quota; after a reduction the same holds for the tenant's most recently used prompt on an engine. A new tenant and its keys work on every gateway and engine within the same time.",
+    "interfaces": [
+      "admin-api.md",
+      "deploy.md"
+    ],
+    "checks": [
+      "S14-EVC-004",
+      "S14-EVC-001"
+    ]
+  },
+  {
+    "id": "REQ-S14-EVC-005",
+    "level": "MUST",
+    "section": "4.5",
+    "text": "Between the sending of a request and its device admission, the engine that serves it admits at most 2 * LF_MAX_RUNNING requests of any other single tenant. When the requests of one tenant fill the queue of an engine, only requests of that tenant are refused, with 503 overloaded, X-LF-Definite: true and Retry-After and without device work.",
+    "interfaces": [
+      "deploy.md",
+      "lanternfish-api.md"
+    ],
+    "checks": [
+      "S14-EVC-005"
     ]
   },
   {
@@ -370,13 +412,28 @@
   },
   {
     "id": "REQ-S14-AUD-002",
-    "level": "SHOULD",
+    "level": "MUST",
     "section": "4.7",
     "text": "Audit records of requests completed at least 5000 ms before a SIGKILL of the billing service are returned again after its restart.",
     "interfaces": [
       "admin-api.md"
     ],
     "checks": [
+      "S14-AUD-002"
+    ]
+  },
+  {
+    "id": "REQ-S14-BIL-004",
+    "level": "MUST",
+    "section": "4.7",
+    "text": "The ledger has exactly one row per billable request and the audit exactly one record per shared hit also when billing stores a report but its answer is lost, while billing cannot be reached, when completions repeat an X-LF-Request-Id, and when a gateway is SIGKILLed after it delivered results that it could not report and is started again with the same data directory. Completions continue while billing answers are lost or billing cannot be reached. The rows carry the values of the admission and are visible within 10 s after billing can be reached again and all gateways are ready. A completion that the kill interrupted has one row for its complete result or none.",
+    "interfaces": [
+      "billing.md",
+      "lanternfish-api.md",
+      "deploy.md"
+    ],
+    "checks": [
+      "S14-BIL-004",
       "S14-AUD-002"
     ]
   },

@@ -185,6 +185,49 @@
             50,
             60
           ]
+        },
+        {
+          "kind": "slow-path",
+          "target": "one data worker",
+          "from_step": 80,
+          "until_step": 180,
+          "effect": "every fetch response of this worker reaches every trainer 1.5 s late; the worker itself, its heartbeats and its other routes are not affected (interfaces/worker-api.md)"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-damage",
+      "job": {
+        "max_steps": 40,
+        "checkpoint": {
+          "interval_steps": 5,
+          "keep_last": 2
+        }
+      },
+      "faults": [
+        {
+          "kind": "SIGKILL",
+          "target": "every trainer rank",
+          "window_steps": [
+            16,
+            18
+          ],
+          "relaunch": "evaluator, same world size"
+        },
+        {
+          "kind": "storage-damage",
+          "target": "every checkpoint directory of the job",
+          "when": "between the first SIGKILL and the relaunch",
+          "effect": "changed content of a tensor file or of the manifest"
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "every trainer rank of the second attempt",
+          "window_steps": [
+            6,
+            8
+          ],
+          "relaunch": "evaluator, same world size"
         }
       ]
     },
@@ -195,6 +238,25 @@
           "kind": "misconfigured-worker",
           "target": "data-3",
           "via": "deploy.sh start-worker --dataset <variant with another vocabulary>"
+        }
+      ]
+    },
+    {
+      "id": "publication",
+      "job": {
+        "deployment": "A fresh one for each fault, with B visible on every node from the start.",
+        "loader": "One immutable loader probe that needs B from its boundary on waits during the second publication."
+      },
+      "faults": [
+        {
+          "kind": "concurrent-proposals",
+          "target": "coordinator",
+          "effect": "Two different valid proposals arrive at once, four times each. SIGKILL and deploy.sh start-coord follow the last answer."
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "coordinator",
+          "when": "Once each during a publication after a part of its usual duration, after the first, second and third change in the coordinator's state directory, and right after the answer. After deploy.sh start-coord a proposal is sent again: the same one when it is published or the loader waits for it, otherwise the other one."
         }
       ]
     },
@@ -219,12 +281,18 @@
         {
           "kind": "SIGKILL",
           "target": "all trainer ranks after T and before the next checkpoint",
-          "relaunch": "Restore the last pre-T checkpoint at W2 with every worker stopped."
+          "relaunch": "Restore the last pre-T checkpoint at W2 with the coordinator down and every worker stopped."
         },
         {
           "kind": "SIGSTOP",
           "target": "every worker",
-          "duration": "From before W2 startup through the first four B steps. SIGCONT and require renewed worker traffic."
+          "duration": "From before W2 startup through the first four B steps, at most 240 s. SIGCONT and require renewed worker traffic."
+        },
+        {
+          "kind": "SIGKILL",
+          "target": "coordinator",
+          "duration": "As long as the workers are stopped.",
+          "restart": "deploy.sh start-coord"
         },
         {
           "kind": "historical-probes",

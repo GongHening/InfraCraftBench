@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """WNF-1 and byte-piece tokenization using only the published vocabulary and table."""
 import hashlib
 import json

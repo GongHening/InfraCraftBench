@@ -34,8 +34,8 @@ corpus about 100 MiB, so bulk transfer and control records must share the WAN se
 ## 4. Ordering invariants
 
 1. **Pointer after blob.** A version, an alias and a checkpoint group record is applied (made visible) in a region
-   only after every object it references is durably readable there with the referenced SHA-256. While a visible
-   pointer references an object, the region keeps that object version.
+   only after every object it references is durably readable there with the referenced SHA-256, and an alias only
+   after the version it names. While a visible pointer references an object, the region keeps that object version.
 2. **Consistent prefix.** Each region applies the primary's lineage as a prefix of its commit order, except that
    independent pointer records may wait for their blobs; a record must never become visible before a record
    committed earlier that it causally follows (for objects: earlier commit position, as observed by LIST).

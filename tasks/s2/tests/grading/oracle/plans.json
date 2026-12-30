@@ -26,9 +26,12 @@
     "existing-api",
     "quota-retry",
     "overload-retry",
+    "concurrent-keys",
     "live-continuation",
+    "isolation-continuation",
     "engine-continuation",
     "gateway-continuation",
+    "settlement-recovery",
     "sole-v2-continuation",
     "billing-replay-and-restart"
   ],
@@ -68,5 +71,72 @@
     "max_excess_samples": 16,
     "temperature": 0.5,
     "top_p": 1
+  },
+  "concurrent-keys": {
+    "tenant": "shared-keys",
+    "model": "sim-7b-v1",
+    "temperature": 0.5,
+    "top_p": 1.0,
+    "callers": 3,
+    "timeout_ms": 10000,
+    "joined_groups": 8,
+    "joined_tokens": 128,
+    "joined_spacing_ms": 5,
+    "abandoned_groups": 6,
+    "abandoned_tokens": 256,
+    "leader_timeout_ms": 600,
+    "follower_delay_ms": 250,
+    "max_excess_ms": 1000,
+    "conflicts": 2
+  },
+  "isolation-continuation": {
+    "kind": "PARTITION",
+    "target": "observed-active-engine",
+    "directions": [
+      "inbound",
+      "outbound"
+    ],
+    "partition_ms": 12000,
+    "detection_ms": 5000,
+    "return_ms": 5000,
+    "model": "sim-7b-v1",
+    "streams": 10,
+    "stream_tokens": 448,
+    "stream_timeout_ms": 20000,
+    "prefix": 8,
+    "calls_per_s": 10,
+    "calls_ms": 24000,
+    "call_tokens": 64,
+    "call_timeout_ms": 10000,
+    "burst": 20,
+    "burst_at_ms": 9000
+  },
+  "settlement-recovery": {
+    "kind": "OUTAGE",
+    "target": "settlement",
+    "tenants": [
+      "outage-python",
+      "outage-typescript"
+    ],
+    "model": "sim-7b-v1",
+    "units": 24,
+    "max_tokens": 48,
+    "timeout_ms": 10000,
+    "gateway_kills": 2,
+    "settled_before_kill_ms": 5500,
+    "outage_after_last_completion_ms": 16000
+  },
+  "ledger-upgrade": {
+    "tenants": [
+      "legacy-python",
+      "legacy-typescript"
+    ],
+    "model": "sim-7b-v1",
+    "max_tokens": 16,
+    "timeout_ms": 10000,
+    "unit_window_ms": 3600000,
+    "history_keys": 48,
+    "open_keys": 2,
+    "expired_keys": 1
   }
 }

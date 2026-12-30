@@ -6,24 +6,19 @@ import "math/rand/v2"
 
 const maxLevel = 24
 
-// skiplist is an ordered set of keys (unsigned byte order) used for SCAN.
+// skiplist is the entries in the order of their keys (unsigned byte order),
+// used for SCAN. An entry is its own node; three of four are on level 0 only,
+// where entry.next links them, and have no further links to allocate.
 // It is not safe for concurrent use; the engine's lock protects it.
 type skiplist struct {
-	head  *slNode
-	level int
-	n     int
+	head  *entry // stands before every key, on all levels
+	level int    // the number of levels in use
 	rng   *rand.Rand
-}
-
-type slNode struct {
-	key  string
-	e    *entry
-	next []*slNode
 }
 
 func newSkiplist() *skiplist {
 	return &skiplist{
-		head:  &slNode{next: make([]*slNode, maxLevel)},
+		head:  &entry{skip: make([]*entry, maxLevel-1)},
 		level: 1,
 		rng:   rand.New(rand.NewPCG(1, 2)),
 	}
@@ -37,64 +32,71 @@ func (s *skiplist) randomLevel() int {
 	return l
 }
 
-// insert adds key (which must not be present) pointing at e.
-func (s *skiplist) insert(key string, e *entry) {
-	var update [maxLevel]*slNode
-	x := s.head
-	for i := s.level - 1; i >= 0; i-- {
-		for x.next[i] != nil && x.next[i].key < key {
-			x = x.next[i]
-		}
-		update[i] = x
+// after returns the entry that follows e on a level on which e is.
+func (e *entry) after(level int) *entry {
+	if level == 0 {
+		return e.next
 	}
-	lvl := s.randomLevel()
-	if lvl > s.level {
-		for i := s.level; i < lvl; i++ {
-			update[i] = s.head
-		}
-		s.level = lvl
-	}
-	n := &slNode{key: key, e: e, next: make([]*slNode, lvl)}
-	for i := 0; i < lvl; i++ {
-		n.next[i] = update[i].next[i]
-		update[i].next[i] = n
-	}
-	s.n++
+	return e.skip[level-1]
 }
 
-// remove deletes key if present.
-func (s *skiplist) remove(key string) {
-	var update [maxLevel]*slNode
+func (e *entry) setAfter(level int, next *entry) {
+	if level == 0 {
+		e.next = next
+	} else {
+		e.skip[level-1] = next
+	}
+}
+
+// lastBefore returns the last entry of a level whose key is less than key,
+// given that e is one of them or the head.
+func (e *entry) lastBefore(key string, level int) *entry {
+	for n := e.after(level); n != nil && n.key < key; n = e.after(level) {
+		e = n
+	}
+	return e
+}
+
+// insert adds e, whose key must not be present.
+func (s *skiplist) insert(e *entry) {
+	var before [maxLevel]*entry
 	x := s.head
 	for i := s.level - 1; i >= 0; i-- {
-		for x.next[i] != nil && x.next[i].key < key {
-			x = x.next[i]
+		x = x.lastBefore(e.key, i)
+		before[i] = x
+	}
+	levels := s.randomLevel()
+	for ; s.level < levels; s.level++ {
+		before[s.level] = s.head
+	}
+	if levels > 1 {
+		e.skip = make([]*entry, levels-1)
+	}
+	for i := 0; i < levels; i++ {
+		e.setAfter(i, before[i].after(i))
+		before[i].setAfter(i, e)
+	}
+}
+
+// remove takes out e, which must be present.
+func (s *skiplist) remove(e *entry) {
+	x := s.head
+	for i := s.level - 1; i >= 0; i-- {
+		x = x.lastBefore(e.key, i)
+		if x.after(i) == e {
+			x.setAfter(i, e.after(i))
 		}
-		update[i] = x
 	}
-	x = x.next[0]
-	if x == nil || x.key != key {
-		return
-	}
-	for i := 0; i < s.level; i++ {
-		if update[i].next[i] != x {
-			break
-		}
-		update[i].next[i] = x.next[i]
-	}
-	for s.level > 1 && s.head.next[s.level-1] == nil {
+	for s.level > 1 && s.head.after(s.level-1) == nil {
 		s.level--
 	}
-	s.n--
 }
 
-// seekGE returns the first node with key >= k, or nil.
-func (s *skiplist) seekGE(k string) *slNode {
+// seekGE returns the first entry whose key is not less than key, or nil.
+func (s *skiplist) seekGE(key string) *entry {
 	x := s.head
 	for i := s.level - 1; i >= 0; i-- {
-		for x.next[i] != nil && x.next[i].key < k {
-			x = x.next[i]
-		}
+		x = x.lastBefore(key, i)
 	}
-	return x.next[0]
+	return x.next
 }

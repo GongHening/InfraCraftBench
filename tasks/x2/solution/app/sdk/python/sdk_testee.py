@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Framed Python SDK testee for Quarry's healthy document lifecycle."""
+"""The Quarry SDK for Python behind the testee protocol of task/interfaces/sdk.md."""
 from __future__ import annotations
 
 from contextlib import closing
 import http.client
 import json
 import secrets
+import socket
 import struct
 import sys
 import time
@@ -15,7 +16,7 @@ from uuid import uuid4
 from quarry_client import RawClient, TransportError
 
 MAX_FRAME = 16 << 20
-SDK_VERSION = "0.1.0-local"
+SDK_VERSION = "1.0.0"
 
 
 def read_exact(stream, size):
@@ -41,10 +42,52 @@ def write_frame(stream, value):
     stream.flush()
 
 
+class DeadlineSocket(socket.socket):
+    """A connected socket whose operations all end at one deadline. A socket timeout would start again with every byte
+    of a slow response."""
+
+    def __init__(self, connected, deadline):
+        super().__init__(fileno=connected.detach())
+        self.deadline = deadline
+
+    def limit(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("deadline exceeded")
+        self.settimeout(remaining)
+
+    def sendall(self, *args):
+        self.limit()
+        return super().sendall(*args)
+
+    def recv_into(self, *args):
+        self.limit()
+        return super().recv_into(*args)
+
+
+class DeadlineConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, deadline):
+        super().__init__(host, port, timeout=max(.001, deadline - time.monotonic()))
+        self.deadline = deadline
+
+    def connect(self):
+        super().connect()
+        self.sock = DeadlineSocket(self.sock, self.deadline)
+
+
+class DeadlineClient(RawClient):
+    """The raw client with a deadline (in monotonic time) for each request instead of a timeout per socket operation."""
+
+    deadline = 0.
+
+    def _connect(self):
+        return DeadlineConnection(self.host, self.port, self.deadline)
+
+
 class Client:
     def __init__(self, config):
         self.timeout_ms = config.get("timeout_ms", 10000)
-        self.raw = RawClient(config["base_url"], config["api_key"], self.timeout_ms / 1000)
+        self.raw = DeadlineClient(config["base_url"], config["api_key"])
         self.session_enabled = config.get("session", True)
         self.session = None
         self.max_retries = config.get("max_retries", 2)
@@ -117,8 +160,8 @@ class Client:
             "answer": self.raw.answer,
         }
         if operation not in methods:
-            raise SdkError("not_implemented", "", False, 0)
-        deadline = time.monotonic() + self.timeout_ms / 1000
+            raise SdkError("protocol", "", False, 0)
+        self.raw.deadline = deadline = time.monotonic() + self.timeout_ms / 1000
         headers = {
             "X-Quarry-Request-Id": args.pop("request_id", None) or str(uuid4()),
             "X-Quarry-Deadline-Ms": str(time.time_ns() // 1_000_000 + self.timeout_ms),
@@ -131,8 +174,7 @@ class Client:
             args = {"from_s": args["from"], "to_s": args["to"]}
         stream = operation == "answer" and args.pop("stream", False)
         for attempt in range(1, self.max_retries + 2):
-            self.raw.timeout_s = deadline - time.monotonic()
-            if self.raw.timeout_s <= 0:
+            if time.monotonic() >= deadline:
                 raise SdkError("timeout", "", False, attempt - 1)
             after = 0
             try:

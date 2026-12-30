@@ -152,13 +152,19 @@ func (g *Engine) Close() { close(g.stop) }
 // Get returns the key's version and value, plus the LSN the answer depends
 // on: a server with a log must not answer before that LSN is durable.
 func (g *Engine) Get(key []byte) (uint64, []byte, Result, uint64) {
+	return g.GetAt(key, 0)
+}
+
+// GetAt filters expired entries at the later of the applied clock and the
+// leader's read time without mutating the replicated state.
+func (g *Engine) GetAt(key []byte, readAt int64) (uint64, []byte, Result, uint64) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	e := g.m[string(key)]
 	if e == nil {
 		return 0, nil, NotFound, 0
 	}
-	if !e.liveAt(g.now()) {
+	if !e.liveAt(max(g.now(), readAt)) {
 		return 0, nil, NotFound, e.lsn
 	}
 	return e.version, e.value, OK, e.lsn
@@ -274,9 +280,14 @@ type ScanEntry struct {
 // each, fits in budget; at least one entry is returned if any exists. more
 // reports whether live keys remain in range after the last returned one.
 func (g *Engine) Scan(from string, end string, limit int, budget, entryOverhead int) (out []ScanEntry, more bool, lsn uint64) {
+	return g.ScanAt(from, end, limit, budget, entryOverhead, 0)
+}
+
+// ScanAt uses the same read-time lower bound as GetAt for the whole page.
+func (g *Engine) ScanAt(from, end string, limit, budget, entryOverhead int, readAt int64) (out []ScanEntry, more bool, lsn uint64) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	now := g.now()
+	now := max(g.now(), readAt)
 	size := 0
 	for n := g.idx.seekGE(from); n != nil; n = n.next[0] {
 		if end != "" && n.key >= end {

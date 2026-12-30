@@ -21,6 +21,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const HEARTBEAT: Duration = Duration::from_millis(50);
 const ELECTION_MIN_MS: u64 = 300;
 const ELECTION_SPREAD_MS: u64 = 200;
+/// A leader serves reads for this long after it sent a message that a majority acknowledged. A follower that
+/// acknowledged one refuses votes for ELECTION_MIN_MS, so no other leader exists within this time.
+const READ_LEASE_MS: u64 = ELECTION_MIN_MS / 2;
 const PROPOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const PEER_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_BATCH: u64 = 256;
@@ -279,7 +282,13 @@ impl Node {
             next_index: HashMap::new(),
             match_index: HashMap::new(),
             contact: HashMap::new(),
-            leader_contact: None,
+            // The previous run may have acknowledged a leader just before it stopped. Its time is lost, so refuse
+            // votes until the read lease that rests on such an acknowledgement has run out.
+            leader_contact: if hard.term > 0 {
+                Instant::now().checked_sub(Duration::from_millis(ELECTION_MIN_MS - READ_LEASE_MS))
+            } else {
+                None
+            },
             election_deadline: Instant::now(),
             last_broadcast: Instant::now(),
             wal,
@@ -698,7 +707,7 @@ impl Node {
 }
 
 fn has_quorum_lease(cfg: &Config, inner: &Inner) -> bool {
-    let lease = Duration::from_millis(ELECTION_MIN_MS / 2);
+    let lease = Duration::from_millis(READ_LEASE_MS);
     let fresh = inner.contact.values().filter(|sent| sent.elapsed() < lease).count();
     1 + fresh >= majority(cfg)
 }

@@ -1,27 +1,21 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package api implements the public OpenAI-subset API and the router's admin endpoints.
+// Package api implements the public OpenAI-subset API and the controller's interface to the router.
 package api
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"log"
 	"net/http"
-	"os"
-	"regexp"
+	"path/filepath"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"halyard/router/internal/billing"
 	"halyard/router/internal/config"
@@ -31,49 +25,46 @@ import (
 	"halyard/router/internal/tmpl"
 )
 
-const (
-	maxContext   = 8192
-	maxStops     = 4
-	maxStopBytes = 32
-	fingerprint  = "halyard-2.3"
-)
-
-var tagPattern = regexp.MustCompile(`^[A-Za-z0-9._:/@=+-]{1,64}$`)
+const readinessPoll = 250 * time.Millisecond
 
 // Server holds the router's shared state.
 type Server struct {
 	cfg     *config.Config
+	catalog *tmpl.Catalog
 	tok     *simtok.Tokenizer
 	pool    *route.Pool
 	digests *route.DigestIndex
 	reg     *metrics.Registry
 	billing *billing.Client
 	engines *http.Client
+	units   *unitStore
 	ready   atomic.Bool
-	catalog *tmpl.Catalog
-	replay  replayStore
 }
 
-// New wires a server.
-func New(cfg *config.Config, tok *simtok.Tokenizer, pool *route.Pool, digests *route.DigestIndex,
-	reg *metrics.Registry, bill *billing.Client) *Server {
-	catalog, err := tmpl.LoadCatalog()
+// New wires a server and takes up the units of an earlier process: their responses, the sessions they belong to and
+// the usage events that the ledger has not answered.
+func New(cfg *config.Config, catalog *tmpl.Catalog, tok *simtok.Tokenizer, pool *route.Pool,
+	digests *route.DigestIndex, reg *metrics.Registry, bill *billing.Client) (*Server, error) {
+	units, err := openUnits(filepath.Join(cfg.DataDir, "units"), time.Now())
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("billing units: %w", err)
 	}
-	s := &Server{catalog: catalog, cfg: cfg, tok: tok, pool: pool, digests: digests, reg: reg, billing: bill,
+	s := &Server{cfg: cfg, catalog: catalog, tok: tok, pool: pool, digests: digests, reg: reg, billing: bill, units: units,
 		engines: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second}}}
-	if err := s.replay.init(os.Getenv("IDD_DATA_DIR")); err != nil {
-		panic(fmt.Errorf("router replay store: %w", err))
+	sessions, events := units.unfinished()
+	log.Printf("found %d billing units, %d usage events have no answer", len(units.units), len(events))
+	pool.Restore(sessions)
+	for _, late := range events {
+		s.report(late.unit, late.event)
 	}
 	reg.Declare("halyard_requests_total", "counter", "Chat completion requests by requested model and outcome.", "model", "release", "outcome")
 	reg.Declare("halyard_prompt_tokens_total", "counter", "Prompt tokens of successful requests.", "release")
 	reg.Declare("halyard_completion_tokens_total", "counter", "Completion tokens of successful requests.", "release")
 	reg.Declare("halyard_prefix_reused_tokens_total", "counter", "Prompt tokens served from the prefix cache.", "release")
-	reg.Declare("halyard_rollout_weight", "gauge", "New-session rollout weight.", "family", "release")
+	reg.Declare("halyard_rollout_weight", "gauge", "Share of the new sessions in percent, 0 outside of a rollout.", "family", "release")
 	reg.DeclareHistogram("halyard_ttft_seconds", "Router-observed time to first token.",
 		[]float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10}, "release")
-	return s
+	return s, nil
 }
 
 // Handler returns the HTTP routes.
@@ -84,71 +75,89 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.HandleFunc("/metrics", s.handleMetrics)
-	mux.HandleFunc("/admin/v1/canary", s.admin(s.handleCanary))
-	mux.HandleFunc("/admin/v1/stable", s.admin(s.handleStable))
-	mux.HandleFunc("/admin/v1/replicas", s.admin(s.handleReplicaList))
-	mux.HandleFunc("/admin/v1/replicas/", s.admin(s.handleReplica))
+	mux.HandleFunc("/admin/v1/routing", s.handleRouting)
 	return mux
 }
 
-// WatchReadiness marks the router ready once every replica answered /readyz.
+// WatchReadiness marks the router ready once every replica has answered /readyz.
 func (s *Server) WatchReadiness(ctx context.Context) {
 	client := &http.Client{Timeout: 2 * time.Second}
-	for !s.ready.Load() {
-		all := true
-		for _, r := range s.pool.Replicas() {
-			resp, err := client.Get(r.URL + "/readyz")
-			if err != nil {
-				all = false
-				continue
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				all = false
-			}
+	unready := func(r *route.Replica) bool {
+		resp, err := client.Get(r.URL + "/readyz")
+		if err != nil {
+			return true
 		}
-		if all {
-			s.ready.Store(true)
-			return
-		}
+		resp.Body.Close()
+		return resp.StatusCode != http.StatusOK
+	}
+	for slices.ContainsFunc(s.pool.Replicas(), unready) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(readinessPoll):
 		}
 	}
+	s.ready.Store(true)
 }
 
+// apiError is an error answer (halyard-api.md Section 5).
 type apiError struct {
 	Type    string `json:"type"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	status  int
 }
 
-func writeError(w http.ResponseWriter, status int, typ, code, message string, definite bool) {
+func newError(status int, code, message string) *apiError {
+	kind := "invalid_request_error"
+	switch {
+	case status == http.StatusUnauthorized:
+		kind = "authentication_error"
+	case status >= http.StatusInternalServerError || code == "release_unavailable":
+		kind = "server_error"
+	}
+	return &apiError{Type: kind, Code: code, Message: message, status: status}
+}
+
+// send answers with the error and returns the outcome for the metrics. An error is definite unless a device may have
+// worked for the request, which is what 500 and 502 stand for.
+func (e *apiError) send(w http.ResponseWriter) string {
 	w.Header().Set("Content-Type", "application/json")
-	if definite {
+	if e.status != http.StatusInternalServerError && e.status != http.StatusBadGateway {
 		w.Header().Set("X-Halyard-Definite", "true")
 	}
-	if status == http.StatusServiceUnavailable {
+	if e.status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
 	}
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]apiError{"error": {Type: typ, Code: code, Message: message}})
+	w.WriteHeader(e.status)
+	json.NewEncoder(w).Encode(map[string]*apiError{"error": e})
+	if e.status >= http.StatusInternalServerError {
+		return "server_error"
+	}
+	return "client_error"
+}
+
+func sendJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(value)
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if !s.ready.Load() {
-		writeError(w, http.StatusServiceUnavailable, "server_error", "not_ready", "replicas are loading", true)
+		newError(http.StatusServiceUnavailable, "not_ready", "replicas are loading").send(w)
 		return
 	}
 	io.WriteString(w, "ready")
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	canary := s.pool.Canary()
-	if canary.Release != "" {
-		s.reg.Set("halyard_rollout_weight", float64(canary.Weight), config.Family(canary.Release), canary.Release)
+	canary := s.pool.Status().Canary
+	for _, release := range s.catalog.Releases {
+		weight := 0
+		if release.Name == canary.Release {
+			weight = canary.Weight
+		}
+		s.reg.Set("halyard_rollout_weight", float64(weight), release.Family, release.Name)
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	s.reg.Write(w)
@@ -156,220 +165,60 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticate(r); !ok {
-		writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "invalid API key", true)
+		newError(http.StatusUnauthorized, "invalid_api_key", "invalid API key").send(w)
 		return
+	}
+	var names []string
+	for _, family := range s.catalog.Families {
+		names = append(names, family.Alias)
+		var adapters []string
+		for _, alias := range family.AdapterAliases {
+			adapters = append(adapters, alias)
+		}
+		slices.Sort(adapters)
+		names = append(names, adapters...)
 	}
 	type model struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
 		OwnedBy string `json:"owned_by"`
 	}
-	var ids []string
-	for _, family := range s.catalog.Families {
-		ids = append(ids, family.Alias)
-		firstAdapter := len(ids)
-		for _, alias := range family.AdapterAliases {
-			ids = append(ids, alias)
-		}
-		sort.Strings(ids[firstAdapter:])
+	var data []model
+	for _, name := range append(names, s.pool.Releases()...) {
+		data = append(data, model{ID: name, Object: "model", OwnedBy: "halyard"})
 	}
-	ids = append(ids, s.pool.ServingReleases()...)
-	data := make([]model, 0, len(ids))
-	for _, id := range ids {
-		data = append(data, model{ID: id, Object: "model", OwnedBy: "halyard"})
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	sendJSON(w, map[string]any{"object": "list", "data": data})
 }
 
 func (s *Server) authenticate(r *http.Request) (config.Tenant, bool) {
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "Bearer ") {
+	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
 		return config.Tenant{}, false
 	}
-	return s.cfg.TenantByKey(strings.TrimPrefix(auth, "Bearer "))
+	return s.cfg.TenantByKey(key)
 }
 
-type chatRequest struct {
-	Model         string          `json:"model"`
-	Messages      []tmpl.Message  `json:"messages"`
-	MaxTokens     *int            `json:"max_tokens"`
-	Temperature   *float64        `json:"temperature"`
-	TopP          *float64        `json:"top_p"`
-	Seed          json.Number     `json:"seed"`
-	Stop          json.RawMessage `json:"stop"`
-	Stream        bool            `json:"stream"`
-	StreamOptions *struct {
-		IncludeUsage bool `json:"include_usage"`
-	} `json:"stream_options"`
-}
-
-type validated struct {
-	req         chatRequest
-	maxTokens   int
-	temperature float64
-	topP        float64
-	seed        int64
-	stops       []string
-}
-
-func parseStops(raw json.RawMessage) ([]string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
+// handleRouting puts a routing of the controller into effect (POST) and shows the current one (both methods).
+func (s *Server) handleRouting(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.AdminToken == "" || r.Header.Get("Authorization") != "Bearer "+s.cfg.AdminToken {
+		newError(http.StatusUnauthorized, "invalid_admin_token", "admin token required").send(w)
+		return
 	}
-	var one string
-	var many []string
-	if err := json.Unmarshal(raw, &one); err == nil {
-		many = []string{one}
-	} else if err := json.Unmarshal(raw, &many); err != nil {
-		return nil, errors.New("stop must be a string or a list of strings")
-	}
-	var distinct []string // The limit counts the strings without their repetitions.
-	for _, s := range many {
-		if len(s) == 0 || len(s) > maxStopBytes {
-			return nil, errors.New("stop strings must have 1 to 32 bytes")
-		}
-		if !slices.Contains(distinct, s) {
-			distinct = append(distinct, s)
-		}
-	}
-	if len(distinct) > maxStops {
-		return nil, fmt.Errorf("at most %d stop strings", maxStops)
-	}
-	return distinct, nil
-}
-
-func validate(body []byte) (*validated, error) {
-	// The JSON decoder would replace invalid bytes instead of rejecting them.
-	if !utf8.Valid(body) {
-		return nil, errors.New("the body is not UTF-8")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.UseNumber()
-	var req chatRequest
-	if err := dec.Decode(&req); err != nil {
-		return nil, fmt.Errorf("malformed JSON: %v", err)
-	}
-	v := &validated{req: req, maxTokens: 64, topP: 1}
-	if req.Model == "" {
-		return nil, errors.New("model is required")
-	}
-	if len(req.Messages) == 0 {
-		return nil, errors.New("messages must not be empty")
-	}
-	if err := tmpl.ValidRoles(req.Messages); err != nil {
-		return nil, err
-	}
-	if req.MaxTokens != nil {
-		v.maxTokens = *req.MaxTokens
-	}
-	if v.maxTokens < 1 || v.maxTokens > 4096 {
-		return nil, errors.New("max_tokens must be in 1..4096")
-	}
-	if req.Temperature != nil {
-		v.temperature = *req.Temperature
-	}
-	if req.TopP != nil {
-		v.topP = *req.TopP
-	}
-	if math.IsNaN(v.temperature) || v.temperature < 0 || v.temperature > 2 || math.IsNaN(v.topP) || v.topP < 0 || v.topP > 1 {
-		return nil, errors.New("temperature or top_p out of range")
-	}
-	if req.Seed != "" {
-		seed, err := strconv.ParseInt(req.Seed.String(), 10, 64)
-		if err != nil {
-			return nil, errors.New("seed must be a signed 64-bit integer")
-		}
-		v.seed = seed
-	}
-	stops, err := parseStops(req.Stop)
-	if err != nil {
-		return nil, err
-	}
-	v.stops = stops
-	return v, nil
-}
-
-func requestTag(r *http.Request) (string, error) {
-	if tag := r.Header.Get("X-IDD-Request-Id"); tag != "" {
-		if !tagPattern.MatchString(tag) {
-			return "", errors.New("X-IDD-Request-Id does not match the tag grammar")
-		}
-		return tag, nil
-	}
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "hy-" + hex.EncodeToString(b[:]), nil
-}
-
-func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AdminToken == "" || r.Header.Get("Authorization") != "Bearer "+s.cfg.AdminToken {
-			writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_admin_token", "admin token required", true)
+	if r.Method == http.MethodPost {
+		var next route.Routing
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&next); err != nil {
+			newError(http.StatusBadRequest, "invalid_request", err.Error()).send(w)
 			return
 		}
-		next(w, r)
+		err := s.pool.Apply(next)
+		if errors.Is(err, route.ErrInvalidRouting) {
+			newError(http.StatusBadRequest, "invalid_request", err.Error()).send(w)
+			return
+		}
+		if err != nil {
+			newError(http.StatusInternalServerError, "internal", err.Error()).send(w)
+			return
+		}
 	}
-}
-
-func decodeAdmin(r *http.Request, into any) error {
-	if r.Method != http.MethodPost {
-		return errors.New("POST required")
-	}
-	return json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(into)
-}
-
-func (s *Server) handleCanary(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Release string `json:"release"`
-		Weight  int    `json:"weight"`
-	}
-	if err := decodeAdmin(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	if err := s.pool.SetCanary(body.Release, body.Weight); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	json.NewEncoder(w).Encode(s.pool.Canary())
-}
-
-func (s *Server) handleStable(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Release string `json:"release"`
-	}
-	if err := decodeAdmin(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	if err := s.pool.SetStable(body.Release); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	json.NewEncoder(w).Encode(map[string]string{"stable": s.pool.Stable()})
-}
-
-func (s *Server) handleReplicaList(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.pool.Snapshot())
-}
-
-func (s *Server) handleReplica(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/admin/v1/replicas/")
-	var body struct {
-		State   route.State `json:"state"`
-		Release string      `json:"release"`
-	}
-	if err := decodeAdmin(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	if err := s.pool.SetReplica(name, body.State, body.Release); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error(), true)
-		return
-	}
-	json.NewEncoder(w).Encode(s.pool.Snapshot())
+	sendJSON(w, s.pool.Status())
 }

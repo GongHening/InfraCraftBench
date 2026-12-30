@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"kvref/internal/engine"
 	"kvref/internal/proto"
 	"kvref/internal/replica"
 )
@@ -14,7 +13,7 @@ import (
 // Replicated tasks (F1-D4): data operations complete out of order — a write
 // when its log entry is applied, a read once it may run linearizably — so a
 // connection gets a second goroutine that writes the responses. The reader
-// decodes and validates requests exactly as before, answers what it can
+// decodes and validates requests as on a single node, answers what it can
 // itself (HELLO, PING, STATS, validation errors, NOT_LEADER), and hands the
 // rest to the cluster. Reads run when their turn to be written comes, so a
 // client that stops reading holds no response bytes beyond one frame.
@@ -229,24 +228,6 @@ func (c *conn) clusterWrite(op int, opcode uint8, rid uint64, cost int, t0 time.
 			}
 		})
 	})
-}
-
-// getNow answers a GET from the state machine.
-func (c *conn) getNow(op int, opcode uint8, rid uint64, key []byte, t0 time.Time) {
-	sc := c.s.cfg.Schema
-	ver, val, res, _ := c.s.cfg.Engine.Get(key)
-	if res != engine.OK {
-		c.errorResp(op, opcode, rid, proto.StNotFound, "", t0)
-		return
-	}
-	c.w.B = c.w.B[:0]
-	start := sc.BeginFrame(&c.w, opcode|sc.RespBit, rid)
-	c.w.U16(sc.StatusCode[proto.StOK])
-	c.w.U64(ver)
-	c.w.U32(uint32(len(val)))
-	sc.EndFrame(&c.w, start, len(val))
-	c.emit(c.w.B, val)
-	c.s.cfg.Metrics.Response(op, proto.StOK, time.Since(t0))
 }
 
 // notLeaderResp answers NOT_LEADER with the leader's KVP address.

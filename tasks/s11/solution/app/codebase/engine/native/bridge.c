@@ -74,7 +74,7 @@ fx_engine *fx_open(const char *socket_path, fx_error *err) {
     opts.step_deadline_ms = 10000;
     opts.load_deadline_ms = 120000;
     opts.flags = 0;
-    opts.import_deadline_ms = 4000;
+    opts.import_deadline_ms = 4000;   /* a full context transfers in 0.35 s, the rest is queueing */
     sa_error se = {sizeof se};
     sa_status_t rc = sa_connect(socket_path, &opts, &e->client, &se);
     if (rc != SA_OK) {

@@ -15,7 +15,7 @@ def check(*names):
 
 
 def load():
-    for name in ('api', 'inference', 'operations'):
+    for name in ('api', 'inference'):
         import_module(f'native_grader.f2.{name}')
 
 

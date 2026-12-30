@@ -98,7 +98,6 @@ func (e *Engine) formBatch() bool {
 	}
 	for i, r := range members {
 		r.seq = resp.Seq[i]
-		r.ts = e.cfg.NewStream(r.job.Stops)
 	}
 	e.batch = append(e.batch, members...) // also the jobs cancelled meanwhile: dropCancelled takes them off before any Step
 	e.publishHeld()
@@ -119,7 +118,7 @@ func (e *Engine) openSeqFailed(members []*req, blocks []uint32, err error) {
 		switch device.ReasonOf(err) {
 		case pb.Reason_REASON_BAD_TAG, pb.Reason_REASON_BAD_SAMPLING:
 			e.log.Error("OpenSeq refused a job", "err", err, "tag", members[i].job.Tag)
-			e.fail(members[i]) // it never was in a Step: detach lowers the queue depth
+			e.fail(members[i])
 			rest = append(append([]*req(nil), members[:i]...), members[i+1:]...)
 			e.requeue(rest)
 			return

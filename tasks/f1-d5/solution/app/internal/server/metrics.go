@@ -63,18 +63,18 @@ type Metrics struct {
 	snapshots                  atomic.Uint64
 	depth                      int
 	labelPeer                  string
-	cluster                    func() ClusterGauges // replicated tasks
+	cluster                    func() map[string]ClusterGauges // replicated tasks
 }
 
-// ClusterGauges are the replication metrics of replicated tasks.
+// ClusterGauges describes one shard or the control group.
 type ClusterGauges struct {
 	IsLeader      bool
 	LeaderChanges uint64
 	Lag           map[string]uint64 // on the leader: entries each other member has not acknowledged
 }
 
-// SetCluster enables the replication metrics (replicated tasks).
-func (m *Metrics) SetCluster(labelPeer string, f func() ClusterGauges) {
+// SetCluster publishes replication metrics keyed by shard ID.
+func (m *Metrics) SetCluster(labelPeer string, f func() map[string]ClusterGauges) {
 	m.labelPeer, m.cluster = labelPeer, f
 }
 
@@ -134,23 +134,38 @@ func (m *Metrics) Write(w io.Writer, schema *proto.Schema, keys, used int64) {
 			p, p, p, m.snapshots.Load())
 	}
 	if m.depth >= 4 && m.cluster != nil {
-		g := m.cluster()
-		fmt.Fprintf(w, "# HELP %scluster_leader_changes_total Leader changes this node has observed.\n"+
-			"# TYPE %scluster_leader_changes_total counter\n%scluster_leader_changes_total %d\n", p, p, p, g.LeaderChanges)
-		leader := 0
-		if g.IsLeader {
-			leader = 1
+		groups := m.cluster()
+		shards := make([]string, 0, len(groups))
+		for id := range groups {
+			shards = append(shards, id)
 		}
-		gauge("cluster_is_leader", "1 on the leader, 0 elsewhere.", int64(leader))
+		sort.Strings(shards)
+		fmt.Fprintf(w, "# HELP %scluster_leader_changes_total Leader changes this node has observed.\n"+
+			"# TYPE %scluster_leader_changes_total counter\n", p, p)
+		for _, id := range shards {
+			fmt.Fprintf(w, "%scluster_leader_changes_total{shard=%q} %d\n", p, id, groups[id].LeaderChanges)
+		}
+		fmt.Fprintf(w, "# HELP %scluster_is_leader 1 on the leader, 0 elsewhere.\n"+
+			"# TYPE %scluster_is_leader gauge\n", p, p)
+		for _, id := range shards {
+			leader := 0
+			if groups[id].IsLeader {
+				leader = 1
+			}
+			fmt.Fprintf(w, "%scluster_is_leader{shard=%q} %d\n", p, id, leader)
+		}
 		fmt.Fprintf(w, "# HELP %sreplication_lag_entries Replicated commands a member has not acknowledged (leader only).\n"+
 			"# TYPE %sreplication_lag_entries gauge\n", p, p)
-		peers := make([]string, 0, len(g.Lag))
-		for peer := range g.Lag {
-			peers = append(peers, peer)
-		}
-		sort.Strings(peers)
-		for _, peer := range peers {
-			fmt.Fprintf(w, "%sreplication_lag_entries{%s=%q} %d\n", p, m.labelPeer, peer, g.Lag[peer])
+		for _, id := range shards {
+			lag := groups[id].Lag
+			peers := make([]string, 0, len(lag))
+			for peer := range lag {
+				peers = append(peers, peer)
+			}
+			sort.Strings(peers)
+			for _, peer := range peers {
+				fmt.Fprintf(w, "%sreplication_lag_entries{%s=%q,shard=%q} %d\n", p, m.labelPeer, peer, id, lag[peer])
+			}
 		}
 	}
 }

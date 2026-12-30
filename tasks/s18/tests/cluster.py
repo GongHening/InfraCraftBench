@@ -23,6 +23,7 @@ from device import mask_legacy_tools
 PYTHON = "/opt/infracraftbench/torch-venv/bin/python"
 TRAIN = "/opt/osprey/workload/train.py"
 NODES = ["controller", *(f"worker-{i}" for i in range(6))]
+AGENT_PORT = 8081
 clock = time.monotonic_ns
 
 
@@ -38,8 +39,10 @@ def docker(*args, check=True, timeout=120):
     return subprocess.run([*shlex.split(os.environ.get("CB_DOCKER", "docker")), *map(str, args)], text=True, errors="replace", capture_output=True, check=check, timeout=timeout)
 
 
-def read_json(path):
-    return json.loads(Path(path).read_bytes())
+def started_ns(process):
+    """When the kernel created this process, on the clock of all other observations. Resolution 10 ms."""
+    since_boot = process["start_ticks"] * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+    return since_boot - time.clock_gettime_ns(time.CLOCK_BOOTTIME) + clock()
 
 
 def identity(pid):
@@ -50,6 +53,21 @@ def identity(pid):
     start_ticks = int((proc/"stat").read_text().rsplit(")", 1)[1].split()[19])
     return dict(pid=int(fields["NSpid"].split()[-1]), host_pid=pid, ppid=int(fields["PPid"]),
                 exe=os.readlink(proc/"exe"), argv=args, start_ticks=start_ticks)
+
+
+def open_files(pid):
+    """What the descriptors of a process refer to. Some may close while they are read."""
+    targets = set()
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except (FileNotFoundError, ProcessLookupError):
+        return targets
+    for name in names:
+        try:
+            targets.add(os.readlink(f"/proc/{pid}/fd/{name}"))
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return targets
 
 
 def signal_rank(process, signum=signal.SIGKILL):
@@ -106,8 +124,9 @@ def participant(pid, node, python, train, workload_hash, runtime_path, runtime_h
         raise ValueError("rank environment or runtime differs from its job")
     if identity(pid)["start_ticks"] != process["start_ticks"]:
         raise ValueError("rank process was replaced during observation")
-    return dict(**process, job_id=job["job_id"], attempt_id=job["attempt_id"], node=node,
-                rank=rank, world_size=world, job_file=args[3], job_file_sha256=hashlib.sha256(job_raw).hexdigest(),
+    return dict(**process, started_ns=started_ns(process), job_id=job["job_id"], attempt_id=job["attempt_id"],
+                node=node, rank=rank, world_size=world, job_file=args[3],
+                job_file_sha256=hashlib.sha256(job_raw).hexdigest(),
                 job_spec={k: v for k, v in job.items() if k not in ("job_id", "attempt_id")},
                 workload_sha256=workload_hash, runtime_lock_sha256=runtime_hash, observed_ns=clock())
 
@@ -220,7 +239,7 @@ class Cluster:
         (self.shared/"osprey"/"import").mkdir(parents=True, exist_ok=True)
         self.inventory = self.root/"inventory.json"
         self.inventory.write_text(json.dumps(dict(controller=dict(id="controller", address="controller", api_port=8080),
-                                  workers=[dict(id=n, address=n, agent_port=8081) for n in NODES[1:]],
+                                  workers=[dict(id=n, address=n, agent_port=AGENT_PORT) for n in NODES[1:]],
                                   rendezvous_port=29500)))
         self.inventory.chmod(0o444)
 
@@ -291,6 +310,16 @@ class Cluster:
                 pass
         return sorted(items, key=lambda p:p["pid"])
 
+    def serving(self, node, port):
+        """PIDs inside the node of the platform processes that hold a TCP socket listening on this port."""
+        listening = set()
+        for table in Path(f"/proc/{self.leaders[node]}/net").glob("tcp*"):
+            for line in table.read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == port:
+                    listening.add(f"socket:[{fields[9]}]")
+        return [process["pid"] for process in self.platform_pids(node) if listening & open_files(process["host_pid"])]
+
     def cmd(self, node, *args):
         start = clock()
         try:
@@ -324,7 +353,7 @@ class Cluster:
             return dict(at_ns=at, end_ns=clock(), status=None, body="", transport_error=str(err))
 
     def worker_status(self, node):
-        response = self.http("/v1/processes", address=f"http://{self.addresses[node]}:8081")
+        response = self.http("/v1/processes", address=f"http://{self.addresses[node]}:{AGENT_PORT}")
         return dict(**response, observed_processes=self.platform_pids(node))
 
     def close(self):

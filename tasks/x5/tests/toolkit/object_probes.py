@@ -1,17 +1,13 @@
-#!/usr/bin/env python3
 """Exercise the documented regional object and atomic-group HTTP interfaces."""
 from __future__ import annotations
 
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
-from pathlib import Path
 import threading
 import time
 
-from capture import Artifacts
-from case_clients import Client, ObservationUnavailable
+from case_clients import ObservationUnavailable, expect
 
 
 def sha(data):
@@ -47,8 +43,7 @@ class ObjectProbes:
     def upload(self, key, payload, tag, parts=1):
         http, body = self.request(self.primary, "POST", "/api/v1/uploads", key=tag+"-create",
                                   payload={"namespace": self.namespace, "key": key})
-        if http["status"] != 201:
-            raise ObservationUnavailable(f"could not create fixture upload: {http['id']}")
+        expect(http, 201, "the creation of an upload")
         upload = json.loads(body)["upload_id"]
         manifest = []
         size = len(payload)//parts
@@ -57,8 +52,7 @@ class ObjectProbes:
             checksum = sha(block)
             http, _ = self.request(self.primary, "PUT", f"/api/v1/uploads/{upload}/parts/{n}", payload=block,
                                    key=f"{tag}-part-{n}", checksum=checksum)
-            if http["status"] != 200:
-                raise ObservationUnavailable(f"could not stage fixture upload part: {http['id']}")
+            expect(http, 200, "the part of an upload")
             manifest.append({"n": n, "sha256": checksum})
         return upload, manifest
 
@@ -85,7 +79,7 @@ class ObjectProbes:
                     if set(keys) <= {row["key"] for row in json.loads(raw)["objects"]}:
                         return
                 time.sleep(.2)
-            raise ObservationUnavailable("fixture group never became visible as a whole")
+            raise AssertionError("the commit group never became visible as a whole")
 
         with ThreadPoolExecutor(1) as pool:
             active = pool.submit(scan)
@@ -138,20 +132,3 @@ class ObjectProbes:
                                  payload={"parts": manifest, "sha256": checksum})
         self.note("multipart-complete", result)
         self.group()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inventory", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--primary", required=True, choices=("east", "west"))
-    parser.add_argument("--tenant", default="alpha")
-    parser.add_argument("--seed", required=True, type=int)
-    args = parser.parse_args()
-    args.out.mkdir(mode=0o700)
-    client = Client(Artifacts(args.out), json.loads(args.inventory.read_text()))
-    ObjectProbes(client, args.primary, args.tenant, args.seed).run()
-
-
-if __name__ == "__main__":
-    main()

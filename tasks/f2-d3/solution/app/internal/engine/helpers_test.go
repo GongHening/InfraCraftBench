@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	pb "f2ref/internal/pb"
 	"f2ref/internal/shared"
 )
 
@@ -53,7 +52,7 @@ func newEnv(t *testing.T) *env {
 	v := &env{t: t, dev: dev, obs: &obsRec{}, tb: byteTokens(), logs: &syncBuf{}}
 	v.cfg = Config{
 		ModelID: "sim-7b-v1", ModelPath: "/models/sim-7b-v1", VocabFingerprint: dev.vocabFP,
-		NewStream: refFactory(v.tb), FormWindow: time.Millisecond, IdlePoll: 20 * time.Millisecond, CheckInvariants: true,
+		NewStream: refFactory(v.tb), IdlePoll: 20 * time.Millisecond, CheckInvariants: true,
 		Obs: v.obs, Log: slog.New(slog.NewTextHandler(v.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Exit: func(code int) { v.exitCode.Store(int32(code)) },
 	}
@@ -124,11 +123,23 @@ func (v *env) seeded(tag string, promptLen, maxTokens int, seed uint64) *shared.
 	return j
 }
 
-// submitTogether submits the jobs so that the engine forms one batch of them: it waits until the engine rests in waitIdle (the test
-// sets IdlePoll to an hour, so the poll timer cannot wake it), and the jobs are in the queue long before the form window ends.
+// hold stops the engine between two rounds until release is called: it waits there for somebody to take the answer of a flush.
+func hold(t *testing.T, e *Engine) (release func()) {
+	t.Helper()
+	fr := &flushReq{done: make(chan flushRes)}
+	e.flushCh <- fr
+	for deadline := time.Now().Add(10 * time.Second); len(e.flushCh) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the engine does not take the flush")
+		}
+	}
+	return func() { <-fr.done }
+}
+
+// submitTogether submits the jobs so that one admission finds them all.
 func (v *env) submitTogether(js ...*shared.Job) []*shared.Handle {
 	v.t.Helper()
-	v.waitFor("the engine to rest", v.eng.parked.Load)
+	defer hold(v.t, v.eng)()
 	hs := make([]*shared.Handle, len(js))
 	for i, j := range js {
 		hs[i] = v.submit(j)
@@ -218,14 +229,17 @@ func (v *env) checkEvents(j *shared.Job, got []shared.Event) {
 	}
 }
 
-// settle waits until the engine is idle and has nothing left to release, then returns what the device holds.
-func (v *env) settle() (allocated, seqs int) {
+// checkEmpty waits until the engine rests and checks that it has given everything back by itself, and that its metrics say so.
+func (v *env) checkEmpty() {
 	v.t.Helper()
 	v.waitFor("the engine to be idle", v.eng.Idle)
-	// the round that closes the last sequence and releases the blocks ends in waitIdle
 	v.waitFor("the engine to wait", v.eng.parked.Load)
-	a, s, _, _ := v.dev.snapshot()
-	return a, s
+	if blocks, seqs, _, _ := v.dev.snapshot(); blocks != 0 || seqs != 0 {
+		v.t.Fatalf("at rest the device holds %d blocks and %d sequences", blocks, seqs)
+	}
+	if kv, depth := v.obs.kv.Load(), v.obs.qdepth.Load(); kv != 0 || depth != 0 {
+		v.t.Fatalf("at rest llm_kv_blocks_used is %d and the queue depth %d", kv, depth)
+	}
 }
 
 func (v *env) flush() int {
@@ -267,14 +281,4 @@ func dump(calls []fcall) string {
 		fmt.Fprintf(&b, "%s ", c)
 	}
 	return b.String()
-}
-
-func entries(r *pb.StepRequest) []string {
-	var out []string
-	off := 0
-	for i := range r.Seq {
-		out = append(out, fmt.Sprintf("seq=%d flags=%d pos=%d n=%d keep=%d app=%d", r.Seq[i], r.Flags[i], r.Pos[i], r.NIn[i], r.Keep[i], r.NAppend[i]))
-		off += int(r.NIn[i])
-	}
-	return out
 }

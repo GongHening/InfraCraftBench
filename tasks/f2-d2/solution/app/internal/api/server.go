@@ -242,7 +242,7 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 
 	seed := req.Seed
 	if !req.HasSeed && req.TempPositive {
-		seed = rand.Uint64() // the server's choice; a retry after a device fault sends the engine's copy of it again
+		seed = rand.Uint64() // the server's choice; the job keeps it, so a device failure does not change what is sampled next
 	}
 	job := &shared.Job{
 		Tag:       tag,
@@ -374,21 +374,8 @@ const (
 	closed                  // the engine closed the events without a last event
 )
 
-// waitFirst waits for the first event of the job, or for the client to go away. Also while the job is still queued, so a request
-// that has had no byte of answer yet is noticed: Go cancels the context of the request as soon as the connection is closed.
-func (s *Server) waitFirst(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
-	select {
-	case ev, ok := <-h.Events:
-		if !ok {
-			return shared.Event{}, closed
-		}
-		return ev, gotEvent
-	case <-ctx.Done():
-		return shared.Event{}, gone
-	}
-}
-
-// next waits for a later event of the job, or for the client to go away.
+// next waits for the next event of the job, or for the client to go away. A client that leaves is noticed at once, also while the
+// job is still queued and no byte of an answer has been written: net/http cancels the context when the connection is closed.
 func (s *Server) next(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
 	select {
 	case ev, ok := <-h.Events:
@@ -414,7 +401,7 @@ func (s *Server) writeCompletion(c *call) {
 	ctx := c.r.Context()
 	var t tally
 	var first, last time.Time
-	ev, how := s.waitFirst(ctx, c.h)
+	ev, how := s.next(ctx, c.h)
 	for {
 		switch how {
 		case gone:

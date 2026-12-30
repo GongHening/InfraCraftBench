@@ -5,8 +5,8 @@ package api
 import "sync/atomic"
 
 // admit counts the chat completion requests that are in flight and enforces the in-flight limit.
-// It is a bare compare-and-swap counter: deciding about the limit takes tens of microseconds and never waits for the engine,
-// the tokenizer or the device, so a burst of 512 concurrent requests is answered at once.
+// A high bit closes admission. Taking a slot and starting the drain
+// are ordered by a single atomic word, with no lock across a device call.
 type admit struct {
 	limit int64
 	n     atomic.Int64
@@ -16,11 +16,16 @@ func newAdmit(limit int) *admit {
 	return &admit{limit: int64(limit)}
 }
 
-// tryAcquire counts one more request in flight and reports true, unless the limit has been reached.
+const draining int64 = 1 << 62
+
+func (a *admit) close()       { a.n.Or(draining) }
+func (a *admit) closed() bool { return a.n.Load()&draining != 0 }
+
+// tryAcquire counts one more request in flight unless full or draining.
 func (a *admit) tryAcquire() bool {
 	for {
 		cur := a.n.Load()
-		if cur >= a.limit {
+		if cur&draining != 0 || cur >= a.limit {
 			return false
 		}
 		if a.n.CompareAndSwap(cur, cur+1) {
@@ -35,5 +40,5 @@ func (a *admit) release() {
 }
 
 func (a *admit) inFlight() int {
-	return int(a.n.Load())
+	return int(a.n.Load() &^ draining)
 }

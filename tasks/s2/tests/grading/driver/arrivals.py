@@ -24,6 +24,11 @@ class ClockSample:
         return (abs(other.offset_ns - self.offset_ns) + uncertainty_ns) / 1e6
 
 
+def since(origin_ns):
+    """Milliseconds of the trial that have passed."""
+    return (time.monotonic_ns() - origin_ns) / 1e6
+
+
 def wait_until(target_ns):
     remaining_ns = target_ns - time.monotonic_ns()
     while remaining_ns > 0:

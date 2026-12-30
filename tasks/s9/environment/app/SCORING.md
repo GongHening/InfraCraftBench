@@ -15,18 +15,20 @@ Two environments are used:
 * **Local plans** on loopback with four nodes and releases of about 5 to 45 MiB:
   basic distribution and regression, a hostile fabric (one corrupt peer, 503
   responses and stalled bodies), daemon kills, a failing canary, an operator
-  abort, eviction pressure with an active lease, a mid-rollout re-seal and
-  overlapping canaries for two model aliases of one release. In the last
-  plan, the evaluator compares per-model state, loader metadata and bytes,
-  file identities and proxy records through 60 s after completion.
-* **Graded 24-node plans** run by an external privileged driver on one host, with
-  one container per role and the 268,436,869-byte synthetic release (65 chunks):
+  abort, eviction pressure with an active lease, a mid-rollout re-seal,
+  overlapping canaries for two model aliases of one release, controller kills
+  while events cannot be delivered, and a release that shares chunks with the
+  active one. In the plan with two aliases the evaluator compares per-model state,
+  loader metadata and bytes, file identities and proxy records through 60 s after
+  completion.
+* **Graded 24-node plans** on one host, with one container per role and the
+  268,436,869-byte synthetic release (65 chunks):
   `healthy`, `skew`, `hostile`, `crash`, `origin-errors`. Their raw evidence is
   signed by the evaluator and reduced by the grader.
 
-Every plan runs once with evaluator seed 91019, and the result of a check is the
-result of that run. The seed and a fresh evaluator key determine release bytes.
-The seed also determines fault targets and timing.
+Every plan runs once, and the result of a check is the result of that run. Release
+bytes, fault targets and kill times come from a private seed that is drawn anew for
+every evaluation; your system and the reference it is compared with get the same ones.
 
 A submission tree must not contain symbolic links that leave it, dangling links, sockets, or device files; such a tree scores 0.
 
@@ -64,15 +66,16 @@ For each measured duration, the submission must deliver at least 95% of
 reference performance, equivalently `0.95 × submission_seconds <= reference_seconds`.
 Missing timings do not count as zero or change the reference's functional status.
 
-The evaluator reports each measurement from the single run.
+The evaluator reports each measurement from the single run. It samples most states
+a few times per second, so a duration below 2 s counts as 2 s on both sides.
 
 * Compare the five 24-node plans separately, from the controller's 201 to
   the last node published and active on the pinned root.
 * Measure local deployment, lease close, eviction and resumed publication,
-  daemon readiness and resumed requests. Skip the resumed-request delay only if
-  the reference had already published the required revision at every
-  restart readiness probe. A measured reference delay requires a
-  submission measurement.
+  daemon readiness and resumed requests. The request delay exists only if data
+  still needs to be fetched after readiness. The comparison leaves it out when the
+  reference had published the release at every readiness probe. When the
+  reference reports a value, the submission must report one too.
 * Measure cessation of new requests and restoration of the previous roots
   separately for failed canaries and operator aborts.
 * For shared roots, measure both warmups, both canary groups, A's rollback

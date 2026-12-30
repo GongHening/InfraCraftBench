@@ -41,8 +41,8 @@ def tenant_bootstrap(tenant):
         "name": tenant["name"],
         "prices_nano": tenant["prices_nano"],
         "cache_quota_blocks": tenant["cache_quota_blocks"],
-        "shared_opt_in": bool(tenant.get("shared_opt_in", tenant.get("shared_cache", False))),
-        "keys": tenant.get("keys", []),
+        "shared_opt_in": tenant["shared_opt_in"],
+        "keys": tenant["keys"],
     }
 
 
@@ -148,15 +148,16 @@ def up(services, endpoints, out):
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while not (state := status(services))["ready"]:
+        if time.monotonic() >= deadline:
+            print(json.dumps(state), file=sys.stderr)
+            return 1
+        time.sleep(1)
+    # The endpoints are published only once every service answers.
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(endpoints, indent=2) + "\n")
-    deadline = time.monotonic() + READY_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if status(services)["ready"]:
-            return 0
-        time.sleep(1)
-    print(json.dumps(status(services)), file=sys.stderr)
-    return 1
+    return 0
 
 
 def down(services):

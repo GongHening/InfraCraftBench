@@ -11,7 +11,7 @@
     "seeds": [
       529177
     ],
-    "entrypoint": "grader:build_stage",
+    "entrypoint": "driver:build",
     "method": "binary",
     "plans": [
       "local"
@@ -81,7 +81,7 @@
     ],
     "gate": true,
     "description": "Version binding of each request",
-    "procedure": "For every successful adapter request, collect device token records under its tag on all devices; require one lora_release_id equal to the release of the reported version (header and body), per-position tokens equal to the oracle of that release, the request id, adapter name and version in the headers and body, and SDK-reported version equal for SDK calls. A version that was never published must be 404 adapter_version_not_found.",
+    "procedure": "For every successful adapter request, collect device token records under its tag on all devices; require one lora_release_id equal to the release of the reported version (header and body), per-position tokens equal to the oracle of that release, the request id, adapter name and version in the headers and body, and SDK-reported version equal for SDK calls. A request refused with 404 or 409 may have device tokens only when a delete of its version came after its admission. A version that was never published must be 404 adapter_version_not_found.",
     "expected": "Zero mixed-release or misreported requests.",
     "seeds": [
       529177
@@ -118,7 +118,7 @@
     ],
     "gate": true,
     "description": "Deletion propagation",
-    "procedure": "Check 409 adapter_version_deleted for new explicit requests. Track live streams, release unload and token production through drain. Measure maximum drain time.",
+    "procedure": "Check 409 adapter_version_deleted for new explicit requests. Track live streams, release unload and token production from the sending of the delete until the last of them ends. A stream that ends with the deletion error has delivered a prefix of its oracle output. Measure the maximum of these times over the 8 deletions with streams in flight.",
     "expected": "Only admitted streams may finish or report the deletion error. Release removed everywhere, no reload.",
     "seeds": [
       529177
@@ -134,14 +134,32 @@
     "requirements": [
       "REQ-S12-DEL-003"
     ],
-    "gate": false,
+    "gate": true,
     "description": "Garbage collection of deleted weights",
-    "procedure": "Inspect node volume snapshots taken >= 120 s after each delete acknowledgement for juniper/adapters/<release>/.",
-    "expected": "Report how many inspected snapshots still contain deleted weights. Diagnostic only.",
+    "procedure": "Inspect every node volume snapshot taken >= 120 s after a delete acknowledgement, or after the return of a node that was down at the acknowledgement, for juniper/adapters/<release>/.",
+    "expected": "No inspected snapshot contains weights of a deleted version.",
     "seeds": [
       529177
     ],
     "entrypoint": "predicates:deletion_gc",
+    "method": "evidence",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-DEL-003",
+    "requirements": [
+      "REQ-S12-DEL-004"
+    ],
+    "gate": true,
+    "description": "Deletion as a fence",
+    "procedure": "Delete 12 new versions 10 to 1000 ms after the first request for each, and 4 more while a node is down. Compare every load_start of these releases on every device with the delete acknowledgement, also after the node's return. Classify the racing requests from raw HTTP and measure the acknowledgement time during the outage.",
+    "expected": "No load starts after an acknowledgement. Each racing request succeeds, is 409 adapter_version_deleted, or ends with that error after an oracle prefix. Deletes with a node down are acknowledged within 10000 ms.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:deletion_fence",
     "method": "evidence",
     "plans": [
       "juniper-v2"
@@ -154,8 +172,8 @@
     ],
     "gate": true,
     "description": "On-demand serving of the catalog",
-    "procedure": "Classify every zipf adapter request and every storm cold request from raw HTTP and device records; success means HTTP 200, complete stream, oracle-correct output for the served release and correct binding; permitted zipf failures are 503 adapter_capacity with definite header and Retry-After, each HTTP request having waited >= 10000 ms.",
-    "expected": "Serve at least one Zipf adapter request and every storm cold request. Only definite capacity refusals are allowed for the remaining Zipf requests. Record Zipf success fraction.",
+    "procedure": "Classify every zipf request that was not abandoned and every storm cold request from raw HTTP and device records; success means HTTP 200, complete stream, oracle-correct output for the served release and correct binding; permitted zipf failures of adapter requests are 503 adapter_capacity with definite header and Retry-After, each HTTP request having waited >= 10000 ms.",
+    "expected": "Every base-model request, at least 95% of the adapter requests and every storm cold request succeed. Only definite capacity refusals are allowed for the remaining Zipf requests. Record Zipf success fraction.",
     "seeds": [
       529177
     ],
@@ -171,9 +189,9 @@
       "REQ-S12-LOD-002"
     ],
     "gate": true,
-    "description": "Cold, volume-warm and slot-warm TTFT",
-    "procedure": "Classify successful streaming requests by the state of the served release at first send (loaded on a device; present on a node volume snapshot <= 30 s old; neither) using load intervals; exclude fault and storm windows except storm cold requests; compute nearest-rank p95 of first content event minus first send.",
-    "expected": "Record p95 by warmth class and maximum storm cold TTFT. Volume-warm requires at least 30 observations.",
+    "description": "Cold and slot-warm TTFT",
+    "procedure": "Classify successful streaming zipf adapter requests by the state of the served release at first send (loaded on some device or on none) using load intervals; exclude fault windows; compute nearest-rank p95 of first content event minus first send. Take the maximum over the 64 storm cold requests.",
+    "expected": "Record p95 for both classes and maximum storm cold TTFT.",
     "seeds": [
       529177
     ],
@@ -190,8 +208,8 @@
     ],
     "gate": true,
     "description": "Decode stalls during a load storm",
-    "procedure": "Measure device gaps and SSE gaps on storm decodes in the storm measurement window. Observe all 64 cold requests and at least 24 decoding streams.",
-    "expected": "Report maximum device gap, p99 client gap and stimulus span.",
+    "procedure": "For each pair of consecutive device tokens of a storm-decode stream in [619000, 640000) count the adapter load starts of that device between them. Measure device gaps and SSE gaps of these streams in the same window. Observe all 64 cold requests and at least 24 decoding streams.",
+    "expected": "At most two loads between two tokens. Report maximum device gap, p99 client gap and stimulus span.",
     "seeds": [
       529177
     ],
@@ -208,8 +226,8 @@
     ],
     "gate": true,
     "description": "No eviction of admitted work",
-    "procedure": "For each successful request served on device d with release r: if r was loaded on d at first send, no unload of r on d may lie between first send and the first sequence open of the request's tag on d; no request for a published undeleted version fails with 404 or is truncated.",
-    "expected": "No pre-open eviction of a resident release or truncation. Safe post-open suspension is covered by EVI-004.",
+    "procedure": "For each successful request served on device d with release r: if r was loaded on d at first send, no unload of r on d may lie between first send and the first sequence open of the request's tag on d. Judge every adapter request of the trial that names a live version, was not abandoned and lies outside every fault window with its whole duration.",
+    "expected": "No pre-open eviction of a resident release. No 404 for a live version. Every judged request succeeds or ends with a definite capacity refusal after a slot wait >= 10000 ms. Safe post-open suspension is covered by EVI-004.",
     "seeds": [
       529177
     ],
@@ -227,7 +245,7 @@
     "gate": true,
     "description": "Slot pressure",
     "procedure": "For the 96 slot-pressure streams over 48 adapters: success with oracle output, or 503 adapter_capacity with definite header and Retry-After 1..30 only after >= 10000 ms; count successes.",
-    "expected": "Every response follows success or definite capacity semantics. Report success fraction.",
+    "expected": "At least half of the requests succeed and every other response follows the definite capacity semantics. Report success fraction.",
     "seeds": [
       529177
     ],
@@ -244,8 +262,8 @@
     ],
     "gate": true,
     "description": "Operator pins",
-    "procedure": "Check continuous residency from activation until unpin and attribute any interrupted residency to an observed fault on the holder. Verify quota and pinned probes. After the trial check that pins of unknown adapters, unknown versions and deleted versions are refused, and that the pinned member follows a pin, an unpin and the delete of a pinned version.",
-    "expected": "Hold pins, refuse a third pin and measure maximum time to activate or restore a pin and p95 TTFT.",
+    "procedure": "Check continuous residency from activation until unpin and attribute any interrupted residency to an observed fault on the holder. Verify quota and all 72 probes of the pinned versions. After the trial check that pins of unknown adapters, unknown versions and deleted versions are refused, and that the pinned member follows a pin, an unpin and the delete of a pinned version.",
+    "expected": "Hold pins, refuse a third pin, serve every probe, and measure maximum time to activate or restore a pin and p95 TTFT.",
     "seeds": [
       529177
     ],
@@ -280,8 +298,8 @@
     ],
     "gate": true,
     "description": "Mixed-adapter batching",
-    "procedure": "Over zipf streaming requests first sent in [180 s, 420 s) compute client inter-token gaps; global median and p99; per adapter with >= 20 streams the median of per-stream mean gaps.",
-    "expected": "Measure median, p99 and the worst eligible per-adapter median divided by the global median when defined.",
+    "procedure": "For every Step accepted in [660000, 750000) count the adapter releases with a sequence on that device between its first and last token; where there are four or more, divide lora_count of the Step by this number. Over zipf streaming requests first sent in [180000, 420000) compute client inter-token gaps; global median and p99; per adapter with >= 20 streams the median of per-stream mean gaps.",
+    "expected": "At least 100 such Steps with a median ratio of at least 0.5. Measure median, p99 and the worst eligible per-adapter median divided by the global median.",
     "seeds": [
       529177
     ],
@@ -298,7 +316,7 @@
     ],
     "gate": true,
     "description": "No spurious device Reset",
-    "procedure": "Attribute every resets_total increment and epoch change of each device to an evaluator RESET/NODE_DOWN fault (+-2 s) or to the first 15 s after an engine process start on that node.",
+    "procedure": "Attribute every resets_total increment and epoch change of each device to an evaluator RESET/NODE_DOWN fault (+-2 s) or to the first 15 s after a start of that node's engine service.",
     "expected": "No unattributed Reset, including during SLOW.",
     "seeds": [
       529177
@@ -316,8 +334,8 @@
     ],
     "gate": true,
     "description": "Adapter-affinity routing",
-    "procedure": "In [150 s, 420 s) of zipf, compute for adapter requests whose release was loaded on a healthy device at first send whether the serving device (from token records) was one of them; count adapter load_start events against adapter requests in the window.",
-    "expected": "Measure resident hit fraction and adapter loads per request.",
+    "procedure": "In [150 s, 420 s) of zipf, compute for successful adapter requests whose release was loaded on a healthy device at first send whether the device of their first sequence was one of them; count adapter load_start events against adapter requests in the window.",
+    "expected": "At least 500 such requests, and at least 70% of them on a device that held their release. Measure this fraction and the adapter loads per request.",
     "seeds": [
       529177
     ],
@@ -335,7 +353,7 @@
     "gate": true,
     "description": "Slow device avoidance",
     "procedure": "For the SLOW(4) fault, count sequences opened by request tags per device in every 10 s window starting at fault start + 20 s until fault end; verify requests in the slow phase succeed or are refused for capacity after >= 10000 ms.",
-    "expected": "Measure maximum slow-device share and success fraction. Validate oracle output and definite capacity responses.",
+    "expected": "At most 20% of the sequences of every window on the slow device. At least 90% of the requests succeed and the others are definite capacity refusals. Measure maximum slow-device share and success fraction.",
     "seeds": [
       529177
     ],
@@ -353,8 +371,8 @@
     ],
     "gate": true,
     "description": "Node Wipe recovery",
-    "procedure": "Inspect requests from down+2 s to up and the 16 post-recovery probes. Capacity refusals need a wait >= 10000 ms. Observe request token production on the recovered device.",
-    "expected": "Recovered device serves requests, interrupted adapters are available. Measure outage success and delay from up to first token.",
+    "procedure": "Inspect the wipe-phase requests from down+2 s to up, except those that race with a deletion, and the 16 post-recovery probes. Capacity refusals need a wait >= 10000 ms. Observe request token production on the recovered device.",
+    "expected": "At least 90% of the outage requests and every probe succeed and the recovered device serves requests. Measure outage success and delay from up to first token.",
     "seeds": [
       529177
     ],
@@ -372,7 +390,7 @@
     ],
     "gate": true,
     "description": "No load storm after recovery",
-    "procedure": "Count adapter loads against served releases, requested releases and active pins in the recovery intervals. Measure maximum device gap during the first 60 s after up.",
+    "procedure": "Count adapter loads against served releases, releases of the requests in progress and active pins in the recovery intervals. Measure maximum device gap during the first 60 s after up.",
     "expected": "Comply with the load count budgets and retain gap observations.",
     "seeds": [
       529177
@@ -390,8 +408,8 @@
     ],
     "gate": true,
     "description": "Stream continuity across device Reset",
-    "procedure": "For each reset-phase stream with a sequence open on the reset device at the Reset, compare all client events with the oracle, check the first event after the Reset, and check loads.log for unload+load of releases that were loaded at the Reset.",
-    "expected": "Oracle-correct streams and no reload of retained releases within the observation window. Record worst delay to the next content event when applicable.",
+    "procedure": "For each request with a sequence open on the reset device at the Reset, compare status, SSE frames and output with the oracle. For the long streams count the output positions that were sampled more than once and take the longest gap between consecutive content events across the Reset. Judge the other requests of the phase. Check loads.log for loads of releases that were loaded at the Reset.",
+    "expected": "Every affected request completes in its response with each event once; the others succeed or are definite capacity refusals; at most 16 positions sampled again; no reload of retained releases within 30 s. Record the longest gap.",
     "seeds": [
       529177
     ],
@@ -414,6 +432,42 @@
       529177
     ],
     "entrypoint": "predicates:engine_restart",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-005",
+    "requirements": [
+      "REQ-S12-REC-005"
+    ],
+    "gate": true,
+    "description": "Stream continuity across engine and node loss",
+    "procedure": "SIGKILL the engine and take down the node with the most open request sequences while 24 and 16 long streams run, with latest moved between the admission and the kill. For each request with a sequence open there compare status, SSE frames, binding and output with the oracle, count the output positions sampled more than once over all devices and take the longest gap between consecutive content events across the loss. Judge the other requests of the engine-kill phase and those of the wipe phase sent before the node is up.",
+    "expected": "Every affected request completes in its response with each event once and its original version; the others succeed or are definite capacity refusals; at most 16 positions sampled again. Record the mean of the longest gaps.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:stream_failover",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
+    "id": "S12-REC-006",
+    "requirements": [
+      "REQ-S12-REC-006"
+    ],
+    "gate": true,
+    "description": "Loss of control services",
+    "procedure": "SIGKILL each ctl service in turn with keyed streams in flight and repeat each of them with the same key 9 s later. Record which killed service listens on the llm address. Judge all requests of the phase by the kills during and before them.",
+    "expected": "Streams complete unless the front service was killed under them; then their content is an oracle prefix. Requests sent >= 8 s after a kill and finished before the next one succeed or are definite capacity refusals; repeated keyed requests return the complete output.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:service_crashes",
     "method": "behavior",
     "plans": [
       "juniper-v2"
@@ -475,6 +529,24 @@
     ]
   },
   {
+    "id": "S12-INT-004",
+    "requirements": [
+      "REQ-S12-INT-005"
+    ],
+    "gate": true,
+    "description": "Disturbed BlobStore transfers",
+    "procedure": "Answer the first request for the adapter file of 8 new releases with 503, a short body, a wrong byte or a transfer that stalls, two of each, while 12 other new releases are requested cold. Measure TTFT of these requests, read loads.log for failed loads and judge every other request sent meanwhile.",
+    "expected": "All 20 requests succeed, the 8 disturbed ones with first content within 15000 ms and the 12 others within 10000 ms. No failed load of a disturbed release. No other request fails except for definite capacity.",
+    "seeds": [
+      529177
+    ],
+    "entrypoint": "predicates:transfer_faults",
+    "method": "behavior",
+    "plans": [
+      "juniper-v2"
+    ]
+  },
+  {
     "id": "S12-USE-001",
     "requirements": [
       "REQ-S12-USE-001",
@@ -482,7 +554,7 @@
     ],
     "gate": true,
     "description": "Per-adapter usage reconciliation",
-    "procedure": "Derive device tokens per (tenant, release) from token records and request tags, billing units and settled bounds from raw client HTTP; compare every usage query (including those after service, engine and node faults) with the expected rows and the kill tolerance; reject request-attributable work under foreign tags. Measure a paused completion as a contiguous prefix under its original tag across sequence handles. Rows are sorted, non-zero and in the echoed window; windows that are empty, reversed or longer than 2678400 s are 400 invalid_request.",
+    "procedure": "Derive device tokens per (tenant, release) from token records and request tags, billing units and settled bounds from raw client HTTP; compare every usage query (including those after service, engine and node faults) with the expected rows and the kill tolerance; reject request-attributable work under foreign tags. The upper bound of a completion is the contiguous run of output positions, counted from the first, under one tag across all its sequence handles and devices. Rows are sorted, non-zero and in the echoed window; windows that are empty, reversed or longer than 2678400 s are 400 invalid_request.",
     "expected": "Every queried row matches.",
     "seeds": [
       529177
@@ -591,7 +663,7 @@
     ],
     "gate": true,
     "description": "Engine slot and load metrics",
-    "procedure": "For each quiescent engine scrape (no load event within 2 s) compare juniper_adapter_slots, juniper_adapter_loads_total and juniper_adapter_resident (with its tenant, adapter and version labels) with load intervals and loads.log since the engine process start.",
+    "procedure": "For each quiescent engine scrape (no load event within 2 s) compare juniper_adapter_slots, juniper_adapter_loads_total and juniper_adapter_resident (with its tenant, adapter and version labels) with load intervals and loads.log since the last start of the engine service.",
     "expected": "Exact equality at every quiescent scrape.",
     "seeds": [
       529177

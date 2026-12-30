@@ -5,13 +5,48 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import time
 
-import torch.distributed as dist
 from heron_workload.state import SHARD_FILES, capture_stage, read_shard, restore_stage, write_shard
+
+from . import comm
+from .config import GLOBAL_BATCH, SUPPORTED_SEQ_LENS
+
+
+def integer(low, high=2 ** 63 - 1):
+    return lambda value: type(value) is int and low <= value <= high
+
+
+def text(pattern):
+    return lambda value: type(value) is str and re.fullmatch(pattern, value) is not None
+
+
+def mapping(fields):
+    """An object with exactly these fields, each of which meets its own condition."""
+    return lambda value: (type(value) is dict and value.keys() == fields.keys()
+                          and all(valid(value[name]) for name, valid in fields.items()))
+
+
+# checkpoint-manifest.schema.json, with the stage order and the file set that checkpoint.md requires.
+valid_file = mapping({'name': SHARD_FILES.__contains__, 'bytes': integer(1), 'sha256': text('[0-9a-f]{64}')})
+valid_shard = mapping({
+    'stage': integer(0, 3), 'dir': text('shards/[0-9]{8}/[A-Za-z0-9._-]{1,64}/stage-[0-3]'),
+    'files': lambda files: (type(files) is list and all(map(valid_file, files))
+                            and sorted(item['name'] for item in files) == sorted(SHARD_FILES))})
+valid_manifest = mapping({
+    'format': text('heron-checkpoint-manifest-v2'), 'job_id': text('j-[0-9a-f]{12}'),
+    'attempt_id': text('[A-Za-z0-9._-]{1,64}'), 'step': integer(0), 'next_step': integer(1), 'stages': integer(4, 4),
+    'global_batch': integer(GLOBAL_BATCH, GLOBAL_BATCH), 'schedule': text('1f1b|gpipe'), 'seed': integer(0),
+    'micro_batches': integer(1, GLOBAL_BATCH), 'max_steps': integer(1, 100000),
+    'seq_len': lambda value: type(value) is int and value in SUPPORTED_SEQ_LENS, 'created_unix_ms': integer(0),
+    'shards': lambda shards: (type(shards) is list and all(map(valid_shard, shards))
+                              and [shard['stage'] for shard in shards] == [0, 1, 2, 3])})
+
+
+def shard_dir(step, attempt, stage):
+    return f'shards/{step:08d}/{attempt}/stage-{stage}'
 
 
 def sync(path):
@@ -37,8 +72,8 @@ def publish(path, temporary, document):
     sync(path.parent)
 
 
-class InvalidManifest(ValueError):
-    pass
+class InvalidManifest(Exception):
+    """Its text is one of the reasons of checkpoint.md."""
 
 
 class StageCheckpointer:
@@ -50,58 +85,45 @@ class StageCheckpointer:
     def _identity(self, step, attempt):
         return {'format': 'heron-checkpoint-manifest-v2', 'job_id': self.cfg.job_id,
                 'attempt_id': attempt, 'step': step, 'next_step': step + 1, 'stages': self.cfg.stages,
-                'global_batch': 32, 'schedule': self.cfg.spec.schedule, **self.cfg.spec.codec_identity()}
+                'global_batch': GLOBAL_BATCH, 'schedule': self.cfg.spec.schedule, **self.cfg.spec.codec_identity()}
 
     def _validate(self, path):
+        """Return a manifest that can be restored. The first reason of checkpoint.md that applies rejects it."""
+        step = int(path.stem)
         try:
-            record = json.loads(path.read_text())
-            step, attempt = int(path.stem), record['attempt_id']
-            if not isinstance(attempt, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', attempt) or attempt in ('.', '..'):
+            manifest = json.loads(path.read_text())
+            if not valid_manifest(manifest):
                 raise InvalidManifest('schema')
-            identity = self._identity(step, attempt)
-            if set(record) != set(identity) | {'created_unix_ms', 'shards'}:
-                raise InvalidManifest('schema')
-            if any(type(record[k]) is not type(v) or record[k] != v for k, v in identity.items()):
+            attempt, shards = manifest['attempt_id'], manifest['shards']
+            if (any(manifest[name] != value for name, value in self._identity(step, attempt).items())
+                    or any(shard['dir'] != shard_dir(step, attempt, shard['stage']) for shard in shards)):
                 raise InvalidManifest('identity_mismatch')
-            if type(record['created_unix_ms']) is not int or record['created_unix_ms'] < 0:
-                raise InvalidManifest('schema')
-            if [x['stage'] for x in record['shards']] != list(range(self.cfg.stages)):
-                raise InvalidManifest('schema')
-            for stage, shard in enumerate(record['shards']):
-                directory = f'shards/{step:08d}/{attempt}/stage-{stage}'
-                if (set(shard) != {'dir', 'stage', 'files'} or shard['dir'] != directory
-                        or sorted(i['name'] for i in shard['files']) != sorted(SHARD_FILES)):
-                    raise InvalidManifest('schema')
-                for item in shard['files']:
-                    if (set(item) != {'name', 'bytes', 'sha256'} or type(item['bytes']) is not int
-                            or item['bytes'] <= 0 or not re.fullmatch('[a-f0-9]{64}', item['sha256'])):
-                        raise InvalidManifest('schema')
-                    target = self.root / directory / item['name']
-                    info = target.lstat()
-                    if not stat.S_ISREG(info.st_mode):
-                        raise InvalidManifest('missing_file')
-                    if info.st_size != item['bytes']:
-                        raise InvalidManifest('size_mismatch')
-                    if digest(target) != item['sha256']:
-                        raise InvalidManifest('checksum_mismatch')
-                extra = json.loads((self.root / directory / 'extra.json').read_text())
-                fields = {**self.cfg.spec.codec_identity(), 'stage': stage, 'stages': self.cfg.stages,
-                          'completed_step': step, 'next_step': step + 1, 'global_batch': 32,
-                          'dataset_manifest_sha256': self.state['dataset_manifest_sha256']}
-                if any(extra.get(k) != v for k, v in fields.items()):
+            files = [(self.root / shard['dir'] / item['name'], item) for shard in shards for item in shard['files']]
+            if not all(stat.S_ISREG(file.lstat().st_mode) for file, _ in files):
+                raise InvalidManifest('missing_file')
+            if any(file.stat().st_size != item['bytes'] for file, item in files):
+                raise InvalidManifest('size_mismatch')
+            if any(digest(file) != item['sha256'] for file, item in files):
+                raise InvalidManifest('checksum_mismatch')
+            for shard in shards:
+                extra = json.loads((self.root / shard['dir'] / 'extra.json').read_text())
+                expected = {**self.cfg.spec.codec_identity(), 'stage': shard['stage'], 'stages': self.cfg.stages,
+                            'completed_step': step, 'next_step': step + 1, 'global_batch': GLOBAL_BATCH,
+                            'dataset_manifest_sha256': self.state['dataset_manifest_sha256']}
+                if type(extra) is not dict or any(extra.get(name) != value for name, value in expected.items()):
                     raise InvalidManifest('identity_mismatch')
-        except FileNotFoundError as error:
+        except (FileNotFoundError, NotADirectoryError) as error:
             raise InvalidManifest('missing_file') from error
-        except (KeyError, TypeError, json.JSONDecodeError) as error:
+        except ValueError as error:  # not JSON, or not even UTF-8
             raise InvalidManifest('schema') from error
-        return record
+        return manifest
 
     def restore(self):
-        selected = [None]
+        manifest = None
         if self.cfg.is_first:
             for path in sorted(self.manifests.glob('[0-9]' * 8 + '.json'), reverse=True):
                 try:
-                    selected[0] = self._validate(path)
+                    manifest = self._validate(path)
                     break
                 except InvalidManifest as error:
                     # The controller reconciles these durable notifications even
@@ -109,8 +131,7 @@ class StageCheckpointer:
                     meta = self.root / 'meta' / f'rejected-{self.cfg.attempt_id}-{path.stem}.json'
                     publish(meta, meta.with_suffix('.tmp'), {'step': int(path.stem), 'reason': str(error),
                             'attempt_id': self.cfg.attempt_id})
-        dist.broadcast_object_list(selected, src=0)
-        manifest = selected[0]
+        manifest = comm.broadcast(manifest)
         if manifest is None:
             return None, 0
         shard = self.root / manifest['shards'][self.cfg.stage]['dir']
@@ -121,7 +142,7 @@ class StageCheckpointer:
             return False
         snapshot = capture_stage(self.state, step)
         self.audit.checkpoint_ready(step)
-        relative = f'shards/{step:08d}/{self.cfg.attempt_id}/stage-{self.cfg.stage}'
+        relative = shard_dir(step, self.cfg.attempt_id, self.cfg.stage)
         directory = self.root / relative
         write_shard(directory, snapshot)
         del snapshot
@@ -130,15 +151,16 @@ class StageCheckpointer:
             path = directory / name
             sync(path)
             files.append({'name': name, 'bytes': path.stat().st_size, 'sha256': digest(path)})
-        for path in (directory, directory.parent, directory.parent.parent, self.root / 'shards', self.root):
+        for path in (directory, directory.parent, directory.parent.parent, self.root / 'shards', self.root,
+                     self.root.parent):
             sync(path)
         self.audit.checkpoint_staged(step, directory)
-        shards = [None] * self.cfg.stages if self.cfg.is_first else None
-        dist.gather_object({'stage': self.cfg.stage, 'dir': relative, 'files': files}, shards, dst=0)
+        shards = comm.gather({'stage': self.cfg.stage, 'dir': relative, 'files': files}, self.cfg.stage,
+                             self.cfg.stages)
         if self.cfg.is_first:
             manifest = {**self._identity(step, self.cfg.attempt_id), 'created_unix_ms': time.time_ns() // 1_000_000,
                         'shards': shards}
             publish(self.manifests / f'{step:08d}.json', self.manifests / f'.tmp-{step:08d}-{self.cfg.attempt_id}', manifest)
             sync(self.root)
-        dist.barrier()
+        comm.barrier()
         return True

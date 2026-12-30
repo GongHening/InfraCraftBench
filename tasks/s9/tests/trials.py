@@ -48,11 +48,11 @@ LINK = 125_000_000
 
 
 class TrialFaults(Faults):
-    def __init__(self, plan, seed):
+    def __init__(self, plan, seed, schedule):
         super().__init__(seed)
         self.plan = plan
         self.window = None
-        self.schedule = random.Random(f"origin:{seed}")
+        self.schedule = schedule
         self.nodes = {n: TokenBucket(LINK) for n in NODES}
         self.sends = {n: TokenBucket(LINK) for n in NODES}
 
@@ -149,11 +149,12 @@ def calibration_samples(left, right, request, packet):
 class Trial:
     def __init__(self, platform, work, plan, seed, nonce):
         self.work, self.plan, self.seed = work, plan, seed
-        self.rng = random.Random(f"{seed}:{plan}")
+        # Fault targets, kill times and injections cannot be predicted from the public seed.
+        self.rng = random.Random(oracle.derive_key(nonce, seed, plan, "roles"))
         self.crash_targets = self.rng.sample(list(NODES[2:]), 3) if plan == "crash" else []
         self.roles = RoleSet(platform, work, Clock(), self.crash_targets[0] if self.crash_targets else None)
         self.clock = self.roles.clock
-        self.faults = TrialFaults(plan, seed)
+        self.faults = TrialFaults(plan, seed, random.Random(oracle.derive_key(nonce, seed, plan, "origin")))
         self.token = secrets.token_hex(24)
         self.key = oracle.derive_key(nonce, seed, "v2")
         self.before = make_release(oracle.derive_key(nonce, seed, "v1"), "v1")
@@ -249,20 +250,20 @@ class Trial:
             if uploaded["status"] != 200 or body.get("root") != release.root:
                 raise SubmissionFailure(f"origin did not seal the release under its root: {uploaded}")
         self.rollout(self.before, initial=True)
-
-        def active(node):
-            for _ in range(3):
-                status, body, _ = sample_get(f"{r.url(node)}/v1/models/{MODEL}/active", timeout=3)
-                if status is not None:
-                    break
-            return {"node": node, "t": self.clock.now(), "status": status, "root": as_object(body).get("root")}
         with ThreadPoolExecutor(max_workers=12) as pool:
-            warmup_active = list(pool.map(active, NODES))
+            warmup_active = list(pool.map(self.active, NODES))
         self.observed["warmup_active"] = warmup_active
         if any(row["status"] != 200 or row["root"] != self.before.root for row in warmup_active):
             raise SubmissionFailure("the warmup rollout completed, but not every node is active on its root")
         self.publication = Publication(self.roles, self.release, NODES)
         self.publication.start()
+
+    def active(self, node):
+        for _ in range(3):
+            status, body, _ = sample_get(f"{self.roles.url(node)}/v1/models/{MODEL}/active", timeout=3)
+            if status is not None:
+                break
+        return {"node": node, "t": self.clock.now(), "status": status, "root": as_object(body).get("root")}
 
     def reseal(self):
         name = "layers-03.bin"
@@ -292,11 +293,14 @@ class Trial:
             targets = self.crash_targets
             for n in targets:
                 self.faults.throttle_src(n, MODEL_BYTES / 38)
-            self.observed["crash"] = {"targets": targets, "power_loss": targets[0], "cuts": []}
+            # The power loss waits up to 10 s for unsynced data. At this rate that is 26% of the
+            # download, so the first kill still comes before 70%.
+            shares = {n: (self.rng.uniform(.30, .40), self.rng.uniform(.70, .80)) for n in targets}
+            self.observed["crash"] = {"targets": targets, "power_loss": targets[0], "shares": shares, "cuts": []}
 
     def crash_target(self, n, base, stop):
-        """Kill one daemon at 30% and at 70% of its download, however long the other probes take."""
-        for kills, share in enumerate((0.30, 0.70)):
+        """Kill one daemon twice during its download, however long the other probes take."""
+        for kills, share in enumerate(self.observed["crash"]["shares"][n]):
             while self.received(n) - base[n] < share * MODEL_BYTES:
                 if stop.wait(.1):
                     return
@@ -305,6 +309,7 @@ class Trial:
     def restart(self, n, kills, base):
         power_cut = kills == 0 and n == self.observed["crash"]["power_loss"]
         if power_cut:
+            armed = self.clock.now()
             self.roles.power.arm()
             dirty_witness = self.roles.power.wait_dirty()
         before = self.nic(n)
@@ -312,20 +317,36 @@ class Trial:
         detail = {"node": n, "ordinal": kills + 1, "t": began, "wire_bytes": before,
                   "proxy_bytes": self.proxy_totals()[n] - base[n]}
         if power_cut:
-            pid, members = self.roles.signal_power_cut(n)
-            discarding_at = self.clock.now()
-            detail["cut"] = self.roles.power.discard(self.seed)
-            detail["cut"].update(t_request=discarding_at, t_ack=self.clock.now())
-            self.roles.verify_exit(n, pid, began, members)
-            detail["cut"]["armed_witness"] = dirty_witness
-            detail["cut"]["target_process_exited"] = True
-            self.roles.event(n, "cache-discard", pid, dropped_bytes=detail["cut"]["operation"]["dropped_bytes"])
+            detail["cut"] = dict(self.cut_power(n, began), t_armed=armed, armed_witness=dirty_witness)
         else:
             self.roles.stop(n)
         time.sleep(max(0, 2.1 - (self.clock.now() - began)))
         self.roles.start(n)
         self.observed["crash"]["cuts"].append(detail)
         return before
+
+    def cut_power(self, n, began):
+        pid, members = self.roles.signal_power_cut(n)
+        discarding_at = self.clock.now()
+        cut = self.roles.power.discard(self.seed)
+        cut.update(t_request=discarding_at, t_ack=self.clock.now())
+        self.roles.verify_exit(n, pid, began, members)
+        cut["target_process_exited"] = True
+        self.roles.event(n, "cache-discard", pid, dropped_bytes=cut["operation"]["dropped_bytes"])
+        return cut
+
+    def final_power_loss(self):
+        """Cut the power of the same node after the rollout. What it has reported must have reached the disk."""
+        n = self.observed["crash"]["power_loss"]
+        before, began = self.nic(n), self.clock.now()
+        cut = self.cut_power(n, began)
+        self.cnt[n] += before
+        names = self.roles.power.name_changes()
+        time.sleep(max(0, 2.1 - (self.clock.now() - began)))
+        self.roles.start(n)
+        ready = self.clock.now()
+        self.observed["crash"]["final_cut"] = {"node": n, "t": began, "cut": cut, "names": names, "t_ready": ready,
+                                               "active": self.active(n)}
 
     def rollout(self, release, initial=False):
         if not initial:
@@ -449,6 +470,8 @@ class Trial:
         try:
             if self.stage("setup", self.setup) and self.stage("rollout", self.rollout, self.release):
                 terminal = self.observed["rollout"]["terminal_t"]
+                if self.plan == "crash":
+                    self.stage("power loss", self.final_power_loss)
                 self.stage("loader", self.loader_probes, terminal)
                 # Origin bytes count until 60 s after the terminal state, whatever became of the probes.
                 time.sleep(max(0, terminal + FINAL_TAIL - self.clock.now()))
@@ -523,10 +546,9 @@ def signable(payload):
 
 def main():
     args.out.mkdir(exist_ok=True)
-    key = secrets.token_bytes(32)
-    # This v3 corpus domain separator is part of the reproducible workload.
-    # The domain separator fixes the corpus bytes for this profile.
-    nonce = hmac.new(key, b"conwaybench/S9/single-host-v3/corpus", hashlib.sha256).digest()
+    key = hmac.digest(bytes.fromhex(os.environ["CB_S9_PAIR_SEED"]), b"24-node plans", hashlib.sha256)
+    # The key signs the evidence. Releases, roles and faults follow from a second value derived from it.
+    nonce = hmac.digest(key, b"corpus", hashlib.sha256)
     key_file = args.out / "evaluator.key"
     fd = os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "wb") as stream:

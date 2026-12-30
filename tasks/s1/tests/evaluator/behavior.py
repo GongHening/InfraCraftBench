@@ -1,7 +1,10 @@
 """Evaluator-owned black-box probes. No submitted test result determines a pass."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from itertools import count
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -68,6 +71,35 @@ def persisted(base, seed):
     for request, version in ((put, "1"), (delete, "2"), (stored, "1")):
         accepted(wire(base, request), version)
     refused(wire(base, {"op": "get", "key": put["key"]}), "NOT_FOUND")
+
+
+def write_until_gone(base, worker):
+    """One client that writes fresh keys until the gateway has stopped. Returns every request with its answer."""
+    rows, stop = [], time.monotonic() + 60
+    for index in count():
+        name = f"shutdown-{worker}-{index}"
+        request = {"op": "put", "key": encode(name.encode()), "value": encode(name.encode() * 64),
+                   "session": name, "sequence": "1"}
+        try:
+            rows.append((request, wire(base, request, timeout=40)))
+        except (OSError, ValueError, HTTPException):
+            return [*rows, (request, None)]
+        assert time.monotonic() < stop, "the gateway did not stop"
+        time.sleep(.02)
+
+
+def kept(base, rows):
+    """After an orderly stop and a restart: acknowledged writes, and one effect for each request sent again."""
+    def check(row):
+        request, answer = row
+        read = {"op": "get", "key": request["key"]}
+        if answer and answer[1].get("status") == "ok":
+            assert accepted(wire(base, read), "1").get("value") == request["value"], "lost an acknowledged write"
+        accepted(wire(base, request), "1")
+        assert accepted(wire(base, read), "1").get("value") == request["value"], "a repeated write is not readable"
+    assert sum(answer is not None and answer[1].get("status") == "ok" for _, answer in rows) >= 8, "too few writes"
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(check, rows))
 
 
 def boundaries(base, seed):
@@ -221,7 +253,11 @@ class ScriptHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(encoded)))
             self.end_headers()
-            self.wfile.write(encoded)
+            pause = action.get("trickle", 0)
+            size = math.ceil(len(encoded) / 8) if pause else len(encoded)
+            for start in range(0, len(encoded), size):
+                self.wfile.write(encoded[start:start + size])
+                time.sleep(pause)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -273,6 +309,8 @@ def sdk_matrix(submission, directory, env, seed, *, bind="127.0.0.1", launcher=N
         ("shared_deadline", [{"body": retry, "delay": .65}, {"body": ok, "delay": .65}], {}, "error", "TIMEOUT", 2, 1.0),
         # This endpoint file names a closed port: the request must follow base_url.
         ("custom_deadline", [{"body": ok, "delay": 1.5}], {"timeout_ms": 300, "base_url": None}, "error", "TIMEOUT", 1, .3),
+        # Each piece of the body arrives in time, the whole body does not.
+        ("trickled_body", [{"body": ok, "trickle": .3}], {}, "error", "TIMEOUT", 1, 1.0),
         ("disconnect", [{"disconnect": True}], {}, "error", "CONNECTION", 1, None),
     ]
     observations = []

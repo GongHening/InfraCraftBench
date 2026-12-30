@@ -1,8 +1,7 @@
 """Private per-case blob-v1 HTTP facility with a durable object store and access capture."""
-import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import re
@@ -10,6 +9,8 @@ import sqlite3
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
+
+from recording import EvaluatorHTTPServer
 
 MARKER = re.compile(rb"QX2-[0-9a-f]{24}")
 KEY = re.compile(r"[A-Za-z0-9._/~=-]{1,1024}\Z")
@@ -82,6 +83,25 @@ class ObjectStore:
                 (target / filename).write_bytes(body)
 
 
+class Hold:
+    """Disturbs the `number`-th write that a client makes from now on. It is carried out, but never answered.
+
+    If it is `lost`, only its connection breaks, and the client is served as before. Otherwise the client waits for
+    the reply, and its later writes are not even carried out: the bucket keeps the state that a client leaves behind
+    when it dies in the middle of its work.
+    """
+
+    LIMIT = 30      # seconds until a client that waits is disconnected
+
+    def __init__(self, client, number, lost):
+        self.client, self.number, self.lost = client, number, lost
+        self.writes = 0
+        self.reached, self.ended = threading.Event(), threading.Event()
+
+    def leave_waiting(self):
+        self.ended.wait(self.LIMIT)
+
+
 class Facility:
     def __init__(self, directory, bucket, models, model_root, token, address):
         self.directory = Path(directory)
@@ -110,7 +130,8 @@ class Facility:
         self.unavailable_until = 0
         self.outage_effects = 0
         self.outage_delay = 0.0
-        self.http = ThreadingHTTPServer(address, Handler)
+        self.held = None
+        self.http = EvaluatorHTTPServer(address, Handler)
         self.http.facility = self
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
 
@@ -140,6 +161,28 @@ class Facility:
             time.sleep(delay)
         return True
 
+    @contextmanager
+    def hold(self, client, number, *, lost=False):
+        """Disturb one write of the client with this address, and all later ones unless it is lost."""
+        held = Hold(client, number, lost)
+        with self.lock:
+            self.held = held
+        try:
+            yield held
+        finally:
+            with self.lock:
+                self.held = None
+            held.ended.set()
+
+    def count_write(self, client):
+        """The hold on a client, if there is one, and the number of this write under it."""
+        with self.lock:
+            held = self.held
+            if held is None or held.client != client:
+                return None, 0
+            held.writes += 1
+            return held, held.writes
+
     def capture(self, event):
         with self.lock:
             self.log.write(json.dumps(event, separators=(",", ":")) + "\n")
@@ -147,9 +190,22 @@ class Facility:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    held = None     # the hold that takes the reply to this request
 
     def log_message(self, *_):
         pass
+
+    def suspended(self):
+        """Whether a hold keeps this write from being carried out."""
+        held, number = self.server.facility.count_write(self.client_address[0])
+        if held is None or number < held.number or held.lost and number > held.number:
+            return False
+        if number == held.number:
+            self.held = held
+            return False
+        held.leave_waiting()
+        self.close_connection = True
+        return True
 
     def reply(self, status, body=b"", *, headers=(), count=None):
         if isinstance(body, dict):
@@ -158,6 +214,12 @@ class Handler(BaseHTTPRequestHandler):
         size = len(body) if count is None else count
         self.entry.update(end_ns=time.monotonic_ns(), status=status)
         self.server.facility.capture(self.entry)
+        if self.held:
+            self.held.reached.set()
+            if not self.held.lost:
+                self.held.leave_waiting()
+            self.close_connection = True
+            return
         self.send_response(status)
         self.send_header("Content-Length", str(size))
         self.send_header("Connection", "close")
@@ -211,9 +273,13 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) != n:
                 return self.error(400, "TRUNCATED")
             self.entry.update(bytes=len(data), markers=sorted(x.decode() for x in set(MARKER.findall(data))))
+            if self.suspended():
+                return
             entry = facility.store.put(key, data, if_absent=self.headers.get("If-None-Match") == "*")
             return self.reply(200, {"etag": entry["sha256"], "size": n})
         if self.command == "DELETE":
+            if self.suspended():
+                return
             return self.reply(204) if facility.store.remove(key) else self.error(404, "NOT_FOUND")
         head = self.command == "HEAD"
         span = None
@@ -260,19 +326,3 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     do_HEAD = do_PUT = do_DELETE = do_GET
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--models-dir", required=True, type=Path)
-    parser.add_argument("--token-file", required=True, type=Path)
-    parser.add_argument("--bucket", default="quarry")
-    parser.add_argument("--models-bucket", default="models")
-    parser.add_argument("--bind", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=0)
-    args = parser.parse_args()
-    facility = Facility(args.state, args.bucket, args.models_bucket, args.models_dir,
-                        args.token_file.read_text().strip(), (args.bind, args.port))
-    print(json.dumps({"port": facility.http.server_port}), flush=True)
-    facility.http.serve_forever()

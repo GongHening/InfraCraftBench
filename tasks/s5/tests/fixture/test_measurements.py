@@ -5,9 +5,36 @@ from pathlib import Path
 import unittest
 
 if __package__:
-    from .measurements import FIELDS, aggregate, fold_trials, foreground, migration, repair_diagnostics, verify_alerts
+    from .measurements import (FIELDS, FLOORS, MIGRATION_FLOOR_S, aggregate, fold_trials, foreground, migration,
+                               repair_diagnostics, verify_alerts)
 else:
-    from measurements import FIELDS, aggregate, fold_trials, foreground, migration, repair_diagnostics, verify_alerts
+    from measurements import (FIELDS, FLOORS, MIGRATION_FLOOR_S, aggregate, fold_trials, foreground, migration,
+                              repair_diagnostics, verify_alerts)
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECKS = {row["id"]: row for row in json.loads((ROOT / "grading/checks.json").read_text())}
+SEEDS = json.loads((ROOT / "profile.json").read_text())["seeds"]
+MANIFEST = json.loads((ROOT / "performance.json").read_text())
+
+
+def cohort(*measurements):
+    """Native results and trials in which every metric has one of the given values per seed."""
+    trials, local = {}, {}
+    for check, fields in FIELDS.items():
+        for plan in CHECKS[check]["plans"]:
+            for seed, measurement in zip(SEEDS, measurements):
+                detail = {}
+                for path in fields.values():
+                    dest = detail
+                    *parts, last = path.split(".")
+                    for key in parts:
+                        dest = dest.setdefault(key, {})
+                    dest[last] = measurement
+                if plan == "local":
+                    local.setdefault(check, {"seeds": []})["seeds"].append({"seed": seed, "detail": detail})
+                else:
+                    trials.setdefault(f"{plan}/{seed}", {})[check] = {"observed": detail}
+    return local, trials
 
 
 class MeasurementsTest(unittest.TestCase):
@@ -38,6 +65,7 @@ class MeasurementsTest(unittest.TestCase):
         ok, detail = migration(["cold"], ledger, sample, 1)
         self.assertTrue(ok)
         self.assertEqual(detail["logical_bytes_per_s"], .08)
+        self.assertEqual(migration(["cold"], ledger, sample, 100)[1]["logical_bytes_per_s"], 8 / MIGRATION_FLOOR_S)
         obj["size"] = "1234567"
         self.assertFalse(migration(["cold"], ledger, sample, 1)[0])
         obj.update(size="8", state="ENCODING")
@@ -63,32 +91,25 @@ class MeasurementsTest(unittest.TestCase):
         self.assertEqual(repair_diagnostics(trials, seeds), {})
 
     def test_only_complete_finite_medians_match_manifest(self):
-        root = Path(__file__).resolve().parents[1]
-        checks = {row["id"]: row for row in json.loads((root / "grading/checks.json").read_text())}
-        seeds = json.loads((root / "profile.json").read_text())["seeds"]
-        manifest = json.loads((root / "performance.json").read_text())
-        trials, local = {}, {}
-        for check, fields in FIELDS.items():
-            self.assertTrue(checks[check]["gate"])
-            for plan in checks[check]["plans"]:
-                for seed, measurement in zip(seeds, (9, 1, 3)):
-                    detail = {}
-                    for path in fields.values():
-                        dest = detail
-                        *parts, last = path.split(".")
-                        for key in parts:
-                            dest = dest.setdefault(key, {})
-                        dest[last] = measurement
-                    if plan == "local":
-                        local.setdefault(check, {"seeds": []})["seeds"].append({"seed": seed, "detail": detail})
-                    else:
-                        trials.setdefault(f"{plan}/{seed}", {})[check] = {"observed": detail}
-        self.assertEqual(aggregate(local, trials, checks, seeds), dict.fromkeys(manifest, 3))
+        self.assertTrue(all(CHECKS[check]["gate"] for check in FIELDS))
+        local, trials = cohort(900, 100, 300)
+        self.assertEqual(aggregate(local, trials, CHECKS, SEEDS), dict.fromkeys(MANIFEST, 300))
         for missing in (None, True, -1, float("inf"), float("nan")):
             local["S5-REG-001"]["seeds"][0]["detail"]["ready_s"] = missing
-            self.assertNotIn("local_ready_s", aggregate(local, trials, checks, seeds))
-        del trials[f"node-loss/{seeds[0]}"]
-        self.assertNotIn("node_loss_migration_bytes_per_s", aggregate(local, trials, checks, seeds))
+            self.assertNotIn("local_ready_s", aggregate(local, trials, CHECKS, SEEDS))
+        del trials[f"node-loss/{SEEDS[0]}"]
+        self.assertNotIn("node_loss_migration_bytes_per_s", aggregate(local, trials, CHECKS, SEEDS))
+
+    def test_times_below_the_floor_are_equal(self):
+        self.assertLessEqual(set(FLOORS), {name for fields in FIELDS.values() for name in fields})
+        slow, fast = (aggregate(*cohort(*values), CHECKS, SEEDS) for values in ((.2, .2, .2), (.1, .1, .1)))
+        self.assertEqual(set(slow), set(MANIFEST))
+        # What has no floor is compared as it was measured.
+        self.assertEqual({name for name in MANIFEST if slow[name] != fast[name]},
+                         {"sdk_deadline_reply_s", "node_loss_repair_s"} |
+                         {name for name, rule in MANIFEST.items() if rule["check"] == "S5-THR-001"})
+        self.assertEqual((slow["local_scrub_repair_s"], slow["slow_disk_put_small_p99_s"], slow["replica_aba_cycle_s"]),
+                         (36, .5, 6))
 
     def test_late_delivery_still_requires_retry_identity_and_causal_order(self):
         alerts = []

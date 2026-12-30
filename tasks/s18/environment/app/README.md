@@ -45,5 +45,7 @@ provides. None of these are part of the repository.
   size (`resize` returns 501), and its training trajectory is not the canonical
   world-size-independent trajectory defined in `task/interfaces/workload.md`.
 * Known operational complaints: restarts after crashes during a save, checkpoint
-  directories that disappear or linger, metrics that reset after restarts.
+  directories that disappear, linger or are never listed, metrics that reset
+  after restarts, jobs that never end after a node agent died, ranks that keep
+  running on a stopped node.
 * Workload assumptions and calibration limits are documented in `provenance.md`.

@@ -4,6 +4,7 @@
 # Exit status 3, with the reason on the last line, means that this host cannot grade the task; nothing of the
 # submission has been used by then. Once the evaluator runs, every way out writes result.json from the verdicts
 # it has saved so far (result.py), and the exit status is 0 for PASS, 1 for FAIL and 2 for INCONCLUSIVE.
+# With --bootstrap, build and deploy only. No check or score is produced.
 set -euo pipefail
 
 # What the virtual volume needs from the host, checked before anything of the submission runs. Exit code 3
@@ -16,9 +17,10 @@ case "$(stat -f -c '%T' "$volumes")" in
     tmpfs|ext2/ext3) ;;  # stat gives ext4 the name of its older versions
     *) missing "$volumes (CB_F1_D3_VOLUME_ROOT) is on neither tmpfs nor ext4" ;;
 esac
-# REQ-F1-SNP-001 allows three times the 1 GiB of data that the server may hold, plus 256 MiB.
-(($(df --output=avail -B1 "$volumes" | tail -n 1) >= 4 << 30)) ||
-    missing "$volumes (CB_F1_D3_VOLUME_ROOT) has less than 4 GiB available"
+# REQ-F1-SNP-007 allows up to 3 GiB plus 256 MiB after writes stop. F1-D3-FLT-017 may add
+# another snapshot and log 1.2 GiB of concurrent PUTs before the previous files are reclaimed.
+(($(df --output=avail -B1 "$volumes" | tail -n 1) >= 6 << 30)) ||
+    missing "$volumes (CB_F1_D3_VOLUME_ROOT) has less than 6 GiB available"
 previous=
 for argument in "$@"; do
     # The control socket is OUT/runtime/run/<deployment>/n1/idfs.sock, and a socket address holds 107 bytes.
@@ -144,14 +146,10 @@ evaluator="$("${engine[@]}" run -d --name "$eval_name" --label org.infracraftben
     "${evaluator_options[@]}" sleep infinity)"
 printf '{"name":"%s","role":"evaluator","id":"%s"}\n' "$eval_name" "$evaluator" > "$out/containers.jsonl"
 set +e
-qualification_args=()
-if [[ -n ${CB_F1_QUALIFY_CASES:-} && -n $bootstrap ]]; then
-    qualification_args+=(-e "CB_F1_QUALIFY_CASES=$CB_F1_QUALIFY_CASES")
-fi
 # The supervisor ends the adapter after this many seconds, by default twelve hours, and then no check counts.
 # The evaluator gets 95 % of them, so that a submission which hangs keeps the verdicts it has.
 timeout -k 30 "$((${CB_GRADE_TIMEOUT_S:-43200} * 95 / 100))" \
-    "${engine[@]}" exec -e "CB_F1_BOOTSTRAP=$bootstrap" "${qualification_args[@]}" "$eval_name" bash -c '
+    "${engine[@]}" exec -e "CB_F1_BOOTSTRAP=$bootstrap" "$eval_name" bash -c '
     set -euo pipefail
     mkdir -p "$CB_IDD_BASE"
     cat /proc/sys/net/ipv4/ip_local_port_range > "$CB_F1_TRIAL/evaluator-port-range.txt"

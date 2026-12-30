@@ -31,12 +31,12 @@ func (a *Admin) Handler() http.Handler {
 		w.Write([]byte("ready\n"))
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		live, used, _ := a.S.cfg.Engine.Stats()
+		live, used, _ := a.S.stats()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		a.S.cfg.Metrics.Write(w, a.S.cfg.Schema, live, used)
 	})
 	mux.HandleFunc("GET "+a.Prefix+"/stats", func(w http.ResponseWriter, r *http.Request) {
-		live, used, capacity := a.S.cfg.Engine.Stats()
+		live, used, capacity := a.S.stats()
 		m := map[string]any{
 			"live_keys":      live,
 			"used_bytes":     used,

@@ -1,10 +1,7 @@
 """Draw the ordered phase values from the immutable X5 plan and requested seed."""
 from __future__ import annotations
 
-import argparse
 import importlib.util
-import json
-from pathlib import Path
 
 
 def draw(plan, generator, family, seed):
@@ -34,18 +31,3 @@ def load_generator(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--grading", required=True, type=Path)
-    parser.add_argument("--family", required=True)
-    parser.add_argument("--seed", required=True, type=int)
-    args = parser.parse_args()
-    plan = json.loads((args.grading / "plan.json").read_text())
-    value = draw(plan, load_generator(args.grading / "workload_gen.py"), args.family, args.seed)
-    print(json.dumps(value, indent=2, allow_nan=False))
-
-
-if __name__ == "__main__":
-    main()

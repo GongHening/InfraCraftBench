@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 import time
 import traceback
-from types import SimpleNamespace
 
 import grader
 from local_score import evaluate_local
@@ -87,13 +86,12 @@ def main():
                    evaluator_sha256=evaluator_digest(), run_id=sys.argv[2], runs=bundles)
     path.write_bytes(canonical(dict(payload=payload, hmac_sha256=hmac.new(hmac_key, canonical(payload),
                                                                           hashlib.sha256).hexdigest())) + b"\n")
-    args = SimpleNamespace(topology_evidence=path, evidence_key_file=Path("/evidence-key"))
     try:
-        grader.evaluate_evidence(native, args, source_id, MERGES, failed)
+        grader.evaluate_evidence(native, path, Path("/evidence-key"), source_id, MERGES, failed)
     except Exception:
         traceback.print_exc()  # The checks decided before keep their status.
     native.mark_pending("INCONCLUSIVE", "check not covered")
-    grader.write_result(native, OUT, source_id, dict(build="done", local="done", evidence="done"), [], started)
+    grader.write_result(native, OUT, source_id, started)
     (OUT / "native-result.json").write_bytes((OUT / "result.json").read_bytes())
     summary = json.loads((OUT / "native-result.json").read_text())
     for row in summary["checks"]:

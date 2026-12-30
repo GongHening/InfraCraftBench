@@ -29,7 +29,7 @@ func envOr(key, fallback string) string {
 
 func main() {
 	nodeID := flag.String("node", os.Getenv("HERON_NODE_ID"), "worker node ID")
-	topoPath := flag.String("topology", envOr("HERON_TOPOLOGY_FILE", "/run/heron/topology.json"), "topology file")
+	topoPath := flag.String("topology", envOr("HERON_TOPOLOGY_FILE", "/etc/heron-topology.json"), "topology file")
 	stateDir := flag.String("state-dir", "/data/heron/agent", "local agent state")
 	trainerDir := flag.String("trainer-dir", "/opt/app/codebase/trainer", "root of the heron Python package")
 	watchdogBin := flag.String("watchdog", "/opt/app/build/bin/heron-watchdog", "watchdog sidecar binary")

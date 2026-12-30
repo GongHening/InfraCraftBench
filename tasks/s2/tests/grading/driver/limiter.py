@@ -1,4 +1,4 @@
-"""Observe quota Retry-After behavior with independent one-slot tenants."""
+"""Observe quota and overload behavior with independent one-slot tenants and a burst."""
 from contextlib import ExitStack
 from collections import defaultdict
 import json
@@ -11,26 +11,35 @@ from probes import SDKS, message
 
 
 QUOTA_CLIENTS = 20
+CLIENTS = {**{f'quota-{index}': SDKS[index % 2] for index in range(QUOTA_CLIENTS)},
+           **{f'quota-replay-{sdk}': sdk for sdk in SDKS}}
 
 
 def quota_tenants():
-    return [{'id': f'quota-{index}', 'rpm': 1} for index in range(QUOTA_CLIENTS)]
+    return [{'id': client, 'rpm': 1} for client in CLIENTS]
 
 
 def quota_rows(seed, first_ms):
     rng = random.Random(f'quota:{seed}')
+
+    def row(identifier, key, case, client, maximum, text, at_ms):
+        return {'id': identifier, 'phase': 'honest-retry-after', 'case': case, 'client': client,
+                'sdk': CLIENTS[client], 'tenant': client, 'key': key, 'model': 'sim-7b-v1',
+                'traffic_class': 'interactive', 'at_ms': at_ms, 'timeout_ms': 65_000,
+                'body': message({'model': 'sim-7b-v1', 'max_tokens': maximum, 'temperature': 0, 'top_p': 1,
+                                 'seed': rng.randrange(2**31)}, text)}
+
     for wave in range(11):
         for index in range(QUOTA_CLIENTS):
-            sdk = SDKS[index % 2]
-            client = f'quota-{index}'
             identifier = f'retry-quota-{seed}-{wave}-{index}'
-            body = message({'model': 'sim-7b-v1', 'max_tokens': 0 if wave < 9 else 1,
-                            'temperature': 0, 'top_p': 1, 'seed': rng.randrange(2**31)},
-                           f'Quota timing probe {seed} {wave} {index}')
-            yield {'id': identifier, 'phase': 'honest-retry-after', 'case': 'invalid' if wave < 9 else 'quota',
-                   'client': client, 'sdk': sdk, 'tenant': client, 'key': identifier, 'model': 'sim-7b-v1',
-                   'traffic_class': 'interactive', 'at_ms': first_ms + wave * 300 + index * 2,
-                   'timeout_ms': 65_000, 'body': body}
+            yield row(identifier, identifier, 'invalid' if wave < 9 else 'quota', f'quota-{index}',
+                      0 if wave < 9 else 1, f'Quota timing probe {seed} {wave} {index}',
+                      first_ms + wave * 300 + index * 2)
+    # The first call uses up the minute. Its repetition admits nothing new.
+    first = [row(f'quota-replay-{seed}-{sdk}-0', f'quota-replay-{seed}-{sdk}', 'quota-replay', f'quota-replay-{sdk}',
+                 16, f'Quota replay probe {seed} {sdk}', first_ms + 3300) for sdk in SDKS]
+    yield from first
+    yield from ({**call, 'id': call['key'] + '-1', 'at_ms': first_ms + 6300} for call in first)
 
 
 def execute_quota(facility, capture, out, seed, origin_ns, clock, cpus, record):
@@ -38,9 +47,7 @@ def execute_quota(facility, capture, out, seed, origin_ns, clock, cpus, record):
     with ExitStack() as stack:
         adapters = {}
         tenants = {row['id']: row['api_key'] for row in facility.tenants}
-        for index in range(QUOTA_CLIENTS):
-            name = f'quota-{index}'
-            language = SDKS[index % 2]
+        for name, language in CLIENTS.items():
             adapter = stack.enter_context(LoadClient(facility, name, language, out, cpus=cpu_slice(cpus, language)))
             adapter.connect({'base_url': capture.front_url, 'billing_url': capture.billing_url, 'api_key': tenants[name],
                              'timeout_ms': 65_000})

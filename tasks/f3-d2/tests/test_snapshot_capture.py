@@ -54,11 +54,25 @@ class SnapshotAccess(unittest.TestCase):
             self.check_access(path.parent)
         self.run.retain_blob = retain
         capture = {"commits": [{"snapshot": str(self.snapshot.relative_to(self.capture))}],
-                   "mutations": [{"after_snapshot": str(self.mutated.relative_to(self.capture))}]}
+                   "mutations": [{"after_snapshot": str(self.mutated.relative_to(self.capture))}],
+                   "attempts": [], "recoveries": []}
         with patch.object(observer.native.Case, "collect", return_value=capture):
             self.assertIs(self.probe.collect({}, 10), capture)
         for path in (self.snapshot, self.mutated):
             self.check_access(path)
+
+    def test_collection_names_the_kill_behind_every_recovery(self):
+        self.run.retain_blob = lambda path: None
+        self.probe.faults = [dict(phase="published", observed_trigger_step=39, signal=9),
+                             dict(phase="completion", observed_trigger_step=60, signal=None),
+                             dict(phase="step_compute", observed_trigger_step=60, signal=9)]
+        self.probe.fault_targets = [dict(at_ns=10), dict(at_ns=30)]        # none for the kill that found no worker
+        self.probe.listed = {39: [12, 14], 49: [16]}
+        capture = dict(commits=[], attempts=[dict(start_ns=at) for at in (5, 20, 40)], recoveries=[{}, {}])
+        with patch.object(observer.native.Case, "collect", return_value=capture):
+            self.probe.collect({}, 61)
+        self.assertEqual([row["fault"] for row in capture["recoveries"]], [0, 2])
+        self.assertEqual(self.probe.faults[0]["listed_ns"], [12, 14])
 
     def test_retry_digest_needs_access_before_collection_finishes(self):
         def digest(*args, **kwargs):

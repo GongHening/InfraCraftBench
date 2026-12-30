@@ -13,7 +13,6 @@ import blobcodec  # noqa: E402
 
 VERSION_KEY = re.compile(r"^jobs/(?P<job>[a-z][a-z0-9-]{2,62})/versions/(?P<version>\d{19})/(?P<name>shard-\d{4}|manifest\.json)$")
 CHECKPOINT_KEY = re.compile(r"^jobs/(?P<job>[a-z][a-z0-9-]{2,62})/checkpoints/(?P<version>\d{19})/(?P<name>.+)$")
-LATEST_KEY = re.compile(r"^jobs/(?P<job>[a-z][a-z0-9-]{2,62})/LATEST$")
 
 
 class ObjectLog:
@@ -28,18 +27,6 @@ class ObjectLog:
 
     def for_job(self, job_id, bucket):
         return [e for e in self.writes if e["bucket"] == bucket and (e.get("key") or "").startswith("jobs/%s/" % job_id)]
-
-    def states(self, bucket):
-        """Yield (entry, state-after) in generation order; state maps key -> entry of the live object."""
-        state = {}
-        for entry in self.writes:
-            if entry["bucket"] != bucket:
-                continue
-            if entry["method"] == "PUT":
-                state[entry["key"]] = entry
-            else:
-                state.pop(entry["key"], None)
-            yield entry, state
 
     def content(self, entry):
         return self.case.blob(entry["etag"])
@@ -167,20 +154,3 @@ class ObjectLog:
                             "start_ns": entry["start_ns"], "end_ns": entry["end_ns"],
                             "generation": entry["generation"], "key": key})
         return commits
-
-    def live_checkpoints_over_time(self, job_id, bucket):
-        """[(end_ns, number of live checkpoint.json objects)] after each relevant write."""
-        live, series = set(), []
-        for entry in self.writes:
-            match = CHECKPOINT_KEY.match(entry.get("key") or "")
-            if entry["bucket"] != bucket or not match or match.group("job") != job_id or match.group("name") != "checkpoint.json":
-                continue
-            if entry["method"] == "PUT":
-                live.add(entry["key"])
-            else:
-                live.discard(entry["key"])
-            series.append((entry["end_ns"], len(live)))
-        return series
-
-    def principals(self, bucket):
-        return {e.get("principal") for e in self.entries if e.get("bucket") == bucket and e.get("status") not in (401, 403)}

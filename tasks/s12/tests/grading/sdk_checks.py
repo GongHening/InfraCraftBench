@@ -19,7 +19,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from evidence import Missing, Violation, check, require
+from evidence import Violation, check, require
 
 LANGUAGES = ("python", "java")
 INVALID_REFS = ("Support-Bot", "support_bot", "support.bot", " support-bot", "support-bot ", "-lead", "trail-",

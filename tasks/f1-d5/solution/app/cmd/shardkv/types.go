@@ -1,7 +1,6 @@
 package main
 
 import (
-    "crypto/tls"
     "bytes"
     "encoding/json"
     "errors"
@@ -28,10 +27,10 @@ type Host struct { ID string `json:"id"`; Address string `json:"address"`; Role 
 type Config struct {
     Capacity int64 `json:"capacity_bytes"`; Sync string `json:"sync"`
     Active []string `json:"active_nodes"`; Initial int `json:"initial_shards"`
-    AutoSplit bool `json:"automatic_split"`; AutoBalance bool `json:"automatic_balance"`; AutoRepair bool `json:"automatic_repair"`
+    AutoSplit bool `json:"automatic_split"`; AutoBalance bool `json:"automatic_balance"`
     SplitBytes int64 `json:"split_bytes"`; HotOps uint64 `json:"split_ops_per_second"`; HotSeconds int `json:"split_hot_seconds"`
 }
-type Inventory struct { Nodes []Host `json:"nodes"`; Config Config `json:"config"`; Gateways []string `json:"gateway_roles,omitempty"` }
+type Inventory struct { Nodes []Host `json:"nodes"`; Config Config `json:"config"` }
 type Shard struct { ID string `json:"id"`; Start []byte `json:"start_b64"`; End []byte `json:"end_b64"`; Epoch uint64 `json:"epoch,string"`; Replicas []string `json:"replicas"`; Leader string `json:"leader"` }
 type Placement struct { ID string `json:"id"`; Zone string `json:"zone"`; State string `json:"state"`; KV string `json:"kv"` }
 type APIError struct {
@@ -49,11 +48,11 @@ func(t *Table) operation(id string)*Operation{for i:=range t.Ops{if t.Ops[i].ID=
 type group struct {def Shard; node *replica.Node; eng *engine.Engine; admin *http.ServeMux; ops atomic.Uint64; hot atomic.Int64}
 type Service struct {
     inv Inventory; self Host; hosts map[string]Host; controls []string; data []string
-    dir string; bind string; transport *tls.Config; materializedKeys bool; waitForReplay bool; catalog *group; schema *proto.Schema; log *server.Logger; meters *server.Metrics
+    dir string; bind string; waitForReplay bool; catalog *group; schema *proto.Schema; log *server.Logger; meters *server.Metrics
     mu sync.RWMutex; groups map[string]*group; table atomic.Pointer[Table]
     ready atomic.Bool; connections atomic.Int64; refreshes atomic.Uint64; moves atomic.Uint64
     peers sync.Map; adminLock sync.Mutex; unreachable map[string]time.Time; routeMu sync.Mutex; stopping chan struct{}
-    kvMu sync.Mutex; kvConns map[net.Conn]struct{}; listeners []net.Listener; kvWG sync.WaitGroup
+    kvMu sync.Mutex; kvConns map[net.Conn]struct{}; listeners []net.Listener; acceptWG, kvWG sync.WaitGroup
 }
 func (s *Service) initial() Table {
     cfg:=s.inv.Config;t:=Table{Epoch:1,Ops:[]Operation{},QuotaReady:true}
@@ -74,6 +73,11 @@ func (s *Service) local(id string)*group{s.mu.RLock();defer s.mu.RUnlock();retur
 func (s *Service) open(def Shard)(*group,error){
     index,err:=slot(def.ID);if err!=nil{return nil,err}
     s.mu.Lock();defer s.mu.Unlock()
+    select {
+    case <-s.stopping:
+        return nil, errors.New("service is stopping")
+    default:
+    }
     if old:=s.groups[def.ID];old!=nil{return old,nil}
     dir:=filepath.Join(s.dir,def.ID)
     if err=os.MkdirAll(dir,0755);err!=nil{return nil,err}
@@ -87,7 +91,7 @@ func (s *Service) open(def Shard)(*group,error){
             Admin:net.JoinHostPort(h.Address,"8000"),Peer:net.JoinHostPort(peer,strconv.Itoa(11000+index))})
     }
     eng:=engine.New(s.inv.Config.Capacity)
-    n,err:=replica.Open(replica.Config{Self:s.self.ID,Nodes:nodes,Members:def.Replicas,DataDir:dir,Sync:s.inv.Config.Sync!="batch",Engine:eng,Log:s.log,PeerTLS:s.transport,RangeKey:s.placementKey,InitialQuota:s.initialQuota(def.ID),
+    n,err:=replica.Open(replica.Config{Self:s.self.ID,Nodes:nodes,Members:def.Replicas,DataDir:dir,Sync:s.inv.Config.Sync!="batch",Engine:eng,Log:s.log,InitialQuota:s.initialQuota(def.ID),
         CacheBytes:8<<20,Hooks:replica.Hooks{ObserveFsync:s.meters.ObserveFsync,SnapshotDone:s.meters.SnapshotDone,Fatal:func(ev string,e error){s.log.Event("error",ev,e.Error());os.Exit(4)}}})
     if err!=nil {var ce *raftlog.CorruptionError;if errors.As(err,&ce){s.log.Event("error","corruption_detected",ce.Why,"file",ce.File,"offset",ce.Offset);os.Exit(3)};return nil,err}
     if err=n.Start();err!=nil{return nil,err}
@@ -102,13 +106,11 @@ func saveDefinition(dir string,def Shard)error{
     f,e:=os.OpenFile(tmp,os.O_CREATE|os.O_TRUNC|os.O_WRONLY,0644);if e!=nil{return e}
     if _,e=f.Write(b);e==nil{e=f.Sync()};c:=f.Close();if e!=nil{return e};if c!=nil{return c};return os.Rename(tmp,p)
 }
-func barrier(n *replica.Node)replica.Outcome{ch:=make(chan replica.Outcome,1);n.Read(func(o replica.Outcome){ch<-o});return <-ch}
-func propose(n *replica.Node,cmd []byte)replica.Outcome{ch:=make(chan replica.Outcome,1);n.Write(cmd,func(o replica.Outcome){ch<-o});return <-ch}
 func (s *Service) rpcCall(id,method string,in,out any,timeout time.Duration)error{
     if _,ok:=s.hosts[id];!ok{return errors.New("unknown peer")}
     var client *rpc.Client
     if x,ok:=s.peers.Load(id);ok{client=x.(*rpc.Client)}else{
-        nc,e:=s.dialInternal(net.JoinHostPort(s.hosts[id].Address,"8050"),min(timeout,400*time.Millisecond));if e!=nil{return e}
+        nc,e:=net.DialTimeout("tcp",net.JoinHostPort(s.hosts[id].Address,"8050"),min(timeout,400*time.Millisecond));if e!=nil{return e}
         fresh:=rpc.NewClient(nc);v,loaded:=s.peers.LoadOrStore(id,fresh);client=v.(*rpc.Client);if loaded{fresh.Close()}}
     call:=client.Go("Storage."+method,in,out,nil)
     select {case <-call.Done:if call.Error!=nil {s.peers.CompareAndDelete(id,client);client.Close()};return call.Error

@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Deployment and SDKs",
-      "points": 8,
+      "points": 6,
       "checks": [
         "S12-BLD-001",
         "S12-REG-001",
@@ -21,7 +21,9 @@
         "S12-ADM-001",
         "S12-VER-001",
         "S12-ALI-001",
-        "S12-DEL-001"
+        "S12-DEL-001",
+        "S12-DEL-002",
+        "S12-DEL-003"
       ]
     },
     {
@@ -49,15 +51,18 @@
     },
     {
       "name": "Recovery and weight integrity",
-      "points": 14,
+      "points": 20,
       "checks": [
         "S12-REC-001",
         "S12-REC-002",
         "S12-REC-003",
         "S12-REC-004",
+        "S12-REC-005",
+        "S12-REC-006",
         "S12-INT-001",
         "S12-INT-002",
-        "S12-INT-003"
+        "S12-INT-003",
+        "S12-INT-004"
       ]
     },
     {
@@ -70,7 +75,7 @@
     },
     {
       "name": "Tenant isolation",
-      "points": 10,
+      "points": 6,
       "checks": [
         "S12-ISO-001"
       ]

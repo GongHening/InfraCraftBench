@@ -1,8 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package params reads the server configuration embedded in f2ref.ParamsJSON.
-// Only the keys below are read; every other key (device.*, model.path, limits.rss_budget_bytes,
-// limits.overload_burst, errors.conflict, reserved.env, reserved.paths, platform.*, ...) is ignored.
+// Package params reads the constants of the task embedded in f2ref.ParamsJSON. The keys that it does not know (the size of the device, the
+// memory budget and the like) are for the self-test and for the readers of params.json.
 package params
 
 import (
@@ -31,7 +30,7 @@ type Model struct {
 
 // Limits are the API limits.
 type Limits struct {
-	MaxInFlight      int   `json:"max_in_flight"`      // 256: more requests in flight get 503
+	MaxInFlight      int   `json:"max_in_flight"`      // 64: more requests in flight get 503
 	MaxTokensDefault int   `json:"max_tokens_default"` // 256
 	MaxTokensMax     int   `json:"max_tokens_max"`     // 4096
 	MaxStopStrings   int   `json:"max_stop_strings"`   // 4
@@ -53,7 +52,7 @@ type Errors struct {
 // Observability holds the metric names.
 type Observability struct {
 	MetricPrefix      string            `json:"metric_prefix"`       // "llm_"
-	Labels            map[string]string `json:"labels"`              // label key -> label name; D2 uses "model" and "code"
+	Labels            map[string]string `json:"labels"`              // label key -> label name; the keys are "model" and "code"
 	UnknownModelLabel string            `json:"unknown_model_label"` // "unknown"
 }
 

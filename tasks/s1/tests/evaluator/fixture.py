@@ -1,4 +1,4 @@
-"""Independent creation and offline reads of bounded v0 replica fixtures."""
+"""Independent creation and offline reads of data volumes in the v0 format."""
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -79,11 +79,17 @@ if __name__ == "__main__":
     action, root, seed, source, target = sys.argv[1:]
     if action == "prepare":
         prepare(Path(root), int(seed), source, target)
-    elif action == "relay":
+    elif action == "store":
+        for node, rows in json.loads(Path("/record-rows.json").read_text()).items():
+            with Rocks(Path(root)/node, read_only=False) as db:
+                for key, row in rows.items():
+                    db.append(key.encode(), canonical(row))
+                db.flush_batch()
+    elif action == "records":
         # A missing receipt and a corrupt receipt are different observations.
         rows = {}
         with Rocks(Path(root)/target, read_only=True) as db:
-            for key in json.loads(Path("/relay-keys.json").read_text()):
+            for key in json.loads(Path("/record-keys.json").read_text()):
                 raw = db.read(key.encode())
                 if raw is None:
                     rows[key] = None

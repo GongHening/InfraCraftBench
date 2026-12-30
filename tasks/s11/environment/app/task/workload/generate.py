@@ -186,21 +186,28 @@ def migration_trigger(seed):
     return _rng("migrate-trigger", seed).randint(64, 128)
 
 
-def wl_migrate(seed):
-    """A stream alone during the fault, then an open-loop recovery workload."""
-    rng = _rng("migrate", seed)
-    # The chat template adds four tokens. The driver can advance only the
-    # sampling seed (by up to 31) if the private oracle predicts early EOS.
-    body = {"model": "sim-7b-v1", "stream": True, "stream_options": {"include_usage": True},
+def migration_body(rng):
+    """A prompt of exactly 7168 tokens: the chat template adds four to the payload. The driver can
+    advance only the sampling seed (by up to 31) if the private oracle predicts early EOS."""
+    return {"model": "sim-7b-v1", "stream": True, "stream_options": {"include_usage": True},
             "messages": [{"role": "user", "content": record_payload(rng, 7164)}],
             "temperature": 0.9, "top_p": 0.9, "seed": rng.randrange(-(2**63), 2**63 - 31),
             "max_tokens": 1024}
-    rows = [(0, "migration", "long", body)]
+
+
+def wl_migrate(seed):
+    """A stream alone during its migration, an open-loop recovery workload, and a second stream alone
+    whose client leaves during its migration."""
+    rng = _rng("migrate", seed)
+    rows = [(0, "migration", "long", migration_body(rng))]
     for i in range(80):
         cls = "medium" if i % 2 == 0 else "short"
         body = make_body(rng, cls, stream=True, stops=False)
         body["max_tokens"] = 16
         rows.append((45000 + 250 * i, "trace", cls, body))
+    # The delay counts from the first copy of the migration that is seen in flight.
+    rows.append((75000, "migration", "long", migration_body(_rng("migrate-close", seed)),
+                 {"mode": "migration", "delay_ms": 40}))
     return rows
 
 
@@ -260,7 +267,6 @@ def plan_calls(plan, seed):
     """Every scheduled call of a plan: id, phase, offset_ms (from the phase start), kind, class, tenant, body, cancel."""
     phases = {
         "mixed": [("coloc", wl_mixed(seed)), ("disagg", wl_mixed(seed))],
-        "baseline": [("base", wl_mixed(seed))],
         "ratio": [("ratio", wl_steady(seed, 960000))],
         "link-down": [("link", wl_steady(seed, 600000))],
         "decode-fault": [("dfault", wl_steady(seed, 600000))],

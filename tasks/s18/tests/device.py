@@ -1,5 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Serve one shared checkpoint mount from the grader, outside all seven nodes."""
+from collections import namedtuple
 import ctypes as C
 import errno
 import os
@@ -56,19 +57,46 @@ def library():
     return lib
 
 
-class Device:
-    """A node's private one-shot rules and the journal of actual FUSE requests."""
+# One storage action. `phase` is the request it acts on: read, write or fsync before the request is carried out,
+# written or renamed after it. `path` is a regular expression for the whole path as the nodes see it, for a rename
+# the new one. A kill waits up to CONTACT_SECONDS for the rule `after` to fire first. The platform need not reach an
+# optional rule.
+Rule = namedtuple("Rule", "mode phase path key ms after optional", defaults=(0, None, False))
+CONTACT_SECONDS = 2
 
-    def __init__(self, node, participants=()):
+
+class Claims:
+    """Keys of the rules that fired. The nodes share them, so a rule armed on several nodes fires once."""
+
+    def __init__(self):
+        self.keys, self.changed = set(), threading.Condition()
+
+    def take(self, key):
+        with self.changed:
+            if key in self.keys:
+                return False
+            self.keys.add(key)
+            self.changed.notify_all()
+            return True
+
+    def wait(self, key, seconds):
+        with self.changed:
+            return self.changed.wait_for(lambda: key in self.keys, seconds)
+
+
+class Device:
+    """The armed rules of one node and the journal of its actual FUSE requests."""
+
+    def __init__(self, node, participants=(), claims=None):
         self.node, self.participants = node, participants
+        self.claims = claims or Claims()
         self.rows = []
-        self.pending = {}
+        self.pending = []
         self.lock = threading.Lock()
 
-    def configure(self, rows):
+    def configure(self, rules):
         with self.lock:
-            self.pending = {key: (mode, op, "/shared/osprey/ckpt" + prefix, ms)
-                            for mode, op, prefix, key, ms in rows}
+            self.pending = list(rules)
 
     def observe(self, op, path, other, size, pid, uid):
         def emit(action, value, **detail):
@@ -76,44 +104,58 @@ class Device:
             self.rows.append({**dict(ts=now, observed_ns=now, op=action, size=value, path=path,
                                      other=other, pid=pid, uid=uid, node=self.node), **detail})
 
-        if not op.startswith("before-"):
-            emit(op, size)
-            if op != "write":
-                return 0
-            phase = "written"
-        else:
-            phase = op.removeprefix("before-")
-        if not re.fullmatch(r"shard-[0-9]{5}-of-[0-9]{5}\.[0-9a-f]{32}\.osd", os.path.basename(path)):
+        if op == "mkdir":
+            emit(op, 0, ts=size)  # the filesystem sends the time of the request instead of a size
             return 0
-        with self.lock:
-            key = next((k for k, (_, operation, prefix, _) in self.pending.items()
-                        if phase == operation and path.startswith(prefix)), None)
-            if key is None:
+        phase, subject = op.removeprefix("before-"), path
+        if phase == op:
+            emit(op, size)
+            if op not in ("write", "rename"):
                 return 0
-            mode, _, _, ms = self.pending.pop(key)
-        if mode == "kill":
+            phase, subject = ("written", path) if op == "write" else ("renamed", other)
+        with self.lock:
+            rule = next((r for r in self.pending if r.phase == phase and re.fullmatch(r.path, subject)), None)
+            if rule is None:
+                return 0
+            self.pending.remove(rule)
+        if not self.claims.take(rule.key):
+            return 0
+        fault = dict(fault=rule.key, phase=phase)
+        ranks = [p for p in self.participants if p["job_id"] == subject.split("/")[4]]
+        if rule.mode == "kill":
             # The rank is the target even when another process on its node writes the shard.
             from cluster import signal_rank
-            job = path.split("/")[4]
-            rank = next(p for p in reversed(self.participants) if p["node"] == self.node and p["job_id"] == job)
+            if rule.after:
+                self.claims.wait(rule.after, CONTACT_SECONDS)
+            rank = next(p for p in reversed(ranks) if p["node"] == self.node)
             signal_rank(rank)
-            emit(mode, ms, fault=key, pid=rank["host_pid"])
-        elif mode == "hold" and 0 < ms <= 45000:
-            emit(mode, ms, fault=key)
-            time.sleep(ms / 1000)
-            emit("released", ms, fault=key)
-        elif mode == "eio":
-            emit(mode, ms, fault=key)
+            emit("kill", rule.ms, **{**fault, "pid": rank["host_pid"]})
+        elif rule.mode == "crash":
+            from cluster import signal_rank
+            newest = [p for p in ranks if p["attempt_id"] == ranks[-1]["attempt_id"]]
+            for rank in newest:
+                try:
+                    signal_rank(rank)
+                except (FileNotFoundError, ProcessLookupError):
+                    pass  # it had already ended
+            emit("crash", rule.ms, **fault, ranks=[p["host_pid"] for p in newest])
+        elif rule.mode == "hold" and 0 < rule.ms <= 45000:
+            emit("hold", rule.ms, **fault)
+            time.sleep(rule.ms / 1000)
+            emit("released", rule.ms, **fault)
+        elif rule.mode == "eio":
+            emit("eio", rule.ms, **fault)
             return -errno.EIO
         else:
-            raise ValueError(f"invalid checkpoint fault {mode}")
+            raise ValueError(f"invalid checkpoint fault {rule.mode}")
         return 0
 
 
 class CheckpointFS:
     def __init__(self, lib, cluster, nodes):
         self.lib, self.cluster = lib, cluster
-        self.devices = {node: Device(node, cluster.participants) for node in nodes}
+        claims = Claims()
+        self.devices = {node: Device(node, cluster.participants, claims) for node in nodes}
         self.target = cluster.root / "volume"
         self.target.mkdir()
         self.failures = []
@@ -161,8 +203,8 @@ class CheckpointFS:
 
 
 def mask_legacy_tools():
-    # The pinned runtime predates the external filesystem. Cover its unused
-    # artifacts in every submission role until a fresh runtime is registered.
+    # The runtime image carries an in-node disk observer and the corpus generator. The evaluator observes the
+    # volume from outside, so no role gets to see them.
     args = []
     for name in ("s18-disk.c", "s18-disk.so", "s18-preload", "s18-corpus.py"):
         args.extend(["--mount", f"type=bind,src=/dev/null,dst=/opt/infracraftbench/{name},readonly"])

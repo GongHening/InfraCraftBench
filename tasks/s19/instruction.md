@@ -7,9 +7,11 @@ schedule for any micro-batch count, activation recomputation within the memory
 budget, bitwise equivalence with the single-process reference trajectory,
 atomically committed cross-stage checkpoints, hang detection earlier than Gloo
 timeouts with coordinated whole-pipeline recovery, bounded and idempotent
-restarts, a separate local_stage mode that replaces one killed process and rolls
-back a split optimizer update without relaunching its peers, the v2 job API with v1 compatibility, and the audit, event and metric
-contracts. Every requirement is listed in `task/requirements.json`; the cards in
+restarts, recoveries that stay correct when the controller crashes, a second
+stage dies or the job is cancelled in the middle of them, a separate local_stage
+mode that replaces one killed process and rolls back a split optimizer update
+without relaunching its peers, the v2 job API with v1 compatibility, and the
+audit, event and metric contracts. Every requirement is listed in `task/requirements.json`; the cards in
 `task/interfaces/` are normative. Keep the existing behaviour that the spec
 preserves.
 
@@ -17,10 +19,6 @@ All mandatory correctness checks must pass on every seed. The evaluator records
 durations independently. For each timed scoring point, a submission must achieve
 at least 95% of the reference solution's speed on the same host and configuration.
 Only correctness is graded on the reference run. See `SCORING.md`.
-
-The evaluator skips `outage_event_s` only when it verifies that the reference
-made no commits during the outage on any seed.
-When the reference reports a value, the submission must report one too.
 
 ## Deliverables
 

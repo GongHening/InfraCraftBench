@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Verified read-only mappings protected by individually renewable leases."""
 import hashlib
+import http.client
 import json
 import mmap
 import os
@@ -10,6 +11,8 @@ import urllib.request
 
 from .errors import LoaderError
 from .manifest import CHUNK, DIGEST, MODEL, VERSION, valid, validate
+
+RETRY_S = 1  # pause and time limit of renewals while the daemon does not answer
 
 
 class Release:
@@ -23,13 +26,17 @@ class Release:
         self._thread.start()
 
     def _renew(self):
-        while not self._done.wait(self._client.ttl / 4000):
+        """Renews the lease until close(). A daemon that restarts keeps it, so only its answer can end it."""
+        interval = pause = self._client.ttl / 4000
+        while not self._done.wait(pause):
             try:
-                self._client.request('PUT', '/v1/leases/' + self._lease)
+                self._client.request('PUT', '/v1/leases/' + self._lease, timeout=RETRY_S)
+                pause = interval
             except LoaderError as exc:
                 if exc.code == 'NOT_FOUND':
                     self.lease_lost = True
                     return
+                pause = min(interval, RETRY_S)
 
     def verify(self):
         with open(os.path.join(self.path, 'MANIFEST.json'), 'rb') as f:
@@ -86,16 +93,16 @@ class Loader:
         self.url = daemon_url.rstrip('/')
         self.timeout, self.holder, self.ttl = timeout_s, holder or 'pid-' + str(os.getpid()), lease_ttl_ms
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, timeout=None):
         payload = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, method=method, data=payload, headers={'Content-Type':'application/json'})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as res:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as res:
                 return json.loads(res.read() or b'null')
         except urllib.error.HTTPError as e:
             code = {400:'INVALID_ARGUMENT',404:'NOT_FOUND',409:'NOT_READY'}.get(e.code, 'DAEMON_UNAVAILABLE')
             raise LoaderError(code, str(e)) from e
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             raise LoaderError('DAEMON_UNAVAILABLE', str(e)) from e
 
     def open(self, model, version, verify=True, *, expected_root=None):

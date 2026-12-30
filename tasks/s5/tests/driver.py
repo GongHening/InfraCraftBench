@@ -24,6 +24,7 @@ TASK = HERE.parent              # the task directory: environment/, solution/, t
 FIXTURE = HERE / "fixture"      # programs that run inside the fixture containers, mounted at /fixture
 GRADING = HERE / "grading"      # the native grading sources; the containers get a private copy at /grading
 PROFILE = json.loads((HERE / "profile.json").read_text())
+DEFS = {row["id"]: row for row in json.loads((GRADING / "checks.json").read_text())}
 TOPOLOGY = json.loads((TASK / "environment/app/task/topology.json").read_text())
 IMAGE = os.environ.get("CB_S5_IMAGE", "infracraftbench-toolchain:dev")
 DOCKER = shlex.split(os.environ.get("CB_DOCKER", "sudo -n docker"))
@@ -31,7 +32,7 @@ RUN = os.environ.get("CB_SINGLE_HOST_RUN", "s5-" + uuid.uuid4().hex)
 LABEL = "org.infracraftbench.run=" + RUN
 USER = f"{os.getuid()}:{os.getgid()}"
 PLANS = ("encode-crash", "meta-failover", "rack-partition", "node-loss", "bitflip", "slow-disk", "replica-aba")
-NATIVE = {row["id"] for row in PROFILE["checks"][:16]}
+NATIVE = {ident for ident, row in DEFS.items() if row["plans"] == ["local"]}
 TOOLS = ("bash", "timeout", "cc", "c++", "make", "go", "java", "javac", "python3")
 FREE_BYTES = 6_000_000_000
 # Seconds of one trial, counted from the start of the submitted nodes (task/spec.md section 5).
@@ -196,8 +197,7 @@ class Fixture:
                                 "reclaim_deadline_s": 10,
                                 "garbage_deadline_s": 30, "encode_stall_s": 30, "rollback_hold_s": 1800}}
         if self.plan == "replica-aba":
-            # A fresh deployment with an explicit operator schedule. The
-            # original six plans retain their full rollback hold.
+            # The operator starts every migration of this plan, and migrates one object again after its rollback.
             inventory["config"].update(cold_after_s=600, rollback_hold_s=2)
         # Coverage also lists the native evaluator and participant. Only roles
         # in the trusted task topology belong to this deployment.
@@ -269,8 +269,8 @@ class Fixture:
                 raise ValueError(f"unowned fault target {target!r}")
             name = self.name + "-" + target
             if kind == "kill":
-                # A role that has already exited cannot be killed. The inspection below decides.
-                docker("kill", "-s", "KILL", name, check=False, stdout=subprocess.DEVNULL)
+                # An already stopped container also reports Running=false.
+                docker("kill", "-s", "KILL", name, stdout=subprocess.DEVNULL)
                 state = output("inspect", "-f", "{{.State.Running}}", name)
                 if state != "false":
                     raise RuntimeError("role still running after SIGKILL")
@@ -414,7 +414,7 @@ def trials(pool, evidence, submission, grading):
     return results, None
 
 
-def judge(defs, native_checks, trial_results, problem):
+def judge(native_checks, trial_results, problem=None):
     """One row per declared check. A check is decided by its own cases only."""
     checks = []
     for row in PROFILE["checks"]:
@@ -424,7 +424,7 @@ def judge(defs, native_checks, trial_results, problem):
             verdict = detail["status"]
         else:
             detail = {}
-            for case in (f"{plan}/{seed}" for plan in defs[ident]["plans"] for seed in PROFILE["seeds"]):
+            for case in (f"{plan}/{seed}" for plan in DEFS[ident]["plans"] for seed in PROFILE["seeds"]):
                 verdicts = trial_results.get(case, {})
                 detail[case] = ({"status": "FAIL", "error": problem} if problem else
                                 verdicts.get(ident) or {"status": "INCONCLUSIVE", "error": verdicts.get("error")})
@@ -473,9 +473,8 @@ def main():
         except Exception:
             native_checks = {}
             (native_root / "error.log").write_text(traceback.format_exc())
-    defs = {row["id"]: row for row in json.loads((GRADING / "checks.json").read_text())}
-    checks = judge(defs, native_checks, trial_results, problem)
-    performance_metrics = aggregate(native_checks, trial_results, defs, PROFILE["seeds"])
+    checks = judge(native_checks, trial_results, problem)
+    performance_metrics = aggregate(native_checks, trial_results, DEFS, PROFILE["seeds"])
     try:
         terminal = {"containers": output("ps", "-aq", "--filter", "label=" + LABEL).splitlines(),
                     "networks": output("network", "ls", "-q", "--filter", "label=" + LABEL).splitlines()}

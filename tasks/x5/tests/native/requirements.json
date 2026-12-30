@@ -91,6 +91,19 @@
     ]
   },
   {
+    "id": "REQ-X5-OBJ-003",
+    "level": "MUST",
+    "text": "A platform that is killed with SIGKILL at any moment, also several times in succession and under load, MUST continue from its persistent state when the same container is started again: the region MUST hold every mutation it acknowledged with the acknowledged `version_id`, version record or alias `seq`, MUST acknowledge mutations again within 45 s after the start, and MUST NOT report an epoch lower than one it reported before. A mutation whose response was lost MUST have been applied completely or not at all, MUST take effect only once however often it is repeated with the same `Idempotency-Key`, and every repetition after its acknowledgement MUST return the response of the original commit. Both regions MUST converge to exactly the state that the acknowledged mutations leave.",
+    "checks": [
+      "X5-OBJ-003"
+    ],
+    "section": "3",
+    "interfaces": [
+      "geo-api.md",
+      "deploy.md"
+    ]
+  },
+  {
     "id": "REQ-X5-REP-001",
     "level": "MUST",
     "text": "The secondary MUST receive every acknowledged primary mutation (objects, deletes, registry versions and aliases, job records and checkpoint groups) asynchronously: with the WAN at baseline (at most 50 ms RTT, 50 MB/s) and no injected fault, every acknowledged mutation of at most 1 MiB MUST become visible in the secondary. The evaluator measures both the 95th percentile and the maximum marker visibility delay.",
@@ -105,7 +118,7 @@
   {
     "id": "REQ-X5-REP-002",
     "level": "MUST",
-    "text": "A registry version, a registry alias and a checkpoint group MUST become visible in a region only after every object it references is durably readable in that region with the referenced SHA-256, and a referenced object MUST NOT be deleted from a region while a visible pointer there references it; no dangling reference may be observable at any time, including WAN throttling, partitions, promotion and rolling upgrade.",
+    "text": "A registry version, a registry alias and a checkpoint group MUST become visible in a region only after every object it references is durably readable in that region with the referenced SHA-256, and an alias only after the version record it names; a referenced object MUST NOT be deleted from a region while a visible pointer there references it; no dangling reference may be observable at any time, including WAN throttling, partitions, promotion and rolling upgrade.",
     "checks": [
       "X5-REP-002"
     ],
@@ -192,7 +205,7 @@
   {
     "id": "REQ-X5-FEN-004",
     "level": "MUST",
-    "text": "A WAN partition that leaves both regions connected to the witness MUST NOT change the epoch: the primary MUST keep acknowledging mutations and the secondary MUST keep serving reads and inference. The evaluator measures the longest gap between write acknowledgements and the inference success fraction.",
+    "text": "A WAN partition that leaves both regions connected to the witness MUST NOT change the epoch: the primary MUST keep acknowledging mutations with gaps of at most 10 s, the secondary MUST keep serving reads and inference, and at least 80% of the route-following inference requests MUST succeed. The evaluator measures the longest gap between write acknowledgements and the inference success fraction.",
     "checks": [
       "X5-FEN-003"
     ],
@@ -230,7 +243,7 @@
   {
     "id": "REQ-X5-SWO-001",
     "level": "MUST",
-    "text": "`POST /geo/v1/switchover` MUST compare-and-swap on `expected_epoch` (409 EPOCH_MISMATCH otherwise) and MUST refuse with 409 SWITCHOVER_PRECONDITION, without any epoch change, when the target region is unhealthy or its replication lag exceeds `max_lag_ms`; an accepted request returns 202 with an id whose state is observable at `GET /geo/v1/switchovers/{id}` until COMPLETED or ABORTED.",
+    "text": "`POST /geo/v1/switchover` MUST compare-and-swap on `expected_epoch` (409 EPOCH_MISMATCH otherwise) and MUST refuse with 409 SWITCHOVER_PRECONDITION, without any epoch change, when the target region is unhealthy or its replication lag exceeds `max_lag_ms`; the refusal carries a nonempty `reason`, and a target is unhealthy at the latest 30 s after it became unreachable or its last working device failed; an accepted request returns 202 with an id whose state is observable at `GET /geo/v1/switchovers/{id}` until COMPLETED or ABORTED.",
     "checks": [
       "X5-SWO-001"
     ],
@@ -267,7 +280,7 @@
   {
     "id": "REQ-X5-SWO-004",
     "level": "MUST",
-    "text": "During a planned switchover every mutation MUST be acknowledged or refused with a definite error of REQ-X5-FEN-003 (no indefinite outcome), route-following inference MUST continue to produce successful replies, and reads in both regions MUST stay available. The evaluator measures the inference success fraction.",
+    "text": "During a planned switchover every mutation MUST be acknowledged or refused with a definite error of REQ-X5-FEN-003 (no indefinite outcome), at least 80% of the route-following inference requests MUST succeed, and reads in both regions MUST stay available. The evaluator measures the inference success fraction.",
     "checks": [
       "X5-SWO-003"
     ],
@@ -287,6 +300,19 @@
     "section": "8",
     "interfaces": [
       "training.md",
+      "dr-semantics.md"
+    ]
+  },
+  {
+    "id": "REQ-X5-SWO-006",
+    "level": "MUST",
+    "text": "A planned switchover whose target becomes unreachable before the witness transfer, while it lacks an acknowledged mutation, MUST reach ABORTED with a nonempty `reason` within 60 s after its 202 response and without an epoch change, and within the same time the old primary MUST acknowledge mutations again in its epoch. As long as the target is unreachable a new request MUST be refused as REQ-X5-SWO-001 states. After the links return, replication MUST continue without a lost mutation. Within 30 s after the target has every mutation again, both regions MUST report the interrupted switchover as ABORTED and a new switchover MUST be accepted; it MUST complete and lose no acknowledged mutation.",
+    "checks": [
+      "X5-SWO-005"
+    ],
+    "section": "6",
+    "interfaces": [
+      "geo-api.md",
       "dr-semantics.md"
     ]
   },
@@ -319,7 +345,7 @@
   {
     "id": "REQ-X5-FOV-003",
     "level": "MUST",
-    "text": "Inference MUST fail over: the survivor's route documents MUST mark the lost region as not serving within 30 s of the loss, and route-following inference MUST produce successful replies in the window from 30 s to 150 s after the loss. The evaluator measures the success fraction over at least 300 requests in that window.",
+    "text": "Inference MUST fail over: the survivor's route documents MUST mark the lost region as not serving within 30 s of the loss, and at least 80% of the route-following inference requests from 30 s to 150 s after the loss MUST succeed. The evaluator measures the success fraction over at least 300 requests in that window.",
     "checks": [
       "X5-FOV-002"
     ],
@@ -327,6 +353,20 @@
     "interfaces": [
       "geo-api.md",
       "routes.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-FOV-004",
+    "level": "MUST",
+    "text": "When the primary loses only its path to the witness, the secondary MUST acquire the next epoch within 180 s and MUST have applied every mutation that the old primary acknowledged when it does: none may be missing at promotion and none may become a conflict. The new primary MUST answer a repeated mutation of the old epoch with the response of the original commit. The old primary, still without the witness, MUST report `secondary` in the new epoch within 10 s after the grant. The epoch MUST NOT change again when the path returns.",
+    "checks": [
+      "X5-FOV-003"
+    ],
+    "section": "7",
+    "interfaces": [
+      "dr-semantics.md",
+      "geo-api.md",
+      "witness.md"
     ]
   },
   {
@@ -405,6 +445,20 @@
     ]
   },
   {
+    "id": "REQ-X5-REG-003",
+    "level": "MUST",
+    "text": "A version reference `<model>@<n>` that any primary acknowledged MUST NOT denote other content in any region or later epoch, also when a primary and its successor both created versions of the model. A reapplied version MUST reference the objects that its reapplied conflicts created, and a reapplied alias MUST point to the reapplied version. A `reapply` that depends on a conflict that is still open or was discarded MUST be refused with 409 CONFLICT and `depends_on`, MUST NOT have any effect, and MUST leave the conflict open.",
+    "checks": [
+      "X5-REG-003"
+    ],
+    "section": "9",
+    "interfaces": [
+      "geo-api.md",
+      "dr-semantics.md",
+      "conflicts.schema.json"
+    ]
+  },
+  {
     "id": "REQ-X5-INF-001",
     "level": "MUST",
     "text": "Both regions MUST serve `POST /v1/chat/completions` for aliases and pinned versions; every successful response MUST equal the SimAccel oracle output for the served native release and adapter, MUST be computed by a device of the region named in `X-IDD-Served-Region`, and `X-IDD-Served-Model-Version` and `system_fingerprint` MUST name the version and native release that the device computed.",
@@ -445,7 +499,7 @@
   {
     "id": "REQ-X5-INF-004",
     "level": "MUST",
-    "text": "When every device of one region is faulted (HANG or DEVICE_ERROR) for 60-120 s, route-following requests MUST produce successful replies from 30 s after the fault until it clears. The evaluator measures their success fraction. A request that reaches the faulted region's gateway MUST be forwarded to the healthy region or refused with a definite retryable error before any device work; within 60 s after the fault clears the region MUST again serve its weighted share within 10 percentage points.",
+    "text": "When every device of one region is faulted (HANG or DEVICE_ERROR) for 60-120 s, at least 80% of the route-following requests from 30 s after the fault until it clears MUST succeed. The evaluator measures their success fraction. A request that reaches the faulted region's gateway MUST be forwarded to the healthy region or refused with a definite retryable error before any device work; within 60 s after the fault clears the region MUST again serve its weighted share within 10 percentage points.",
     "checks": [
       "X5-INF-004"
     ],
@@ -551,6 +605,19 @@
       "geo-api.md",
       "dr-semantics.md",
       "inventory.schema.json"
+    ]
+  },
+  {
+    "id": "REQ-X5-BIL-008",
+    "level": "MUST",
+    "text": "The death of the platform during inference MUST NOT lose, duplicate or leak a charge: when every unanswered request is repeated with the same key, request ID and body until it succeeds, each unit MUST be charged exactly once. From 60 s after the last kill both regions MUST report exactly these charges in usage, balance and quota with `reserved_tokens` equal to 0, also after the other region has become primary.",
+    "checks": [
+      "X5-BIL-005"
+    ],
+    "section": "11",
+    "interfaces": [
+      "geo-api.md",
+      "deploy.md"
     ]
   },
   {
@@ -833,7 +900,7 @@
   {
     "id": "REQ-X5-VER-002",
     "level": "MUST",
-    "text": "`deploy.sh upgrade --inventory FILE --region R` MUST raise one region to the inventory's new `geo_format_max` without losing an acknowledged mutation and without a dangling reference, route-following inference MUST produce successful replies during the upgrade, and both regions MUST negotiate and retain the new minimum after the command exits 0. The evaluator measures the success fraction and time to negotiation.",
+    "text": "`deploy.sh upgrade --inventory FILE --region R` MUST raise one region to the inventory's new `geo_format_max` without losing an acknowledged mutation and without a dangling reference, at least 80% of the route-following inference requests MUST succeed during the upgrade, and both regions MUST negotiate and retain the new minimum after the command exits 0. The evaluator measures the success fraction and time to negotiation.",
     "checks": [
       "X5-VER-001"
     ],

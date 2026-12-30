@@ -1,5 +1,4 @@
 task: S13
-variant: p000
 claims:
 - req: REQ-S13-OPS-001
   status: not_done
@@ -97,6 +96,14 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S13-FLT-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S13-FLT-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S13-BIL-001
   status: not_done
   p_pass: 0.0
@@ -110,6 +117,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S13-BIL-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S13-BIL-005
   status: not_done
   p_pass: 0.0
   evidence: []

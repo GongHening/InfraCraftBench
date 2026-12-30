@@ -76,14 +76,14 @@ rewritten.
 
 ## 5. Identity rules used by the evaluator
 
-* The replica retirement precondition `replica_cycle` is an unsigned 32-bit integer. The upload
-  copy and all legacy v1 replicas have cycle zero. Before any rollback, v2's former reserved bytes
-  already encode zero. Rehydration publishes **v2** copies with the generation of the EC object's
-  committed stripe zero, including for chunks in other stripes. Same-cycle repairs preserve this
-  value. Repeated attempts to restore the same plan use the same value. A later rehydration has a
-  strictly higher value by the stripe generation rule. A cancellation or abort without rehydration
-  preserves the old cycle. The header CRC protects this field. Reusing a valid old copy still
-  requires durably publishing the new cycle before counting it toward rollback completion.
+* The replica retirement precondition `replica_cycle` is an unsigned 32-bit integer. It is zero in
+  the copies made by an upload and for every version 1 replica. Rehydration publishes **v2** copies
+  with the generation of the EC object's committed stripe zero, including for chunks in other
+  stripes. Same-cycle repairs preserve this value. Repeated attempts to restore the same plan use the
+  same value. A later rehydration has a strictly higher value by the stripe generation rule. A
+  cancellation or abort without rehydration preserves the old cycle. The header CRC protects this
+  field. Reusing a valid old copy still requires durably publishing the new cycle before counting it
+  toward rollback completion.
 * Replica identity: `(object_id, chunk_index)`.
 * Fragment identity: `(object_id, stripe_index, generation, frag_index)`.
 * A container contributes redundancy only when its identity matches a location in the object's

@@ -45,16 +45,20 @@ class NativeSeparationTests(unittest.TestCase):
         overlaps, proofs = self.classify(self.exit, self.birth)
         case = dict(id="example", attempts=[self.old, self.new],
                     overlapping_worker_intervals=overlaps, native_worker_separations=proofs)
-        verify.check_worker_separation(case)
+        verify.check_separation(case)
+        overlapping = dict(case, overlapping_worker_intervals=[{"start_ns": self.new["start_ns"]}])
         with self.assertRaises(verify.Failure):
-            verify.check_worker_separation(dict(case, overlapping_worker_intervals=[{"old_pid": 11}]))
+            verify.check_separation(overlapping)
+        # A fault answers only for the ranks that were started between it and the next one.
+        verify.check_separation(overlapping, 0, self.new["start_ns"])
+        verify.check_separation(overlapping, self.new["start_ns"] + 1)
         proof, = proofs
         for rows in ([], [dict(proof, native_wait=dict(self.wait, attempt_id="other"))],
                      [dict(proof, new_start_time_ticks=17)],
                      [dict(proof, task_trace=dict(proof["task_trace"], new_task_pid=24))],
                      [dict(proof, task_trace=dict(proof["task_trace"], new_task_ns=180_824_000))]):
             with self.subTest(rows=rows), self.assertRaises(verify.MissingEvidence):
-                verify.check_worker_separation(dict(case, native_worker_separations=rows))
+                verify.check_separation(dict(case, native_worker_separations=rows))
 
     def test_unbound_or_overlapping_native_events(self):
         e, b = self.exit, self.birth
@@ -70,8 +74,22 @@ class NativeSeparationTests(unittest.TestCase):
                 overlaps, separated = self.classify(*rows)
                 self.assertEqual(len(overlaps), 1)
                 self.assertFalse(separated)
+
+    def test_a_rank_that_ended_before_its_observer_attached(self):
         self.wait = None
-        self.assertTrue(self.classify(e, b)[0])
+        overlaps, proofs = self.classify(self.exit, self.birth)
+        self.assertFalse(overlaps)
+        self.assertEqual(proofs[0]["classification"], "native_task_order")
+        case = dict(id="example", attempts=[self.old, self.new], overlapping_worker_intervals=[],
+                    native_worker_separations=proofs)
+        verify.check_separation(case)
+        for at_ns in (180_346_500, 193_000_000):
+            changed = dict(proofs[0], task_trace=dict(proofs[0]["task_trace"], new_task_ns=at_ns))
+            with self.subTest(at_ns=at_ns), self.assertRaises(verify.MissingEvidence):
+                verify.check_separation(dict(case, native_worker_separations=[changed]))
+        for rows in ((), (self.exit,), (self.birth,)):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.classify(*rows)[0][0]["classification"], "polling_without_native_wait")
 
 
 if __name__ == "__main__":

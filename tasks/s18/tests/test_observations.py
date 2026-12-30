@@ -37,6 +37,12 @@ class ObservationTests(unittest.TestCase):
                                  {step: [4], tmp: [2]}, {tmp: [1]}))
         self.assertFalse(durable([dict(move, ts=2, other=dst + ".old"), move],
                                  {step: [4], tmp: [1]}, {tmp: [0]}))
+        # A sync of the directory covers the entries that it has at that time.
+        made = dict(op="create", ts=2, path=dst)
+        self.assertTrue(durable([made], {step: [4], dst: [5]}, {dst: [3]}))
+        self.assertTrue(durable([made, dict(made, ts=9)], {step: [4], dst: [5]}, {dst: [3]}))
+        self.assertFalse(durable([made], {step: [1], dst: [5]}, {dst: [3]}))
+        self.assertFalse(durable([made, dict(made, ts=6)], {step: [4], dst: [7]}, {dst: [6]}))
 
     def test_job_events_may_use_a_global_counter(self):
         for seq, expected in (([1, 2], True), ([110, 115, 116], True), ([1, 1], False),

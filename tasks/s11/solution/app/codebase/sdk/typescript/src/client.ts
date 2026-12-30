@@ -2,7 +2,7 @@
 // Fennel chat completion client (Node 22, global fetch).
 
 import { APIError, ConnectionError, FennelError, FennelTimeout, StreamError } from "./errors";
-import { DONE, Payload, SSEParser, parsePayload } from "./sse";
+import { DONE, SSEParser, parsePayload } from "./sse";
 
 export type ClientOptions = {
   baseUrl: string;
@@ -49,6 +49,7 @@ export function newRequestId(): string {
 }
 
 function toWire(body: ChatBody): string {
+  // JSON.stringify cannot write a bigint, and a number would round the seed.
   const {seed, ...rest} = body;
   if (seed === undefined) return JSON.stringify(rest);
   if (typeof seed === "number" && !Number.isSafeInteger(seed)) throw new RangeError("unsafe numeric seed");
@@ -121,7 +122,6 @@ export class FennelClient {
           redirect: "error",
           signal: controller.signal,
         });
-        clearTimeout(timer);
         if (response.ok) {
           return { response, requestId: rid, attempts, controller };
         }
@@ -135,22 +135,15 @@ export class FennelClient {
         } catch {
           // not JSON
         }
-        if (RETRY_STATUSES.has(response.status) && response.headers.get("X-Fennel-Definite")?.toLowerCase() === "true" && attempts <= this.maxRetries) {
-          const after = response.headers.get("Retry-After") ?? "";
-          await delay(Math.max(BACKOFF_MS, /^\d+$/.test(after) ? Number(after) * 1000 : 0));
+        const definite = response.headers.get("X-Fennel-Definite")?.toLowerCase() === "true";
+        const after = response.headers.get("Retry-After") ?? "";
+        const retryAfterMs = /^\d+$/.test(after) ? Number(after) * 1000 : null;
+        if (definite && RETRY_STATUSES.has(response.status) && attempts <= this.maxRetries) {
+          await delay(Math.max(BACKOFF_MS, retryAfterMs ?? 0));
           continue;
         }
-        const retryAfter = response.headers.get("Retry-After");
-        throw new APIError(
-          response.status,
-          code,
-          message,
-          (response.headers.get("X-Fennel-Definite") ?? "").toLowerCase() === "true",
-          retryAfter && /^[0-9]+$/.test(retryAfter) ? Number(retryAfter) * 1000 : null,
-          attempts,
-        );
+        throw new APIError(response.status, code, message, definite, retryAfterMs, attempts);
       } catch (error) {
-        clearTimeout(timer);
         if (error instanceof FennelError) {
           throw error;
         }
@@ -158,21 +151,33 @@ export class FennelClient {
           throw new FennelTimeout("request timed out", attempts);
         }
         throw new ConnectionError(String(error), attempts);
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
 
   async create(body: ChatBody, requestId?: string): Promise<Completion> {
     const opened = await this.send({ ...body, stream: false }, requestId);
-    const doc = parsePayload(await opened.response.text());
-    const choice = doc.choices[0];
-    return {
-      requestId: opened.requestId,
-      content: choice.message.content,
-      finishReason: choice.finish_reason,
-      usage: doc.usage ?? null,
-      attempts: opened.attempts,
-    };
+    const timer = setTimeout(() => opened.controller.abort(), this.timeoutMs);
+    try {
+      const doc = parsePayload(await opened.response.text());
+      const choice = doc.choices[0];
+      return {
+        requestId: opened.requestId,
+        content: choice.message.content,
+        finishReason: choice.finish_reason,
+        usage: doc.usage ?? null,
+        attempts: opened.attempts,
+      };
+    } catch (error) {
+      if (opened.controller.signal.aborted) {
+        throw new FennelTimeout("response timed out", opened.attempts);
+      }
+      throw new StreamError(String(error), opened.attempts);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

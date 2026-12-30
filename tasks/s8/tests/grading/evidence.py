@@ -424,7 +424,6 @@ def perf_failover(payload):
     return evaluate("S8-PERF-002", payload)
 
 
-
 def power_loss(payload):
     return evaluate("S8-PUB-004", payload)
 

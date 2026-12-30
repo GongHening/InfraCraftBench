@@ -369,7 +369,7 @@ func TestOtherPaths(t *testing.T) {
 	}
 }
 
-// 256 slow flushes do not keep /healthz, /readyz and /metrics from answering (admin and llm may share a listener): every request has its own goroutine.
+// 64 slow flushes do not keep /healthz, /readyz and /metrics from answering (admin and llm may share a listener): every request has its own goroutine.
 func TestAnswersWhileFlushesWait(t *testing.T) {
 	r := newRig(t)
 	r.ready.Store(true)

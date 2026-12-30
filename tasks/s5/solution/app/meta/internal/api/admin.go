@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -40,30 +41,20 @@ func (h *Handler) migrationSetting() string {
 
 func (h *Handler) clusterView(w http.ResponseWriter) {
 	role, epoch, primary := h.core.Role()
-	known := map[string]cluster.Member{}
-	for _, m := range h.core.Members() {
-		known[m.ID] = m
-	}
+	applied := h.core.State.Applied() // before the progress of the standby, which precedes it
 	members := []memberView{}
 	for _, n := range h.core.Inv.ByRole("meta") {
 		if n.ID == h.core.Self.ID {
 			continue
 		}
-		mv := memberView{ID: n.ID, Role: "standby", Replication: "unknown", Features: []string{}}
+		m := h.core.Member(n.ID)
+		mv := memberView{ID: n.ID, Role: "standby", Reachable: time.Since(m.LastSeen) < 5*time.Second,
+			SoftwareVersion: m.SoftwareVersion, Features: append([]string{}, m.Features...), Replication: "unknown"}
 		if n.ID == primary {
 			mv.Role = "primary"
 		}
-		if m, ok := known[n.ID]; ok {
-			mv.Reachable = time.Since(m.LastSeen) < 5*time.Second
-			mv.SoftwareVersion = m.SoftwareVersion
-			mv.Features = m.Features
-			if !cluster.SupportsEC(m.Features) {
-				mv.Replication = "incompatible"
-			} else if m.AppliedLSN >= h.core.Log.LastLSN() {
-				mv.Replication = "in_sync"
-			} else {
-				mv.Replication = "lagging"
-			}
+		if role == "primary" {
+			mv.Replication = h.replication(m, applied)
 		}
 		members = append(members, mv)
 	}
@@ -91,11 +82,24 @@ func (h *Handler) clusterView(w http.ResponseWriter) {
 	})
 }
 
-func (h *Handler) migrationStatus(w http.ResponseWriter) {
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
+// replication tells whether the standby can take over at once. That needs the record of the
+// witness, not only the latest log entry.
+func (h *Handler) replication(standby cluster.Member, applied uint64) string {
+	seen := !standby.LastSeen.IsZero()
+	switch {
+	case seen && !cluster.SupportsEC(standby.Features):
+		return "incompatible"
+	case h.core.Standby() != cluster.StandbyInSync:
+		return "out_of_sync" // also while it is open whether the witness readmitted it
+	case !seen:
+		return "unknown"
+	case standby.AppliedLSN < applied:
+		return "lagging"
 	}
+	return "in_sync"
+}
+
+func (h *Handler) migrationStatus() map[string]any {
 	counts := map[string]string{}
 	logical := map[string]string{}
 	totals := map[string]uint64{}
@@ -110,15 +114,15 @@ func (h *Handler) migrationStatus(w http.ResponseWriter) {
 		counts[st] = u64(totals[st])
 		logical[st] = u64(sizes[st])
 	}
-	_, migrated := h.core.State.Migration()
-	cluster.WriteJSON(w, http.StatusOK, map[string]any{
-		"state":                        h.migrationSetting(),
+	setting, migrated := h.core.State.Migration()
+	return map[string]any{
+		"state":                        setting,
 		"blocked_reason":               h.core.MigrationBlock(),
 		"objects":                      counts,
 		"logical_bytes":                logical,
 		"migrated_logical_bytes_total": u64(migrated),
 		"in_flight":                    totals[state.Encoding],
-	})
+	}
 }
 
 type spaceRow struct {
@@ -132,10 +136,6 @@ type spaceRow struct {
 }
 
 func (row *spaceRow) account(node string, container chunkclient.StoredContainer, obj *state.Object) {
-	const (
-		replica  = 1
-		fragment = 2
-	)
 	if obj == nil || container.Kind == 0 {
 		row.GarbageBytes += container.Bytes
 		return
@@ -145,7 +145,7 @@ func (row *spaceRow) account(node string, container chunkclient.StoredContainer,
 		return
 	}
 	switch container.Kind {
-	case replica:
+	case chunkclient.KindReplica:
 		index := int(container.ChunkIndex)
 		if index < len(obj.Chunks) {
 			chunk := obj.Chunks[index]
@@ -164,7 +164,7 @@ func (row *spaceRow) account(node string, container chunkclient.StoredContainer,
 				}
 			}
 		}
-	case fragment:
+	case chunkclient.KindFragment:
 		for _, stripe := range obj.Stripes {
 			if stripe.Index != container.StripeIndex || stripe.Generation != container.Generation {
 				continue
@@ -243,70 +243,63 @@ func (h *Handler) spaceReport(ctx context.Context) ([]spaceRow, uint64, error) {
 }
 
 func (h *Handler) space(w http.ResponseWriter, r *http.Request) {
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	rows, logical, err := h.spaceReport(r.Context())
-	if err != nil {
-		h.fail(w, &cluster.APIError{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: err.Error(), Retryable: true, Definite: true})
-		return
-	}
-	var total spaceRow
-	for _, row := range rows {
-		total.ReplicaBytes += row.ReplicaBytes
-		total.FragmentBytes += row.FragmentBytes
-		total.PendingReclaim += row.PendingReclaim
-		total.GarbageBytes += row.GarbageBytes
-		total.Quarantine += row.Quarantine
-		total.PhysicalBytes += row.PhysicalBytes
-	}
-	h.updateSpaceMetrics(rows)
-	cluster.WriteJSON(w, http.StatusOK, map[string]any{
-		"unit": "bytes", "nodes": rows,
-		"totals": struct {
-			spaceRow
-			Logical uint64 `json:"logical_bytes,string"`
-		}{total, logical},
+	h.answer(w, http.StatusOK, func() (any, error) {
+		rows, logical, err := h.spaceReport(r.Context())
+		if err != nil {
+			return nil, &cluster.APIError{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: err.Error(), Retryable: true, Definite: true}
+		}
+		var total spaceRow
+		for _, row := range rows {
+			total.ReplicaBytes += row.ReplicaBytes
+			total.FragmentBytes += row.FragmentBytes
+			total.PendingReclaim += row.PendingReclaim
+			total.GarbageBytes += row.GarbageBytes
+			total.Quarantine += row.Quarantine
+			total.PhysicalBytes += row.PhysicalBytes
+		}
+		h.updateSpaceMetrics(rows)
+		return map[string]any{
+			"unit": "bytes", "nodes": rows,
+			"totals": struct {
+				spaceRow
+				Logical uint64 `json:"logical_bytes,string"`
+			}{total, logical},
+		}, nil
 	})
 }
 
 func (h *Handler) layouts(w http.ResponseWriter, r *http.Request) {
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	var after uint64
-	if raw := r.URL.Query().Get("after"); raw != "" {
-		v, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil {
-			h.fail(w, invalid("after must be an object id"))
-			return
+	h.answer(w, http.StatusOK, func() (any, error) {
+		var after uint64
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			v, err := strconv.ParseUint(raw, 10, 64)
+			if err != nil {
+				return nil, invalid("after must be an object id")
+			}
+			after = v
 		}
-		after = v
-	}
-	limit := 500
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 1 || v > 1000 {
-			h.fail(w, invalid("limit must be 1..1000"))
-			return
+		limit := 500
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 1 || v > 1000 {
+				return nil, invalid("limit must be 1..1000")
+			}
+			limit = v
 		}
-		limit = v
-	}
-	out := []AdminView{}
-	var next any
-	for _, obj := range h.core.State.Objects() {
-		if obj.ID <= after {
-			continue
+		out := []AdminView{}
+		var next any
+		for _, obj := range h.core.State.Objects() {
+			if obj.ID <= after {
+				continue
+			}
+			if len(out) == limit {
+				next = u64(out[len(out)-1].ObjectID)
+				break
+			}
+			out = append(out, h.adminView(obj))
 		}
-		if len(out) == limit {
-			next = u64(out[len(out)-1].ObjectID)
-			break
-		}
-		out = append(out, h.adminView(obj))
-	}
-	cluster.WriteJSON(w, http.StatusOK, map[string]any{"objects": out, "next": next})
+		return map[string]any{"objects": out, "next": next}, nil
+	})
 }
 
 func (h *Handler) updateSpaceMetrics(rows []spaceRow) {
@@ -384,13 +377,7 @@ func (h *Handler) rollback(w http.ResponseWriter, r *http.Request, rawID string)
 		h.fail(w, err)
 		return
 	}
-	if !h.core.IsPrimary() {
-		h.core.WriteNotPrimary(w)
-		return
-	}
-	release := h.core.Maintain(id)
-	defer release()
-
+	// This does not wait for a running encoding, which then ends without a commit.
 	var next string
 	_, err = h.core.Mutate(state.RecLayoutSet, func() (any, error) {
 		obj, exists := h.core.State.Object(id)
@@ -413,7 +400,7 @@ func (h *Handler) rollback(w http.ResponseWriter, r *http.Request, rawID string)
 		next = change.State
 		return change, nil
 	})
-	if err != nil && err != errAlreadyDone {
+	if err != nil && !errors.Is(err, errAlreadyDone) {
 		h.fail(w, err)
 		return
 	}

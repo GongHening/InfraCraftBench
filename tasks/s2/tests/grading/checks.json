@@ -129,7 +129,7 @@
     "gate": true,
     "description": "All-layer retry count and overload rejection",
     "procedure": "Reconstruct SDK/backend attempt DAG; add native OpenSeq repeats under evaluator-assigned backend tags; inspect certainty of every preceding edge.",
-    "expected": "At most one definite retry across all layers. At least 20 definite overload replies with legal hints. Measure maximum rejection latency. Every SDK send has the body of its call, and no captured request or device sequence lacks a logical call.",
+    "expected": "At most one definite retry across all layers. Continuing a broken stream is no retry, if every event arrives once and only one device samples at a time. The retry budget of each client holds under load; 250 ms at the old end of its window allow for the time stamps. At least 20 definite overload replies with legal hints. Measure maximum rejection latency. Every SDK send has the body of its call, and no captured request or device sequence lacks a logical call.",
     "seeds": [
       82021
     ],
@@ -146,7 +146,7 @@
     "gate": true,
     "description": "Speed-adjusted slow-replica routing",
     "procedure": "Verify external SLOW state and raw device charged work, then count independently intercepted backend sends in [150,240) 10-second windows starting each second.",
-    "expected": "Verify the actual slowdown and every routing window with at least 100 dispatches. Compare worst slow-replica share.",
+    "expected": "The slowdown is verified. Every routing window has at least 100 dispatches, at most 15% of them to the slow replica. Compare the largest share.",
     "seeds": [
       82021
     ],
@@ -163,7 +163,7 @@
     "gate": true,
     "description": "Actual deadlines and post-deadline device waste",
     "procedure": "Join all independently assigned backend tags and daemon sequence/token logs to original logical deadlines, including timed out/cancelled calls.",
-    "expected": "Preserve one logical deadline. At least 100 expired in-flight probes, 1000 samples and all sequences closed. Compare late fractions and closure lag. Every SDK call returns within its total timeout plus 5 s of scheduling margin.",
+    "expected": "Preserve one logical deadline. No device sample later than 1000 ms after it, and all sequences closed. At least 100 expired in-flight probes and 1000 samples. Compare late fractions and closure lag. Every SDK call returns within its total timeout plus 5 s of scheduling margin.",
     "seeds": [
       82021
     ],
@@ -180,7 +180,7 @@
     "gate": true,
     "description": "Two-window useful-throughput recovery",
     "procedure": "Recompute useful completion times from SDK outputs, raw SSE and salted oracle; search all event-boundary recovery candidates from T0 through T0+60 s.",
-    "expected": "Check output and arrival coverage. Require a useful call scheduled and completed in each of the healthy baseline and post-trigger observation periods. Measure baseline success and throughput, paired recovery rates and elapsed observation.",
+    "expected": "Check output and arrival coverage. At least 10.8 useful completions/s in the healthy baseline and, at the best time after the trigger, in both recovery windows. Compare baseline success, the three rates and the elapsed observation.",
     "seeds": [
       82021
     ],
@@ -198,7 +198,7 @@
     "gate": true,
     "description": "Useful accepted work, rejection latency and traffic classes",
     "procedure": "Derive admission from device OpenSeq and HTTP token output, compute per-class useful completions and all rejection latencies during trigger.",
-    "expected": "At least 100 admissions and a useful call scheduled and completed in the burst per class. Compare useful fraction, class rates, first-token and token gap p99, and rejection p99 when observed. In class-admission, correct output and a useful call per class.",
+    "expected": "At least 100 admissions and a useful call scheduled and completed in the burst per class, and at least 10.8 useful calls/s of both classes. Compare useful fraction, class rates, first-token and token gap p99, and rejection p99 when observed. In class-admission, correct output and a useful call per class.",
     "seeds": [
       82021
     ],
@@ -216,11 +216,62 @@
     "gate": true,
     "description": "Independent billing-unit and aggregate ledger",
     "procedure": "Group observed requests by tenant/key, bound settled units from raw HTTP events and device samples; compare stopped-volume export rows and raw usage API before/after SIGKILL.",
-    "expected": ">=1000 nonzero units, >=100 replay groups, >=20 partial streams, >=20 fault-near calls; no duplicate unit row/charge; exact stable totals and F2 ambiguity bounds. Billing runs again within 15 s of each SIGKILL, unconfirmed usage is sent again unchanged, and each usage report repeats its period and grouping.",
+    "expected": ">=1000 nonzero units, >=100 replay groups, >=20 partial streams, >=20 fault-near calls; no duplicate unit row/charge; exact stable totals and F2 ambiguity bounds. The model of a unit is its release, also for calls with the alias. Billing runs again within 15 s of each SIGKILL, unconfirmed usage is sent again unchanged, and each usage report repeats its period and grouping.",
     "seeds": [
       82021
     ],
     "implementation": "predicates.py:billing",
+    "plans": [
+      "burst-slow-billing-restart"
+    ]
+  },
+  {
+    "id": "S2-KEY-001",
+    "requirements": [
+      "REQ-S2-KEY-001"
+    ],
+    "gate": true,
+    "description": "Concurrent calls with one key, and keys used for another request",
+    "procedure": "Send eight groups of three calls with one key within 10 ms. In six more groups the call that started the execution leaves after 600 ms, long before its answer is complete, while two others wait. Afterwards reuse two keys with another body. Join SDK results, HTTP, device sequences, ledger rows and usage reports.",
+    "expected": "One execution per group and its full answer for every caller in time. After the first caller has left, at most one further execution, never two at a time, and no sample later than 1000 ms after the deadline of the caller that left. Another body is a final 409 without execution or charge. Exactly one full charge per key before and after a billing restart.",
+    "seeds": [
+      82021
+    ],
+    "implementation": "settlement.py:shared_keys",
+    "plans": [
+      "burst-slow-billing-restart"
+    ]
+  },
+  {
+    "id": "S2-SET-001",
+    "requirements": [
+      "REQ-S2-SET-001"
+    ],
+    "gate": true,
+    "description": "Usage and answers of completed units across an outage of billing",
+    "procedure": "Refuse every request from the gateway to billing while 24 calls complete. Kill the gateway twice, starting 5.5 s after the last completion, let billing return 16 s after it, and then repeat every call.",
+    "expected": "Every call succeeds during the outage. Every repeated call returns the same answer without device work. Exactly one full charge per unit, dated by its admission, before and after a billing restart. The gateway runs again within 15 s of each SIGKILL.",
+    "seeds": [
+      82021
+    ],
+    "implementation": "settlement.py:outage",
+    "plans": [
+      "burst-slow-billing-restart"
+    ]
+  },
+  {
+    "id": "S2-MIG-001",
+    "requirements": [
+      "REQ-S2-MIG-001"
+    ],
+    "gate": true,
+    "description": "Upgrade of the running release's ledger",
+    "procedure": "Deploy over a ledger of the running release: 102 keys of two tenants with repeated deliveries and several attempts, partly outside the main database file. Later call six of the keys again. Compare every unit and usage report with the anchored one-hour rule.",
+    "expected": "Exactly one unit per hour from its first admission, with the prompt once and the highest completion count. Later calls continue the units that are still open and start new ones for the others. Usage of the whole history and of two periods divided inside a unit is exact, before and after a billing restart.",
+    "seeds": [
+      82021
+    ],
+    "implementation": "settlement.py:ledger_upgrade",
     "plans": [
       "burst-slow-billing-restart"
     ]
@@ -233,8 +284,8 @@
     ],
     "gate": true,
     "description": "Honest Retry-After under controlled isolated retries",
-    "procedure": "Inspect >=20 isolated limiter/overload probe pairs, actual first-byte times and raw returned hints; verify no intervening same-tenant arrivals or capacity changes.",
-    "expected": "Require at least 20 isolated probe pairs across both SDKs, 429/503 with a hint of 1 to 60 seconds, no early retry and an exact successful follow-up. Measure overshoot. Quota rejections are definite 429, overload rejections definite 503, and the first valid call of a tenant is within its quota.",
+    "procedure": "Inspect >=20 isolated limiter/overload probe pairs, actual first-byte times and raw returned hints; verify no intervening same-tenant arrivals or capacity changes. Repeat the completed call of two tenants whose quota for the minute is used up.",
+    "expected": "Require at least 20 isolated probe pairs across both SDKs, 429/503 with a hint of 1 to 60 seconds, no early retry and an exact successful follow-up. Measure overshoot. Quota rejections are definite 429, overload rejections definite 503, the first valid call of a tenant is within its quota, and a repeated completed call is answered without using the quota or a device.",
     "seeds": [
       82021
     ],
@@ -274,6 +325,23 @@
       82021
     ],
     "implementation": "predicates.py:live_continuation",
+    "plans": [
+      "burst-slow-billing-restart"
+    ]
+  },
+  {
+    "id": "S2-ISO-001",
+    "requirements": [
+      "REQ-S2-ISO-001"
+    ],
+    "gate": true,
+    "description": "Loss and return of one engine's network",
+    "procedure": "In two rounds cut the engine with most of ten watched streams off for 12 s, first only its inbound and then only its outbound packets, while ten calls per second and a burst of 20 continue. Join process and filter observations, wire and device samples.",
+    "expected": "All ten streams complete with every event once. No two devices sample for one call at a time, also after the network has returned, and no nonstream call runs twice. Every call that starts 5 s after the cut or later succeeds, and the engine serves again at most 8 s after the end of the cut.",
+    "seeds": [
+      82021
+    ],
+    "implementation": "failover.py:check",
     "plans": [
       "burst-slow-billing-restart"
     ]

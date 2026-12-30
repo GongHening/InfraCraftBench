@@ -55,8 +55,6 @@ func errnoName(st Status) string {
 		return "EBUSY"
 	case StStale, StNoSession:
 		return "ESTALE"
-	case StRetry, StConflict:
-		return "ETIMEDOUT"
 	case StNameTooLong:
 		return "ENAMETOOLONG"
 	case StPerm:

@@ -14,7 +14,9 @@ import struct
 import threading
 import time
 
-from cluster import digest, dump, strict_json, PYTHON, ROLES
+from cluster import dump, strict_json, PYTHON, ROLES
+
+TICK_NS = 1_000_000_000 // os.sysconf("SC_CLK_TCK")
 
 
 def proc_start(text):
@@ -127,7 +129,10 @@ class Observer:
         process_role = {"heron-agent": "agent", "heron-controller": "controller",
                         "heron-watchdog": "watchdog"}.get(daemon, "other")
         if row is None:
-            row = {"pid": pid, "start_ticks": key[1], "node": role, "start_ns": time.monotonic_ns(),
+            # The sampler sees a process some time after the kernel created it.
+            seen_ns = time.monotonic_ns()
+            age_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - key[1] * TICK_NS
+            row = {"pid": pid, "start_ticks": key[1], "node": role, "start_ns": seen_ns, "created_ns": seen_ns - age_ns,
                    "end_ns": None, "imports": [], "vmhwm_samples": [], "exit_code": None,
                    "exit_signal": None, "trace_ref": "processes.json"}
             self.processes[key] = row
@@ -278,7 +283,7 @@ class Observer:
         for role, group in self.cgroups.items():
             events = dict(line.split() for line in (group / "memory.events").read_text().splitlines())
             rows.append({"node": role, "peak_bytes": int((group / "memory.peak").read_text()),
-                         "oom_kills": int(events["oom_kill"]), "source": "memory.peak", "max_sample_gap_ms": 0, "samples": 1})
+                         "oom_kills": int(events["oom_kill"])})
         return rows
 
     def stage_pids(self):

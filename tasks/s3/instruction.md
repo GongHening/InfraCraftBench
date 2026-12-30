@@ -2,8 +2,10 @@
 Change the supplied Juniper platform so that periodic checkpoints preserve a
 consistent four-rank training state while meeting the pause, recovery, memory,
 storage and goodput requirements in `task/spec.md`. Account for lost manifest
-receipts on both sides of durable replacement. Use the BlobStore write epochs
-in `task/interfaces/io.md` and implement the device observations and profile
+receipts on both sides of durable replacement, for readers outside the platform,
+for copies damaged in one storage tier, and for uploads that outlive the job.
+`task/interfaces/checkpoint.md` defines the outcome of each. Use the BlobStore write
+epochs in `task/interfaces/io.md` and implement the device observations and profile
 overrides in `task/interfaces/single-host.md`. Work on the actual Python,
 Go and C++ integration or replace components behind the same interfaces.
 

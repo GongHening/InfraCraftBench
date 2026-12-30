@@ -1,5 +1,5 @@
-"""Fault, recovery and protocol predicates on synthetic captures, and what the driver and the adapter do
-with an unusable answer or a failed stage."""
+"""Corruption, disk-full and protocol predicates on synthetic captures, and what the driver and the adapter
+do with an unusable answer or a failed stage. Kills and power losses: test_recovery.py."""
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from importlib.machinery import SourceFileLoader
@@ -36,8 +36,8 @@ def commit(step, at, **fields):
     return dict(step=step, attempt_id="a", sut_path=f"/data/ckpt/one/{step}", publish_ns=at, durable_ns=at, **fields)
 
 
-def recovery(source, started, reason="worker_killed", attempt="b"):
-    return dict(started_ns=started, source_step=source, first_step=0 if source is None else source + 1,
+def recovery(source, started, reason="worker_killed", attempt="b", fault=0):
+    return dict(fault=fault, started_ns=started, source_step=source, first_step=0 if source is None else source + 1,
                 reason=reason, manual_commands=[], attempt_id=attempt)
 
 
@@ -52,34 +52,14 @@ class Predicates(unittest.TestCase):
         with self.assertRaisesRegex(verify.Failure, message):
             check(e)
 
-    def test_two_kills_per_job(self):
-        e, case = evidence("kill")
-        faults = [dict(plan, signal=9, syscall_result=0, wait_status_signal=9, at_ns=at, phase_witness={"pid": 1},
-                       observed_trigger_step=plan["trigger_step"])
-                  for plan, at in zip(e.expected[case["id"]]["faults"], (SECOND, 50 * SECOND))]
-        finished(e, case, faults=faults, commits=[commit(9, 20 * SECOND)], overlapping_worker_intervals=[],
-                 recoveries=[recovery(None, 2 * SECOND), recovery(9, 51 * SECOND, "runner_killed")])
-        verify.check_kills(e)
-        case["recoveries"][1].update(source_step=None, first_step=0)
-        self.fails(verify.check_kills, e, "newest valid")
-        case["recoveries"].pop()
-        self.fails(verify.check_kills, e, "exactly one recovery")
-        case["stage_failures"] = ["phase step_compute was not observed"]
-        case["faults"].pop()
-        with self.assertRaisesRegex(verify.MissingEvidence, "not observed"):
-            verify.check_kills(e)
-        del case["stage_failures"]
-        case["status_history"] = observations("RUNNING", "FAILED")
-        self.fails(verify.check_kills, e, "did not finish")
-
     def test_corruption_of_the_only_and_of_the_newest_checkpoints(self):
         e, case = evidence("corruption")
         with tempfile.TemporaryDirectory() as tmp:
             e.root, mutations = Path(tmp), []
-            for step, at in ((9, 15), (29, 45), (19, 45)):
+            for step, name, at in ((9, "manifest.json", 15), (29, "optim.safetensors", 45), (19, "optim.safetensors", 45)):
                 (e.root / str(step)).mkdir()
-                (e.root / str(step) / "optim.safetensors").write_bytes(b"flipped")
-                mutations.append(dict(step=step, file="optim.safetensors", at_ns=at * SECOND, before_sha256="x",
+                (e.root / str(step) / name).write_bytes(b"flipped")
+                mutations.append(dict(step=step, file=name, at_ns=at * SECOND, before_sha256="x",
                                       after_sha256=hashlib.sha256(b"flipped").hexdigest(), after_snapshot=str(step)))
             finished(e, case, mutations=mutations, restore_reads=[],
                      commits=[commit(step, at * SECOND) for step, at in ((9, 10), (9, 20), (19, 30), (29, 40))],
@@ -240,10 +220,10 @@ class Predicates(unittest.TestCase):
             finished(e, case, events=events, events_after_runner_restart=events, commits=[commit(9, 1, snapshot="9")],
                      operations=[dict(op="resume_failed", exit_code=0)], known_job_states=["SUCCEEDED"],
                      attempts=[dict(attempt_id=a) for a in "abc"], prometheus=text, prometheus_after_runner_restart=text,
-                     recoveries=[recovery(9, 5, attempt="b"), recovery(9, 6, "runner_killed", "c")],
+                     recoveries=[recovery(9, 5, attempt="b"), recovery(9, 6, "runner_killed", "c", fault=1)], faults=[],
                      fs_events=[dict(op="write_error", errno="ENOSPC")],
                      logs=[dict(offset=0, stream=s, text="x") for s in ("stdout", "stderr")],
-                     captured_worker_output=[dict(stream=s, text="x") for s in ("stdout", "stderr")])
+                     captured_worker_output=[dict(stream=s, pid=1, text="x") for s in ("stdout", "stderr")])
             case["status_history"] = observations("RUNNING", "FAILED", "CANCELLED", "SUCCEEDED")
             rows = [dict(at_ns=at * SECOND, record=dict(event=kind, attempt_id="c", step=60))
                     for kind, at in (("step_begin", 1), ("step_end", 2))]
@@ -256,16 +236,21 @@ class Predicates(unittest.TestCase):
                 events[index]["details"][field] = kept
             events[-2]["type"] = "checkpoint_corrupt"
             self.fails(verify.check_observability, e, "resumed")
+            events[-2]["type"] = "resumed"
+            events[-4].update(type="restart", details=dict(reason="worker_killed", previous_attempt_id="a"))
+            self.fails(verify.check_observability, e, "terminal event missing: failed")
+            case["status_history"] = observations("RUNNING", "CANCELLED", "SUCCEEDED")
+            self.fails(verify.check_observability, e, "exactly one restart event")
 
     def test_a_case_that_stopped_does_not_cost_the_other_checks(self):
         """The check of the fault fails; the common checks judge the jobs that did finish."""
-        e, case = evidence("kill")
+        e, case = evidence("corruption")
         case.update(status_history=observations("RUNNING"), commits=[], fs_events=[], checkpoint_views=[], restore_reads=[])
         self.assertFalse(verify.finished(case))
         verify._check_checkpoint_case(e, case)
         with self.assertRaisesRegex(verify.MissingEvidence, "no finished job"):
             verify.check_checkpoint(e)
-        self.fails(verify.check_kills, e, "did not finish")
+        self.fails(verify.check_corruption, e, "did not finish")
 
     def test_invalid_job_needs_the_job_gauge(self):
         e, case = evidence()

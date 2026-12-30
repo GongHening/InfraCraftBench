@@ -13,7 +13,7 @@
       130027,
       130043
     ],
-    "entrypoint": "grader:build",
+    "entrypoint": "score:local",
     "method": "binary",
     "plans": [
       "local"
@@ -306,7 +306,7 @@
     "gate": true,
     "description": "Session-weighted canary split",
     "procedure": "For each accepted weight w and window [accept+10 s, next transition), take alias sessions whose first call was admitted in the window and count those served by the new release.",
-    "expected": "n>=60 per window and |share-w| <= max(0.05, 3 sqrt(w(1-w)/n)).",
+    "expected": "n>=60 per window and |share-w| <= max(0.05, 4 sqrt(w(1-w)/n)).",
     "seeds": [
       130021,
       130027,
@@ -390,7 +390,7 @@
     ],
     "gate": true,
     "description": "Drain ordering around load and unload",
-    "procedure": "Match a startup Reset to an engine launch, at most once and before serving clients under that launch. Check that no load_start or unload occurs with open client sequences and that non-exempt calls succeed. Count draining replicas in every placement sample.",
+    "procedure": "Match a startup Reset to an engine launch, at most once and before serving clients under that launch. Check that no load_start or unload occurs with open client sequences of the same device epoch and that non-exempt main-trial calls succeed. Count draining replicas in every placement sample.",
     "expected": "Only startup Resets, no loads or unloads with open sequences, no non-exempt failed calls. At most one replica drains at a time.",
     "seeds": [
       130021,
@@ -413,7 +413,7 @@
     "gate": true,
     "description": "Engine restart mid-rollout",
     "procedure": "After SIGKILL of the seed-selected engine, observe a new process and the first main-trial client sequence on that device. Compare the next placement sample to actual residency. Check non-exempt calls.",
-    "expected": "Engine rejoins with matching placement and all non-exempt calls succeed. Compare rejoin time with the reference.",
+    "expected": "Engine rejoins with matching placement and all non-exempt calls succeed. Compare rejoin time with the reference. Times below 5 s count as 5 s.",
     "seeds": [
       130021,
       130027,
@@ -452,8 +452,8 @@
     ],
     "gate": true,
     "description": "Cache budget derived from the pool",
-    "procedure": "Over the whole run (main trial and subtrials), classify every non-exempt failed SDK call by its final ingress status, error code and SDK result code; record which devices held two releases at once from the load log.",
-    "expected": "Zero kv_exhausted/overloaded failures outside fault exemptions. At least 100 main-trial calls succeed.",
+    "procedure": "Over the main trial and the subtrials before the recovery subtrial, classify every non-exempt failed SDK call by its final ingress status, error code and SDK result code; record which devices held two releases at once from the load log.",
+    "expected": "Zero kv_exhausted/overloaded failures outside fault exemptions. S13-RTR-001 and S13-CTL-002 judge the calls of the recovery subtrial. At least 100 main-trial calls succeed.",
     "seeds": [
       130021,
       130027,
@@ -475,7 +475,7 @@
     "gate": true,
     "description": "Retired release unloaded everywhere",
     "procedure": "Inspect retired model and adapter residency at the terminal observation or end of the observed rollout. Measure transition to last unload and reject reloading before another rollout.",
-    "expected": "No retired release remains, and none is reloaded before the next rollout. Compare unload time with the reference. The retired release was loaded before the transition.",
+    "expected": "No retired release remains, and none is reloaded before the next rollout. Compare unload time with the reference. Times below 5 s count as 5 s. The retired release was loaded before the transition.",
     "seeds": [
       130021,
       130027,
@@ -499,7 +499,7 @@
     "gate": true,
     "description": "Ledger and usage reconcile with device-observed tokens",
     "procedure": "Derive per-unit expected charges from calls, oracle and device sequences (exact for completed units, [delivered, sampled] bounds for interrupted ones); compare the final quiescent ledger export and usage API queries (before/after billing SIGKILL) per (tenant, release).",
-    "expected": "One row per charged unit, exact or within bounds, canonical release, usage sums equal, no duplicate charges.",
+    "expected": "One row per charged unit, exact or within bounds, canonical release, usage sums equal, no duplicate charges. S13-BIL-003 judges the units of the calls around the router kills.",
     "seeds": [
       130021,
       130027,
@@ -589,7 +589,7 @@
     "gate": true,
     "description": "Persistent replay and independent admission across repeated rollouts",
     "procedure": "After billing-retry on the same deployment create rollout A at 100%, capture completed SSE and JSON responses, roll back and kill the router after unload. Correlate its new PID and readiness with SDK ingress, daemon logs and records. Replay with no resident v2 and during rollout B at 0% and 100%. Reconcile two post-restart metrics intervals and the final ledger.",
-    "expected": "New router ready under a different PID. Compare time to unload at rollback A and time to readiness after SIGKILL with the reference. Four replays preserve original tuple, body and usage with zero execution. Definite 409 for a changed body and 400 for a fresh overlong v1 prompt. Distinct tenants own separate units. New calls for S, T and U use v1, v2 and v2 after the weight change. Exactly one charge per unit with stable identity, one metrics success per successful HTTP response.",
+    "expected": "New router ready under a different PID. Compare time to unload at rollback A and time to readiness after SIGKILL with the reference. Times below 5 s count as 5 s. Four replays preserve original tuple, body and usage with zero execution. Definite 409 for a changed body and 400 for a fresh overlong v1 prompt. Distinct tenants own separate units. New calls for S, T and U use v1, v2 and v2 after the weight change. Exactly one charge per unit with stable identity, one metrics success per successful HTTP response.",
     "seeds": [
       130021,
       130027,
@@ -599,6 +599,74 @@
     "method": "evidence",
     "plans": [
       "canary-rollback"
+    ]
+  },
+  {
+    "id": "S13-RTR-001",
+    "requirements": [
+      "REQ-S13-FLT-003",
+      "REQ-S13-RO-003",
+      "REQ-S13-RPL-001"
+    ],
+    "gate": true,
+    "description": "Routing state and stored responses after a router crash during a billing outage",
+    "procedure": "On the rollout that is active after the other subtrials set weight 0 and bind two sessions, set weight 100 and bind two more. SIGKILL billing and keep it down. Send calls of all four sessions, a replay and two streams that the client ends early. Start five long streams, one of them the first call of its session, and one short call, and SIGKILL the router when the short call has ended and every stream has begun. SIGKILL it again as soon as it is ready. After readiness send calls of the old sessions, new sessions, both pinned releases, repetitions of completed, client-ended and cut calls, and other bodies under the keys of a client-ended and a cut call. Then set weight 0 and send calls of new sessions and of sessions bound before, and repeat the cut first call.",
+    "expected": "Ready under a new PID within 60 s of each kill while billing is down. Old sessions keep their release, also the one whose first call was cut, new sessions follow the weight that was set before the crash, both releases serve pinned calls, and later weight changes work. Repetitions of completed calls are replays with the original payload and no device work. A repeated cut call keeps the serving tuple the client saw. Replay is allowed if the complete stored response preserves the events already delivered. Another body under the key of a call that has not completed gets a definite 409 idempotency_conflict without device work. The weight commands are accepted. At least one stream was cut, otherwise the evidence is insufficient.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "recovery:router_recovery",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-BIL-003",
+    "requirements": [
+      "REQ-S13-BIL-005",
+      "REQ-S13-BIL-002"
+    ],
+    "gate": true,
+    "description": "One exact charge per unit across a billing outage and a router crash",
+    "procedure": "Derive the expected charge of every unit of the calls around the router kill from calls, oracle and device sequences: exact for completed units, [delivered, sampled] bounds for streams that the client ended. After the router is ready, restart billing and record the first successful health response. Schedule concurrent records queries for both tenants 10 s after that observation. Compare the results with the bounds and the final ledger export.",
+    "expected": "One record per charged unit, attributed to the served release, exact or within bounds, with the same unit_id, admission time and counts in the ledger. No record without a unit, no duplicate unit_id.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "recovery:usage_recovery",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
+    ]
+  },
+  {
+    "id": "S13-CTL-002",
+    "requirements": [
+      "REQ-S13-FLT-004",
+      "REQ-S13-RO-001",
+      "REQ-S13-MEM-002"
+    ],
+    "gate": true,
+    "description": "A rollout ends although the controller and an engine are killed",
+    "procedure": "Under alias traffic of both SDKs finalize (canary-rollback) or roll back (full-rollout-slow) the active rollout. SIGKILL the controller 1, 4 or 7 s after the answer, depending on the seed, and then the engine of the first replica that has given up the retired release, if there is one. Send no further command. Poll the rollout and the placement every second until the terminal state is reported and every replica serves. Then send calls of old and new sessions, repeat the transition, the first create and the refused create of the main trial with their keys, and compare the rollout list with the one before the transition.",
+    "expected": "Accepted with 202. The rollout is never unknown, never goes back and keeps its id and releases, and until it ends also its weight and accepted_at_ms. It is terminal within 240 s of acceptance. The retired model and adapter are then on no device and are not loaded again. At most one replica drains at a time. The engine runs under a new PID, every replica serves only the stable release, and the placement equals device residency. Every call succeeds except those running on the killed engine, and calls admitted 5 s after acceptance use the stable release. Repeated commands get the earlier status and body. The other rollouts are unchanged.",
+    "seeds": [
+      130021,
+      130027,
+      130043
+    ],
+    "entrypoint": "recovery:rollout_recovery",
+    "method": "evidence",
+    "plans": [
+      "canary-rollback",
+      "full-rollout-slow"
     ]
   },
   {

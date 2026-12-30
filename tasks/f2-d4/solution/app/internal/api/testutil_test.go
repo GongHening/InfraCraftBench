@@ -21,6 +21,7 @@ import (
 	"f2ref"
 	"f2ref/internal/params"
 	"f2ref/internal/shared"
+	"f2ref/internal/tenant"
 )
 
 // testParams are the real task parameters (params.json), never a literal of the test.
@@ -31,6 +32,34 @@ func testParams(tb testing.TB) *params.Params {
 		tb.Fatalf("params.Load(params.json): %v", err)
 	}
 	return p
+}
+
+// ---- the tenants ----
+
+const (
+	activeKey    = "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	suspendedKey = "sk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func testTenants(tb testing.TB) *tenant.Directory {
+	tb.Helper()
+	d, err := tenant.NewDirectory([]tenant.Tenant{
+		{ID: "bench", Status: "active", APIKey: activeKey}, {ID: "paused", Status: "suspended", APIKey: suspendedKey}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return d
+}
+
+// signer is the transport of a client that has an API key: it adds the key to a request without an Authorization header.
+type signer struct{ *http.Transport }
+
+func (s signer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header["Authorization"] == nil {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+activeKey)
+	}
+	return s.Transport.RoundTrip(r)
 }
 
 // ---- the fake tokenizer ----
@@ -406,9 +435,9 @@ func newHarness(t *testing.T, cfg ...func(*params.Params)) *harness {
 	}
 	h := &harness{t: t, p: &p, tok: &fakeTok{}, eng: newFakeEngine(), obs: &fakeObs{}, logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	h.srv = New(Config{Params: &p, Tok: h.tok, Engine: h.eng, Obs: h.obs, Log: log})
+	h.srv = New(Config{Params: &p, Auth: testTenants(t), Tok: h.tok, Engine: h.eng, Obs: h.obs, Log: log})
 	h.ts = httptest.NewServer(h.srv.Handler())
-	h.cli = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 8}, Timeout: 60 * time.Second}
+	h.cli = &http.Client{Transport: signer{&http.Transport{MaxIdleConnsPerHost: 8}}, Timeout: 60 * time.Second}
 	t.Cleanup(func() {
 		h.eng.releaseAll()
 		h.cli.CloseIdleConnections()
@@ -515,9 +544,14 @@ func (h *harness) dial() *rawConn {
 	return rc
 }
 
-// request builds the bytes of a POST with exactly the given header lines ("Name: value", no CR LF) and the body; Content-Length is
-// the length of the body unless a line sets it.
+// request is bareRequest with an API key.
 func request(path string, headerLines []string, body string) []byte {
+	return bareRequest(path, append([]string{"Authorization: Bearer " + activeKey}, headerLines...), body)
+}
+
+// bareRequest builds the bytes of a POST with exactly the given header lines ("Name: value", no CR LF) and the body; Content-Length is
+// the length of the body unless a line sets it.
+func bareRequest(path string, headerLines []string, body string) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "POST %s HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n", path)
 	hasLen := false

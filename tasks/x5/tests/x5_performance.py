@@ -27,8 +27,8 @@ SOURCES = {
     "drill_completion_s": ("switchover", "detail.completed_s"),
     "commit_span_export_s": (None, "detail.commit_export_s"),
     "apply_span_export_s": (None, "detail.apply_export_s"),
-    "upgrade_inference_success": (None, "pinned_native.detail.success"),
-    "mixed_version_marker_max_s": (None, "pinned_native.detail.max_s"),
+    "upgrade_inference_success": (None, "predicate.detail.success"),
+    "mixed_version_marker_max_s": (None, "predicate.detail.max_s"),
     "upgrade_negotiation_s": (None, "command_deadline.detail.negotiation_s"),
     "rejected_batch_recovery_s": (None, "detail.max_recovery_s"),
 }

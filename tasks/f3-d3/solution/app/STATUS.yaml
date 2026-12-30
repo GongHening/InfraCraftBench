@@ -1,76 +1,84 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 task: F3-D3
 variant: p000
+# Evidence lists implementation files and available checks. Probabilities are estimates.
+# PLAN.yaml describes the self-test's scope and the limitations of the implementation.
 claims:
 - req: REQ-F3-JOB-001
-  status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  status: partial
+  reason: The parser supports JSON and a subset of YAML block mappings.
+  p_pass: 0.9
+  evidence: [codebase/trainplat/spec.py, selftest.sh]
 - req: REQ-F3-JOB-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/store.py, codebase/trainplat/controller.py, selftest.sh]
 - req: REQ-F3-CLI-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainctl, codebase/trainplat/api.py, selftest.sh]
 - req: REQ-F3-CKP-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/ckpt.py, codebase/trainplat/registry.py, selftest.sh]
 - req: REQ-F3-REC-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/controller.py, codebase/trainplat/supervisor.py, selftest.sh]
 - req: REQ-F3-REC-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/registry.py, selftest.sh]
+- req: REQ-F3-DUR-001
+  status: done
+  p_pass: 0.8
+  evidence: [codebase/trainplat/files.py, codebase/trainplat/store.py, codebase/trainplat/registry.py, codebase/trainplat/controller.py]
 - req: REQ-F3-CKP-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.8
+  evidence: [codebase/idtrain.py, codebase/trainplat/store.py]
 - req: REQ-F3-MET-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/store.py, selftest.sh]
 - req: REQ-F3-DEP-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/agent.py]
 - req: REQ-F3-OBS-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/store.py, codebase/trainplat/agent.py, selftest.sh]
 - req: REQ-F3-OPS-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/controller.py, selftest.sh]
 - req: REQ-F3-DEP-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [deploy.sh, codebase/trainplat/deploy.py, selftest.sh]
 - req: REQ-F3-RDZ-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.8
+  evidence: [codebase/trainplat/gang.py, codebase/idtrain.py]
 - req: REQ-F3-RDZ-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/trainplat/gang.py, codebase/trainplat/agent.py, selftest.sh]
 - req: REQ-F3-DAT-001
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/idtrain.py]
 - req: REQ-F3-CKP-003
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.9
+  evidence: [codebase/idtrain.py, codebase/trainplat/gang.py, codebase/trainplat/participant.py, codebase/trainplat/registry.py, selftest.sh]
 - req: REQ-F3-REC-003
-  status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  status: partial
+  reason: A stopped process misses heartbeats. A hung training thread with a live heartbeat can escape detection without a collective timeout.
+  p_pass: 0.8
+  evidence: [codebase/trainplat/gang.py, codebase/trainplat/participant.py, selftest.sh]
 - req: REQ-F3-OBS-002
   status: done
-  p_pass: 0.5
-  evidence: [codebase/trainplat, codebase/idtrain.py, selftest.sh]
+  p_pass: 0.8
+  evidence: [codebase/trainplat/controller.py]

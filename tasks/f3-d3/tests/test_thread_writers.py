@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 try:
     from multinode.multinode_audit_timing import metadata_publications
-    from multinode.multinode_faults import RecoveryFault
+    from multinode.multinode_faults import Fault, Site
     from multinode.multinode_observe import identity
     from multinode.multinode_trace import TRACE_ROW
 finally:
@@ -24,8 +24,8 @@ class LiveWriterTests(unittest.TestCase):
                      start_time_ticks=identity(pid))
         audit = SimpleNamespace(lock=threading.Lock(), attempts={pid: actor})
         members = {pid}
-        fault = RecoveryFault({}, "j", None, {"worker-0": SimpleNamespace(pids=lambda: members)},
-                              audit, None, "unused", 1)
+        site = Site(None, {"worker-0": SimpleNamespace(pids=lambda: members)}, audit, None, Path("."), "")
+        fault = Fault({"job": {"world_size": 1}}, [], "j", site, "unused", 1)
         stop = threading.Event()
         peer = threading.Thread(target=stop.wait)
         peer.start()

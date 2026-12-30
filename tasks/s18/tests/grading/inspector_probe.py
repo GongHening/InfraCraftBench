@@ -1,29 +1,19 @@
-"""INS-001..003 and XOR-004: run the participant's osprey-inspect in a sandboxed subprocess.
+"""INS-001..003 and XOR-004: the participant's osprey-inspect against the evaluator's parser.
 
-The inspector is untrusted submission code. It is never imported; it runs as
-`python -I -S` with a scrubbed environment, an empty working directory, a
-timeout and process-group kill, on a fresh read-only copy of each fixture. The
-grader computes every expected value with its own parser (ckptfmt.py) before
-running the inspector and rehashes the inputs afterwards.
+The inspector is untrusted submission code. It is never imported. The driver supplies
+`ctx.inspect(arguments, label)`, which runs one command on a mounted fixture in its own container and returns
+the exit status, the JSON object on stdout or None, and stderr. Every expected value comes from ckptfmt.py and
+exists before the inspector runs, and the inputs are hashed again afterwards.
 """
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 from pathlib import Path
 import shutil
-import signal
-import subprocess
-import sys
 
 import ckptfmt as C
 import fixtures as F
-from outcomes import Failure, Missing, VerifierBug, require
-
-INSPECT = "codebase/tools/osprey-inspect"
-TIMEOUT = 900
-OUTPUT_LIMIT = 32 << 20
+from outcomes import VerifierBug, require
 
 
 def tree_hashes(directory: Path) -> dict:
@@ -42,54 +32,6 @@ def sandbox_copy(source: Path, destination: Path) -> Path:
         if path.is_file():
             path.chmod(0o444)
     return destination
-
-
-def tool_copy(ctx) -> Path:
-    """A private copy of the submission's codebase/ so runs never write into the submission."""
-    target = ctx.scratch("inspect-tool") / "codebase"
-    if not target.exists():
-        source = ctx.submission / "codebase"
-        if not (source / "tools" / "osprey-inspect").is_file() or (source / "tools" / "osprey-inspect").is_symlink():
-            raise Failure("codebase/tools/osprey-inspect is missing")
-        shutil.copytree(source, target, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "build", "bin", "target"))
-    return target
-
-
-def run_inspector(ctx, arguments: list[str], label: str) -> tuple[int, dict | None, str]:
-    script = tool_copy(ctx) / "tools" / "osprey-inspect"
-    if not script.is_file() or script.is_symlink():
-        raise Failure("codebase/tools/osprey-inspect is missing")
-    work = ctx.scratch("inspect-run", label)
-    for name in ("cwd", "tmp", "home"):
-        (work / name).mkdir(parents=True, exist_ok=True)
-    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": str(work / "home"),
-           "TMPDIR": str(work / "tmp")}
-    command = [ctx.tool_python, "-I", "-S", "-B", str(script), *arguments]
-    process = subprocess.Popen(command, cwd=work / "cwd", env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise Missing(f"osprey-inspect {arguments[0]} watchdog expired after {TIMEOUT} s")
-    finally:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    (work / "stdout").write_bytes(stdout[:OUTPUT_LIMIT])
-    (work / "stderr").write_bytes(stderr[:OUTPUT_LIMIT])
-    if len(stdout) > OUTPUT_LIMIT:
-        raise Failure("osprey-inspect output exceeds 32 MiB")
-    try:
-        value = json.loads(stdout.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        value = None
-    if value is not None and not isinstance(value, dict):
-        value = None
-    return process.returncode, value, stderr[-2000:].decode("utf-8", "replace")
 
 
 def first_difference(expected, observed, path="$"):
@@ -122,14 +64,10 @@ def _inputs_unchanged(copy: Path, before: dict):
 
 def _show_fixtures(ctx, seed: int):
     root = ctx.scratch("fixtures-show", str(seed))
-    if not (root / "done").exists():
-        shutil.rmtree(root, ignore_errors=True)
-        root.mkdir(parents=True)
-        for world in (3, 4, 6):
-            F.make_v2(root / f"w{world}", seed, world, 16)
-        F.make_v1(root / "v1-f32", seed, 16, compact=False)
-        F.make_v1(root / "v1-bf16", seed, 16, compact=True)
-        (root / "done").write_text("ok")
+    for world in (3, 4, 6):
+        F.make_v2(root / f"w{world}", seed, world, 16)
+    F.make_v1(root / "v1-f32", seed, 16, compact=False)
+    F.make_v1(root / "v1-bf16", seed, 16, compact=True)
     result = []
     for name in ("w3", "w4", "w6", "v1-f32", "v1-bf16"):
         (directory,) = [p for p in (root / name).iterdir() if p.is_dir()]
@@ -147,7 +85,7 @@ def check_show(ctx, seed: int) -> dict:
             raise VerifierBug(f"fixture {name} rejected by the evaluator parser: {error}") from error
         copy = sandbox_copy(directory, ctx.scratch("inspect-input", f"show-{seed}-{name}") / directory.name)
         before = tree_hashes(copy)
-        code, value, stderr = run_inspector(ctx, ["show", str(copy)], f"show-{seed}-{name}")
+        code, value, stderr = ctx.inspect(["show", str(copy)], f"show-{seed}-{name}")
         _inputs_unchanged(copy, before)
         require(code == 0 and value is not None, f"show {name}: exit {code}, stdout not one JSON object ({stderr})")
         problem = first_difference(expected, value)
@@ -170,7 +108,7 @@ def check_verify(ctx, seed: int) -> dict:
             raise VerifierBug(f"fixture {name}: evaluator parser says {oracle}, generator intended {intended}")
         copy = sandbox_copy(directory, ctx.scratch("inspect-input", f"verify-{seed}-{name}") / directory.name)
         before = tree_hashes(copy)
-        exit_code, value, stderr = run_inspector(ctx, ["verify", str(copy)], f"verify-{seed}-{name}")
+        exit_code, value, stderr = ctx.inspect(["verify", str(copy)], f"verify-{seed}-{name}")
         _inputs_unchanged(copy, before)
         if code is None:
             require(exit_code == 0 and value == intended,
@@ -196,25 +134,15 @@ def check_plan(ctx, seed: int) -> dict:
         if target == source_world:
             continue
         expected = C.plan_v2(C.DirSource(directory), target, directory.name)
-        code, value, stderr = run_inspector(ctx, ["plan", str(copy), "--world-size", str(target)],
-                                            f"plan-{seed}-{target}")
+        code, value, stderr = ctx.inspect(["plan", str(copy), "--world-size", str(target)], f"plan-{seed}-{target}")
         require(code == 0 and value is not None, f"plan W={target}: exit {code} ({stderr})")
         problem = first_difference(expected, value)
         require(problem is None, f"plan W={target}: {problem}")
         checked.append(target)
-    code, _value, _stderr = run_inspector(ctx, ["plan", str(copy), "--world-size", "5"], f"plan-{seed}-bad")
+    code, _value, _stderr = ctx.inspect(["plan", str(copy), "--world-size", "5"], f"plan-{seed}-bad")
     require(code == 2, f"plan with world size 5 must exit 2, got {code}")
     _inputs_unchanged(copy, before)
     return {"source_world_size": source_world, "targets": checked}
-
-
-def verify_directory(ctx, directory: Path, label: str) -> tuple[int, dict | None]:
-    """Run `verify` on a copy of an arbitrary step directory (used by INS-004)."""
-    copy = sandbox_copy(directory, ctx.scratch("inspect-input", label) / directory.name)
-    before = tree_hashes(copy)
-    code, value, _stderr = run_inspector(ctx, ["verify", str(copy)], label)
-    _inputs_unchanged(copy, before)
-    return code, value
 
 
 def check_stripes(ctx, seed: int) -> dict:
@@ -245,7 +173,7 @@ def check_stripes(ctx, seed: int) -> dict:
         args = [verb, str(copy)]
         if verb == "plan":
             args.extend(("--world-size", str(target)))
-        code, value, stderr = run_inspector(ctx, args, label)
+        code, value, stderr = ctx.inspect(args, label)
         _inputs_unchanged(copy, before)
         if error:
             require(code == 3 and isinstance(value, dict) and set(value) == {"valid", "error", "detail"}
@@ -304,7 +232,3 @@ PROBES = {
     "INS-003": ("plan", check_plan),
     "XOR-004": ("stripe", check_stripes),
 }
-
-
-if __name__ == "__main__":
-    sys.exit("inspector_probe is imported by driver.py")

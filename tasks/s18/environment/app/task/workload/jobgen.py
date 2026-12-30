@@ -11,7 +11,8 @@ TEMPLATES = {
     "reshard": dict(world_size=4, interval=4, keep=10,
                     actions=[("resize", 3, "last_completed_step 5"), ("resize", 6, "last_completed_step 13")]),
     "kill_save": dict(world_size=4, interval=4, keep=10, actions=[]),
-    "kill_ckptd": dict(world_size=4, interval=4, keep=10, actions=[]),
+    "commit_crash": dict(world_size=6, interval=4, keep=10, actions=[("resize", 4, "second attempt")]),
+    "kill_daemons": dict(world_size=4, interval=4, keep=10, actions=[]),
     "eio_retry": dict(world_size=6, interval=4, keep=10, actions=[]),
     "corrupt": dict(world_size=4, interval=6, keep=10, actions=[]),
     "truncate": dict(world_size=6, interval=6, keep=10, actions=[]),
@@ -21,6 +22,8 @@ TEMPLATES = {
     "retention": dict(world_size=6, interval=3, keep=2, actions=[]),
     "stripe_import": dict(world_size=3, interval=4, keep=10, actions=[("resize", 6, "last_completed_step 13")]),
     "stripe_fallback": dict(world_size=4, interval=6, keep=10, actions=[]),
+    "large_state": dict(world_size=6, interval=9, keep=2, steps=9, rows=20, warmup=1,
+                        actions=[("resize", 4, "last_completed_step 4")]),
 }
 IMPORTS = {
     "v1_import": ("osprey-ckpt-v1", "/shared/osprey/import/v1-{seed}/step-7"),
@@ -31,9 +34,10 @@ IMPORTS = {
 def jobs(seed: int) -> list[dict]:
     result = []
     for kind, template in TEMPLATES.items():
-        spec = {"name": "osprey-s18", "seed": seed, "max_steps": 24,
+        spec = {"name": "osprey-s18", "seed": seed, "max_steps": template.get("steps", 24),
                 "world_size": template["world_size"],
-                "model": {"memory_log2_rows": 12, "memory_warmup_steps": 2},
+                "model": {"memory_log2_rows": template.get("rows", 12),
+                          "memory_warmup_steps": template.get("warmup", 2)},
                 "checkpoint": {"interval_steps": template["interval"], "keep_last": template["keep"]}}
         if kind.startswith("stripe_"):
             spec["checkpoint"]["parity"] = "xor-v1"

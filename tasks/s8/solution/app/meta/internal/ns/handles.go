@@ -1,9 +1,10 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package ns
 
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"time"
 
@@ -11,73 +12,183 @@ import (
 	"lattice.local/meta/internal/lmp"
 )
 
+type handle struct {
+	Ino     uint64 `json:"ino"`
+	Session string `json:"session"`
+	Write   bool   `json:"write"`
+}
+
+// ---- sessions ----
+
+func (s *Service) sessionOpen(client string) ([]lmp.Value, error) {
+	id := randomID(12)
+	rec := Session{ID: id, Client: client, LeaseMs: s.leaseMs, RenewedUnixMs: time.Now().UnixMilli(), Meta: s.ID}
+	if err := s.write(hashShard(id), put(sessionKey(id), rec)); err != nil {
+		return nil, err
+	}
+	return []lmp.Value{id, uint64(s.leaseMs)}, nil
+}
+
+// sessionRenew writes the session record again. Its new version is what counts as the renewal, see monitorSessions.
+func (s *Service) sessionRenew(id string) ([]lmp.Value, error) {
+	var rec Session
+	err := s.load(hashShard(id), sessionKey(id), &rec)
+	if errors.Is(err, StNoEnt) {
+		return nil, StNoSession
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.RenewedUnixMs = time.Now().UnixMilli()
+	rec.Meta = s.ID
+	if err = s.write(hashShard(id), put(sessionKey(id), rec)); err != nil {
+		return nil, err
+	}
+	return []lmp.Value{uint64(s.leaseMs)}, nil
+}
+
 func (s *Service) requireSession(sess string) error {
-	_, err := s.kv.Get(sessionShard(sess), sessionKey(sess))
+	_, err := s.kv.Get(hashShard(sess), sessionKey(sess))
 	if errors.Is(err, kv.ErrNotFound) {
 		return StNoSession
 	}
 	return err
 }
 
-func (s *Service) scanAll(shard int, prefix string) ([]kv.Item, error) {
-	var all []kv.Item
-	cursor := ""
-	for {
-		items, more, err := s.kv.Scan(shard, prefix, cursor, 512)
-		if err != nil {
+// sessionClose ends a session with everything it owns: handles, write leases, uncommitted chunks and stages.
+func (s *Service) sessionClose(id string) ([]lmp.Value, error) {
+	shard := hashShard(id)
+	handles, err := s.scanAll(shard, "h/"+id+"/")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range handles {
+		var held handle
+		if err = json.Unmarshal(row.Value, &held); err != nil {
 			return nil, err
 		}
-		all = append(all, items...)
-		if !more {
-			return all, nil
+		if err = s.release(row.Key, held); err != nil {
+			return nil, err
 		}
-		cursor = items[len(items)-1].Key
 	}
+	stages, err := s.scanAll(shard, "staged/"+id+"/")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range stages {
+		var stage string
+		if err = json.Unmarshal(row.Value, &stage); err != nil {
+			return nil, err
+		}
+		if err = s.removeStage(stage, true); err != nil {
+			return nil, err
+		}
+	}
+	return nil, s.write(shard, del(sessionKey(id)))
 }
 
-// ActiveSessions reads the registered leases, which metadata retires using
-// monotonic expiry checks.
+// ActiveSessions counts the sessions that have neither ended nor expired.
 func (s *Service) ActiveSessions() (int, error) {
 	total := 0
 	for shard := 0; shard < NumShards; shard++ {
-		items, err := s.scanAll(shard, "s/")
+		rows, err := s.scanAll(shard, "s/")
 		if err != nil {
 			return 0, err
 		}
-		total += len(items)
+		total += len(rows)
 	}
 	return total, nil
 }
 
-func handleKey(sess string, id uint64) string { return fmt.Sprintf("h/%s/%016x", sess, id) }
+type renewalObservation struct {
+	version uint64
+	since   time.Time
+}
 
-func (s *Service) handleInode(sess string, id uint64) (handle, *Inode, error) {
+// A session expires only after the same persisted renewal version has been
+// observed for a whole lease and grace interval on one local monotonic clock.
+// The transaction that ends the session checks the version again, so that a
+// renewal through another server wins, however long this one was stopped.
+func (s *Service) monitorSessions() {
+	observed := map[string]renewalObservation{}
+	lease := time.Duration(s.inv.Params.LeaseMs+s.inv.Params.LeaseGraceMs) * time.Millisecond
+	for range time.Tick(500 * time.Millisecond) {
+		for shard := 0; shard < NumShards; shard++ {
+			rows, err := s.scanAll(shard, "s/")
+			if err != nil {
+				continue
+			}
+			alive := map[string]bool{}
+			for _, row := range rows {
+				id := row.Key[len("s/"):]
+				alive[id] = true
+				prior, ok := observed[id]
+				if !ok || prior.version != row.Version {
+					observed[id] = renewalObservation{row.Version, time.Now()}
+					continue
+				}
+				if time.Since(prior.since) < lease {
+					continue
+				}
+				if err = s.expireSession(id, prior.version); err != nil {
+					log.Printf("ns: expire session %s: %v", id, err)
+				}
+			}
+			for id := range observed {
+				if hashShard(id) == shard && !alive[id] {
+					delete(observed, id)
+				}
+			}
+		}
+	}
+}
+
+// expireSession ends a session unless it was renewed after the given version.
+func (s *Service) expireSession(id string, version uint64) error {
+	return s.base.Atomic(func(view kv.Store) error {
+		row, err := view.Get(hashShard(id), sessionKey(id))
+		if errors.Is(err, kv.ErrNotFound) || err == nil && row.Version != version {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		local := Service{serviceState: s.serviceState, kv: view}
+		_, err = local.sessionClose(id)
+		return err
+	})
+}
+
+// ---- handles ----
+
+func (s *Service) getHandle(sess string, id uint64) (handle, error) {
 	var held handle
 	if err := s.requireSession(sess); err != nil {
-		return held, nil, err
+		return held, err
 	}
-	item, err := s.kv.Get(sessionShard(sess), handleKey(sess, id))
-	if errors.Is(err, kv.ErrNotFound) {
-		return held, nil, StStale
+	err := s.load(hashShard(sess), handleKey(sess, id), &held)
+	if errors.Is(err, StNoEnt) {
+		return held, StStale
 	}
+	return held, err
+}
+
+func (s *Service) handleInode(sess string, id uint64) (handle, *Inode, error) {
+	held, err := s.getHandle(sess, id)
 	if err != nil {
 		return held, nil, err
 	}
-	if err = json.Unmarshal(item.Value, &held); err != nil {
-		return held, nil, err
-	}
-	node, _, err := s.getInode(held.Ino)
+	node, err := s.getInode(held.Ino)
 	if errors.Is(err, StNoEnt) {
 		return held, nil, StStale
 	}
 	return held, node, err
 }
 
+// open registers a handle with the session. A write handle also takes the write lease of the file, which belongs to
+// one session at a time. Handles on a file pin it, handles on a directory do not.
 func (s *Service) open(sess string, ino, flags uint64) ([]lmp.Value, error) {
-	if err := s.requireSession(sess); err != nil {
-		return nil, err
-	}
-	node, _, err := s.getInode(ino)
+	node, err := s.getInode(ino)
 	if err != nil {
 		return nil, err
 	}
@@ -85,28 +196,18 @@ func (s *Service) open(sess string, ino, flags uint64) ([]lmp.Value, error) {
 	if node.IsDir() && write {
 		return nil, StIsDir
 	}
-	s.mu.Lock()
-	s.nextHandle++
-	id := s.nextHandle
-	s.mu.Unlock()
-	held := handle{Ino: ino, Session: sess, Write: write}
 	shard := shardOf(ino)
 	if write {
-		lease := WriteLease{Session: sess, Handle: id, Count: 0}
-		item, e := s.kv.Get(shard, leaseKey(ino))
-		if e == nil {
-			if e = json.Unmarshal(item.Value, &lease); e != nil {
-				return nil, e
-			}
-			if lease.Session != sess {
-				return nil, StBusy
-			}
-		} else if !errors.Is(e, kv.ErrNotFound) {
-			return nil, e
+		lease := WriteLease{Session: sess}
+		if err = s.load(shard, leaseKey(ino), &lease); err != nil && !errors.Is(err, StNoEnt) {
+			return nil, err
+		}
+		if lease.Session != sess {
+			return nil, StBusy
 		}
 		lease.Count++
-		if _, e = s.kv.Txn(shard, nil, []kv.Mutation{put(leaseKey(ino), lease)}); e != nil {
-			return nil, e
+		if err = s.write(shard, put(leaseKey(ino), lease)); err != nil {
+			return nil, err
 		}
 		if flags&OpenTrunc != 0 {
 			if err = s.retireChunks(node.Chunks, nil); err != nil {
@@ -118,43 +219,47 @@ func (s *Service) open(sess string, ino, flags uint64) ([]lmp.Value, error) {
 			node.Gen++
 		}
 	}
-	node.OpenCount++
-	if _, err = s.kv.Txn(shard, nil, []kv.Mutation{put(inodeKey(ino), node)}); err != nil {
-		return nil, err
+	if !node.IsDir() {
+		node.OpenCount++
+		if err = s.write(shard, put(inodeKey(ino), node)); err != nil {
+			return nil, err
+		}
 	}
-	if _, err = s.kv.Txn(sessionShard(sess), nil, []kv.Mutation{put(handleKey(sess, id), held)}); err != nil {
+	s.mu.Lock()
+	s.nextHandle++
+	id := s.nextHandle
+	s.mu.Unlock()
+	if err = s.write(hashShard(sess), put(handleKey(sess, id), handle{Ino: ino, Session: sess, Write: write})); err != nil {
 		return nil, err
 	}
 	return []lmp.Value{AttrList(node), id, chunkList(node.Chunks), sess}, nil
 }
 
-func (s *Service) release(key string, held handle) error {
-	shard := shardOf(held.Ino)
-	node, _, err := s.getInode(held.Ino)
+func (s *Service) closeHandle(sess string, id uint64) ([]lmp.Value, error) {
+	held, err := s.getHandle(sess, id)
 	if err != nil {
+		return nil, err
+	}
+	return nil, s.release(handleKey(sess, id), held)
+}
+
+// release gives up a handle with its share of the write lease and the chunks that it never committed.
+func (s *Service) release(key string, held handle) error {
+	if err := s.write(hashShard(held.Session), del(key)); err != nil {
+		return err
+	}
+	node, err := s.getInode(held.Ino)
+	if errors.Is(err, StNoEnt) {
+		return nil // a directory that was removed while it was open
+	}
+	if err != nil || node.IsDir() {
 		return err
 	}
 	if held.Write {
 		if err = s.retireIntents(held.Session, key); err != nil {
 			return err
 		}
-		item, err := s.kv.Get(shard, leaseKey(held.Ino))
-		if err != nil {
-			return err
-		}
-		var lease WriteLease
-		if err = json.Unmarshal(item.Value, &lease); err != nil {
-			return err
-		}
-		if lease.Session != held.Session || lease.Count == 0 {
-			return StStale
-		}
-		lease.Count--
-		m := del(leaseKey(held.Ino))
-		if lease.Count > 0 {
-			m = put(leaseKey(held.Ino), lease)
-		}
-		if _, err = s.kv.Txn(shard, nil, []kv.Mutation{m}); err != nil {
+		if err = s.releaseLease(held); err != nil {
 			return err
 		}
 	}
@@ -162,139 +267,30 @@ func (s *Service) release(key string, held handle) error {
 		return StStale
 	}
 	node.OpenCount--
-	m := put(inodeKey(node.Ino), node)
-	if node.OpenCount == 0 && node.Nlink == 0 {
-		if err = s.retireChunks(node.Chunks, nil); err != nil {
-			return err
-		}
-		m = del(inodeKey(node.Ino))
-	}
-	if _, err = s.kv.Txn(shard, nil, []kv.Mutation{m}); err != nil {
+	return s.settle(node)
+}
+
+func (s *Service) releaseLease(held handle) error {
+	shard, key := shardOf(held.Ino), leaseKey(held.Ino)
+	var lease WriteLease
+	if err := s.load(shard, key, &lease); err != nil {
 		return err
 	}
-	_, err = s.kv.Txn(sessionShard(held.Session), nil, []kv.Mutation{del(key)})
-	return err
+	if lease.Session != held.Session || lease.Count == 0 {
+		return StStale
+	}
+	lease.Count--
+	if lease.Count == 0 {
+		return s.write(shard, del(key))
+	}
+	return s.write(shard, put(key, lease))
 }
 
-func (s *Service) closeHandle(sess string, id uint64) ([]lmp.Value, error) {
-	held, _, err := s.handleInode(sess, id)
-	if err != nil {
-		return nil, err
+// leased reports whether a session has the file open for writing.
+func (s *Service) leased(ino uint64) (bool, error) {
+	_, err := s.kv.Get(shardOf(ino), leaseKey(ino))
+	if errors.Is(err, kv.ErrNotFound) {
+		return false, nil
 	}
-	return nil, s.release(handleKey(sess, id), held)
-}
-
-func (s *Service) sessionClose(id string) ([]lmp.Value, error) {
-	items, err := s.scanAll(sessionShard(id), "h/"+id+"/")
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range items {
-		var held handle
-		if err = json.Unmarshal(item.Value, &held); err != nil {
-			return nil, err
-		}
-		if err = s.release(item.Key, held); err != nil {
-			return nil, err
-		}
-	}
-	staged, err := s.scanAll(sessionShard(id), "staged/"+id+"/")
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range staged {
-		var stage string
-		if err = json.Unmarshal(item.Value, &stage); err != nil {
-			return nil, err
-		}
-		if err = s.removeStage(stage, true); err != nil {
-			return nil, err
-		}
-	}
-	_, err = s.kv.Txn(sessionShard(id), nil, []kv.Mutation{del(sessionKey(id))})
-	return nil, err
-}
-
-type renewalObservation struct {
-	version uint64
-	since   time.Time
-}
-
-// A session expires only after the same persisted renewal version has been
-// observed for a whole lease and grace interval on one local monotonic clock.
-// Re-check under the transaction that releases its handles and locks.
-func (s *Service) monitorSessions() {
-	observed := map[string]renewalObservation{}
-	lease := time.Duration(s.inv.Params.LeaseMs+s.inv.Params.LeaseGraceMs) * time.Millisecond
-	for range time.Tick(500 * time.Millisecond) {
-		for shard := 0; shard < NumShards; shard++ {
-			items, err := s.scanAll(shard, "s/")
-			if err != nil {
-				continue
-			}
-			alive := map[string]bool{}
-			for _, item := range items {
-				id := item.Key[2:]
-				alive[id] = true
-				prior, ok := observed[id]
-				if !ok || prior.version != item.Version {
-					observed[id] = renewalObservation{item.Version, time.Now()}
-					continue
-				}
-				if time.Since(prior.since) < lease {
-					continue
-				}
-				err = s.base.Atomic(func(view kv.Store) error {
-					local := Service{serviceState: s.serviceState, kv: view}
-					now, e := view.Get(shard, item.Key)
-					if errors.Is(e, kv.ErrNotFound) {
-						return nil
-					}
-					if e != nil {
-						return e
-					}
-					if now.Version != prior.version {
-						return nil
-					}
-					_, e = local.sessionClose(id)
-					return e
-				})
-				if err != nil {
-					log.Printf("expire session %s: %v", id, err)
-				}
-			}
-			for id := range observed {
-				if sessionShard(id) == shard && !alive[id] {
-					delete(observed, id)
-				}
-			}
-		}
-	}
-}
-
-// Release only references dropped by this layout change. A durable tombstone
-// can never point to a shared ID, including while a collector is suspended.
-func (s *Service) retireChunks(old, live []ChunkRef) error {
-	keep := map[string]bool{}
-	for _, ref := range live {
-		keep[ref.ID] = true
-	}
-	for _, ref := range old {
-		if keep[ref.ID] {
-			continue
-		}
-		last, err := s.changeOwners(ref, false)
-		if err != nil {
-			return err
-		}
-		if !last {
-			continue
-		}
-		shard := int(fnv32(ref.ID) % NumShards)
-		_, err = s.kv.Txn(shard, nil, []kv.Mutation{put("g/chunk/"+ref.ID, Tombstone{Chunks: []ChunkRef{ref}})})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return err == nil, err
 }

@@ -29,7 +29,8 @@ public:
     uint8_t read(const std::string& id, uint64_t offset, uint32_t count, std::string& out);
     uint8_t stat(const std::string& id, ReplicaMeta& meta);
     uint8_t inspect(const std::string& id, bool deep, uint64_t& len, uint32_t& crc);
-    uint8_t remove(const std::string& id);
+    // Deletes a replica with its sidecar. Freed is the number of bytes that the volume got back.
+    uint8_t remove(const std::string& id, uint64_t& freed);
     uint8_t list(const std::string& after, uint32_t limit, std::vector<std::pair<std::string, ReplicaMeta>>& out, bool& more);
 
     // Sum of regular file lengths throughout the volume.

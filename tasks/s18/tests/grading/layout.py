@@ -72,9 +72,6 @@ class Layout:
     def dense_blocks(self) -> int:
         return self.memory_start // BLOCK
 
-    def group_of_block(self, block: int) -> str:
-        return "dense" if block < self.dense_blocks else "memory"
-
     def describe(self, with_params: bool = False) -> dict:
         value = {"format": "osprey-flat-v2", "memory_log2_rows": self.k, "n_params": self.n_params,
                  "n_used": self.n_used, "n_pad": self.n_pad, "block_elems": BLOCK, "num_blocks": self.num_blocks,
@@ -126,10 +123,6 @@ def ownership(num_blocks: int, world: int) -> list[tuple[int, int]]:
         raise ValueError("world size must divide 12")
     return [(r * num_blocks // world, (r + 1) * num_blocks // world - r * num_blocks // world)
             for r in range(world)]
-
-
-def max_shard_elements(num_blocks: int, world: int) -> int:
-    return max(count for _first, count in ownership(num_blocks, world)) * BLOCK
 
 
 def shard_file_bytes(block_count: int) -> int:

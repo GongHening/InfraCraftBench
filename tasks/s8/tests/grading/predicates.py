@@ -13,13 +13,15 @@ import nschecks
 SCENARIOS = {
     "functional": ["S8-REG-001", "S8-SDK-001", "S8-SDK-002", "S8-NS-001", "S8-NS-002", "S8-NS-003", "S8-NS-004",
                    "S8-NS-005", "S8-IO-001", "S8-PUB-002", "S8-PUB-001", "S8-TXN-001", "S8-OUL-001", "S8-OBS-003",
-                   "S8-OBS-001"],
-    "faults": ["S8-SDK-003", "S8-TXN-002", "S8-TXN-003", "S8-PUB-003", "S8-CHK-001", "S8-FSCK-001", "S8-OPS-001"],
+                   "S8-OBS-001", "S8-NS-006"],
+    "faults": ["S8-SDK-003", "S8-TXN-002", "S8-TXN-003", "S8-TXN-004", "S8-PUB-003", "S8-CHK-001", "S8-FSCK-001",
+               "S8-OPS-001"],
     "accounting": ["S8-OBS-002"],
     "gc": ["S8-GC-001", "S8-OUL-002", "S8-GC-003"],
-    "fsck-planted": ["S8-FSCK-002"],
+    "fsck-planted": ["S8-FSCK-002", "S8-IO-002"],
     "clone-contract": ["S8-CLONE-001"],
     "clone-lifetime": ["S8-CLONE-002"],
+    "clone-races": ["S8-CLONE-003"],
 }
 
 
@@ -55,6 +57,10 @@ def rmdir_race(ctx):
     return nschecks.rmdir_race(ctx)
 
 
+def listing_isolation(ctx):
+    return nschecks.listing_isolation(ctx)
+
+
 def histories_no_fault(ctx):
     return nschecks.histories_no_fault(ctx)
 
@@ -65,6 +71,10 @@ def histories_kv_faults(ctx):
 
 def histories_coordinator_kill(ctx):
     return nschecks.histories_coordinator_kill(ctx)
+
+
+def stalled_server(ctx):
+    return nschecks.stalled_server(ctx)
 
 
 def errno_parity(ctx):
@@ -127,6 +137,10 @@ def clone_lifetime(ctx):
     return clonechecks.clone_lifetime(ctx)
 
 
+def clone_races(ctx):
+    return clonechecks.clone_races(ctx)
+
+
 def chunk_server_down(ctx):
     return datachecks.chunk_server_down(ctx)
 
@@ -138,6 +152,9 @@ def fsck_clean(ctx):
 def fsck_planted(ctx):
     return datachecks.fsck_planted(ctx)
 
+
+def damaged_replicas(ctx):
+    return datachecks.damaged_replicas(ctx)
 
 
 def capacity_accounting(ctx):

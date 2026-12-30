@@ -279,7 +279,7 @@ class TestContext:
                                                                    "seed": self.seed + t0 % 100000})
         return out
 
-    def power_loss(self, torn: bool = False) -> dict[str, Any]:
+    def power_loss(self, torn: bool = False, *, blocked_node: str | None = None) -> dict[str, Any]:
         """Kill everything, drop (or tear) unsynced data, empty the scratch tmpfs.
 
         The volume is crashed right after SIGKILL (which also releases an operation blocked by
@@ -288,7 +288,16 @@ class TestContext:
         self.unbind()
         self._recovering_since = time.monotonic()
         t0 = self._sigkill_all()
+        # /crash releases /arm checkpoints. A generic /block gate on a synchronous
+        # write must be abandoned explicitly, after SIGKILL and before waiting for exit.
+        if blocked_node is not None:
+            node = self.cluster.node(blocked_node)
+            gate = self.cluster.fs(node, "POST", "/unblock", {"abandon": True})
+            if not isinstance(gate, dict) or gate.get("active") is not False:
+                raise InfraError(f"failed to release the volume gate at power loss on {blocked_node}")
         out: dict[str, Any] = {"time_ms": t0, **self._crash_volumes(torn, t0)}
+        if blocked_node is not None:
+            out["released_gate"] = gate
         self._wait_dead(t0)
         late = self._crash_volumes(False, t0 + 1)
         out["late_dropped_bytes"] = sum(v.get("dropped_bytes", 0) for v in late.values())

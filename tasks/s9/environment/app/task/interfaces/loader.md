@@ -23,7 +23,7 @@ release.close()     # idempotent; releases mappings and deletes the lease
 
 `Loader` is also a context manager per release (`with loader.open(...) as r:`).
 `lease_ttl_ms` must be 5000..600000. `Loader.open(model, version)` without
-keywords is the legacy call and keeps working (it now verifies).
+keywords is the legacy call. It keeps working and verifies like every other call.
 
 For aliases, `release.model` and `release.version` identify the requested
 binding (the model's active binding for `open_active`). `release.manifest` is
@@ -36,7 +36,10 @@ the root without rewriting it or treating a label difference as corruption.
    `(model, version)`; `open_active` asks for the node's active release. When
    `expected_root` is given and the daemon's root differs, raise `ROOT_MISMATCH`.
 2. Acquire a lease (`daemon-http.md`) before opening any file; renew it from a
-   background thread at least every `lease_ttl_ms/3`.
+   background thread at least every `lease_ttl_ms/3`. While the daemon cannot be
+   reached the thread keeps trying, at least every 2 s, so that the lease is renewed
+   as soon as the daemon is back. `lease_lost` becomes true only when the daemon
+   answers that it does not know the lease.
 3. Read `MANIFEST.json` from the published path; it must be valid for the root
    (`manifest.md`), else `CORRUPT`.
 4. Map every listed file read-only, check its size, and hash every chunk (the

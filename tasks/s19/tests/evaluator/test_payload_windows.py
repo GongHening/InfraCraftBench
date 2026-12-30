@@ -11,7 +11,7 @@ import schedule_model as model
 def trace(*, late_begin=False, late_end=False, drop=False, reorder=False, extra_early=False, dtype="torch.float32"):
     """Two steps on link 1 -> 2 with independent audit and transport readers."""
     e = Mock()
-    case = {"id": "two-steps", "p2p_observer": {"method": "paired Gloo calls", "complete": True}}
+    case = {"id": "two-steps", "p2p_observer": {"complete": True, "conflicts": 0}}
     e.cases.return_value = [case]
     e.spec.return_value = {"seq_len": 128, "micro_batches": 6}
     audit, hooks, messages, ops, ends = [], [], [], {}, {}

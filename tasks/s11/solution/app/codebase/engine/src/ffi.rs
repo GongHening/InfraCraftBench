@@ -85,15 +85,16 @@ pub struct FxEntry {
 pub const FLAG_PREFILL: u32 = 1;
 pub const FLAG_NO_SAMPLE: u32 = 2;
 
-// SimAccel status codes (simaccel.h).
-pub const SA_ERR_OUT_OF_MEMORY: i32 = 4;
-pub const SA_ERR_LIMIT_EXCEEDED: i32 = 5;
+// SimAccel status codes and reasons (simaccel.h).
 pub const SA_ERR_BUSY: i32 = 6;
 pub const SA_ERR_DEVICE_ERROR: i32 = 7;
 pub const SA_ERR_ABORTED: i32 = 8;
 pub const SA_ERR_STALE_EPOCH: i32 = 11;
+pub const SA_ERR_INTERNAL: i32 = 12;
 pub const SA_ERR_LINK_ERROR: i32 = 13;
 pub const SA_ERR_DEADLINE_EXCEEDED: i32 = 101;
+pub const SA_ERR_CANCELLED: i32 = 102;
+pub const SA_REASON_UNKNOWN_EXPORT: i32 = 51;
 pub const SA_STATE_FAULTED: i32 = 2;
 
 extern "C" {
@@ -137,6 +138,11 @@ impl DevError {
     fn from(err: &FxError) -> DevError {
         DevError { code: err.code, reason: err.reason, definite: err.definite != 0, message: err.text() }
     }
+
+    /// The error of a call that ended without an answer. The device may have executed it.
+    pub fn unanswered(message: &str) -> DevError {
+        DevError { code: SA_ERR_INTERNAL, reason: 0, definite: false, message: message.to_string() }
+    }
 }
 
 pub type DevResult<T> = Result<T, DevError>;
@@ -152,11 +158,11 @@ pub struct Device {
 
 unsafe impl Send for Device {}
 
-/// A dedicated SimAccel client shared by transfer workers. The C client is
-/// thread-safe, and this wrapper exposes only the import call, which does not
-/// touch the bridge's scheduler-owned model or device metadata.
+/// A dedicated SimAccel client shared by transfer workers.
 pub struct ImportClient(Device);
 
+// The C client is thread-safe, and this wrapper exposes only the import call, which does not
+// touch the bridge's scheduler-owned model or device metadata.
 unsafe impl Sync for ImportClient {}
 
 impl ImportClient {
@@ -315,7 +321,10 @@ impl Device {
     pub fn release_export(&self, id: u64) -> DevResult<()> {
         let mut err = FxError::new();
         let rc = unsafe { fx_release_id(self.raw, id, &mut err) };
-        if rc == 0 { Ok(()) } else { Err(DevError::from(&err)) }
+        if rc != 0 {
+            return Err(DevError::from(&err));
+        }
+        Ok(())
     }
 }
 

@@ -103,7 +103,7 @@ step='the grading sources cannot be staged'
 mkdir -p "$out/source/infrastructure" "$out/source/tasks/f2-d3/tests"
 cp -a "$repo/infrastructure/"{cbtools,simaccel} "$out/source/infrastructure/"
 cp -a "$adapter/runtime/simaccel/." "$out/source/infrastructure/simaccel/"
-cp -a "$adapter/"{evaluate.py,acquisition.py,scenarios.py,native_grader,profile.json,performance.json} "$out/source/tasks/f2-d3/tests/"
+cp -a "$adapter/"{evaluate.py,acquisition.py,scenarios.py,cases.py,metrics.py,faults.py,native_grader,profile.json,performance.json} "$out/source/tasks/f2-d3/tests/"
 mkdir -p "$out/source/infrastructure/simaccel/oracle/build"
 cp "$kit"/oracle/lib*.so "$out/source/infrastructure/simaccel/oracle/build/"
 # The package the evaluator checks: the grading files of the task, and the statement and the documents

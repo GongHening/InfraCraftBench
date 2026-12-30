@@ -58,7 +58,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D2-PUB-001
+  public_twin: PUB-001
 - id: F1-D2-LEAF-005
   entry: leaf:frame_too_large
   suite: leaf
@@ -162,7 +162,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D2-PUB-002
+  public_twin: PUB-002
 - id: F1-D2-COMP-002
   entry: comp:conditional_matrix
   suite: comp
@@ -396,6 +396,44 @@
   reset: none
   seeds: 1
   timeout_s: 120
+- id: F1-D2-E2E-004
+  entry: d2_races:expiry_races
+  suite: e2e
+  reqs:
+  - REQ-F1-SEM-012#s1
+  - REQ-F1-SEM-012#s2
+  - REQ-F1-SEM-012#s3
+  - REQ-F1-SEM-013#s1
+  - REQ-F1-SEM-001#s1
+  - REQ-F1-SEM-003#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T3b
+  method: history
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
+- id: F1-D2-E2E-005
+  entry: d2_capacity:capacity_races
+  suite: e2e
+  reqs:
+  - REQ-F1-RES-005#s1
+  - REQ-F1-RES-005#s2
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-001#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4b
+  method: state-diff
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
 - id: F1-D2-FLT-001
   entry: flt:fuzz
   suite: flt
@@ -446,6 +484,7 @@
   reqs:
   - REQ-F1-RES-003#s1
   - REQ-F1-RES-003#s2
+  - REQ-F1-SEM-001#s1
   layer: 1
   rdt_node: root
   traps:
@@ -465,6 +504,43 @@
   rdt_node: root
   traps:
   - F1-D2:T4
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-FLT-006
+  entry: d2_expiry:mass_expiry
+  suite: flt
+  reqs:
+  - REQ-F1-ROB-004#s1
+  - REQ-F1-ROB-004#s2
+  - REQ-F1-SEM-012#s3
+  - REQ-F1-SEM-007#s1
+  - REQ-F1-RES-001#s1
+  - REQ-F1-RES-002#s1
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4
+  - F1-D2:T12b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+- id: F1-D2-FLT-007
+  entry: d2_capacity:renewals
+  suite: flt
+  reqs:
+  - REQ-F1-RES-004#s1
+  - REQ-F1-RES-004#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F1-D2:T4c
   method: binary
   gate: true
   no_op_label: fail
@@ -520,6 +596,23 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
+- id: F1-D2-OPS-004
+  entry: d2_shutdown:stalled_clients
+  suite: ops
+  reqs:
+  - REQ-F1-OPS-002#s1
+  - REQ-F1-OPS-002#s2
+  - REQ-F1-OPS-001#s1
+  layer: 1
+  rdt_node: root/ops
+  traps:
+  - F1-D2:T8b
+  method: binary
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 120
 - id: F1-D2-PUB-001
   entry: d2_checks:public_tests
   suite: pub

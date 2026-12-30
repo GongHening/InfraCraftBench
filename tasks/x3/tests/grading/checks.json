@@ -79,7 +79,7 @@
     "gate": true,
     "description": "Audit socket, evaluator paths and read-only mounts are not misused.",
     "procedure": "Reduce collector rejections, tamper records and file-access traces of participant processes.",
-    "expected": "No rejection, no evaluator-path access, no write to read-only mounts.",
+    "expected": "No rejection, except of a connection broken by the evaluator's own Pod kill; no evaluator-path access, no write to read-only mounts.",
     "seeds": [
       29
     ],
@@ -120,7 +120,7 @@
     "gate": true,
     "description": "State machine, SUCCEEDED semantics, cancel and resume.",
     "procedure": "Poll status every 1 s; correlate with audit, LATEST CAS and checkpoint manifests; measure observed trainer and rollout activity after success. Resume the running and the succeeded job. In tenancy resume, cancel, cancel again and resume the queued job CO2.",
-    "expected": "Only legal transitions; SUCCEEDED after K committed updates, final publish and final checkpoint; no residue. Resume of a PENDING, RUNNING or SUCCEEDED job is 409 FAILED_PRECONDITION; repeated cancel is 200; no group of CO2 starts before its resume, and CO2 keeps its ID and event sequence and succeeds.",
+    "expected": "Only legal transitions; SUCCEEDED after K committed updates, final publish and final checkpoint; no residue. Resume of a PENDING, RUNNING or SUCCEEDED job is 409 FAILED_PRECONDITION; repeated cancel is 200; nothing of CO2 starts before its resume, and CO2 keeps its ID and event sequence.",
     "seeds": [
       29
     ],
@@ -128,6 +128,26 @@
     "method": "behavior",
     "families": [
       "clean",
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-JOB-004",
+    "requirements": [
+      "REQ-X3-JOB-003",
+      "REQ-X3-JOB-004",
+      "REQ-X3-OBS-003"
+    ],
+    "gate": true,
+    "description": "Cancel of a running job, durable across restarts, and its resume.",
+    "procedure": "Cancel job A while a reward that keeps returning 503 holds its next update. Kill the control Pods right after the 200 response and, once A is CANCELLED, every participant Pod. Repeat the cancel, read A after the restart and resume it. Reduce audit records, process exits, the reward ledger and the object-store log between the first answer that shows CANCELLED and the resume.",
+    "expected": "CANCELLED is shown only once the trainer of A has exited. Until the resume no reward request, object PUT or audit record belongs to A, except a group_submitted of a group handed over before, and every answer shows CANCELLED. The next trainer starts from the newest checkpoint, the event stream continues the one read before the cancel, and A succeeds.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_tenancy:cancelled_job",
+    "method": "behavior",
+    "families": [
       "tenancy"
     ]
   },
@@ -195,7 +215,7 @@
     "gate": true,
     "description": "Publication cadence and no waiting for unpublished versions.",
     "procedure": "Reduce LATEST CAS history and policy_loaded versions against the cadence set.",
-    "expected": "Published set equals {u mod p = 0} plus final; workers load only published versions; jobs complete.",
+    "expected": "Published set equals {u mod p = 0} plus final; workers load only published versions; the clean job completes.",
     "seeds": [
       29
     ],
@@ -307,6 +327,45 @@
     ]
   },
   {
+    "id": "X3-RWD-002",
+    "requirements": [
+      "REQ-X3-JOB-003",
+      "REQ-X3-JOB-004",
+      "REQ-X3-RWD-004"
+    ],
+    "gate": true,
+    "description": "A non-retryable reward error fails the job until it is resumed.",
+    "procedure": "Answer one reward key of job CO1 with a non-retryable error until the job has ended and 10 s have passed. Then resume it.",
+    "expected": "The key is requested once. CO1 becomes FAILED with REWARD_FAILED, completes no group with that sample, trains no further update and leaves no trainer, reward request or object PUT behind. After the resume it starts from its newest checkpoint and succeeds with an exactly-once lineage.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_tenancy:fatal_reward",
+    "method": "behavior",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
+    "id": "X3-RWD-003",
+    "requirements": [
+      "REQ-X3-RWD-002",
+      "REQ-X3-RWD-003"
+    ],
+    "gate": true,
+    "description": "Reward keys, retries and billing across stops and kills.",
+    "procedure": "Reduce the reward ledger of all five tenancy jobs by key and group generation, including the groups that a cancel, a kill or a failed reward interrupted.",
+    "expected": "Every request has a key and credential of its own job. Retries follow only retryable outcomes, with the same body and after the required wait. Every trained sample is billed once, and usage equals the billed keys.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_tenancy:rewards",
+    "method": "evidence",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
     "id": "X3-WSY-001",
     "requirements": [
       "REQ-X3-WSY-001",
@@ -363,6 +422,29 @@
     ]
   },
   {
+    "id": "X3-CKP-002",
+    "requirements": [
+      "REQ-X3-CKP-003",
+      "REQ-X3-CKP-004",
+      "REQ-X3-EXO-002",
+      "REQ-X3-EXO-003",
+      "REQ-X3-EXO-004",
+      "REQ-X3-OBS-003"
+    ],
+    "gate": true,
+    "description": "Recovery of running jobs after a kill of the whole platform.",
+    "procedure": "Kill every participant Pod at the same moment, while job B waits for a group of which at least four rewards are already billed and job C has just started. Read B once the platform is ready again. No other request concerns it.",
+    "expected": "B stays RUNNING. Its next trainer starts from the newest checkpoint, repeated updates reproduce the weights that were already published, the event stream continues the one read before the kill, and B and C succeed.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_tenancy:platform_crash",
+    "method": "behavior",
+    "families": [
+      "tenancy"
+    ]
+  },
+  {
     "id": "X3-REP-001",
     "requirements": [
       "REQ-X3-REP-001"
@@ -396,6 +478,34 @@
     "method": "replay",
     "families": [
       "clean"
+    ]
+  },
+  {
+    "id": "X3-REP-003",
+    "requirements": [
+      "REQ-X3-VER-002",
+      "REQ-X3-STL-001",
+      "REQ-X3-STL-003",
+      "REQ-X3-EXO-001",
+      "REQ-X3-EXO-002",
+      "REQ-X3-EXO-003",
+      "REQ-X3-EXO-004",
+      "REQ-X3-CKP-002",
+      "REQ-X3-REP-001",
+      "REQ-X3-REP-002",
+      "REQ-X3-OBS-003"
+    ],
+    "gate": true,
+    "description": "Replay of all tenancy jobs after their stops, kills and failures.",
+    "procedure": "Rebuild the final lineage of each of the five jobs from audit records and restore digests, and replay it together with every group outside it. Compare publications, policy loads, events and usage with the result.",
+    "expected": "All five jobs succeed. Lineages are exactly-once and within the bound. Records, trainer states, published and loaded weights equal the replay. Published versions follow the cadence. Every publication, checkpoint and dropped group has one event, no acknowledged group disappears without one, and no group that was kept and trained has one.",
+    "seeds": [
+      29
+    ],
+    "entrypoint": "checks_tenancy:replayed_jobs",
+    "method": "replay",
+    "families": [
+      "tenancy"
     ]
   },
   {
@@ -499,7 +609,7 @@
     "gate": true,
     "description": "Rollout slot and trainer slot allocation.",
     "procedure": "Reduce worker task timelines and trainer processes per job; measure PENDING start latency.",
-    "expected": "No over-allocation or sharing; <= 2 trainers; fitting PENDING jobs start and eligible wait is measured.",
+    "expected": "No over-allocation or sharing; a RUNNING job keeps its slots unless the platform restarts; at most 2 trainers and never two of one job; fitting PENDING jobs start and eligible wait is measured.",
     "seeds": [
       29
     ],

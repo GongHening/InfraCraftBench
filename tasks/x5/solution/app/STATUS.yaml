@@ -1,0 +1,393 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Implementation claims and confidence estimates based on source review.
+task: X5
+variant: p000
+claims:
+- req: REQ-X5-DEP-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "build.sh copies the Python SDK, compiles the TypeScript SDK with tsc and builds drctl offline. Without a flag it also builds and saves the image of deploy/Platform.Dockerfile."
+- req: REQ-X5-DEP-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "deploy/lifecycle.py: deploy() applies the objects of a region, waits for the rollout and for /readyz and writes the endpoints document. status() and main() cover the other commands."
+- req: REQ-X5-DEP-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "deploy/lifecycle.py: definition() places the platform with limits on a device worker and its journal on an idd-fault claim."
+  - "codebase/platform/kube_runner.py: pod() pins each rank to one training worker."
+- req: REQ-X5-DEP-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "deploy/lifecycle.py: definition() takes the peer addresses from peer_base and the witness address from witness_url. codebase/platform/main.py connects to no other address of the peer."
+- req: REQ-X5-DEP-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/workload/ is unchanged. codebase/platform/kube_runner.py: pod() starts /opt/idd/train/train.py."
+- req: REQ-X5-OBJ-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/store.py: prepare() and get() implement the object API."
+  - "codebase/platform/journal.py: publish_blob() refuses a wrong digest before the content gets its name, and append() applies all members of a group in one transaction."
+- req: REQ-X5-OBJ-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "deploy/lifecycle.py: definition() keeps the journal and the objects on one volume of a device worker, which the loss of another worker does not touch."
+- req: REQ-X5-OBJ-003
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/journal.py: append() writes an event with its changes and its idempotency record, and commit() makes them durable together before the answer. remember_epoch() keeps the newest epoch."
+  - "codebase/platform/lease.py: a restarted holder is fenced until update() has renewed the lease."
+- req: REQ-X5-REP-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/replica.py: publish_once() sends the journal in order, and accept_batch() appends it in one transaction."
+- req: REQ-X5-REP-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/journal.py: require_batch_blobs() and append() refuse an event whose objects are not durable here."
+  - "codebase/platform/alias_receipts.py: visible() returns an alias only if its version record exists here."
+- req: REQ-X5-REP-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/journal.py: append() accepts only the next event of the lineage, and items() answers from one snapshot."
+- req: REQ-X5-REP-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/replica.py: publish_once() continues at the confirmed position after a cut, and codebase/platform/journal.py: append() ignores an event that is already there."
+- req: REQ-X5-REP-005
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/replica.py: publish_aliases() sends alias updates beside the stream that carries the objects."
+- req: REQ-X5-FEN-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/journal.py: mutation() checks the lease before the commit and again before the answer, under the lock that a transfer needs."
+  - "codebase/platform/lease.py: guard()."
+- req: REQ-X5-FEN-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/lease.py: confirmed() counts the lease from the moment the renewal was sent, on the monotonic clock. A thawed or isolated region is therefore fenced."
+- req: REQ-X5-FEN-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/lease.py: guard() names the reason of a refusal, and codebase/platform/main.py: failure() adds Retry-After-Ms."
+- req: REQ-X5-FEN-004
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/lease.py: update() asks for a new epoch only after the witness has reported the old lease as over. A cut between the regions alone changes nothing."
+- req: REQ-X5-FEN-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/lease.py, codebase/platform/replica.py and codebase/platform/conflicts.py use the local monotonic clock, epochs and positions. Realtime appears only in trace spans and in the field `created` of a completion."
+- req: REQ-X5-FEN-006
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/jobs.py: allow() refuses the commits of an attempt outside its epoch."
+  - "codebase/idtrain.py: poll() asks before and after each step. The rank ends if it is told to stop or gets no answer."
+- req: REQ-X5-SWO-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/switchover.py: request() compares the epoch and refuses with the reason that codebase/platform/replica.py: unfit() gives."
+- req: REQ-X5-SWO-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/switchover.py: step() transfers the lease only when the target has confirmed the TRANSFERRING record, the last one of the epoch."
+- req: REQ-X5-SWO-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/switchover.py: responded(), step() and conclude()."
+  - "tests/test_switchovers.py checks that a new owner first finalizes the accepted transfer."
+  - "codebase/platform/lease.py: hand_over()."
+- req: REQ-X5-SWO-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/lease.py: guard() refuses writes with SWITCHOVER_IN_PROGRESS while draining. Reads and inference do not depend on the role."
+- req: REQ-X5-SWO-005
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/idtrain.py: stop() publishes the last completed step."
+  - "codebase/platform/jobs.py: drained() holds the transfer back until then, and assign() resumes from that generation."
+- req: REQ-X5-SWO-006
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/switchover.py: obstacle() ends a drain whose target is silent, and step() records ABORTED with the reason in the replicated journal."
+  - "tests/test_switchovers.py covers durable abort, retry and interleaved status queries across restarts."
+- req: REQ-X5-FOV-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/lease.py: update() acquires the next epoch when the old lease is over and codebase/platform/replica.py: may_succeed() finds the primary silent."
+- req: REQ-X5-FOV-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/main.py declares rpo_bound_ms = 15000. codebase/platform/replica.py: publish() sends each commit at once."
+- req: REQ-X5-FOV-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/main.py: routes() marks a silent peer as not healthy and not serving."
+- req: REQ-X5-FOV-004
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/replica.py: may_succeed() waits until the fenced primary reports the journal head that this region has, and accept_heartbeat() teaches the old primary the new epoch without the witness."
+- req: REQ-X5-TRN-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/kube_runner.py: ensure() starts one rank on each training worker."
+  - "codebase/platform/jobs.py: checkpoint() commits the four members and their listing in one event."
+- req: REQ-X5-TRN-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/jobs.py: assign() takes the newest generation in the journal of the region, which holds only complete ones."
+- req: REQ-X5-TRN-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/idtrain.py: restore() verifies the members against the manifest and restores the complete state of the workload."
+- req: REQ-X5-TRN-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/jobs.py: retain() counts complete generations and keeps the newest one and the one in use. checkpoint() names a generation by epoch, step and attempt."
+- req: REQ-X5-REG-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/store.py: create_version() verifies the manifest and every file, and prepare() compares expected_ref."
+- req: REQ-X5-REG-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/alias_receipts.py: visible() returns the update with the highest seq that this region holds."
+- req: REQ-X5-REG-003
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/store.py: new_version() starts the numbers of an epoch above those of all earlier ones."
+  - "codebase/platform/conflicts.py: replacement() finds what a reapplied conflict created and refuses an entry that depends on an unresolved one."
+- req: REQ-X5-INF-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/inference.py: load() and step() compute the release of the version record on the local device, and codebase/platform/main.py: completion() names region and version."
+- req: REQ-X5-INF-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/inference.py: version() raises VERSION_NOT_IN_REGION before any device work, and codebase/platform/main.py: infer() forwards only to a region that serves."
+- req: REQ-X5-INF-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/main.py: routes() builds the document from the journal and from the health of both regions. dispatch() stores traffic weights in the replicated journal."
+- req: REQ-X5-INF-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/inference.py: healthy() and probe_idle_device() notice a failed or hanging device, and codebase/platform/main.py: forward_inference() uses the other region."
+- req: REQ-X5-INF-005
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "codebase/platform/main.py: forward_inference() sends the request once, directly to the API of the peer."
+- req: REQ-X5-BIL-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/ledger.py: merge() keeps one execution per region and unit, and totals() counts a unit that both regions ran once."
+- req: REQ-X5-BIL-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/ledger.py: run() and sync() exchange the usage events in both directions until both regions hold all of them."
+- req: REQ-X5-BIL-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/ledger.py: reserve() admits only what the share of this region covers. Only the owner of a share can give it away, with a durable credit."
+- req: REQ-X5-BIL-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/ledger.py: receive_credit() asks the peer for unused quota before reserve() refuses."
+- req: REQ-X5-BIL-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/ledger.py: get() computes with integers and answers with decimal strings."
+- req: REQ-X5-BIL-006
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/ledger.py: replay() returns the stored response of the unit."
+- req: REQ-X5-BIL-007
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/ledger.py: rebalance() splits the unspent tokens evenly while the regions are connected, and reserve() needs no peer to spend them."
+- req: REQ-X5-BIL-008
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/ledger.py: complete() stores the response and the charge in one transaction. Reservations exist only in memory."
+  - "codebase/platform/inference.py: healthy() clears the device once after a start."
+- req: REQ-X5-FBK-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/replica.py: reconcile() finds the last common position and records what the former primary committed after it. codebase/platform/conflicts.py: from_event() lists the tenant mutations in it."
+- req: REQ-X5-FBK-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/conflicts.py: resolve() and reapply()."
+  - "codebase/platform/replica.py: rewind() removes the divergent records once every conflict is resolved."
+- req: REQ-X5-FBK-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/ledger.py: merge() identifies a usage event by region and sequence number. The events are not part of the journal, so they cause no conflict."
+- req: REQ-X5-FBK-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/switchover.py: request() refuses a failback while a conflict is open or the target lacks a record."
+- req: REQ-X5-FBK-005
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/replica.py: reconcile() compares positions and event digests."
+- req: REQ-X5-OBS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/telemetry.py: metrics()."
+  - "codebase/platform/main.py: status()."
+- req: REQ-X5-OBS-002
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/replica.py: lag_ms() adds the time since the last report to the age that the primary measured on its own monotonic clock."
+- req: REQ-X5-OBS-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/telemetry.py: alerts()."
+- req: REQ-X5-OBS-004
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "codebase/platform/main.py: dispatch() stores the context of the commit span in the event, and codebase/platform/telemetry.py: replication_applied() continues the trace in the other region."
+- req: REQ-X5-OBS-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/replica.py: backlog() counts the records that the peer has not confirmed."
+  - "codebase/platform/main.py: dispatch() serves the dashboard."
+- req: REQ-X5-SDK-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/sdk/python/twinlake/routes.py: current()"
+  - "codebase/sdk/typescript/src/routes.ts: current()"
+- req: REQ-X5-SDK-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/sdk/python/twinlake/client.py: _mutation()"
+  - "codebase/sdk/typescript/src/client.ts: mutation()"
+- req: REQ-X5-SDK-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/sdk/python/twinlake/client.py: _wait()"
+  - "codebase/sdk/typescript/src/client.ts: wait()"
+- req: REQ-X5-SDK-004
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/sdk/python/twinlake/client.py: _read()"
+  - "codebase/sdk/typescript/src/client.ts: read()"
+- req: REQ-X5-SDK-005
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/sdk/python/twinlake/client.py: _attempt()"
+  - "codebase/sdk/typescript/src/client.ts: value()"
+- req: REQ-X5-OPS-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/drctl/commands.go: transition() and runConflicts()"
+- req: REQ-X5-OPS-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "runbooks/planned-switchover.json"
+  - "runbooks/region-loss.json"
+  - "runbooks/failback.json"
+- req: REQ-X5-OPS-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/drctl/commands.go: runDrill() checks a runbook and prints its steps without a request."
+- req: REQ-X5-SEC-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/main.py: auth() accepts on the replication port only the credential of the peer for this direction, and on no other port a replication credential."
+- req: REQ-X5-SEC-002
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/main.py: dispatch() refuses a foreign `tenant` parameter. Every record is stored under its tenant, so a foreign resource looks like an unknown one."
+- req: REQ-X5-SEC-003
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "codebase/platform/main.py: serve() authenticates every request on every port. No document of the platform contains a credential."
+- req: REQ-X5-VER-001
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/replica.py: heartbeat() asks for the maximum of the peer and uses the smaller one."
+- req: REQ-X5-VER-002
+  status: done
+  p_pass: 0.9
+  evidence:
+  - "deploy/lifecycle.py: roll_format() replaces only the configuration, and codebase/platform/main.py: follow_format_config() adopts it while the platform runs."
+- req: REQ-X5-VER-003
+  status: done
+  p_pass: 0.95
+  evidence:
+  - "codebase/platform/replica.py: accept_batch() checks the format, the digests and the lineage before it writes anything."

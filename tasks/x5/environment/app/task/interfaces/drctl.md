@@ -27,7 +27,7 @@ close to 2^64; decoding them as floating point is a defect).
 | 2 | usage error (unknown command or flag, missing required flag); no request sent |
 | 3 | `status`: exactly one region unreachable |
 | 4 | no region reachable, or the region needed for the command is unreachable |
-| 5 | refused: local preflight refusal, or 409 EPOCH_MISMATCH, SWITCHOVER_PRECONDITION, RESYNC_INCOMPLETE, PRIMARY_ALIVE |
+| 5 | refused: local preflight refusal, or 409 EPOCH_MISMATCH, SWITCHOVER_PRECONDITION, RESYNC_INCOMPLETE, PRIMARY_ALIVE, CONFLICT |
 | 6 | the switchover or failback reached ABORTED |
 | 7 | `--wait` deadline passed before a final state |
 
@@ -57,7 +57,8 @@ target's status every 500 ms until its role is `primary` (exit 0) or the timeout
 body's `conflicts` array unchanged (same order, all members).
 
 `drctl --config F conflicts resolve ID --action reapply|discard`: `POST /geo/v1/conflicts/{ID}/resolve
-{"action":A}` to the current primary; print the response; 200 exits 0, 404 exits 1.
+{"action":A}` to the current primary; print the response; 200 exits 0, 409 CONFLICT (the entry depends on another
+one, `error.depends_on`) exits 5, 404 exits 1.
 
 `drctl --config F drill --scenario NAME --runbook FILE --source R --target R2 --dry-run` (SHOULD): validate the
 runbook, substitute placeholders and print `{"scenario","steps":[{"id","argv"}]}` without any request other than

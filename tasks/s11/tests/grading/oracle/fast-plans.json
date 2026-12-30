@@ -12,8 +12,9 @@
     "prefill-device": "the device whose role is prefill in GET /admin/v1/serving-config (first in node order)",
     "decode-device-seeded": "decode-role devices sorted by node name; index seed % count",
     "busiest-decode-device": "the decode-role device with the most open sequences at the injection; one without an earlier device fault goes first if it has at least 4",
-    "active-decoder": "D1, the decode-role device whose GetTagStats for the leading migration stream reaches migration_trigger(seed) completed decode tokens",
-    "first-migration-receiver": "D2, the first other decode-role device with imports_in_flight > 0 after the slowdown, while the stream runs alone"
+    "relief-device": "the other engine device on which most of the interrupted fault-probe streams have resumed decoding; the failure follows once all of them have resumed on other devices, or 3000 ms after the first failure if only some have, and is not injected if none has within 20000 ms",
+    "active-decoder": "the decode-role device whose GetTagStats for the named migration stream reaches migration_trigger(seed) completed decode tokens; D1 for the leading stream",
+    "first-migration-receiver": "D2, the first other decode-role device with imports_in_flight > 0 after the slowdown, while the leading stream runs alone"
   },
   "plans": [
     {
@@ -155,7 +156,11 @@
             {
               "kind": "DEVICE_ERROR",
               "target": "busiest-decode-device",
-              "start_ms": 272000
+              "start_ms": 272000,
+              "then": {
+                "kind": "DEVICE_ERROR",
+                "target": "relief-device"
+              }
             },
             {
               "kind": "ENGINE_KILL",
@@ -201,6 +206,7 @@
       "faults": [
         {
           "kind": "SLOW",
+          "stream": "leading",
           "target": "active-decoder",
           "factor": 4,
           "trigger": "migration_trigger(seed)",
@@ -208,10 +214,19 @@
         },
         {
           "kind": "LINK_DOWN",
+          "stream": "leading",
           "target": "first-migration-receiver",
           "trigger": "imports_in_flight",
           "delay_ms": 40,
           "duration_ms": 5000
+        },
+        {
+          "kind": "SLOW",
+          "stream": "second",
+          "target": "active-decoder",
+          "factor": 4,
+          "trigger": "migration_trigger(seed)",
+          "duration_ms": 10000
         }
       ]
     }

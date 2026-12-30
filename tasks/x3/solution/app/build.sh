@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 # X3 offline build entrypoint (task/interfaces/deploy.md).
-#   build.sh sdk --out DIR   builds DIR/<language>/sdk-testee and DIR/cli/rlpostctl (works in the starter)
+#   build.sh sdk --out DIR   builds DIR/<language>/sdk-testee and DIR/cli/rlpostctl
 #   build.sh all --out DIR   builds everything the deployment mounts as --app-dir
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

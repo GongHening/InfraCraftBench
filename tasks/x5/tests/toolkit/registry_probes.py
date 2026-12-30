@@ -1,14 +1,10 @@
-#!/usr/bin/env python3
 """Exercise the locked registry contract with the already seeded release."""
 from __future__ import annotations
 
-import argparse
 import json
-from pathlib import Path
 import time
 
-from capture import Artifacts
-from case_clients import Client, ObservationUnavailable, REGIONS
+from case_clients import Refused, expect
 
 
 class RegistryProbes:
@@ -59,22 +55,20 @@ class RegistryProbes:
         key = f"releases/{self.release}/probe-{self.seed}-{label}.json"
         _, record, raw = self.client.write(self.primary, self.tenant, "probe", "weights", key, payload, label,
                                          idem=f"registry-probe-{self.seed}-{label}-manifest")
-        if record["status"] != 200 or record["transport"] is not None:
-            raise ObservationUnavailable(f"could not seed the directed registry probe: {record['id']}")
+        expect(record, 200, "the write of a manifest")
         result = json.loads(raw)
         if not isinstance(result, dict) or not result.get("version_id"):
-            raise ObservationUnavailable(f"manifest write did not identify an object version: {record['id']}")
+            raise Refused(f"the write of a manifest did not name an object version: {record['id']}")
         return self.version(label, self.primary, {"namespace": "weights", "key": key,
                                                  "version_id": result["version_id"]})
 
     def run(self):
         manifest_path = self.releases + "MANIFEST.json"
         record, manifest = self.call(self.primary, "GET", manifest_path)
-        if record["status"] != 200 or record["transport"] is not None:
-            raise ObservationUnavailable("the seeded release manifest is unavailable")
+        expect(record, 200, "the read of the seeded manifest")
         version_id = record["response_headers"].get("x-object-version")
         if not version_id:
-            raise ObservationUnavailable("the seeded release manifest did not identify an object version")
+            raise Refused("the read of the seeded manifest did not name an object version")
         reference = {"namespace": "weights", "key": f"releases/{self.release}/MANIFEST.json",
                      "version_id": version_id}
         version = self.version("version-ok", self.primary, reference)
@@ -83,7 +77,7 @@ class RegistryProbes:
         self.version("secondary-version", self.secondary, reference)
 
         if not isinstance(version, dict) or "ref" not in version:
-            raise ObservationUnavailable("the valid registry response did not identify a version")
+            raise Refused("the creation of a version did not answer with its ref")
         _, previous = self.call(self.primary, "GET", self.alias_path)
         prior = previous["ref"]
         self.compare_and_swap("alias-cas-ok", self.primary, prior, version["ref"])
@@ -99,20 +93,3 @@ class RegistryProbes:
                 self.note("version-read-secondary", observed)
                 return
             time.sleep(.2)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inventory", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--seed", required=True, type=int)
-    parser.add_argument("--tenant", default="alpha")
-    parser.add_argument("--primary", choices=REGIONS, default="east")
-    args = parser.parse_args()
-    args.out.mkdir(mode=0o700)
-    client = Client(Artifacts(args.out), json.loads(args.inventory.read_text()))
-    RegistryProbes(client, args.tenant, args.seed, args.primary).run()
-
-
-if __name__ == "__main__":
-    main()

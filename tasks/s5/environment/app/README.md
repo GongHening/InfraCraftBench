@@ -17,9 +17,8 @@ in `task/spec.md` is about.
 | `tests/public_test.py` | Python | public regression tests (JUnit output) |
 | `task/` | — | change request, requirements, interface cards, topology, workload, fault plans |
 
-The updated task also exercises a same-primary DELETE retry after a replica location is reused.
-See `task/spec.md` §5 and REQ-S5-RBK-003 for the independent event-driven plan. The starting
-replica path has no protection against an earlier retirement in the same metadata epoch.
+Besides the timed fault plans, the event-driven plan `replica-aba` repeats an old replica DELETE after
+its location has been reused under the same primary (`task/spec.md` §5, REQ-S5-RBK-003).
 
 Functional checks carry 80 points and performance items 20. Performance points require all functional
 checks to pass, and each measurement must reach 95% of the bundled reference's performance under

@@ -1,5 +1,4 @@
 task: S9
-variant: p000
 claims:
 - req: REQ-S9-MAN-001
   status: not_done
@@ -41,11 +40,19 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S9-EVC-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S9-P2P-001
   status: not_done
   p_pass: 0.0
   evidence: []
 - req: REQ-S9-P2P-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S9-REU-001
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -101,6 +108,14 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S9-CTL-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S9-CTL-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S9-ALS-001
   status: not_done
   p_pass: 0.0
@@ -110,6 +125,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S9-EVT-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S9-EVT-003
   status: not_done
   p_pass: 0.0
   evidence: []

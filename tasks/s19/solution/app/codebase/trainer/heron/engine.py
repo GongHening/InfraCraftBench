@@ -6,11 +6,10 @@ from dataclasses import dataclass
 import time
 
 import torch
-import torch.distributed as dist
 
 from heron_workload import numerics
 from heron_workload.sampling import dropout_seed, microbatch_sizes
-from . import schedule
+from . import comm, schedule
 
 
 @dataclass
@@ -86,8 +85,7 @@ class PipelineEngine:
         local = numerics.parameter_norms(self.module)
         padded = torch.zeros(max(widths), dtype=torch.float32)
         padded[:widths[self.cfg.stage]].copy_(local)
-        peers = [torch.empty_like(padded) for _ in widths]
-        dist.all_gather(peers, padded)
+        peers = comm.all_gather(padded, len(widths))
         all_norms = torch.cat([peer[:width] for peer, width in zip(peers, widths)])
         norm, coefficient = numerics.clip_coefficient(all_norms)
         numerics.apply_clip(self.module, coefficient)

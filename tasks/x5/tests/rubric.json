@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Deployment, clients and operations drills",
-      "points": 8,
+      "points": 6,
       "checks": [
         "X5-BLD-001",
         "X5-IMM-001",
@@ -20,7 +20,7 @@
     },
     {
       "name": "Object durability and cross-region replication",
-      "points": 12,
+      "points": 10,
       "checks": [
         "X5-OBJ-001",
         "X5-OBJ-002",
@@ -32,7 +32,7 @@
     },
     {
       "name": "Write fencing and ownership transfer",
-      "points": 12,
+      "points": 11,
       "checks": [
         "X5-FEN-001",
         "X5-FEN-002",
@@ -42,7 +42,7 @@
     },
     {
       "name": "Planned switchover, takeover and failback",
-      "points": 16,
+      "points": 14,
       "checks": [
         "X5-SWO-001",
         "X5-SWO-002",
@@ -56,8 +56,19 @@
       ]
     },
     {
+      "name": "Partial failure and crash recovery",
+      "points": 12,
+      "checks": [
+        "X5-SWO-005",
+        "X5-FOV-003",
+        "X5-OBJ-003",
+        "X5-BIL-005",
+        "X5-REG-003"
+      ]
+    },
+    {
       "name": "Training continuity",
-      "points": 8,
+      "points": 7,
       "checks": [
         "X5-TRN-001",
         "X5-TRN-002",
@@ -66,7 +77,7 @@
     },
     {
       "name": "Registry, routing and inference",
-      "points": 10,
+      "points": 8,
       "checks": [
         "X5-REG-001",
         "X5-REG-002",
@@ -78,7 +89,7 @@
     },
     {
       "name": "Billing, quotas and security",
-      "points": 10,
+      "points": 8,
       "checks": [
         "X5-BIL-001",
         "X5-BIL-002",

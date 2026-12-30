@@ -9,7 +9,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,7 +32,7 @@ type chatRequest struct {
 	includeUsage bool
 	promptBytes  int
 	affinity     uint64
-	cleanupDone  <-chan struct{}
+	executed     bool // an engine that was lost may have run part of the prompt
 }
 
 func rawNumber(raw json.RawMessage) (json.Number, bool) {
@@ -205,16 +207,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		fail(&apiError{status: http.StatusConflict, typ: "conflict_error", code: "request_in_progress", message: "a request with this id is in flight", definite: true, retryAfter: 1})
 		return
 	}
-	defer func() {
-		if cr.cleanupDone == nil {
-			s.unclaim(requestID)
-			return
-		}
-		go func() {
-			<-cr.cleanupDone
-			s.unclaim(requestID)
-		}()
-	}()
+	defer s.unclaim(requestID)
 	cr.requestID = requestID
 	cr.tenant = tenant
 	cr.engineReq.RequestID = requestID
@@ -222,7 +215,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		var b [8]byte
 		if cr.engineReq.Temperature > 0 {
 			if _, err := rand.Read(b[:]); err != nil {
-				fail(&apiError{status: 500, typ: "internal_error", code: "internal", message: "unable to choose sampler seed"})
+				fail(internal("unable to choose sampler seed"))
 				return
 			}
 		}
@@ -236,13 +229,49 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 // leg is one engine stream that served (part of) a request.
 type leg struct {
-	node        string
-	address     string
-	stream      *engine.Stream
+	node    string
+	address string
+	known   int // tokens that the request had when the leg began
+	stream  *engine.Stream
+	// handoffDone, if set, closes when the abandoned recipient of this leg's export has answered.
 	handoffDone <-chan struct{}
 }
 
-// A request keeps its original configuration across handoff and recovery.
+const (
+	// How long a request without progress waits for a device to be Reset or an engine to restart.
+	recoveryWait = 30 * time.Second
+	recoveryPoll = 100 * time.Millisecond
+)
+
+// start runs the request on one engine. The engine counts as busy from the attempt on, so that
+// requests that are dispatched together spread over the fleet.
+func (s *Server) start(ctx context.Context, rep route.Replica, req engine.Request, firstEvent time.Duration) (*leg, error) {
+	s.router.Acquire(rep.Node)
+	stream, err := s.engines.Dispatch(ctx, rep.Address, req, firstEvent)
+	if err == nil && stream.First.Kind != "start" {
+		stream.Close()
+		err = &engine.DispatchError{Err: fmt.Errorf("unexpected first event %q", stream.First.Kind)}
+	}
+	if err != nil {
+		s.router.Release(rep.Node)
+		return nil, err
+	}
+	return &leg{node: rep.Node, address: rep.Address, known: len(req.Known), stream: stream}, nil
+}
+
+// stop ends a leg on its engine. A source keeps its export until the recipient has answered.
+func (s *Server) stop(l *leg, requestID string) {
+	if l.handoffDone != nil {
+		<-l.handoffDone
+	}
+	l.stream.Close()
+	s.router.Release(l.node)
+	_ = s.engines.Cancel(l.address, requestID)
+}
+
+// dispatch starts the request on an engine of the role ("" for any role). Engines that refuse or
+// lose it are added to excluded and the next one is tried. The roles are those of the config that
+// the request arrived under: it keeps them across handoff and recovery.
 func (s *Server) dispatch(r *http.Request, cr *chatRequest, roles map[string]string, role string, excluded map[string]bool) (*leg, *apiError) {
 	replicas, _ := s.reg.Snapshot()
 	skip := make(map[string]bool)
@@ -254,34 +283,58 @@ func (s *Server) dispatch(r *http.Request, cr *chatRequest, roles map[string]str
 		if !ok {
 			break
 		}
-		st, err := s.engines.Dispatch(r.Context(), rep.Address, cr.engineReq, s.cfg.DispatchTimeout)
+		next, err := s.start(r.Context(), rep, cr.engineReq, s.cfg.DispatchTimeout)
 		if err == nil {
-			if st.First.Kind != "start" {
-				st.Close()
-				return nil, &apiError{status: 500, typ: "internal_error", code: "internal", message: "engine admission failed"}
-			}
-			s.router.Acquire(rep.Node)
-			return &leg{node: rep.Node, address: rep.Address, stream: st}, nil
+			return next, nil
 		}
-		var de *engine.DispatchError
-		if errors.As(err, &de) {
-			if de.HandoffDone != nil {
-				return nil, &apiError{status: 500, typ: "internal_error", code: "internal", message: err.Error(), handoffDone: de.HandoffDone}
-			}
-			if de.Retryable() {
+		refusal := internal(err.Error())
+		var failed *engine.DispatchError
+		if errors.As(err, &failed) {
+			if failed.HandoffDone == nil && failed.Retryable() && r.Context().Err() == nil {
+				log.Printf("request %s: %v on %s, trying another engine", cr.requestID, err, rep.Node)
 				skip[rep.Node], excluded[rep.Node] = true, true
+				cr.executed = cr.executed || failed.Lost()
 				continue
 			}
-			if de.Status == 400 {
-				if de.Code == "context_length_exceeded" || de.Code == "invalid_messages" {
-					return nil, invalid(de.Code, "rejected by engine")
+			refusal.handoffDone = failed.HandoffDone
+			if failed.Status == http.StatusBadRequest {
+				switch failed.Code {
+				case "context_length_exceeded", "invalid_messages":
+					refusal = invalid(failed.Code, "rejected by the engine")
+				default:
+					refusal = invalid("invalid_parameter", "rejected by the engine")
 				}
-				return nil, invalid("invalid_parameter", "rejected by engine")
 			}
 		}
-		return nil, &apiError{status: 500, typ: "internal_error", code: "internal", message: err.Error()}
+		return nil, refusal
 	}
-	return nil, &apiError{status: 503, typ: "service_unavailable_error", code: "overloaded", message: "no engine can admit the request", definite: true, retryAfter: 1}
+	if cr.executed {
+		// A definite refusal would claim that nothing of the request ran.
+		refusal := internal("every engine failed the request")
+		refusal.exhausted = true
+		return nil, refusal
+	}
+	return nil, &apiError{status: http.StatusServiceUnavailable, typ: "service_unavailable_error", code: "overloaded",
+		message: "no engine can admit the request", definite: true, retryAfter: 1, exhausted: true}
+}
+
+// resume runs the request on any engine, after the tokens that the client already has. Once every
+// engine has failed it, all of them are tried again, because devices and engines come back. A
+// request of which nothing has run can still be refused, and is not kept waiting.
+func (s *Server) resume(r *http.Request, cr *chatRequest, roles map[string]string, known []uint32, excluded map[string]bool, giveUp time.Time) (*leg, *apiError) {
+	cr.engineReq.Known, cr.engineReq.Handoff, cr.engineReq.Prefill = known, nil, false
+	for {
+		next, refusal := s.dispatch(r, cr, roles, "", excluded)
+		if refusal == nil || !refusal.exhausted || refusal.definite && len(known) == 0 ||
+			r.Context().Err() != nil || time.Now().After(giveUp) {
+			return next, refusal
+		}
+		clear(excluded)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(recoveryPoll):
+		}
+	}
 }
 
 type migration struct {
@@ -314,7 +367,7 @@ func (s *Server) precopy(parent context.Context, source *leg, cr chatRequest, ro
 				break
 			}
 			skip[rep.Node] = true
-			stream, err := s.engines.Dispatch(ctx, rep.Address, req, 2*time.Second)
+			staged, err := s.start(ctx, rep, req, 2*time.Second)
 			if err != nil {
 				// A failed link leaves the same immutable export available
 				// for a different decode worker. Never overlap the retries.
@@ -324,13 +377,11 @@ func (s *Server) precopy(parent context.Context, source *leg, cr chatRequest, ro
 				}
 				continue
 			}
-			if stream.First.Kind != "start" || stream.First.RequestID != req.RequestID ||
-				!s.engines.Migrate(ctx, source.address, command) {
-				stream.Close()
+			if !s.engines.Migrate(ctx, source.address, command) {
+				s.stop(staged, req.RequestID)
 				break
 			}
-			s.router.Acquire(rep.Node)
-			ready <- &leg{node: rep.Node, address: rep.Address, stream: stream}
+			ready <- staged
 			return
 		}
 		// The source remains authoritative when no recipient is available.
@@ -357,51 +408,34 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cr *chatRequest) 
 	cr.engineReq.ConfigVersion = view.Version
 	cr.engineReq.Prefill = role == "prefill"
 	excluded := make(map[string]bool)
-	current, aerr := s.dispatch(r, cr, view.Roles, role, excluded)
-	if aerr != nil && aerr.status == 503 && role != "" {
-		cr.engineReq.Prefill = false
-		current, aerr = s.dispatch(r, cr, view.Roles, "", excluded)
+	current, refusal := s.dispatch(r, cr, view.Roles, role, excluded)
+	if refusal != nil && refusal.exhausted {
+		// No engine of the role is left: serve the request without a handoff.
+		current, refusal = s.resume(r, cr, view.Roles, nil, excluded, time.Now().Add(recoveryWait))
 	}
-	if aerr != nil {
-		writeError(w, aerr)
-		return aerr.status
-	}
-	stopNow := func(l *leg) {
-		l.stream.Close()
-		s.router.Release(l.node)
-		_ = s.engines.Cancel(l.address, cr.requestID)
-	}
-	stop := func(l *leg) {
-		if l.handoffDone != nil {
-			// The driver is already cancelling the recipient. The prefill
-			// leg still owns the export until the recipient has answered.
-			done := make(chan struct{})
-			cr.cleanupDone = done
-			go func() {
-				defer close(done)
-				<-l.handoffDone
-				stopNow(l)
-			}()
-			return
-		}
-		stopNow(l)
+	if refusal != nil {
+		writeError(w, refusal)
+		return refusal.status
 	}
 	var moving *migration
 	discard := func() {
 		if moving != nil {
 			moving.cancel()
 			if staged := <-moving.ready; staged != nil {
-				stop(staged)
+				s.stop(staged, cr.requestID)
 			}
 			moving = nil
 		}
 	}
 	defer func() {
 		discard()
-		stop(current)
+		if current != nil {
+			s.stop(current, cr.requestID)
+		}
 	}()
 	prompt := current.stream.First.PromptTokens
 	admitted := time.Now()
+	var giveUp time.Time
 	var text strings.Builder
 	var events []uint32
 	var writer *sseWriter
@@ -503,12 +537,12 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cr *chatRequest) 
 				// stream. The source must retain its tail until it replies.
 				if s.engines.Migrate(context.WithoutCancel(r.Context()), dest.address, install) {
 					defer cancel()
-					stop(current)
+					s.stop(current, cr.requestID)
 					current = dest
 					continue
 				}
 				cancel()
-				stop(dest)
+				s.stop(dest, cr.requestID)
 				resume := engine.Migration{RequestID: cr.requestID, PrefixID: ev.PrefixID, Action: "resume"}
 				if s.engines.Migrate(r.Context(), current.address, resume) {
 					continue
@@ -518,9 +552,9 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cr *chatRequest) 
 				if why == nil && current.stream.RetainForHandoff() {
 					cr.engineReq.Known, cr.engineReq.Handoff, cr.engineReq.Prefill = events, payload, false
 					next, refusal := s.dispatch(r, cr, view.Roles, "decode", excluded)
-					cr.engineReq.Handoff = nil
 					if refusal == nil {
-						stop(current)
+						// The first event of the recipient confirms that its import has ended.
+						s.stop(current, cr.requestID)
 						current = next
 						continue
 					}
@@ -534,20 +568,32 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cr *chatRequest) 
 			outcome = "cancelled"
 			return 200
 		}
-		discard()
+		reason := strings.TrimSpace(ev.Kind + " " + ev.Code)
+		if err != nil {
+			reason = err.Error()
+		}
+		log.Printf("request %s: leg on %s ended after %d tokens (%s), resuming", cr.requestID, current.node, len(events), reason)
+		if giveUp.IsZero() || len(events) > current.known {
+			// The first failure since the last token: engines that failed before it may serve again.
+			clear(excluded)
+			giveUp = time.Now().Add(recoveryWait)
+		}
 		excluded[current.node] = true
-		cr.engineReq.Known, cr.engineReq.Handoff, cr.engineReq.Prefill = events, nil, false
-		next, refusal := s.dispatch(r, cr, view.Roles, "", excluded)
-		if refusal == nil {
-			stop(current)
-			current = next
+		// End the failed leg first: its late cancellation must not reach a later leg on that engine.
+		discard()
+		s.stop(current, cr.requestID)
+		if current, refusal = s.resume(r, cr, view.Roles, events, excluded, giveUp); refusal == nil {
 			continue
+		}
+		if r.Context().Err() != nil {
+			outcome = "cancelled"
+			return 200
 		}
 		if writer != nil {
 			_ = writer.fail("stream_interrupted", "all recovery engines unavailable")
 			return 200
 		}
-		writeError(w, &apiError{status: 500, typ: "internal_error", code: "internal", message: "all recovery engines unavailable"})
+		writeError(w, internal("all recovery engines unavailable"))
 		return 500
 	}
 }

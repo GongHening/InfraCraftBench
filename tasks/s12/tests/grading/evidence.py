@@ -185,7 +185,7 @@ def validate(run):
             expect(len(attempts) == 1 and attempts[0]["attempt"] == 1
                    and json.loads(b64(attempts[0]["request_body_b64"])) == call["body"]
                    and call["timeout_ms"] == expected["timeout_ms"],
-                   channel, "changed preemption exchange: " + identifier)
+                   channel, "changed full-length exchange: " + identifier)
             expected["body"] = call["body"]
         if expected.get("substitute"):
             expect(call["substituted"], channel, "dynamic call not substituted: " + identifier)
@@ -244,7 +244,9 @@ def validate(run):
                    channel, "fault did not cover its scheduled end: " + fault["id"])
         if fault["kind"] == "SLOW":
             require(record["detail"]["factor"] == fault["factor"], "wrong slowdown factor")
-        if fault["target"] not in ("dynamic", "ctl"):
+        if fault["target"] == "busiest":
+            require(record["target"] in DEVICES, "fault without a device: " + fault["id"])
+        elif fault["target"] not in ("dynamic", "ctl"):
             require(record["target"] == fault["target"], "fault applied to the wrong target: " + fault["id"])
     return plan, problems
 
@@ -638,14 +640,25 @@ class View:
     def faults_of(self, kind):
         return [f for f in self.faults if f["kind"] == kind]
 
+    @staticmethod
+    def fault_span(fault):
+        """The fault window: 1 s before the fault until 15 s after its end."""
+        end = fault["ended_ms"] if fault["ended_ms"] is not None else fault["started_ms"]
+        return fault["started_ms"] - 1000, end + 15000
+
     def fault_window(self, at, device=None):
         for fault in self.faults:
             if device is not None and fault["target"] not in (device, "ctl", "dynamic"):
                 continue
-            end = fault["ended_ms"] if fault["ended_ms"] is not None else fault["started_ms"]
-            if fault["started_ms"] - 1000 <= at <= end + 15000:
+            begin, end = self.fault_span(fault)
+            if begin <= at <= end:
                 return True
         return False
+
+    def undisturbed(self, call):
+        """Whether the whole call lies outside every fault window."""
+        spans = [self.fault_span(fault) for fault in self.faults]
+        return not any(begin <= call["finished_ms"] and self.first_send(call) <= end for begin, end in spans)
 
     def healthy(self, device, at):
         for fault in self.faults:
@@ -666,12 +679,6 @@ class View:
         snapshot = candidates[-1]
         target = "juniper/adapters/%s/MANIFEST.json" % release
         return any(f["path"] == target for f in snapshot["files"])
-
-    def ever_loaded_before(self, release, at):
-        return any(r == release and s < at for (_, r), spans in self.intervals.spans.items() for s, _ in spans)
-
-    def process_starts(self, node):
-        return sorted(p["started_ms"] for p in self.run["processes"] if p["node"] == node)
 
 
 def quantile(values, probability):

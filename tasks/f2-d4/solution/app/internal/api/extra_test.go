@@ -18,11 +18,13 @@ func TestNilObserverAndLogger(t *testing.T) {
 	p := testParams(t)
 	eng := newFakeEngine()
 	t.Cleanup(eng.releaseAll)
-	s := New(Config{Params: p, Tok: &fakeTok{}, Engine: eng})
+	s := New(Config{Params: p, Auth: testTenants(t), Tok: &fakeTok{}, Engine: eng})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
+	cli := &http.Client{Transport: signer{&http.Transport{}}}
+	t.Cleanup(cli.CloseIdleConnections)
 	for _, body := range []string{userBody("Hi", ""), userBody("Hi", `"stream":true`), userBody("Hi", `"max_tokens":0`), `nope`} {
-		resp, err := http.Post(ts.URL+chatPath, "application/json", strings.NewReader(body))
+		resp, err := cli.Post(ts.URL+chatPath, "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,9 +38,10 @@ func TestNilObserverAndLogger(t *testing.T) {
 func TestNewRequiresItsParts(t *testing.T) {
 	p := testParams(t)
 	for name, cfg := range map[string]Config{
-		"no params":    {Tok: &fakeTok{}, Engine: newFakeEngine()},
-		"no tokenizer": {Params: p, Engine: newFakeEngine()},
-		"no engine":    {Params: p, Tok: &fakeTok{}},
+		"no params":     {Auth: testTenants(t), Tok: &fakeTok{}, Engine: newFakeEngine()},
+		"no authorizer": {Params: p, Tok: &fakeTok{}, Engine: newFakeEngine()},
+		"no tokenizer":  {Params: p, Auth: testTenants(t), Engine: newFakeEngine()},
+		"no engine":     {Params: p, Auth: testTenants(t), Tok: &fakeTok{}},
 	} {
 		func() {
 			defer func() {
@@ -210,6 +213,7 @@ func TestWriteErrorEndsTheStream(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, chatPath, strings.NewReader(userBody("Hi", `"max_tokens":50,"stream":true`)))
 	req.Header.Set(h.p.Headers.RequestID, "broken-1")
+	req.Header.Set("Authorization", "Bearer "+activeKey)
 	w := &brokenWriter{hdr: http.Header{}, failAt: 2} // the first flush works, the second one fails
 	done := make(chan struct{})
 	go func() {

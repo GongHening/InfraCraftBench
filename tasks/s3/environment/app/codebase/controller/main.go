@@ -1,7 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
 // Juniper v0 job manager and worker process agent. One fixed four-rank gang.
-// Persistence and directory-based checkpoint discovery predate manifest fencing.
 package main
 
 import (
@@ -61,7 +60,6 @@ func saveJob(j *Job) {
 }
 func event(j *Job, kind string, detail any) { j.Events = append(j.Events, map[string]any{"type":kind,"detail":detail,"at_unix_ns":time.Now().UnixNano()}); saveJob(j) }
 func checkpoints(id string) []int {
-    // Legacy catalog: directory creation announces availability. No content scan.
     result := []int{}; entries, _ := os.ReadDir(filepath.Join(ckptRoot(), id))
     for _, entry := range entries { if entry.IsDir() { if n, err := strconv.Atoi(entry.Name()); err == nil && n >= 0 { result = append(result, n) } } }
     sort.Ints(result); return result

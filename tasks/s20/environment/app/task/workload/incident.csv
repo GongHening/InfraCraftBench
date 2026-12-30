@@ -10,4 +10,6 @@ time_utc,component,observation,value,note
 2026-09-04T07:42Z,worker,all workers unreachable (switch failure),95 s,python fallback engaged
 2026-09-04T07:44Z,audit,fallback samples differing from worker samples for same docs,6.2%,normalization and invalid bytes
 2026-09-05T09:00Z,audit,same seed re-run: first differing step,3,packer thread scheduling
+2026-09-05T13:20Z,trainer,replies of data-1 late on every trainer,1.4 s,data-1 healthy in every coordinator view
+2026-09-06T08:15Z,trainer,restart after a storage fault,step 0,checkpoints written since the fault not found
 2026-09-06T16:00Z,audit,total duplicated or skipped samples over run,0.7%,cumulative

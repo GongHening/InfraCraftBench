@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::net::{Shutdown, TcpStream};
-use std::thread;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::Duration;
 
 use crate::ffi::Tokenizer;
+use crate::handoff::{KvHandoff, Tail};
 use crate::http::{self, ReadError, Request};
 use crate::json::{self, Obj, Value};
 use crate::metrics::Metrics;
@@ -115,7 +116,7 @@ fn migrate(stream: &mut TcpStream, shared: &Shared, req: &Request) -> std::io::R
             "freeze" => Move::Freeze,
             "resume" => Move::Resume,
             "install" => Move::Install {
-                tail: crate::handoff::Tail::from_json(v.get("tail"))?,
+                tail: Tail::from_json(v.get("tail"))?,
                 known: tokens(v.get("known"))?,
             },
             _ => return None,
@@ -135,22 +136,12 @@ fn parse_seed(v: &Value) -> Option<i64> {
     v.as_i64()
 }
 
-fn random_seed(id: &str) -> i64 {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ nanos;
-    for b in id.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h as i64
-}
-
 struct Parsed {
     id: String,
     messages: Vec<(String, String)>,
     sampling: Sampling,
     known: Vec<u32>,
-    incoming: Option<crate::handoff::KvHandoff>,
+    incoming: Option<KvHandoff>,
     version: u64,
 }
 
@@ -185,23 +176,15 @@ fn parse_request(body: &[u8]) -> Result<Parsed, String> {
     if !(0.0..=2.0).contains(&temperature) || !(top_p > 0.0 && top_p <= 1.0) {
         return Err("sampling".into());
     }
-    let seed_value = v.get("seed");
-    let seed = if seed_value.is_null() {
-        if temperature > 0.0 {
-            random_seed(&id)
-        } else {
-            0
-        }
-    } else {
-        parse_seed(seed_value).ok_or("seed")?
-    };
+    // The gateway draws a seed for a request without one: every leg must sample with the same seed.
+    let seed = parse_seed(v.get("seed")).ok_or("seed")?;
     let stop: Vec<String> = v.get("stop").as_array().iter().filter_map(|s| s.as_str().map(|x| x.to_string())).collect();
     Ok(Parsed {
         id,
         messages,
         known: tokens(v.get("known")).ok_or("known")?,
         incoming: if v.get("handoff").is_null() { None } else {
-            Some(crate::handoff::KvHandoff::from_json(v.get("handoff")).ok_or("handoff")?)
+            Some(KvHandoff::from_json(v.get("handoff")).ok_or("handoff")?)
         },
         version: v.get("config_version").as_u64().unwrap_or(0),
         sampling: Sampling {
@@ -291,8 +274,8 @@ fn run_stream(stream: &mut TcpStream, shared: &Shared, parsed: Parsed, prompt: V
     let (events, rx) = mpsc::channel();
     let id = parsed.id.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
-    let sub = Submission { id: parsed.id, prompt, sampling: parsed.sampling, events, arrived: Instant::now(),
-                           handoff, incoming: parsed.incoming, known: parsed.known, version: parsed.version,
+    let sub = Submission { id: parsed.id, prompt, sampling: parsed.sampling, events, handoff,
+                           incoming: parsed.incoming, known: parsed.known, version: parsed.version,
                            cancelled: cancelled.clone() };
     if !shared.send(Command::Submit(sub)) {
         return http::respond_json(stream, 503, &error_body("stopped", true, "scheduler stopped"));
@@ -328,14 +311,14 @@ fn write_events(stream: &mut TcpStream, shared: &Shared, id: &str, rx: mpsc::Rec
         return http::respond_json(stream, status, &error_body(code, *definite, message));
     }
     http::start_stream(stream)?;
-    let (line, mut done) = event_line(&id, &shared.node, &first);
+    let (line, mut done) = event_line(id, &shared.node, &first);
     http::write_line(stream, &line)?;
     while !done {
         let ev = match rx.recv() {
             Ok(ev) => ev,
             Err(_) => break,
         };
-        let (line, end) = event_line(&id, &shared.node, &ev);
+        let (line, end) = event_line(id, &shared.node, &ev);
         done = end;
         http::write_line(stream, &line)?;
     }

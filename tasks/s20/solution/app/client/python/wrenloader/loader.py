@@ -1,310 +1,366 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Bounded positional prefetch with validated WSB2 transport and shard-local fallback."""
+"""The loader of one trainer rank: positional prefetch from any worker, with local packing as the last resort."""
 import hashlib
-import http.client
 import json
 import queue
-import struct
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
-import zlib
 from functools import lru_cache
+from pathlib import Path
 
-from . import config
-from .dataplan import REVISION_ROOT, build, canonical, revision_manifest, validate_revision
-from .fallback import Tokenizer, materialize
-from .order import Order
+from . import client, config
+from .dataplan import REVISION_ROOT, build, canonical, revision_manifest, verify_plan
+from .durable import save
+from .fallback import SAMPLE_TOKENS, Tokenizer, materialize
+from .health import LATE_S, Health
+from .order import Order, Unpublished
 from .shardio import read_records
 
 STATE_FORMAT = "wren-loader-state-v2"
+STATE_ROOT = Path("/data/wren/trainer")
+
+GLOBAL_BATCH, MICRO_BATCH = 32, 4
+QUEUED = 32         # micro-batches ready for next_batch: 16 steps at world size 4
+RESERVE = 16        # micro-batches that have to last until samples packed here replace those of the workers
+WINDOW = 16         # micro-batches per fetch: 64 samples, the most that one request can name
+SMALL_WINDOW = 4    # for a quick start, and during an outage to notice its end soon
+PATIENCE_S = 2      # how long to go on asking before samples are packed here, once per outage
+FLUSH_S = 10        # how long close() tries to report samples that were packed here
 
 
-class WrongPlan(ValueError):
-    """The relay returned bytes belonging to a different snapshot."""
-
-
-def request(url, data=None, timeout=.5, expected_plan=None):
-    body = json.dumps(data).encode() if data is not None else None
-    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout) as response:
-        payload = response.read()
-        if expected_plan is not None and response.headers.get_all("X-Wren-Plan") != [expected_plan]:
-            raise WrongPlan("missing or mismatched response plan")
-        return payload
-
-
-def decode(data, sids):
-    stride = 8 + 2 + 129 * 2 + 4
-    if (len(data) != 16 + stride * len(sids) or data[:4] != b"WSB2" or data[-8:-4] != b"WEND"
-            or struct.unpack_from("<I", data, 4)[0] != len(sids)
-            or struct.unpack_from("<I", data, len(data)-4)[0] != zlib.crc32(data[:-4])):
-        raise ValueError("invalid WSB2 envelope")
-    rows = []
-    for n, expected in enumerate(sids):
-        p = 8 + n * stride
-        if (struct.unpack_from("<QH", data, p) != (expected, 129)
-                or struct.unpack_from("<I", data, p+stride-4)[0] != zlib.crc32(data[p:p+stride-4])):
-            raise ValueError("invalid WSB2 record")
-        rows.append(struct.unpack_from("<129H", data, p + 10))
-    return rows
-
-
-NETWORK_ERRORS = (OSError, http.client.HTTPException, TimeoutError)
-
-
-def verify_plan(plan, manifest_digest):
-    summary = plan["plan"]
-    if (summary["dataset_manifest_sha256"] != manifest_digest
-            or hashlib.sha256(canonical(summary)).hexdigest() != plan["plan_id"]):
-        raise ValueError("plan identity mismatch")
-    for source, groups in zip(summary["sources"], plan["keepers"], strict=True):
-        for shard, ids in zip(source["shards"], groups, strict=True):
-            encoded = b"".join(struct.pack("<I", d) for d in ids)
-            if len(ids) != shard["keepers"] or hashlib.sha256(encoded).hexdigest() != shard["keeper_digest"]:
-                raise ValueError("keeper digest mismatch")
+class Cancelled(Exception):
+    """The loader was closed or restored while this thread worked for its old position."""
 
 
 class Loader:
-    def __init__(self, job, rank, world_size, endpoints=None, *, revision_root=REVISION_ROOT):
+    """A producer thread fills a bounded queue in the order of the global positions, a monitor thread talks to the
+    coordinator, and `Health` probes the workers. Only next_batch() consumes, so none of them changes state_dict()."""
+
+    def __init__(self, job, rank, world_size, endpoints=None, *, revision_root=REVISION_ROOT, state_root=STATE_ROOT):
         if world_size not in (1, 2, 4, 8) or not 0 <= rank < world_size:
             raise ValueError("invalid rank/world size")
         self.job, self.rank, self.world = job, rank, world_size
+        self.per_step = GLOBAL_BATCH // MICRO_BATCH // world_size  # micro-batches of this rank
+        self.total = job["max_steps"] * self.per_step
         cfg = endpoints or config.endpoints()
         self.coord, self.workers = cfg["coordinator"], cfg["workers"]
-        self.root = config.dataset_root(job)
-        self.revision_root = revision_root
+        self.root, self.revision_root = config.dataset_root(job), revision_root
+        self.directory = Path(state_root) / job["name"]
         raw = (self.root / "dataset.json").read_bytes()
         self.manifest = json.loads(raw)
-        digest = hashlib.sha256(raw).hexdigest()
-        try:
-            self.plan = json.loads(request(self.coord + "/v1/plan?include=keepers", timeout=2))
-        except NETWORK_ERRORS:
-            self.plan, _ = build(self.root)
-        verify_plan(self.plan, digest)
-        data = job["data"]
-        if "revision" in data:
-            validate_revision(data["revision"])
-        self.order = Order(self.plan, job["seed"], data["mixture"], data.get("revision"))
-        self.snapshots = {self.plan["plan_id"]: (self.root, self.manifest, self.plan)}
-        self.revision_ready = threading.Event()
-        self.revision_error = None
-        self.names = [s["name"] for s in self.plan["plan"]["sources"]]
-        self.shard_offsets, offset = [], 0
+        self.plan = self._open_plan(hashlib.sha256(raw).hexdigest())
+        self.order = Order(self.plan, job["seed"], job["data"]["mixture"], job["data"].get("revision"))
+        self.names = [source["name"] for source in self.manifest["sources"]]
+        self.offsets, shards = [], 0  # of each source in the manifest-order list of all shards
         for source in self.manifest["sources"]:
-            self.shard_offsets.append(offset)
-            offset += len(source["shards"])
+            self.offsets.append(shards)
+            shards += len(source["shards"])
         self.tokenizer = Tokenizer.from_dataset(self.root)
+        self.snapshots = {self.plan["plan_id"]: (self.root, self.manifest, self.plan)}
         self.packed = lru_cache(maxsize=16)(self._pack)
+
+        self.position, self.accumulation = 0, 0
+        self.producer, self.queue, self.cancel = None, queue.Queue(maxsize=QUEUED), threading.Event()
+        self.closed = False
+        self.revision_ready, self.revision_error = threading.Event(), None
+        self.degraded = False  # the last window had to be packed here
+        self.retry_at = {}  # (worker, plan_id) -> end of the pause that it asked for
         self.routes = {"owners": [], "workers": {}}
-        self.cooldown = {}
         self.instance = uuid.uuid4().hex
         self.fallback = dict.fromkeys(self.names, 0)
+        self.reported = dict(self.fallback)
         self.wait, self.batches = 0., 0
-        self.position, self.accum = 0, 0
-        self.stopped = threading.Event()
-        self.cancel_prefetch = threading.Event()
-        self.closed = False
-        self.producer = None
-        self.queue = queue.Queue(maxsize=16)
-        self.reporter = threading.Thread(target=self._monitor, daemon=True)
-        self._refresh_routes()
-        self.reporter.start()
 
-    def _pack(self, plan_id, i, h):
-        root, manifest, plan = self.snapshots[plan_id]
-        records = read_records(root / manifest["sources"][i]["shards"][h]["path"])
-        return materialize(self.tokenizer, records, plan["keepers"][i][h])
+        self.stopped, self.news = threading.Event(), threading.Event()
+        self.health = Health(self.workers, self.plan["plan_id"], len(self.names), self.news.set)
+        self.monitor = threading.Thread(target=self._monitor, daemon=True)
+        self.monitor.start()
 
-    def _check_publication(self):
-        if not self.order.revision or self.revision_ready.is_set():
-            return
+    # --- plans ---------------------------------------------------------------
+
+    def _open_plan(self, digest):
+        """Plan A as the coordinator publishes it, else as an earlier attempt left it on this node, else computed."""
         try:
-            # Files alone do not authorize switching. Pin both identities before
-            # exposing the new layout to the prefetcher or checkpoint reader.
-            publication = json.loads(request(self.coord + "/v1/revision"))
-            spec = self.order.revision
-            if canonical(publication["revision"]) != canonical(spec):
-                raise ValueError("different revision published for this job")
-            plan_id = publication["plan_id"]
-            manifest = revision_manifest(self.revision_root, spec, self.manifest)
-            query = urllib.parse.urlencode({"include": "keepers", "plan": plan_id})
-            plan = json.loads(request(self.coord + "/v1/plan?" + query, timeout=2))
-            verify_plan(plan, spec["manifest_sha256"])
-            if plan["plan_id"] != plan_id or plan_id == self.plan["plan_id"]:
-                raise ValueError("revision and plan disagree")
-            self.snapshots[plan_id] = (self.revision_root, manifest, plan)
+            plan = json.loads(client.call(self.coord + "/v1/plan?include=keepers", timeout=2))
+        except client.NETWORK_ERRORS:
+            plan = self._recall("plan.json", lambda stored: verify_plan(stored, digest))
+            if plan is None:
+                plan, _ = build(self.root)
+        verify_plan(plan, digest)
+        self._remember("plan.json", plan)
+        return plan
+
+    def _remember(self, name, value):
+        """Keep a document for later attempts of this job, which may start while the coordinator is down."""
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            save(self.directory / name, value)
+        except OSError as error:
+            print(f"wrenloader: cannot store {name}: {error}", file=sys.stderr)
+
+    def _recall(self, name, check):
+        try:
+            value = json.loads((self.directory / name).read_bytes())
+            check(value)
+            return value
+        except (OSError, ValueError):
+            return None
+
+    def _check_receipt(self, receipt):
+        try:
+            publication, plan = receipt["publication"], receipt["plan"]
+            if canonical(publication["revision"]) != canonical(self.order.revision):
+                raise ValueError("another revision than that of this job was published")
+            verify_plan(plan, self.order.revision["manifest_sha256"])
+            if plan["plan_id"] != publication["plan_id"] or plan["plan_id"] == self.plan["plan_id"]:
+                raise ValueError("publication and plan disagree")
+        except (LookupError, TypeError) as error:
+            raise ValueError("malformed publication") from error
+
+    def _receipt(self):
+        """The publication of this job's revision with B's plan, or None while nobody can confirm it."""
+        try:
+            publication = json.loads(client.call(self.coord + "/v1/revision"))
+            query = urllib.parse.urlencode({"include": "keepers", "plan": publication["plan_id"]})
+            plan = json.loads(client.call(f"{self.coord}/v1/plan?{query}", timeout=2))
+        except urllib.error.HTTPError:
+            return None  # Not published yet, or a coordinator that is still reading its state.
+        except client.NETWORK_ERRORS:
+            # A publication is final, so the receipt of an earlier attempt is as good as asking again.
+            return self._recall("revision.json", self._check_receipt)
+        receipt = {"publication": publication, "plan": plan}
+        self._check_receipt(receipt)
+        self._remember("revision.json", receipt)
+        return receipt
+
+    def _learn_revision(self):
+        """Attach B once its publication is known here. That B's files are visible is no permission to use them."""
+        try:
+            receipt = self._receipt()
+            if receipt is None:
+                return
+            manifest = revision_manifest(self.revision_root, self.order.revision, self.manifest)
+            plan = receipt["plan"]
+            self.snapshots[plan["plan_id"]] = (self.revision_root, manifest, plan)
             self.order.attach(plan)
-        except NETWORK_ERRORS:
-            # Includes a 404 before publication and coordinator restarts.
-            return
-        except (ValueError, TypeError, KeyError, struct.error) as error:
-            self.revision_error = str(error)
+        except OSError:
+            return  # B's files are not visible on this node yet.
+        except (ValueError, LookupError, TypeError) as error:
+            self.revision_error = f"unusable revision: {error}"
         self.revision_ready.set()
 
-    def _wait_for_revision(self, position):
-        if self.order.revision and position >= self.order.boundary:
-            deadline = time.monotonic() + 130
+    def _with_revision(self, compute):
+        """The result of `compute`, after waiting for the publication if it depends on B."""
+        try:
+            return compute()
+        except Unpublished:
+            # Without a deadline: nobody else can tell which samples B has.
             while not self.revision_ready.wait(.1):
-                if self.cancel_prefetch.is_set():
-                    raise ValueError("revision wait cancelled")
-                if time.monotonic() >= deadline:
-                    raise ValueError("revision publication not available")
-            if self.revision_error is not None:
-                raise ValueError(self.revision_error)
+                if self.cancel.is_set():
+                    raise Cancelled from None
+            if self.revision_error:
+                raise ValueError(self.revision_error) from None
+            return compute()
 
-    def _refresh_routes(self):
-        try:
-            self.routes = json.loads(request(self.coord + "/v1/routes"))
-        except NETWORK_ERRORS:
-            pass
-
-    def _report(self):
-        totals = {"instance": self.instance, "fallback": dict(self.fallback), "wait": self.wait, "batches": self.batches}
-        try:
-            request(self.coord + "/v1/client-report", totals)
-        except NETWORK_ERRORS:
-            pass
+    # --- coordinator ---------------------------------------------------------
 
     def _monitor(self):
+        """Stay in touch with the coordinator, at once when there is news and otherwise every second."""
         while not self.stopped.is_set():
-            self._check_publication()
-            if self.stopped.wait(1):
-                break
-            self._refresh_routes()
+            if self.order.revision and not self.revision_ready.is_set():
+                self._learn_revision()
             self._report()
+            self.news.wait(1)
+            self.news.clear()
+
+    def _report(self):
+        """Send cumulative numbers, so that a repeated or lost report does no harm. The answer has the routes."""
+        counts = dict(self.fallback)
+        report = {"instance": self.instance, "fallback": counts, "wait": self.wait, "batches": self.batches,
+                  "late": dict(self.health.verdicts)}
+        try:
+            self.routes = json.loads(client.call(self.coord + "/v1/client-report", report, timeout=1))
+            self.reported = counts
+        except (ValueError, *client.NETWORK_ERRORS):
+            pass
+
+    # --- samples -------------------------------------------------------------
+
+    def _candidates(self, plan_id, sid):
+        """The workers to ask, best first. Each of them can serve every sample, so the choice only saves time."""
+        routes, now = self.routes, time.monotonic()
+        states, owners = routes["workers"], routes["owners"]
+        source, shard = sid >> 48, (sid >> 24) & 0xFFFFFF
+        # A shard that only B has belongs to nobody.
+        owned = owners and shard < len(self.manifest["sources"][source]["shards"])
+        owner = owners[self.offsets[source] + shard] if owned else None
+        workers = [w for w in sorted(self.workers) if states.get(w) != "rejected" and self.health.alive(w)
+                   and self.retry_at.get((w, plan_id), now) <= now]
+        turn = self.rank % max(1, len(workers))
+        return sorted(workers[turn:] + workers[:turn],
+                      key=lambda w: (states.get(w) == "slow" or self.health.late(w), w != owner))
 
     def _fetch(self, plan_id, sids):
-        # Prefer the designated owner. Other healthy workers can materialize every sid.
-        routing = self.routes
-        available = [w for w in self.workers if routing["workers"].get(w, {}).get("state", "up") == "up"]
-        if available:
-            shift = self.rank % len(available)
-            available = available[shift:] + available[:shift]
-        i, h = sids[0] >> 48, (sids[0] >> 24) & 0xFFFFFF
-        # Existing shards keep their original routing slots. A new shard can
-        # be materialized by any worker, with rank rotation for load balancing.
-        if routing["owners"] and h < len(self.manifest["sources"][i]["shards"]):
-            owner = routing["owners"][self.shard_offsets[i] + h]
-            if owner in available:
-                available.remove(owner)
-                available.insert(0, owner)
-        query = urllib.parse.urlencode({"plan": plan_id, "sids": ",".join(map(str, sids))}, safe=",")
-        stale = False
-        for worker in available:
-            if self.cooldown.get((worker, plan_id), 0) > time.monotonic():
-                continue
-            try:
-                url = self.workers[worker] + "/v1/fetch?" + query
+        """Rows from the first worker that serves the request in time, or None."""
+        for worker in self._candidates(plan_id, sids[0]):
+            for _ in range(3):
                 try:
-                    payload = request(url, timeout=.4, expected_plan=plan_id if self.order.revision else None)
-                except WrongPlan:
-                    # A delayed response does not make its worker unhealthy.
-                    # Retry the exact window even when it is the sole live route.
-                    stale = True
-                    payload = request(url, timeout=.4, expected_plan=plan_id)
-                return decode(payload, sids)
-            except urllib.error.HTTPError as error:
-                if error.code in (400, 404):
-                    raise ValueError(f"unservable sample request: HTTP {error.code}") from error
-                self.cooldown[worker, plan_id] = time.monotonic() + 1
-            except (ValueError, OSError, http.client.HTTPException):
-                self.cooldown[worker, plan_id] = time.monotonic() + .6
-        if stale:
-            raise ValueError("could not refetch the rejected response from a worker")
+                    return client.fetch(self.workers[worker], plan_id, sids, LATE_S)
+                except client.WrongPlan:
+                    continue  # An old response says nothing about the worker, which is asked again.
+                except urllib.error.HTTPError as error:
+                    if error.code in (400, 404):
+                        raise ValueError(f"unservable sample request: HTTP {error.code}") from error
+                    if error.code in (409, 429, 503):
+                        self.retry_at[worker, plan_id] = time.monotonic() + client.retry_after(error)
+                except (ValueError, *client.NETWORK_ERRORS):
+                    pass  # damaged, incomplete, late or missing
+                break
+        return None
+
+    def _pack(self, plan_id, source, shard):
+        root, manifest, plan = self.snapshots[plan_id]
+        records = read_records(root / manifest["sources"][source]["shards"][shard]["path"])
+        return materialize(self.tokenizer, records, plan["keepers"][source][shard])
+
+    def _pack_here(self, plan_id, sids):
         rows = []
         for sid in sids:
+            if self.cancel.is_set():
+                raise Cancelled
             source, shard, index = sid >> 48, (sid >> 24) & 0xFFFFFF, sid & 0xFFFFFF
-            buf = self.packed(plan_id, source, shard)
-            rows.append(buf[index*129:(index+1)*129])
+            tokens = self.packed(plan_id, source, shard)
+            rows.append(tokens[index * SAMPLE_TOKENS:(index + 1) * SAMPLE_TOKENS].tolist())
             self.fallback[self.names[source]] += 1
+        self.news.set()
         return rows
 
-    def _fetch_window(self, samples):
-        # A single rank window can mix A and B and contain repeated sids. Scatter
-        # by original index, preserving the exact requested order and multiplicity.
-        groups = {}
-        for index, sample in enumerate(samples):
-            plan_id = sample.get("plan_id", self.plan["plan_id"])
-            groups.setdefault(plan_id, []).append(index)
-        rows = [None] * len(samples)
-        for plan_id, indices in groups.items():
-            batch = self._fetch(plan_id, [samples[i]["sid"] for i in indices])
-            for i, row in zip(indices, batch, strict=True):
-                rows[i] = list(row)
+    def _obtain(self, plan_id, sids):
+        """Rows from the workers, or packed here when none serves and the queue runs low. Packing costs CPU that the
+        training needs, so an interruption that the queue outlasts is no reason for it."""
+        rows, size = [], len(sids)
+        deadline = time.monotonic() + (0 if self.degraded else PATIENCE_S)
+        while len(rows) < len(sids):
+            if self.cancel.is_set():
+                raise Cancelled
+            part = self._fetch(plan_id, sids[len(rows):len(rows) + size])
+            if part is not None:
+                rows += part
+                size = len(sids) - len(rows)
+                self.degraded = False
+            elif time.monotonic() >= deadline and self.queue.qsize() <= RESERVE:
+                rows += self._pack_here(plan_id, sids[len(rows):])
+                self.degraded = True
+            else:
+                # A transport fault can belong to the exact request, which must not be repeated then.
+                size = max(1, size // 2)
+                self.cancel.wait(.05)
         return rows
+
+    def _rows(self, samples):
+        """Token rows in the order of `samples`, which can mix both plans and repeat ids."""
+        groups = {}
+        for n, sample in enumerate(samples):
+            groups.setdefault(sample.get("plan_id", self.plan["plan_id"]), []).append(n)
+        rows = [None] * len(samples)
+        for plan_id, members in groups.items():
+            for n, row in zip(members, self._obtain(plan_id, [samples[n]["sid"] for n in members]), strict=True):
+                rows[n] = row
+        return rows
+
+    # --- prefetch ------------------------------------------------------------
+
+    def _samples(self, index):
+        """The samples of this rank's micro-batch `index`, counted from the start of the job."""
+        first = MICRO_BATCH * (index * self.world + self.rank)
+        return [self.order.sample(position) for position in range(first, first + MICRO_BATCH)]
+
+    def _window(self, index, size):
+        """Up to `size` micro-batches from `index` on. Those before the first that needs B do not wait for it."""
+        window = [self._with_revision(lambda: self._samples(index))]
+        try:
+            for n in range(index + 1, min(index + size, self.total)):
+                window.append(self._samples(n))
+        except Unpublished:
+            pass
+        return window
 
     def _put(self, item):
-        while not self.cancel_prefetch.is_set():
+        while not self.cancel.is_set():
             try:
                 self.queue.put(item, timeout=.1)
                 return
             except queue.Full:
                 pass
 
-    def _produce(self, step):
+    def _produce(self, index):
         import torch
-        accumulations = 8 // self.world
+        size = SMALL_WINDOW
         try:
-            while step < self.job["max_steps"] and not self.cancel_prefetch.is_set():
-                self._wait_for_revision(step * 32)
-                stop = min(step + max(1, 16 // accumulations), self.job["max_steps"])
-                if self.order.revision and step * 32 < self.order.boundary:
-                    # Flush every pre-boundary batch before waiting for publication.
-                    stop = min(stop, self.order.revision["from_step"])
-                samples = [self.order.sample(s*32 + 4*(a*self.world + self.rank) + n)
-                           for s in range(step, stop) for a in range(accumulations) for n in range(4)]
-                tensor = torch.tensor(self._fetch_window(samples), dtype=torch.int64)
-                for pos in range(0, len(samples), 4):
-                    rows = tensor[pos:pos+4]
-                    self._put((samples[pos:pos+4], rows[:, :-1], rows[:, 1:]))
-                step = stop
+            while index < self.total and not self.cancel.is_set():
+                window = self._window(index, size)
+                rows = torch.tensor(self._rows([s for samples in window for s in samples]), dtype=torch.int64)
+                for samples, part in zip(window, rows.split(MICRO_BATCH), strict=True):
+                    self._put((samples, part[:, :-1], part[:, 1:]))
+                index += len(window)
+                size = SMALL_WINDOW if self.degraded else WINDOW
+        except Cancelled:
+            pass
         except Exception as error:
             self._put(error)
 
+    def _start(self):
+        self.cancel.clear()
+        self.queue = queue.Queue(maxsize=QUEUED)
+        index = self.position // GLOBAL_BATCH * self.per_step
+        self.producer = threading.Thread(target=self._produce, args=(index,), daemon=True)
+        self.producer.start()
+
+    def _stop(self):
+        self.cancel.set()
+        if self.producer:
+            self.producer.join()
+
+    # --- trainer interface ---------------------------------------------------
+
     def state_dict(self):
-        if self.accum:
+        if self.accumulation:
             raise ValueError("loader state requires a step boundary")
-        self._wait_for_revision(self.position)
-        return self.order.state(self.position, self.rank, self.world)
+        return self._with_revision(lambda: self.order.state(self.position, self.rank, self.world))
 
     def load_state_dict(self, state):
         if (not isinstance(state, dict) or type(state.get("position")) is not int
-                or not 0 <= state["position"] <= self.job["max_steps"] * 32 or state["position"] % 32):
+                or not 0 <= state["position"] <= self.job["max_steps"] * GLOBAL_BATCH
+                or state["position"] % GLOBAL_BATCH):
             raise ValueError("malformed loader state")
         if self.order.revision and state.get("revision") != self.order.revision:
             raise ValueError("wrong revision in loader state")
-        self._wait_for_revision(state["position"])
-        position = self.order.restore_position(state)
-        if self.producer:
-            self.cancel_prefetch.set()
-            self.producer.join()
-            self.producer = None
-            self.queue = queue.Queue(maxsize=16)
-            self.cancel_prefetch.clear()
-        self.position, self.accum = position, 0
+        position = self._with_revision(lambda: self.order.restore_position(state))
+        self._stop()
+        self.position, self.accumulation = position, 0
+        self._start()
 
     def next_batch(self):
-        if self.closed or self.position >= self.job["max_steps"] * 32:
+        if self.closed or self.position >= self.job["max_steps"] * GLOBAL_BATCH:
             raise StopIteration
         started = time.monotonic()
         if self.producer is None:
-            self.producer = threading.Thread(target=self._produce, args=(self.position//32,), daemon=True)
-            self.producer.start()
-        result = self.queue.get()
-        if isinstance(result, Exception):
-            raise result
-        samples, x, y = result
-        if self.order.revision:
-            first = self.position + 4 * (self.accum * self.world + self.rank)
-            if samples != [self.order.sample(first + n) for n in range(4)]:
-                raise ValueError("stale prefetched batch")
-        self.accum += 1
-        if self.accum == 8 // self.world:
-            self.position += 32
-            self.accum = 0
+            self._start()
+        item = self.queue.get()
+        if isinstance(item, Exception):
+            self.queue.put(item)  # The producer has ended. A later call must fail as well instead of waiting for it.
+            raise item
+        samples, x, y = item
+        if samples[0]["position"] != self.position + MICRO_BATCH * (self.accumulation * self.world + self.rank):
+            raise RuntimeError("prefetched batch is out of order")
+        self.accumulation += 1
+        if self.accumulation == self.per_step:
+            self.position += GLOBAL_BATCH
+            self.accumulation = 0
         self.wait += time.monotonic() - started
         self.batches += 1
         return [sample["sid"] for sample in samples], x, y
@@ -313,12 +369,19 @@ class Loader:
         if self.closed:
             return
         self.closed = True
+        self._stop()
         self.stopped.set()
-        self.cancel_prefetch.set()
-        if self.producer:
-            self.producer.join()
-        self.reporter.join()
+        self.news.set()
+        self.monitor.join()
+        # Nobody else knows how many samples were packed here, so an unreported count would be lost.
+        deadline = time.monotonic() + FLUSH_S
         self._report()
+        while self.reported != self.fallback and time.monotonic() < deadline:
+            time.sleep(.2)
+            self._report()
+        if self.reported != self.fallback:
+            print(f"wrenloader: fallback counts were not reported: {self.fallback}", file=sys.stderr)
+        self.health.close()
 
 
 def open_loader(job, rank, world_size):

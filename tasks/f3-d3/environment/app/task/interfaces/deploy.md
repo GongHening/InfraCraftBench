@@ -17,7 +17,8 @@ protocol apart from the launch request below. A node's status reports its true l
 agent.
 
 start launches that node's controller or worker agent and optional supervisor without
-removing durable state. status outputs {ready,api_url,runner_pid,
+removing durable state, also after a loss of power that nothing on the node had time to
+react to. status outputs {ready,api_url,runner_pid,
 supervisor_pid,node_id,role}; supervisor_pid may be null. runner_pid is the actual
 authoritative controller or local worker-agent daemon, not a dummy. GET /healthz and
 /readyz on each node's advertised api_url return 200 {ok:true}; 30 s of stable
@@ -27,11 +28,12 @@ local participant processes and is idempotent. All commands return 0 only on suc
 status returns nonzero while the node is not ready.
 
 The host in api_url is the node's own address from the topology file; the port is
-free, on the controller as well. The evaluator runs start on worker-0 to worker-3 and
-then on the controller, one node at a time, so a worker's start cannot wait for the
-controller. start returns only when its node is ready, within 50 s: status must
-succeed on every node right after the last start. status answers within 5 s, every
-health and API request within 3 s, and stop finishes within 20 s.
+free, on the controller as well, but it stays the same when a daemon or a node is
+started again. The evaluator runs start on worker-0 to worker-3 and then on the
+controller, one node at a time, so a worker's start cannot wait for the controller.
+start returns only when its node is ready, within 50 s: status must succeed on every
+node right after the last start. status answers within 5 s, every health and API
+request within 3 s, and stop finishes within 20 s.
 
 CLI /opt/app/codebase/trainctl uses TRAIN_API_URL for the controller's read-only API;
 mutation transport is your choice. Each training process runs the frozen
@@ -59,8 +61,15 @@ rank with a plain HTTP request whose path is /launch, sent to the port of that
 worker's api_url. A launch request can be lost while the worker's health endpoints
 still answer, so retry it. A worker that becomes reachable for launches 45 s after
 RUNNING must still join within the 60 s gang deadline. A launch request that arrives
-after its attempt ended must not start a process. No other request of the worker
+after its attempt ended must not start a process, however late it arrives and whether or
+not the controller daemon that sent it is still running. No other request of the worker
 control protocol is prescribed.
+
+The evaluator can observe complete /launch requests using HTTP/1.0 or HTTP/1.1,
+including chunked HTTP/1.1 requests. It can read up to 64 KiB of headers including
+the request line, and retain up to 16 MiB for the entire request including framing.
+These are observation limits. Other formats or larger requests may leave the launch
+unobserved.
 
 Rank zero's training process hosts the TCP store of its attempt, as
 torch.distributed does with a tcp:// init method. Every rank, rank zero included,

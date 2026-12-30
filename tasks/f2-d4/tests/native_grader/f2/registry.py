@@ -1,6 +1,7 @@
 """Explicit check registry: an unknown check is an error, never a passing probe."""
 from importlib import import_module
 
+MODULES = ('api', 'fairness', 'inference', 'metrics', 'operations', 'prefix', 'replicas')
 CHECKS = {}
 
 
@@ -15,18 +16,17 @@ def check(*names):
 
 
 def load():
-    for name in ('api', 'inference', 'operations'):
+    for name in MODULES:
         import_module(f'native_grader.f2.{name}')
 
 
 def resolve(identity):
+    """The checker of a check ID like F2-D4-LEAF-001."""
     load()
-    parts=identity.split('-',2)
-    if len(parts)!=3:
+    if not identity.startswith('F2-D4-'):
         raise KeyError(identity)
-    return CHECKS[parts[2]]
+    return CHECKS[identity.removeprefix('F2-D4-')]
 
 
 def run(ctx):
-    function = resolve(ctx.test['id'])
-    function(ctx)
+    resolve(ctx.test['id'])(ctx)

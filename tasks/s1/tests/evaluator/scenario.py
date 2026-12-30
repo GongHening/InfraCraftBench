@@ -43,12 +43,18 @@ def workload(seed, origin, end):
         yield index, origin+index/RATE, k, op
 
 
-def invoke(url, plan, index, request, scheduled=None, *, abandon=False):
-    key = request["key"]
-    op = request["op"]
-    conn = getattr(thread_connections, "conn", None)
-    if conn is None:
-        conn = thread_connections.conn = http_client.HTTPConnection(*address(url), timeout=1.5)
+def invoke(url, plan, index, request, scheduled=None, *, abandon=False, timeout=None):
+    """Send one request and describe the call for the history.
+
+    A call with a timeout of its own also has a connection of its own, so that it
+    meets no leftover of a gateway that was restarted in between.
+    """
+    if timeout is not None:
+        conn = http_client.HTTPConnection(*address(url), timeout=timeout)
+    else:
+        conn = getattr(thread_connections, "conn", None)
+        if conn is None:
+            conn = thread_connections.conn = http_client.HTTPConnection(*address(url), timeout=1.5)
     params = canonical(request)
     start = time.monotonic_ns()
     body = None
@@ -74,19 +80,28 @@ def invoke(url, plan, index, request, scheduled=None, *, abandon=False):
                 "code":"TIMEOUT" if isinstance(exc, TimeoutError) else
                 "PROTOCOL" if isinstance(exc, ValueError) else "CONNECTION"}
     stop = time.monotonic_ns()
+    if timeout is not None:
+        conn.close()
+    event = history_event(index, request, start, stop, status, body)
+    if scheduled is not None:
+        event["scheduled"] = int(scheduled * 1e9)
+    return event
+
+
+def history_event(index, request, start, stop, status, body):
+    """A call and its answer in the form that check_history reads."""
     value_hash = None
     if "value" in body:
         try:
             value_hash = sha256(base64.b64decode(body["value"], validate=True))
         except (TypeError, ValueError):
             body = {"status":"error","code":"PROTOCOL","definite":False}
+    op = request["op"]
     event = {"id":index, "invoke":start, "return":stop, "op":op,
-             "key":("obj/" if op.startswith("object_") else "kv/")+base64.b64decode(key).hex(),
+             "key":("obj/" if op.startswith("object_") else "kv/")+base64.b64decode(request["key"]).hex(),
              "status":body.get("status"), "code":body.get("code"), "http":status,
              "definite":body.get("definite"), "retryable":body.get("retryable"),
-             "version":body.get("version"), "args_hash":sha256(params)}
-    if scheduled is not None:
-        event["scheduled"] = int(scheduled * 1e9)
+             "version":body.get("version"), "args_hash":sha256(canonical(request))}
     if value_hash is not None:
         event["value_hash"] = value_hash
     for arg in ("session","sequence","expected_version"):

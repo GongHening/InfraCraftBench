@@ -13,8 +13,10 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -37,21 +39,28 @@ func (monotonicLog) Write(message []byte) (int, error) {
 	return len(message), nil
 }
 
+// phaseGate holds one operation of its kind back until the evaluator answers.
+//
+// The requests of write, model_tail and fsync are held before they take effect.
+// The replies of renamed and changed are held after the change took effect:
+// renamed is a rename to a matching path, changed is any unlink, rmdir or
+// rename of a matching path in a job directory that already holds the committed
+// generation commit.
 type phaseGate struct {
-	link        *os.File
-	op          string
-	path        *regexp.Regexp
-	payload     bool
-	minimum     int64
-	priorCommit int
-	used        atomic.Bool
-	fullPath    atomic.Pointer[string]
-	model       atomic.Pointer[modelWrite]
+	link     *os.File
+	op       string
+	path     *regexp.Regexp
+	payload  bool
+	minimum  int64
+	commit   int
+	used     atomic.Bool
+	fullPath atomic.Pointer[string]
+	model    atomic.Pointer[modelWrite]
 }
 
 // A safetensors serializer can create a temporary file before renaming it.
 // Select a candidate from the first header, then let the evaluator validate
-// the complete tensor layout and, for the last write, the frozen state digest.
+// the complete tensor layout and the frozen state digest at the last write.
 type modelWrite struct {
 	inode uint64
 	path  string
@@ -90,18 +99,38 @@ func (g *phaseGate) modelRequest(path string, inode uint64, offset int64, data [
 			return false
 		}
 		g.model.Store(&modelWrite{inode, path, int64(size) + 8 + last})
-		return g.op == "model_start"
+		return false
 	}
 	candidate := g.model.Load()
-	return g.op == "model_tail" && candidate != nil && candidate.inode == inode &&
+	return candidate != nil && candidate.inode == inode &&
 		candidate.path == path && candidate.end == offset+int64(len(data))
 }
 
-func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, data []byte, entry *fuse.DirEntry, handle fs.FileHandle) (int, syscall.Errno) {
-	if g == nil {
-		return 0, 0
+// hold reports the operation to the evaluator and waits for its one-byte answer.
+func (g *phaseGate) hold(ctx context.Context, witness map[string]any) (byte, syscall.Errno) {
+	caller, ok := fuse.FromContext(ctx)
+	if !ok {
+		return 0, syscall.EIO
 	}
-	model := g.op == "model_start" || g.op == "model_tail"
+	var now unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
+		return 0, syscall.EIO
+	}
+	witness["pid"] = caller.Pid
+	witness["at_ns"] = now.Nano()
+	if err := json.NewEncoder(g.link).Encode(witness); err != nil {
+		return 0, syscall.EIO
+	}
+	var answer [1]byte
+	if _, err := io.ReadFull(g.link, answer[:]); err != nil {
+		return 0, syscall.EIO
+	}
+	return answer[0], 0
+}
+
+// pause handles a data request. A positive limit asks the caller to shorten the write.
+func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, data []byte, handle fs.FileHandle) (int, syscall.Errno) {
+	model := g.op == "model_tail"
 	if g.op != op && !(model && op == "write") {
 		return 0, 0
 	}
@@ -112,60 +141,27 @@ func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, da
 		return 0, 0
 	}
 	var attr fuse.AttrOut
-	if op != "readdir" {
-		file, ok := handle.(fs.FileGetattrer)
-		if !ok || file.Getattr(ctx, &attr) != 0 || attr.Ino == 0 {
-			return 0, syscall.EIO
-		}
-		if model && !g.modelRequest(path, attr.Ino, offset, data) {
-			return 0, 0
-		}
+	file, ok := handle.(fs.FileGetattrer)
+	if !ok || file.Getattr(ctx, &attr) != 0 || attr.Ino == 0 {
+		return 0, syscall.EIO
 	}
-	if g.priorCommit >= 0 && (entry == nil || entry.Name != strconv.Itoa(g.priorCommit) ||
-		entry.Mode&syscall.S_IFMT != syscall.S_IFDIR || entry.Ino == 0) {
+	if model && !g.modelRequest(path, attr.Ino, offset, data) {
 		return 0, 0
 	}
 	if !g.used.CompareAndSwap(false, true) {
 		return 0, 0
 	}
-	caller, ok := fuse.FromContext(ctx)
-	if !ok {
-		return 0, syscall.EIO
-	}
-	var now unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
-		return 0, syscall.EIO
-	}
-	witness := map[string]any{"op": op, "path": path, "pid": caller.Pid, "at_ns": now.Nano(),
-		"offset": offset, "request_bytes": len(data)}
-	if entry == nil {
-		witness["inode"] = attr.Ino
-	}
-	if entry != nil {
-		witness["commit"] = g.priorCommit
-		witness["commit_inode"] = entry.Ino
-		witness["entry"] = entry.Name
-	}
+	witness := map[string]any{"op": op, "path": path, "offset": offset, "request_bytes": len(data), "inode": attr.Ino}
 	if g.payload {
 		witness["payload"] = data
 	}
-	if err := json.NewEncoder(g.link).Encode(witness); err != nil {
-		return 0, syscall.EIO
+	answer, errno := g.hold(ctx, witness)
+	if errno != 0 {
+		return 0, errno
 	}
-	var release [1]byte
-	if _, err := io.ReadFull(g.link, release[:]); err != nil {
-		return 0, syscall.EIO
-	}
-	switch release[0] {
+	switch answer {
 	case 1:
 		return 0, 0
-	case 3:
-		// A public query can also scan the checkpoint root. Let it finish,
-		// then observe the next independent directory operation.
-		if op == "readdir" {
-			g.used.Store(false)
-			return 0, 0
-		}
 	case 2:
 		if op == "write" && len(data) > 1 {
 			g.fullPath.Store(&path)
@@ -192,19 +188,96 @@ func (g *phaseGate) awaitCapacityRelease() {
 	}
 }
 
+// awaits tells before a change of the namespace whether its reply will be held.
+func (g *phaseGate) awaits(backing, op, source, target string) bool {
+	subject := source
+	if g.op == "renamed" {
+		subject = target
+	} else if g.op != "changed" {
+		return false
+	}
+	if g.op == "renamed" && op != "rename" || g.used.Load() || !g.path.MatchString(subject) {
+		return false
+	}
+	if g.commit < 0 {
+		return true
+	}
+	parts := strings.SplitN(subject, "/", 3)
+	if len(parts) != 3 {
+		return false
+	}
+	var stat syscall.Stat_t
+	err := syscall.Lstat(filepath.Join(backing, parts[0], parts[1], strconv.Itoa(g.commit)), &stat)
+	return err == nil && stat.Mode&syscall.S_IFMT == syscall.S_IFDIR
+}
+
 type proxyNode struct {
 	fs.LoopbackNode
-	gate *phaseGate
+	gates []*phaseGate
+}
+
+// change performs a change of the namespace and holds its reply where a gate waits for it.
+func (n *proxyNode) change(ctx context.Context, op, source, target string, perform func() syscall.Errno) syscall.Errno {
+	var waiting []*phaseGate
+	for _, gate := range n.gates {
+		if gate.awaits(n.RootData.Path, op, source, target) {
+			waiting = append(waiting, gate)
+		}
+	}
+	if errno := perform(); errno != 0 {
+		return errno
+	}
+	for _, gate := range waiting {
+		if !gate.used.CompareAndSwap(false, true) {
+			continue
+		}
+		witness := map[string]any{"op": op, "source": source, "path": target}
+		var stat syscall.Stat_t
+		if op == "rename" && syscall.Lstat(filepath.Join(n.RootData.Path, target), &stat) == nil {
+			witness["inode"] = stat.Ino
+		}
+		answer, errno := gate.hold(ctx, witness)
+		if errno != 0 {
+			return errno
+		}
+		if answer != 1 {
+			return syscall.EIO
+		}
+	}
+	return 0
+}
+
+func (n *proxyNode) child(name string) string {
+	return filepath.Join(n.Path(n.RootData.RootNode.EmbeddedInode()), name)
+}
+
+func (n *proxyNode) Unlink(ctx context.Context, name string) syscall.Errno {
+	path := n.child(name)
+	return n.change(ctx, "unlink", path, path, func() syscall.Errno { return n.LoopbackNode.Unlink(ctx, name) })
+}
+
+func (n *proxyNode) Rmdir(ctx context.Context, name string) syscall.Errno {
+	path := n.child(name)
+	return n.change(ctx, "rmdir", path, path, func() syscall.Errno { return n.LoopbackNode.Rmdir(ctx, name) })
+}
+
+func (n *proxyNode) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
+	target := filepath.Join(newParent.EmbeddedInode().Path(n.RootData.RootNode.EmbeddedInode()), newName)
+	return n.change(ctx, "rename", n.child(name), target, func() syscall.Errno {
+		return n.LoopbackNode.Rename(ctx, name, newParent, newName, flags)
+	})
 }
 
 func (n *proxyNode) Write(ctx context.Context, handle fs.FileHandle, data []byte, offset int64) (uint32, syscall.Errno) {
 	path := n.Path(n.RootData.RootNode.EmbeddedInode())
-	limit, errno := n.gate.pause(ctx, "write", path, offset, data, nil, handle)
-	if errno != 0 {
-		return 0, errno
-	}
-	if limit > 0 {
-		data = data[:limit]
+	for _, gate := range n.gates {
+		limit, errno := gate.pause(ctx, "write", path, offset, data, handle)
+		if errno != 0 {
+			return 0, errno
+		}
+		if limit > 0 {
+			data = data[:limit]
+		}
 	}
 	writer, ok := handle.(fs.FileWriter)
 	if !ok {
@@ -215,61 +288,16 @@ func (n *proxyNode) Write(ctx context.Context, handle fs.FileHandle, data []byte
 
 func (n *proxyNode) Fsync(ctx context.Context, handle fs.FileHandle, flags uint32) syscall.Errno {
 	path := n.Path(n.RootData.RootNode.EmbeddedInode())
-	if _, err := n.gate.pause(ctx, "fsync", path, 0, nil, nil, handle); err != 0 {
-		return err
+	for _, gate := range n.gates {
+		if _, errno := gate.pause(ctx, "fsync", path, 0, nil, handle); errno != 0 {
+			return errno
+		}
 	}
 	syncer, ok := handle.(fs.FileFsyncer)
 	if !ok {
 		return syscall.EIO
 	}
 	return syncer.Fsync(ctx, flags)
-}
-
-// Keep every interface of the pinned go-fuse loopback directory handle.
-// In particular an open followed only by Fsyncdir is not a retention scan.
-type loopbackDirectory interface {
-	fs.DirStream
-	fs.FileReaddirenter
-	fs.FileFsyncdirer
-	fs.FileReleasedirer
-	fs.FileSeekdirer
-	fs.FileIoctler
-}
-
-type gatedDirectory struct {
-	loopbackDirectory
-	gate *phaseGate
-	path string
-}
-
-func (d *gatedDirectory) Readdirent(ctx context.Context) (*fuse.DirEntry, syscall.Errno) {
-	entry, errno := d.loopbackDirectory.Readdirent(ctx)
-	if errno != 0 || entry == nil {
-		return entry, errno
-	}
-	if _, err := d.gate.pause(ctx, "readdir", d.path, 0, nil, entry, nil); err != 0 {
-		return nil, err
-	}
-	return entry, 0
-}
-
-func (n *proxyNode) OpendirHandle(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	handle, options, errno := n.LoopbackNode.OpendirHandle(ctx, flags)
-	if errno != 0 || n.gate == nil || n.gate.op != "readdir" {
-		return handle, options, errno
-	}
-	path := n.Path(n.RootData.RootNode.EmbeddedInode())
-	if !n.gate.path.MatchString(path) {
-		return handle, options, errno
-	}
-	stream, ok := handle.(loopbackDirectory)
-	if !ok {
-		if closer, ok := handle.(fs.FileReleasedirer); ok {
-			closer.Releasedir(ctx, 0)
-		}
-		return nil, 0, syscall.EIO
-	}
-	return &gatedDirectory{loopbackDirectory: stream, gate: n.gate, path: path}, options, 0
 }
 
 func (n *proxyNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
@@ -296,16 +324,46 @@ func (*proxyNode) Mknod(context.Context, string, uint32, uint32, *fuse.EntryOut)
 	return nil, syscall.EPERM
 }
 
-func newRoot(gate *phaseGate) (*proxyNode, error) {
+// parseGate reads one --gate argument: the fields of a phaseGate and the
+// inherited descriptor of the evaluator's socket.
+func parseGate(text string) (*phaseGate, error) {
+	spec := struct {
+		FD        int    `json:"fd"`
+		Op        string `json:"op"`
+		Path      string `json:"path"`
+		Payload   bool   `json:"payload"`
+		MinOffset int64  `json:"min_offset"`
+		Commit    int    `json:"commit"`
+	}{FD: -1, Commit: -1}
+	if err := json.Unmarshal([]byte(text), &spec); err != nil {
+		return nil, err
+	}
+	switch spec.Op {
+	case "write", "model_tail", "fsync", "renamed", "changed":
+	default:
+		return nil, fmt.Errorf("unsupported gate operation %q", spec.Op)
+	}
+	if spec.FD < 0 || spec.Path == "" {
+		return nil, fmt.Errorf("a gate needs a descriptor and a path")
+	}
+	pattern, err := regexp.Compile(spec.Path)
+	if err != nil {
+		return nil, err
+	}
+	return &phaseGate{link: os.NewFile(uintptr(spec.FD), "evaluator-phase"), op: spec.Op, path: pattern,
+		payload: spec.Payload, minimum: spec.MinOffset, commit: spec.Commit}, nil
+}
+
+func newRoot(gates []*phaseGate) (*proxyNode, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Stat("/backing", &stat); err != nil {
 		return nil, err
 	}
 	data := &fs.LoopbackRoot{Path: "/backing", Dev: uint64(stat.Dev)}
 	data.NewNode = func(root *fs.LoopbackRoot, _ *fs.Inode, _ string, _ *syscall.Stat_t) fs.InodeEmbedder {
-		return &proxyNode{LoopbackNode: fs.LoopbackNode{RootData: root}, gate: gate}
+		return &proxyNode{LoopbackNode: fs.LoopbackNode{RootData: root}, gates: gates}
 	}
-	root := &proxyNode{LoopbackNode: fs.LoopbackNode{RootData: data}, gate: gate}
+	root := &proxyNode{LoopbackNode: fs.LoopbackNode{RootData: data}, gates: gates}
 	data.RootNode = root
 	return root, nil
 }
@@ -313,12 +371,15 @@ func newRoot(gate *phaseGate) (*proxyNode, error) {
 func main() {
 	jail := flag.String("jail", "", "evaluator-owned chroot with /backing, /mount and /dev/fuse")
 	debug := flag.Bool("debug", false, "trace FUSE operations to the evaluator's stderr")
-	gateFD := flag.Int("gate-fd", -1, "inherited, evaluator-only socket for one phase witness")
-	gateOp := flag.String("gate-op", "", "phase gate operation (write, model_start, model_tail, fsync, or readdir)")
-	gatePath := flag.String("gate-path", "", "phase gate path regex relative to the backing volume")
-	gateCommit := flag.Int("gate-commit", -1, "require this committed generation before a directory phase")
-	gateMinimum := flag.Int64("gate-min-offset", 0, "earliest eligible write byte offset")
-	gatePayload := flag.Bool("gate-payload", false, "copy the paused write payload to the evaluator socket")
+	var gates []*phaseGate
+	flag.Func("gate", "operation to hold back once, as JSON {fd,op,path,payload,min_offset,commit}; repeatable",
+		func(text string) error {
+			gate, err := parseGate(text)
+			if err == nil {
+				gates = append(gates, gate)
+			}
+			return err
+		})
 	flag.Parse()
 	log.SetFlags(0)
 	log.SetOutput(monotonicLog{})
@@ -331,20 +392,7 @@ func main() {
 	if err := os.Chdir("/"); err != nil {
 		log.Fatal(err)
 	}
-	var gate *phaseGate
-	if *gateFD >= 0 {
-		if (*gateOp != "model_start" && *gateOp != "model_tail" && *gateOp != "write" && *gateOp != "fsync" && *gateOp != "readdir") || *gatePath == "" {
-			log.Fatal("a phase gate requires a supported operation and path")
-		}
-		pattern, err := regexp.Compile(*gatePath)
-		if err != nil {
-			log.Fatal(err)
-		}
-		link := os.NewFile(uintptr(*gateFD), "evaluator-phase")
-		defer link.Close()
-		gate = &phaseGate{link: link, op: *gateOp, path: pattern, payload: *gatePayload, minimum: *gateMinimum, priorCommit: *gateCommit}
-	}
-	root, err := newRoot(gate)
+	root, err := newRoot(gates)
 	if err != nil {
 		log.Fatal(err)
 	}

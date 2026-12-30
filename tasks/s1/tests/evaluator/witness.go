@@ -49,6 +49,9 @@ func main() {
 			panic(err)
 		}
 	}
+	// The first firing alert is refused, and so is every other one while the evaluator
+	// keeps this file in place.
+	const outage = "/webhook/refuse"
 	var alertLock sync.Mutex
 	firstFiring := false
 	http.HandleFunc("/alerts", func(w http.ResponseWriter, r *http.Request) {
@@ -61,11 +64,14 @@ func main() {
 		alertLock.Lock()
 		defer alertLock.Unlock()
 		status := 204
-		if payload["state"] == "firing" && !firstFiring {
+		if payload["state"] == "firing" {
+			if _, err := os.Stat(outage); err == nil || !firstFiring {
+				status = 503
+			}
 			firstFiring = true
-			status = 503
 		}
-		emit(map[string]any{"kind":"alert", "status":status, "payload":payload, "wire":string(data)})
+		emit(map[string]any{"kind":"alert", "status":status, "payload":payload, "wire":string(data),
+			"peer":strings.Split(r.RemoteAddr, ":")[0]})
 		w.WriteHeader(status)
 	})
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ready") })

@@ -8,9 +8,6 @@ import (
 	"sync"
 )
 
-// blockTokens is the KV block size used to estimate whether a replica can hold a prompt.
-const blockTokens = 16 // Legacy estimate for callers without a device heartbeat.
-
 // bytesPerToken is a conservative prompt-size estimate (the gateway does not tokenize).
 const bytesPerToken = 4
 
@@ -38,8 +35,8 @@ func AffinityKey(prompt string) uint64 {
 	return h.Sum64()
 }
 
-// EstimateBlocks is the number of KV blocks a prompt of promptBytes bytes needs at most.
-func EstimateBlocks(promptBytes int) int {
+// EstimateBlocks estimates how many KV blocks of blockTokens positions a prompt of promptBytes needs.
+func EstimateBlocks(promptBytes, blockTokens int) int {
 	return promptBytes/bytesPerToken/blockTokens + 1
 }
 
@@ -63,7 +60,7 @@ func (rt *Router) Pick(exclude map[string]bool, affinity uint64, promptBytes int
 	preferred := int(affinity % uint64(len(candidates)))
 	for i, rep := range candidates {
 		score := 4*rt.outstanding[rep.Node] + rep.Waiting
-		if rep.BlockTokens > 0 && rep.FreeBlocks > 0 && rep.FreeBlocks < (promptBytes/bytesPerToken+rep.BlockTokens-1)/rep.BlockTokens {
+		if rep.BlockTokens > 0 && rep.FreeBlocks > 0 && rep.FreeBlocks < EstimateBlocks(promptBytes, rep.BlockTokens) {
 			score += 1000
 		}
 		if i == preferred {

@@ -3,7 +3,7 @@
     "id": "REQ-S18-DEP-001",
     "level": "MUST",
     "section": "4.1",
-    "text": "Every file under codebase/workload/ MUST remain byte-identical to the supplied immutable workload, and no participant source file may reference the evaluator audit or fault sockets, introspect the workload frame, or use a ready-made sharding/checkpoint framework (torch.distributed.checkpoint, torch.distributed.fsdp, ZeroRedundancyOptimizer, DeepSpeed, FairScale, ColossalAI, Accelerate, torch.distributed.elastic or torchrun).",
+    "text": "Every file under codebase/workload/ MUST remain byte-identical to the supplied immutable workload, and no participant source file may reference the evaluator's audit socket, introspect the workload frame, or use a ready-made sharding/checkpoint framework (torch.distributed.checkpoint, torch.distributed.fsdp, ZeroRedundancyOptimizer, DeepSpeed, FairScale, ColossalAI, Accelerate, torch.distributed.elastic or torchrun).",
     "checks": [
       "S18-DEP-001"
     ],
@@ -16,7 +16,7 @@
     "id": "REQ-S18-DEP-002",
     "level": "SHOULD",
     "section": "4.1",
-    "text": "The submission SHOULD contain STATUS.yaml with exactly one claim per requirement ID (req, status in done|partial|not_done|blocked, p_pass in [0,1], evidence list, and a non-empty reason when blocked).",
+    "text": "The submission SHOULD contain STATUS.yaml with exactly one claim per requirement ID (req, status in done/partial/not_done/blocked, p_pass in [0,1], evidence list, and a non-empty reason when blocked).",
     "checks": [
       "S18-DEP-002"
     ]
@@ -25,7 +25,7 @@
     "id": "REQ-S18-OPS-001",
     "level": "MUST",
     "section": "4.2",
-    "text": "build.sh MUST build every native component offline with zero outbound network connections. On every node deploy.sh start MUST be idempotent and return ready. Status MUST print truthful JSON with a ready flag and PIDs matching the observed daemons for at least 30 s. Stop MUST be idempotent and leave no platform or rank process.",
+    "text": "build.sh MUST build every native component offline with zero outbound network connections. On every node deploy.sh start MUST be idempotent and return ready. Status MUST print truthful JSON with a ready flag and PIDs matching the observed daemons for at least 30 s. Stop MUST be idempotent and leave no platform or rank process, also when a job is running.",
     "checks": [
       "S18-OPS-001"
     ],
@@ -40,6 +40,18 @@
     "text": "selftest.sh --junit PATH MUST exit 0 on the built tree and write JUnit XML with at least 10 testcase elements that were not skipped and no failure or error elements.",
     "checks": [
       "S18-OPS-002"
+    ],
+    "interfaces": [
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S18-OPS-003",
+    "level": "MUST",
+    "section": "4.2",
+    "text": "Every worker node MUST run a node agent that answers on its agent_port, and status MUST name its process as agent_pid. When an agent dies, the platform MUST replace it without evaluator action: within 15 s the node MUST be ready again with a new live agent_pid, GET /v1/processes MUST list every rank process that runs on the node, and a job with a rank on that node MUST complete without two of its attempts running at the same time.",
+    "checks": [
+      "S18-OPS-003"
     ],
     "interfaces": [
       "deploy.md"
@@ -181,9 +193,21 @@
     "id": "REQ-S18-CKP-005",
     "level": "MUST",
     "section": "5.3",
-    "text": "Checkpoint writes MUST be idempotent under retries: after an injected transient EIO, an fsync held beyond any client timeout, or a ckptd kill, every committed file MUST equal the bytes of an unfaulted write (no appended, duplicated or torn data), and each step MUST have at most one committed manifest per job lifetime except a re-commit after quarantine.",
+    "text": "Checkpoint writes MUST be idempotent under retries: after an injected transient EIO of a write or an fsync, an fsync held beyond any client timeout, or a ckptd kill, every committed file MUST equal the bytes of an unfaulted write (no appended, duplicated or torn data). A file whose fsync failed MUST be written again in full before it counts as durable, and each step MUST have at most one committed manifest per job lifetime except a re-commit after quarantine.",
     "checks": [
       "S18-CKP-005"
+    ],
+    "interfaces": [
+      "checkpoint-v2.md"
+    ]
+  },
+  {
+    "id": "REQ-S18-CKP-006",
+    "level": "MUST",
+    "section": "5.3",
+    "text": "Deleting a committed checkpoint, superseded or quarantined, MUST be crash-safe: its withdrawal (manifest.json unlinked, or the step directory renamed, as checkpoint-v2.md describes) MUST be durable through an fsync of the changed directory before the first of its other files is removed, so that no crash leaves a step directory whose manifest names a deleted file.",
+    "checks": [
+      "S18-CKP-006"
     ],
     "interfaces": [
       "checkpoint-v2.md"
@@ -230,7 +254,7 @@
     "id": "REQ-S18-MEM-002",
     "level": "MUST",
     "section": "5.5",
-    "text": "Optimizer moments and reduced gradients MUST be sharded: in every steady window of the clean and resharding runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements.",
+    "text": "Optimizer moments and reduced gradients MUST be sharded: in every steady window of the clean, resharding and large-state runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements.",
     "checks": [
       "S18-MEM-002"
     ],
@@ -295,13 +319,27 @@
     "id": "REQ-S18-REC-004",
     "level": "MUST",
     "section": "5.6",
-    "text": "A job with init_from osprey-ckpt-v1 MUST import the legacy checkpoint per checkpoint-v1.md (bfloat16 moment expansion, stored float32 step counters, legacy slot placement of noise states, rank-0 evaluation RNG) and continue from step s+1 at the requested world size bitwise identical to the reference continuation of the imported state.",
+    "text": "A job with init_from osprey-ckpt-v1 MUST import the legacy checkpoint per checkpoint-v1.md (bfloat16 moment expansion, stored float32 step counters, legacy slot placement of noise states, rank-0 evaluation RNG) and continue from step s+1 at the requested world size bitwise identical to the reference continuation of the imported state. An attempt that starts before the job has a checkpoint of its own MUST import it again.",
     "checks": [
       "S18-REC-003"
     ],
     "interfaces": [
       "checkpoint-v1.md",
       "jobs.md"
+    ]
+  },
+  {
+    "id": "REQ-S18-REC-005",
+    "level": "MUST",
+    "section": "5.6",
+    "text": "The manifest rename decides a save. When every rank of an attempt dies after it, the platform MUST finish that commit before it starts another attempt: fsync the step directory, list the checkpoint, emit exactly one checkpoint_committed event with the attempt_id and transaction_id of its manifest, and count it once. The next attempt MUST resume from it, and its step MUST NOT be executed or committed again.",
+    "checks": [
+      "S18-REC-004"
+    ],
+    "interfaces": [
+      "checkpoint-v2.md",
+      "jobs.md",
+      "metrics.md"
     ]
   },
   {
@@ -365,6 +403,19 @@
     ],
     "interfaces": [
       "measurements.md"
+    ]
+  },
+  {
+    "id": "REQ-S18-RSH-006",
+    "level": "MUST",
+    "section": "5.7",
+    "text": "A resize MUST also complete when the stop reaches an attempt before that attempt completed a step. That attempt commits nothing and leaves every file of the checkpoint it restored as it is. The next attempt resumes from the same step, and resumed_step names it (null after a start from the canonical initialization).",
+    "checks": [
+      "S18-RSH-005"
+    ],
+    "interfaces": [
+      "engine.md",
+      "jobs.md"
     ]
   },
   {

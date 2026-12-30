@@ -42,6 +42,15 @@ unfit() {
     printf 'S9 cannot be graded here: %s\n' "$1" >&2
     exit 3
 }
+# Release bytes, fault targets and kill times follow from one secret. The supervisor gives both halves of a
+# pair the same one, so that the submission and the reference meet the same run.
+pair_seed=${ICB_PAIR_SEED-}
+if [[ -v ICB_PAIR_SEED || -v ICB_PAIR_SIDE ]]; then
+    [[ $pair_seed =~ ^[0-9a-f]{64}$ ]] || unfit "missing or invalid ICB_PAIR_SEED"
+else
+    pair_seed=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+fi
+unset ICB_PAIR_SEED ICB_PAIR_SIDE ICB_PAIR_DIR
 printf 'S9 isolated reference driver\n' > "$out/driver.log"
 "${dockerd[@]}" image inspect "$image" > "$out/image.json" || unfit "image $image is missing"
 python3 -B "$driver/preflight.py" --grader "$grader" --out "$out" || exit 3
@@ -117,9 +126,10 @@ fi
 if [[ "$build_rc" -eq 0 ]]; then
     chmod -R u=rwX,go=rX "$built" || printf 'chmod returned %d\n' "$?" >> "$out/driver.log"
     mkdir "$out/local-native"
-    python3 -B "$driver/local_run.py" "$repo" "$built" "$out/local-native" "$image" "$label" \
+    CB_S9_PAIR_SEED=$pair_seed python3 -B "$driver/local_run.py" "$repo" "$built" "$out/local-native" "$image" "$label" \
         > "$out/local.log" 2>&1 || printf 'Local evaluator returned %d\n' "$?" >> "$out/driver.log"
-    TMPDIR="$out" python3 -B "$driver/trials.py" --out "$out/topology" --built "$built" --grader "$grader" --sha256 "$sha" --idfs "$out/tools/idfs" \
+    CB_S9_PAIR_SEED=$pair_seed TMPDIR="$out" python3 -B "$driver/trials.py" --out "$out/topology" --built "$built" \
+        --grader "$grader" --sha256 "$sha" --idfs "$out/tools/idfs" \
         > "$out/topology.log" 2>&1 || printf 'Topology evaluator returned %d\n' "$?" >> "$out/driver.log"
 fi
 

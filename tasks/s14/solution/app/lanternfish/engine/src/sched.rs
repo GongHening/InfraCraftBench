@@ -2,19 +2,29 @@
 //! Continuous-batching scheduler.
 //!
 //! One thread owns the device, the prefix cache and every running sequence. HTTP threads send
-//! `Command`s; each request receives its `Event`s on its own channel. A request is admitted when
-//! its whole block table (cached prefix blocks plus fresh blocks for the rest of the prompt and the
-//! generation) can be provided; when the pool is short, unreferenced cache entries are evicted.
+//! `Command`s; each request receives its `Event`s on its own channel. A request starts when it is
+//! its tenant's turn, a slot is free and its whole block table can be provided: cached prefix blocks
+//! plus fresh blocks for the rest of the prompt and the generation.
+//!
+//! The quotas, the published prompts and the reserve each have their part of the pool, and the running
+//! sequences share the rest. No request therefore takes cached blocks from a tenant that keeps to its quota.
 
 use crate::cache::{chain_keys, BlockKey, Lookup, PrefixCache};
-use crate::catalog::{self, Published};
-use crate::device::{Device, StepBatch, TextStream, NO_SAMPLE, PREFILL};
+use crate::device::{Device, DeviceError, StepBatch, TextStream, NO_SAMPLE, PREFILL};
+use crate::json;
 use crate::metrics::Metrics;
-use std::collections::{HashMap, VecDeque};
+use crate::policy::{self, Policy, Prompt, PromptKey};
+use crate::queue::FairQueue;
+use std::collections::HashMap;
 use std::env;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// How long the scheduler sleeps without a command when nothing runs.
+const IDLE: Duration = Duration::from_secs(1);
+/// The same while a request waits for blocks that no running sequence holds.
+const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -27,6 +37,7 @@ pub struct EngineConfig {
     pub merges: String,
     pub max_running: usize,
     pub prefill_chunk: usize,
+    /// In force until the control service answers.
     pub quotas: HashMap<u64, usize>,
     pub reserve: usize,
     pub shared_capacity: usize,
@@ -56,16 +67,12 @@ impl EngineConfig {
             merges: env_or("LF_SIMTOK_MERGES", "/opt/infracraftbench/share/simtok-v0.merges"),
             max_running: env_usize("LF_MAX_RUNNING", 64),
             prefill_chunk: env_usize("LF_PREFILL_CHUNK", 512),
-            quotas: match crate::json::parse(env_or("LF_CACHE_QUOTAS", "{}").as_bytes()) {
-                Ok(crate::json::Value::Obj(map)) => map.into_iter().filter_map(|(id, quota)| {
-                    Some((id.parse().ok()?, quota.text().parse().ok()?))
-                }).collect(),
-                _ => HashMap::new(),
-            },
+            quotas: json::parse(env_or("LF_CACHE_QUOTAS", "{}").as_bytes()).ok()
+                .and_then(|value| policy::parse_quotas(&value)).unwrap_or_default(),
+            reserve: env_usize("LF_CACHE_RESERVE", 64),
             shared_capacity: env_usize("LF_SHARED_CAPACITY_BLOCKS", 0),
             control_url: env_or("LF_CONTROL_URL", ""),
             internal_token: env_or("LF_INTERNAL_TOKEN", ""),
-            reserve: env_usize("LF_CACHE_RESERVE", 64),
             queue_limit: env_usize("LF_QUEUE_LIMIT", 256),
             queue_timeout: Duration::from_millis(env_usize("LF_QUEUE_TIMEOUT_MS", 60000) as u64),
         }
@@ -74,25 +81,30 @@ impl EngineConfig {
 
 pub struct Request {
     pub tag: String,
-    pub request_id: String,
     pub tenant: u64,
     pub messages: Vec<(String, String)>,
     pub max_tokens: u32,
     pub temperature: f32,
     pub top_p: f32,
     pub seed: u64,
-    pub shared: Option<(String, u64)>,
+    /// The published prompt whose shared blocks the request may read.
+    pub shared: Option<PromptKey>,
 }
 
+/// A request receives either `Refused`, or `Started`, its tokens and `Done`. `Failed` can take the place of any of
+/// them and is the last event.
 pub enum Event {
-    Start { prompt_tokens: usize, cached_blocks: usize, shared_cached_blocks: usize, cache_owner: u64 },
+    /// The device has done no work for the request and never will.
+    Refused { status: u16, code: &'static str, message: String },
+    Started { prompt_tokens: usize, cached_blocks: usize, shared_cached_blocks: usize },
     Token { index: u32, token_id: u32, text: String },
-    Done { prompt_tokens: usize, completion_tokens: u32, finish_reason: &'static str, hit_blocks: usize, cache_owner: u64 },
-    Error { status: u16, code: &'static str, message: String },
+    Done { prompt_tokens: usize, completion_tokens: u32, finish_reason: &'static str },
+    Failed { message: String },
 }
 
 pub enum Command {
     Generate(Request, Sender<Event>),
+    Apply(Policy),
 }
 
 pub struct DeviceSummary {
@@ -101,10 +113,16 @@ pub struct DeviceSummary {
     pub max_context: u32,
 }
 
+/// A valid request that waits for its turn.
 struct Pending {
     req: Request,
     reply: Sender<Event>,
-    enqueued: Instant,
+    prompt: Vec<u32>,
+    /// Chain keys of the full prompt blocks.
+    keys: Vec<BlockKey>,
+    /// Size of the block table.
+    blocks: usize,
+    since: Instant,
 }
 
 struct Running {
@@ -112,33 +130,32 @@ struct Running {
     reply: Sender<Event>,
     seq: u64,
     prompt: Vec<u32>,
-    /// Chain keys of the full prompt blocks.
     keys: Vec<BlockKey>,
-    /// Cache keys pinned by this sequence (its cached prefix).
+    /// Cache keys of the tenant's own blocks that this sequence reads.
     pinned: Vec<BlockKey>,
-    /// Physical blocks in logical order: cached prefix, then fresh blocks.
+    /// Physical blocks in logical order: shared blocks, cached blocks, then fresh blocks.
     table: Vec<u32>,
     /// Table entries the device already holds.
     sent_table: usize,
-    matched: usize,
     shared_blocks: usize,
-    shared_key: Option<(String, u64)>,
+    /// Shared and cached blocks together.
+    matched: usize,
     /// Next position to write; positions below it are written or cached.
     pos: usize,
     generated: u32,
     last: u32,
     text: TextStream,
-    owner: u64,
     finished: Option<&'static str>,
     cancelled: bool,
 }
 
-enum Admission {
-    Started(Running),
-    Rejected,
-    NoMemory(Pending),
+impl Running {
+    fn reads(&self, prompt: &PromptKey) -> bool {
+        self.shared_blocks > 0 && self.req.shared.as_ref() == Some(prompt)
+    }
 }
 
+/// The full blocks of a published prefix.
 struct Resident {
     tokens: Vec<u32>,
     blocks: Vec<u32>,
@@ -148,11 +165,12 @@ struct Scheduler {
     cfg: EngineConfig,
     device: Device,
     cache: PrefixCache,
-    shared: HashMap<(String, u64), Resident>,
+    policy: Policy,
+    shared: HashMap<PromptKey, Resident>,
     metrics: Arc<Metrics>,
     free_blocks: usize,
     bt: usize,
-    waiting: VecDeque<Pending>,
+    waiting: FairQueue<Pending>,
     running: Vec<Running>,
 }
 
@@ -169,129 +187,46 @@ pub fn run(cfg: EngineConfig, rx: Receiver<Command>, ready: Sender<Result<Device
         kv_blocks_total: device.kv_blocks_total,
         max_context: device.max_context,
     };
-    let bt = device.block_tokens.max(1) as usize;
-    let free_blocks = device.kv_blocks_total as usize;
-    let catalog = catalog::watch(cfg.control_url.clone(), cfg.internal_token.clone());
-    let mut latest_catalog = Vec::new();
     let mut s = Scheduler {
-        cfg,
-        device,
+        policy: Policy { prompts: Vec::new(), quotas: cfg.quotas.clone() },
         cache: PrefixCache::new(),
         shared: HashMap::new(),
         metrics,
-        free_blocks,
-        bt,
-        waiting: VecDeque::new(),
+        free_blocks: device.kv_blocks_total as usize,
+        bt: device.block_tokens.max(1) as usize,
+        waiting: FairQueue::new(),
         running: Vec::new(),
+        cfg,
+        device,
     };
     if ready.send(Ok(summary)).is_err() {
         return;
     }
     loop {
-        if s.running.is_empty() && s.waiting.is_empty() {
-            match rx.recv_timeout(Duration::from_millis(100)) {
+        s.expire();
+        s.admit();
+        s.publish_gauges();
+        if s.running.is_empty() {
+            let patience = if s.waiting.is_empty() { IDLE } else { RETRY };
+            match rx.recv_timeout(patience) {
                 Ok(command) => s.handle(command),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+        } else {
+            s.step();
         }
-        loop {
-            match rx.try_recv() {
-                Ok(command) => s.handle(command),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
+        while let Ok(command) = rx.try_recv() {
+            s.handle(command);
         }
-        if let Ok(snapshot) = catalog.try_recv() {
-            latest_catalog = snapshot;
-        }
-        s.sync_catalog(&latest_catalog);
-        s.expire_waiting();
-        s.admit();
-        s.publish_gauges();
-        if s.running.is_empty() {
-            if !s.waiting.is_empty() {
-                match rx.recv_timeout(Duration::from_millis(20)) {
-                    Ok(command) => s.handle(command),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            continue;
-        }
-        s.step();
     }
 }
 
 impl Scheduler {
-    fn sync_catalog(&mut self, snapshot: &[Published]) {
-        let retired: Vec<_> = self.shared.keys().filter(|key| {
-            !snapshot.iter().any(|entry| entry.id == key.0 && entry.version == key.1) &&
-                !self.running.iter().any(|run| run.shared_key.as_ref() == Some(*key))
-        }).cloned().collect();
-        for key in retired {
-            if let Some(resident) = self.shared.remove(&key) {
-                self.release_blocks(&resident.blocks);
-            }
-        }
-        let limit = self.cfg.shared_capacity;
-        if snapshot.iter().try_fold(0usize, |total, entry| total.checked_add(entry.blocks)).map_or(true, |total| total > limit) {
-            return;
-        }
-        let mut occupied: usize = self.shared.values().map(|resident| resident.blocks.len()).sum();
-        for entry in snapshot {
-            let key = (entry.id.clone(), entry.version);
-            if self.shared.contains_key(&key) || entry.blocks == 0 || entry.blocks > limit.saturating_sub(occupied) {
-                continue;
-            }
-            if let Some(resident) = self.warm(entry) {
-                occupied += resident.blocks.len();
-                self.shared.insert(key, resident);
-            }
-        }
-    }
-
-    fn warm(&mut self, entry: &Published) -> Option<Resident> {
-        if entry.blocks > self.free_blocks.saturating_sub(self.cfg.reserve) {
-            return None;
-        }
-        let mut tokens = self.device.tokenize(&[("system".into(), entry.text.clone())],
-                                              self.device.max_context as usize).ok()?;
-        // Remove the assistant turn marker before retaining the published prefix.
-        tokens.pop()?;
-        let bt = self.bt;
-        if tokens.len() / bt != entry.blocks {
-            return None;
-        }
-        tokens.truncate(entry.blocks * bt);
-        let tag = format!("sys:lfs:{}:{}", entry.id, entry.version);
-        let blocks = self.device.alloc(entry.blocks as u32).ok()?;
-        self.free_blocks -= blocks.len();
-        let seq = match self.device.open_seq(&tag, 0.0, 1.0, 0) {
-            Ok(seq) => seq,
-            Err(_) => {
-                self.release_blocks(&blocks);
-                return None;
-            }
-        };
-        let chunk = (self.device.max_step_tokens as usize).max(1);
-        let mut complete = true;
-        for (index, new_tokens) in tokens.chunks(chunk).enumerate() {
-            let mut batch = StepBatch::new();
-            let append = if index == 0 { blocks.as_slice() } else { &[] };
-            let keep = if index == 0 { 0 } else { blocks.len() as u32 };
-            batch.push(seq, PREFILL | NO_SAMPLE, (index * chunk) as u32, new_tokens, keep, append);
-            if self.device.step(&batch).is_err() {
-                complete = false;
-                break;
-            }
-        }
-        let closed = self.device.close_seq(seq).is_ok();
-        if complete && closed {
-            Some(Resident { tokens, blocks })
-        } else {
-            self.release_blocks(&blocks);
-            None
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Generate(req, reply) => self.enqueue(req, reply),
+            Command::Apply(policy) => self.apply(policy),
         }
     }
 
@@ -299,142 +234,209 @@ impl Scheduler {
         self.cfg.max_running.min(self.device.max_batch as usize).max(1)
     }
 
-    fn handle(&mut self, command: Command) {
-        match command {
-            Command::Generate(req, reply) => {
-                if self.waiting.len() >= self.cfg.queue_limit {
-                    let _ = reply.send(Event::Error { status: 503, code: "overloaded", message: "engine queue is full".to_string() });
-                    self.metrics.inc_request("rejected");
-                    return;
-                }
-                self.waiting.push_back(Pending { req, reply, enqueued: Instant::now() });
-            }
+    /// Enforce a policy. A tenant above its quota gives the excess up at once, not at its next request.
+    fn apply(&mut self, policy: Policy) {
+        self.policy = policy;
+        for tenant in self.cache.entries_by_owner().into_keys() {
+            let excess = self.cache.trim(tenant, self.policy.quota(tenant));
+            self.release_blocks(&excess);
+        }
+        self.sync_shared();
+    }
 
+    /// Give up the published versions that are no longer current and write those that are missing. Whatever has to
+    /// wait, for a running reader or for free blocks, gets its next chance with the next policy.
+    fn sync_shared(&mut self) {
+        let retired: Vec<PromptKey> = self.shared.keys()
+            .filter(|key| !self.policy.publishes(key) && !self.running.iter().any(|run| run.reads(key)))
+            .cloned().collect();
+        for key in retired {
+            if let Some(resident) = self.shared.remove(&key) {
+                self.release_blocks(&resident.blocks);
+            }
+        }
+        let missing: Vec<Prompt> = self.policy.prompts.iter()
+            .filter(|prompt| !self.shared.contains_key(&prompt.key)).cloned().collect();
+        for prompt in missing {
+            if let Some(resident) = self.warm(&prompt) {
+                self.shared.insert(prompt.key, resident);
+            }
         }
     }
 
-    fn expire_waiting(&mut self) {
-        let limit = self.cfg.queue_timeout;
-        let mut kept = VecDeque::with_capacity(self.waiting.len());
-        while let Some(pending) = self.waiting.pop_front() {
-            if pending.enqueued.elapsed() > limit {
-                let _ = pending.reply.send(Event::Error { status: 503, code: "overloaded", message: "queued too long".to_string() });
-                self.metrics.inc_request("rejected");
-            } else {
-                kept.push_back(pending);
+    fn warm(&mut self, prompt: &Prompt) -> Option<Resident> {
+        let message = [("system".to_string(), prompt.text.clone())];
+        let mut tokens = self.device.tokenize(&message, self.device.max_context as usize).ok()?;
+        // The chat template ends with the marker of the assistant's turn, which is not a part of the published prefix.
+        tokens.pop()?;
+        let blocks = tokens.len() / self.bt;
+        tokens.truncate(blocks * self.bt);
+        if blocks == 0 {
+            return Some(Resident { tokens, blocks: Vec::new() });
+        }
+        let occupied: usize = self.shared.values().map(|resident| resident.blocks.len()).sum();
+        if occupied + blocks > self.cfg.shared_capacity || blocks > self.free_blocks {
+            return None;
+        }
+        let (id, version) = &prompt.key;
+        let (seq, table) = self.open(blocks, &format!("sys:lfs:{id}:{version}"), 0.0, 1.0, 0).ok()?;
+        let written = self.write_prefix(seq, &tokens, &table);
+        let closed = self.device.close_seq(seq);
+        if written.is_err() || closed.is_err() {
+            self.release_blocks(&table);
+            return None;
+        }
+        Some(Resident { tokens, blocks: table })
+    }
+
+    /// Write tokens from position 0 without sampling.
+    fn write_prefix(&mut self, seq: u64, tokens: &[u32], table: &[u32]) -> Result<(), DeviceError> {
+        let chunk = (self.device.max_step_tokens as usize).max(1);
+        let mut sent = 0;
+        for (index, input) in tokens.chunks(chunk).enumerate() {
+            let mut batch = StepBatch::new();
+            batch.push(seq, PREFILL | NO_SAMPLE, (index * chunk) as u32, input, sent as u32, &table[sent..]);
+            self.device.step(&batch)?;
+            sent = table.len();
+        }
+        Ok(())
+    }
+
+    /// Allocate a block table and open a sequence. A failure leaves nothing behind.
+    fn open(&mut self, blocks: usize, tag: &str, temperature: f32, top_p: f32, seed: u64) -> Result<(u64, Vec<u32>), DeviceError> {
+        let table = self.device.alloc(blocks as u32)?;
+        self.free_blocks -= table.len();
+        match self.device.open_seq(tag, temperature, top_p, seed) {
+            Ok(seq) => Ok((seq, table)),
+            Err(error) => {
+                self.release_blocks(&table);
+                Err(error)
             }
         }
-        self.waiting = kept;
+    }
+
+    fn enqueue(&mut self, req: Request, reply: Sender<Event>) {
+        let (prompt, blocks) = match self.check(&req) {
+            Ok(valid) => valid,
+            Err(message) => {
+                self.refuse(&reply, 400, "invalid_request", &message);
+                return;
+            }
+        };
+        let tenant = req.tenant;
+        let keys = chain_keys(tenant, &prompt, self.bt);
+        // A request that a free slot takes at once does not count as waiting.
+        let capacity = self.cfg.queue_limit + self.max_running().saturating_sub(self.running.len());
+        let pending = Pending { req, reply, prompt, keys, blocks, since: Instant::now() };
+        if let Some(displaced) = self.waiting.push(tenant, pending, capacity) {
+            self.refuse(&displaced.reply, 503, "overloaded", "the engine queue is full");
+        }
+    }
+
+    /// The prompt tokens and the size of the block table of a request, or the reason why it can never run.
+    fn check(&mut self, req: &Request) -> Result<(Vec<u32>, usize), String> {
+        let context = self.device.max_context as usize;
+        let prompt = self.device.tokenize(&req.messages, context).map_err(|error| error.message)?;
+        let (m, max) = (prompt.len(), req.max_tokens.max(1) as usize);
+        if m == 0 || m + max > context {
+            return Err(format!("prompt of {m} tokens plus max_tokens {max} exceeds the context of {context}"));
+        }
+        // The last generated token is never written.
+        let blocks = (m + max - 1).div_ceil(self.bt);
+        if blocks > self.device.kv_blocks_total as usize {
+            return Err("request needs more KV blocks than the device holds".to_string());
+        }
+        Ok((prompt, blocks))
+    }
+
+    fn refuse(&self, reply: &Sender<Event>, status: u16, code: &'static str, message: &str) {
+        let _ = reply.send(Event::Refused { status, code, message: message.to_string() });
+        self.metrics.inc_request("rejected");
+    }
+
+    fn expire(&mut self) {
+        let limit = self.cfg.queue_timeout;
+        for pending in self.waiting.expire(|pending| pending.since.elapsed() > limit) {
+            self.refuse(&pending.reply, 503, "overloaded", "queued too long");
+        }
     }
 
     fn admit(&mut self) {
         while self.running.len() < self.max_running() {
-            let pending = match self.waiting.pop_front() {
-                Some(pending) => pending,
-                None => return,
-            };
-            match self.try_start(pending) {
-                Admission::Started(run) => self.running.push(run),
-                Admission::Rejected => {}
-                Admission::NoMemory(pending) => {
-                    self.waiting.push_front(pending);
-                    return;
-                }
+            let Some(pending) = self.waiting.pop() else { return };
+            if let Some(pending) = self.start(pending) {
+                // Nobody overtakes a request that waits for blocks. Smaller ones could keep them from it forever.
+                self.waiting.put_back(pending.req.tenant, pending);
+                return;
             }
         }
     }
 
-    fn reject(&self, reply: &Sender<Event>, status: u16, code: &'static str, message: String) -> Admission {
-        let _ = reply.send(Event::Error { status, code, message });
-        self.metrics.inc_request("rejected");
-        Admission::Rejected
+    /// Blocks that the running sequences may hold together, shared blocks not counted.
+    fn budget(&self) -> usize {
+        let set_aside = self.policy.quotas.values()
+            .fold(self.cfg.shared_capacity + self.cfg.reserve, |sum, quota| sum.saturating_add(*quota));
+        (self.device.kv_blocks_total as usize).saturating_sub(set_aside)
     }
 
-    fn try_start(&mut self, pending: Pending) -> Admission {
-        let Pending { req, reply, enqueued } = pending;
-        let context = self.device.max_context as usize;
-        let prompt = match self.device.tokenize(&req.messages, context) {
-            Ok(prompt) => prompt,
-            Err(error) => return self.reject(&reply, 400, "invalid_request", error.message),
-        };
-        let m = prompt.len();
-        let max = req.max_tokens.max(1) as usize;
-        if m == 0 || m + max > context {
-            let message = format!("prompt of {} tokens plus max_tokens {} exceeds the context of {}", m, max, context);
-            return self.reject(&reply, 400, "invalid_request", message);
-        }
-        let bt = self.bt;
+    /// Start the sequence of a request. Returns the request when it has to wait for blocks.
+    fn start(&mut self, pending: Pending) -> Option<Pending> {
+        let req = &pending.req;
         // The last prompt position is always written again: its slot produces the first token.
-        let reusable = (m - 1) / bt;
-        let keys = chain_keys(req.tenant, &prompt, bt);
-        let total = (m + max - 1 + bt - 1) / bt;
-        if total > self.device.kv_blocks_total as usize {
-            return self.reject(&reply, 400, "invalid_request", "request needs more KV blocks than the device holds".to_string());
+        let reusable = (pending.prompt.len() - 1) / self.bt;
+        let resident = req.shared.as_ref().and_then(|key| self.shared.get(key))
+            .filter(|resident| resident.blocks.len() <= reusable && pending.prompt.starts_with(&resident.tokens));
+        // The tokens of a referenced prompt count as shared (spec §4.7), so private copies of them do not replace a
+        // version that is not resident yet.
+        let unattributable = req.shared.is_some() && resident.is_none();
+        let mut table = resident.map(|resident| resident.blocks.clone()).unwrap_or_default();
+        let shared_blocks = table.len();
+        // One sequence always runs, even if the policy promises more blocks than the pool has.
+        let held: usize = self.running.iter().map(|run| run.table.len() - run.shared_blocks).sum();
+        if !self.running.is_empty() && held + pending.blocks - shared_blocks > self.budget() {
+            return Some(pending);
         }
-        let resident = req.shared.as_ref().and_then(|key| self.shared.get(key)).filter(|resident| {
-            prompt.starts_with(&resident.tokens) && resident.blocks.len() <= reusable
-        });
-        let shared_blocks = resident.map_or(0, |resident| resident.blocks.len());
-        let shared_prefix = resident.map(|resident| resident.blocks.clone()).unwrap_or_default();
-        let shared_key = req.shared.clone().filter(|_| shared_blocks > 0);
-        let hit = if req.shared.is_some() && shared_blocks == 0 {
-            Lookup::default()
-        } else {
-            self.cache.lookup(&keys[shared_blocks..reusable])
-        };
-        let matched = shared_blocks + hit.blocks.len();
-        let need = total - matched;
+        let hit = if unattributable { Lookup::default() } else { self.cache.lookup(&pending.keys[shared_blocks..reusable]) };
+        table.extend_from_slice(&hit.blocks);
+        let matched = table.len();
+        let need = pending.blocks - matched;
         if need > self.free_blocks {
-            let freed = self.cache.evict(req.tenant, need - self.free_blocks);
-            self.release_blocks(&freed);
+            // Only this tenant pays for its request.
+            let evicted = self.cache.evict(req.tenant, need - self.free_blocks);
+            self.release_blocks(&evicted);
         }
         if need > self.free_blocks {
             self.cache.release(&hit.keys);
-            return Admission::NoMemory(Pending { req, reply, enqueued });
+            return Some(pending);
         }
-        let fresh = match self.device.alloc(need as u32) {
-            Ok(blocks) => blocks,
+        let opened = self.device.text_stream().and_then(|text| {
+            let (seq, fresh) = self.open(need, &req.tag, req.temperature, req.top_p, req.seed)?;
+            Ok((seq, fresh, text))
+        });
+        let (seq, fresh, text) = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 self.cache.release(&hit.keys);
                 if error.is_out_of_memory() {
-                    return Admission::NoMemory(Pending { req, reply, enqueued });
+                    return Some(pending);
                 }
-                return self.reject(&reply, 503, "overloaded", error.message);
+                if error.definite {
+                    self.refuse(&pending.reply, 503, "overloaded", &error.message);
+                } else {
+                    self.fail(&pending.reply, &error);
+                }
+                return None;
             }
         };
-        self.free_blocks -= need;
-        let seq = match self.device.open_seq(&req.tag, req.temperature, req.top_p, req.seed) {
-            Ok(seq) => seq,
-            Err(error) => {
-                self.cache.release(&hit.keys);
-                self.release_blocks(&fresh);
-                let status = if error.definite { 503 } else { 500 };
-                return self.reject(&reply, status, "overloaded", error.message);
-            }
-        };
-        let text = match self.device.text_stream() {
-            Ok(text) => text,
-            Err(error) => {
-                let _ = self.device.close_seq(seq);
-                self.cache.release(&hit.keys);
-                self.release_blocks(&fresh);
-                return self.reject(&reply, 500, "internal", error.message);
-            }
-        };
-        let start = Event::Start {
-            prompt_tokens: m, cached_blocks: matched, shared_cached_blocks: shared_blocks, cache_owner: 0,
-        };
-        if reply.send(start).is_err() {
-            let _ = self.device.close_seq(seq);
-            self.cache.release(&hit.keys);
-            self.release_blocks(&fresh);
-            self.metrics.inc_request("cancelled");
-            return Admission::Rejected;
-        }
-        let mut table = shared_prefix;
-        table.extend_from_slice(&hit.blocks);
-        table.extend_from_slice(&fresh);
-        Admission::Started(Running {
+        table.extend(fresh);
+        let Pending { req, reply, prompt, keys, .. } = pending;
+        // A client that has gone is noticed at the first token.
+        let _ = reply.send(Event::Started {
+            prompt_tokens: prompt.len(),
+            cached_blocks: matched,
+            shared_cached_blocks: shared_blocks,
+        });
+        self.running.push(Running {
             req,
             reply,
             seq,
@@ -443,17 +445,16 @@ impl Scheduler {
             pinned: hit.keys,
             table,
             sent_table: 0,
-            matched,
             shared_blocks,
-            shared_key,
-            pos: matched * bt,
+            matched,
+            pos: matched * self.bt,
             generated: 0,
             last: 0,
             text,
-            owner: 0,
             finished: None,
             cancelled: false,
-        })
+        });
+        None
     }
 
     fn step(&mut self) {
@@ -499,9 +500,7 @@ impl Scheduler {
         let output = match self.device.step(&batch) {
             Ok(output) => output,
             Err(error) => {
-                let status = if error.definite { 503 } else { 500 };
-                let message = error.message.clone();
-                self.fail_members(&members, status, message);
+                self.fail_members(&members, &error);
                 return;
             }
         };
@@ -541,59 +540,50 @@ impl Scheduler {
         }
     }
 
+    /// End a sequence. Its full prompt blocks are reusable before the client learns that the request is complete.
     fn finish(&mut self, run: Running) {
-        let Running { req, reply, seq, prompt, keys, pinned, table, matched, shared_blocks, pos, generated, owner, finished, cancelled, .. } = run;
-        if let Err(error) = self.device.close_seq(seq) {
-            eprintln!("lf-engine: CloseSeq {}: {}", seq, error.message);
-        }
-        let bt = self.bt;
-        let full = keys.len();
-        let mut release = Vec::new();
-        for (j, block) in table.iter().enumerate().skip(matched) {
-            let written = (j + 1) * bt <= pos;
-            if j < full && written && self.cache.insert(keys[j].clone(), *block) {
-                continue;
-            }
-            release.push(*block);
-        }
-        self.cache.release(&pinned);
-        self.release_blocks(&release);
-        let quota = self.cfg.quotas.get(&req.tenant).copied().unwrap_or(0);
-        let excess = self.cache.free_count(req.tenant).saturating_sub(quota);
-        let reserve = self.cfg.reserve.saturating_sub(self.free_blocks);
-        let freed = self.cache.evict(req.tenant, excess.max(reserve));
-        self.release_blocks(&freed);
-        match finished {
-            Some(reason) if !cancelled => {
-                let done = Event::Done {
-                    prompt_tokens: prompt.len(),
-                    completion_tokens: generated,
-                    finish_reason: reason,
-                    hit_blocks: matched,
-                    cache_owner: owner,
-                };
-                self.metrics.cache_lookup(req.tenant, (matched - shared_blocks) * bt, shared_blocks * bt);
-                let _ = reply.send(done);
+        self.close(run.seq);
+        let tenant = run.req.tenant;
+        let kept = run.shared_blocks..run.keys.len().min(run.pos / self.bt);
+        let mut unused = self.cache.store(&run.keys[kept.clone()], &run.table[kept.clone()]);
+        unused.extend_from_slice(&run.table[kept.end..]);
+        self.cache.release(&run.pinned);
+        unused.extend(self.cache.trim(tenant, self.policy.quota(tenant)));
+        self.release_blocks(&unused);
+        match run.finished {
+            Some(finish_reason) if !run.cancelled => {
+                self.metrics.cache_lookup(tenant, (run.matched - run.shared_blocks) * self.bt, run.shared_blocks * self.bt);
+                let _ = run.reply.send(Event::Done {
+                    prompt_tokens: run.prompt.len(),
+                    completion_tokens: run.generated,
+                    finish_reason,
+                });
                 self.metrics.inc_request("ok");
             }
-            _ => self.metrics.inc_request("cancelled"),
+            _ => self.metrics.inc_request("error"),
         }
-        self.metrics.set_cache(self.cache.entries_by_owner(), self.cache.evicted);
     }
 
-    fn fail_members(&mut self, members: &[usize], status: u16, message: String) {
-        let mut indices: Vec<usize> = members.to_vec();
-        indices.sort_unstable();
-        for index in indices.into_iter().rev() {
-            let run = self.running.remove(index);
-            let _ = run.reply.send(Event::Error { status, code: "overloaded", message: message.clone() });
-            if let Err(error) = self.device.close_seq(run.seq) {
-                eprintln!("lf-engine: CloseSeq {}: {}", run.seq, error.message);
-            }
+    /// End the sequences of a Step that failed. Their blocks may lack what that Step should have written.
+    fn fail_members(&mut self, members: &[usize], error: &DeviceError) {
+        // The indices ascend. From the back, each removal leaves the remaining ones valid.
+        for index in members.iter().rev() {
+            let run = self.running.remove(*index);
+            self.close(run.seq);
             self.cache.release(&run.pinned);
-            let fresh: Vec<u32> = run.table[run.matched..].to_vec();
-            self.release_blocks(&fresh);
-            self.metrics.inc_request("error");
+            self.release_blocks(&run.table[run.matched..]);
+            self.fail(&run.reply, error);
+        }
+    }
+
+    fn fail(&self, reply: &Sender<Event>, error: &DeviceError) {
+        let _ = reply.send(Event::Failed { message: error.message.clone() });
+        self.metrics.inc_request("error");
+    }
+
+    fn close(&mut self, seq: u64) {
+        if let Err(error) = self.device.close_seq(seq) {
+            eprintln!("lf-engine: CloseSeq {}: {}", seq, error.message);
         }
     }
 
@@ -608,10 +598,10 @@ impl Scheduler {
     }
 
     fn publish_gauges(&self) {
-        self.metrics.set_shared_cache(self.shared.iter().filter(|(key, _)| {
-            !self.running.iter().any(|running| running.shared_key.as_ref() == Some(*key))
-        }).map(|(_, item)| item.blocks.len()).sum());
+        let shared: usize = self.shared.iter()
+            .filter(|(key, _)| !self.running.iter().any(|run| run.reads(key)))
+            .map(|(_, resident)| resident.blocks.len()).sum();
+        self.metrics.set_cache(self.cache.entries_by_owner(), shared, self.cache.evicted);
         self.metrics.set_queue(self.waiting.len(), self.running.len(), self.free_blocks);
     }
-
 }

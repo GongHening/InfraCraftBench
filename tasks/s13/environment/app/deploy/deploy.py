@@ -108,7 +108,7 @@ def main():
     if args.action == "down":
         for node, name, _command, _env in reversed(services):
             try:
-                agent(node, "DELETE", "/v1/services/%s?grace_ms=5000" % name)
+                agent(node, "DELETE", "/v1/services/" + name)
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     raise

@@ -26,8 +26,8 @@ type Replica struct {
 	ConfigVersion int64  `json:"config_version"`
 }
 
-// ServingView is the serving config as the gateway uses it. The pool sizes were added for the
-// disaggregation pilot; the gateway does not act on them yet.
+// ServingView is the serving config as the gateway uses it: requests are placed by the role of each
+// node in the version under which they arrive.
 type ServingView struct {
 	Version        int64             `json:"version"`
 	Mode           string            `json:"mode"`

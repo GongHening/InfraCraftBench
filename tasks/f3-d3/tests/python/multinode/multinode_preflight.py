@@ -10,16 +10,19 @@ container it starts has the role preflight and holds nothing of the submission.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 from . import assets
 from .multinode_audit_timing import AuditSendTrace
 from .multinode_driver import case_cpu_pools
+from .multinode_launch import LaunchRelay
 from .multinode_probe import mounted_environment
 from .multinode_sandbox import Network, Node, run
 from .multinode_storage import SharedStorage
@@ -44,6 +47,55 @@ def check_assets(runtime, dataset, lock_file, grading):
          "import jsonschema, yaml, safetensors.torch", grading], timeout=300)
 
 
+def check_launch(node):
+    """Exercise the same REDIRECT, namespace, destination lookup and TCP_INFO reads on an empty node."""
+    endpoint = node.net.addresses[node.name], 18080
+    # Both endpoints are on the preflight node. Its participant UID takes
+    # the redirected path; the evaluator's connection reaches the listener.
+    probe = r"""
+import socket, sys
+address = sys.argv[1], int(sys.argv[2])
+request = b"POST /launch HTTP/1.1\r\nHost: preflight\r\nContent-Length: 4\r\n\r\ntest"
+with socket.socket() as server:
+    server.bind(address)
+    server.settimeout(8)
+    server.listen()
+    with socket.create_connection(address, timeout=8) as client:
+        client.sendall(request)
+        with server.accept()[0] as worker:
+            worker.settimeout(8)
+            if worker.makefile("rb").read(len(request)) != request:
+                raise RuntimeError("the relay changed the launch bytes")
+            worker.sendall(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n")
+            if not client.makefile("rb").readline().startswith(b"HTTP/1.1 409"):
+                raise RuntimeError("the relay lost the worker's refusal")
+"""
+    with LaunchRelay(node, {node.name: endpoint}).observing() as relay, ThreadPoolExecutor(1) as pool:
+        with relay.armed(1) as hold:
+            command = pool.submit(node.command, "/usr/bin/python3", "-c", probe, *endpoint, timeout=15)
+            if not hold.captured.wait(8):
+                raise RuntimeError("preflight did not observe a redirected /launch")
+            hold.send.set()
+            if not hold.delivered.wait(5) or hold.sent["sha256"] != hold.original["sha256"]:
+                raise RuntimeError(hold.problem or "preflight launch was not acknowledged")
+            result = command.result()
+            if result["exit_code"]:
+                raise RuntimeError("the launch relay probe failed: " + result["stderr"][-400:])
+
+
+def check_freezer(node):
+    freezer = node.cg / "cgroup.freeze"
+    try:
+        freezer.write_text("1")
+        until = time.monotonic() + 5
+        while "frozen 1" not in (node.cg / "cgroup.events").read_text().splitlines():
+            if time.monotonic() > until:
+                raise RuntimeError("the preflight node did not freeze")
+            time.sleep(.01)
+    finally:
+        freezer.write_text("0")
+
+
 def check_node(runtime, dataset, lock_file, workload, scratch):
     """Start one empty node on the shared volume and attach every kernel observer once."""
     with tempfile.TemporaryDirectory(prefix="preflight-", dir=scratch) as path, ExitStack() as stack:
@@ -64,13 +116,16 @@ def check_node(runtime, dataset, lock_file, workload, scratch):
         mounted_environment(nodes, runtime, json.loads(lock_file.read_text()), dataset, workload)
         network.hold_launch("preflight", 80, True)
         network.hold_launch("preflight", 80, False)
+        check_launch(node)
+        check_freezer(node)
         packages = next((runtime / "venv/lib").glob("python*/site-packages"))
         library = packages / "torch/lib/libtorch_cpu.so"
         parser, = packages.glob("safetensors/_safetensors_rust*.so")
         stack.enter_context(GlooTrace(library, root / "gloo.trace"))
         stack.enter_context(CheckpointParserTrace(parser, root / "parser.trace"))
         stack.enter_context(CollectiveTrace(library, root / "collectives.trace"))
-        stack.enter_context(AuditSendTrace(nodes, root / "audit-send.trace", trace_writes=True))
+        stack.enter_context(AuditSendTrace(nodes, root / "audit-send.trace", trace_writes=True,
+                                           trace_launches=True))
         stack.enter_context(BridgeTraffic(network.bridge, network.network, root / "traffic"))
 
 

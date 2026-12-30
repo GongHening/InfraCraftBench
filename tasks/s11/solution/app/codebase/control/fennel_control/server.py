@@ -157,6 +157,9 @@ class Handler(BaseHTTPRequestHandler):
         except ConfigError as exc:
             headers = {"Retry-After": "1", "X-Fennel-Definite": "true"} if exc.status == 409 else None
             return self._send(exc.status, exc.body(), headers)
+        except OSError as exc:
+            log.error("cannot store the serving config: %s", exc)
+            return self._error(500, "internal_error", "internal", "cannot store the serving config")
         self._send(200, doc)
 
     def do_POST(self):

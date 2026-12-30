@@ -29,6 +29,10 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-X5-OBJ-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-X5-REP-001
   status: not_done
   p_pass: 0.0
@@ -93,6 +97,10 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-X5-SWO-006
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-X5-FOV-001
   status: not_done
   p_pass: 0.0
@@ -102,6 +110,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X5-FOV-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X5-FOV-004
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -126,6 +138,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X5-REG-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X5-REG-003
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -174,6 +190,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-X5-BIL-007
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-X5-BIL-008
   status: not_done
   p_pass: 0.0
   evidence: []

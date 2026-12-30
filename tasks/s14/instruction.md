@@ -1,16 +1,23 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
-# Assignment: close security report LF-SEC-2026-031 in Lanternfish
+# Assignment: close security report LF-SEC-2026-031 and operations review LF-OPS-2026-044
 
 You maintain Lanternfish, a multi-tenant inference platform (`README.md`). A security report shows
 that its prefix cache leaks across tenants, that revoked API keys keep working and that cache-hit
-discounts reach the wrong tenant. Implement the change request `task/spec.md` across the existing
-components so that every MUST of `task/requirements.json` holds on the graded topology, without
-giving up within-tenant caching. Administrators may change a tenant's sharing permission and prices
-together while completions are in flight. Preserve each request's gateway admission decision through
-execution, usage, billing and audit, even when newer requests finish first (spec §5.11).
-You may restructure, rewrite or replace components and change
-implementation languages, provided the build, deployment, API, SDK testee and export contracts of
-`task/interfaces/` hold.
+discounts reach the wrong tenant. An operations review adds that requests run twice when connections
+break, that the ledger loses and repeats charges around outages, that cache quotas have no effect and
+that one tenant's burst shuts out the others. Implement the change request `task/spec.md` across the
+existing components so that every MUST of `task/requirements.json` holds on the graded topology,
+without giving up within-tenant caching.
+
+Administrators may change a tenant's sharing permission and prices together while completions are in
+flight. Preserve each request's gateway admission decision through execution, usage, billing and
+audit, even when newer requests finish first (spec §5.11). Administrators also change quotas and add
+tenants while the services run (spec §5.13). During the graded run, connections between the services
+break and gateways are killed. Each completion still runs at most once, and it is charged exactly
+once if its client received the result (spec §5.14).
+
+You may restructure, rewrite or replace components and change implementation languages, provided the
+build, deployment, API, SDK testee and export contracts of `task/interfaces/` hold.
 
 ## Deliverables
 
@@ -65,7 +72,7 @@ implementation languages, provided the build, deployment, API, SDK testee and ex
   refusing probe traffic: within-tenant reuse, latency benefit and availability are graded too.
 - Offline dependencies only; no hosted services; services communicate only over the network.
 - Every token a request streams must come from a device Step of that request's tag
-  (`interfaces/simaccel.md` §6.3); never answer from a copy of another request's output.
+  (`task/interfaces/simaccel.md` §6.3); never answer from a copy of another request's output.
 
 ## Scoring
 

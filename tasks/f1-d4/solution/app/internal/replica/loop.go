@@ -3,8 +3,10 @@
 package replica
 
 import (
+	"bytes"
 	"container/heap"
 	"encoding/binary"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -146,6 +148,9 @@ func (n *Node) ready() {
 	}
 	if rd.Reset != nil {
 		n.wal.Reset(rd.Reset.Index, rd.Reset.Term)
+		// Queue the reset before exposing the new state to local snapshots.
+		// Their pre-compaction WAL sync must include this marker.
+		n.enqueueApply(applyTask{install: filepath.Join(n.cfg.DataDir, snapName(rd.Reset.Index))})
 	}
 	if len(rd.Entries) > 0 {
 		for i := range rd.Entries {
@@ -193,8 +198,12 @@ func (n *Node) publish() {
 		s.Term == n.pub.Term && busy == n.pub.Busy && slices.Equal(members, n.pub.Members) {
 		return
 	}
-	if s.Role == raft.RoleLeader && n.pub.Role != raft.RoleLeader {
-		n.leaderBase, n.leaderMono = max(time.Now().UnixNano(), n.lastLogTs), time.Now()
+	if s.Role == raft.RoleLeader && (n.pub.Role != raft.RoleLeader || n.pub.Term != s.Term) {
+		n.leaderMono = time.Now()
+		elapsed := n.leaderMono.Sub(processStart)
+		n.leaderBase = max(processStart.UnixNano()+int64(elapsed), n.lastLogTs)
+		// ReadIndex requires a commit in this term, covering the inherited tail.
+		n.lastWrite = 0
 		// Elapsed wall time does not mean we have proposed an expiry tick yet.
 		n.lastPropTs = n.lastLogTs
 	}
@@ -235,9 +244,13 @@ func (n *Node) failAll(ps []*proposal, o Outcome) {
 	}
 }
 
-// clusterNow is the leader's clock for new entries: the wall clock read once
-// when it became leader (but never behind the log), advanced by the
-// monotonic clock, so that steps of the wall clock do not affect it.
+var processStart = time.Now()
+
+// LocalTime keeps the persisted Unix time base but ignores wall clock
+// steps during this process, including those just before an election.
+func LocalTime() int64 { return processStart.UnixNano() + int64(time.Since(processStart)) }
+
+// clusterNow advances monotonically from at least the inherited log clock.
 func (n *Node) clusterNow() int64 { return n.leaderBase + int64(time.Since(n.leaderMono)) }
 
 // stampTs returns the time for a new entry: never behind an earlier one.
@@ -250,8 +263,8 @@ func (n *Node) stampTs() int64 {
 // propose appends client writes on the leader, stamped with the leader's
 // clock, and registers who waits for each entry.
 func (n *Node) propose(ps []*proposal) {
-	if n.pub.Role != raft.RoleLeader {
-		n.failAll(ps, Outcome{Kind: NotLeader, Hint: n.hint(n.pub.Leader)})
+	if s := n.r.Soft(); s.Role != raft.RoleLeader || n.pub.Role != raft.RoleLeader || s.Term != n.pub.Term {
+		n.failAll(ps, Outcome{Kind: NotLeader, Hint: n.hint(s.Lead)})
 		return
 	}
 	if n.r.Transferee() != raft.None {
@@ -282,6 +295,9 @@ func (n *Node) propose(ps []*proposal) {
 	term := n.r.HardState().Term
 	n.mu.Lock()
 	for i, p := range ps {
+		if p.data[0] != opTick {
+			n.lastWrite = first + uint64(i)
+		}
 		if p.done != nil {
 			n.waiters[first+uint64(i)] = &waiter{term: term, done: p.done, deadline: p.deadline}
 		}
@@ -334,9 +350,52 @@ func (n *Node) maybeTick() {
 
 // read asks the core for a read index; readState answers the request.
 func (n *Node) read(rq *readReq) {
+	if rq.view.node != nil {
+		// Leadership can change between the connection's redirect check
+		// and this turn of the loop. Only snapshot barriers may forward.
+		s := n.r.Soft()
+		if s.Role != raft.RoleLeader || n.pub.Role != raft.RoleLeader || s.Term != n.pub.Term {
+			rq.done(Outcome{Kind: NotLeader, Hint: n.hint(s.Lead)})
+			return
+		}
+		rq.view.At, rq.view.term = max(n.clusterNow(), n.lastPropTs), s.Term
+		rq.tail = n.readTail(rq.key, rq.view.At)
+	}
 	n.nextCtx++
 	n.reads[n.nextCtx] = rq
 	n.r.ReadIndex(n.nextCtx)
+}
+
+// If the volume has filled, an earlier proposal may be stuck behind a
+// refused segment. A read that observes expiry must still make progress
+// when no pending command can change the expired key (REQ-F1-DUR-003).
+func (n *Node) readTail(key []byte, at int64) uint64 {
+	commit := n.r.Committed()
+	if n.lastWrite <= commit || n.applied.Load() < commit ||
+		(n.r.CanPersist() && !n.wal.Full()) || !n.eng.ExpiryDue(key, at) {
+		return n.lastWrite
+	}
+	if n.r.AnyPending(func(e raft.Entry) bool {
+		if e.Type != raft.EntryNormal {
+			return false
+		}
+		c, ok := decodeCommand(e.Data)
+		if !ok {
+			return true
+		}
+		if c.op == opTick {
+			return false
+		}
+		if key != nil {
+			return bytes.Equal(key, c.key)
+		}
+		// A scan may encounter any expired key, including one being
+		// created with a new TTL by another pending command.
+		return c.ttl != 0 || n.eng.ExpiryDue(c.key, at)
+	}) {
+		return n.lastWrite
+	}
+	return commit
 }
 
 // readState continues a read once the core knows its read index.
@@ -350,31 +409,52 @@ func (n *Node) readState(rs raft.ReadState) {
 		rq.done(Outcome{Kind: NotLeader, Hint: n.hint(n.r.Soft().Lead)})
 		return
 	}
-	n.waitApplied(rs.Index, rq.done)
+	n.waitApplied(rs.Index, rq)
 }
 
-// waitApplied calls done once the state machine has applied index.
-func (n *Node) waitApplied(index uint64, done func(Outcome)) {
+// waitApplied also covers a new leader whose inherited TTL writes have
+// committed but have not reached the engine yet.
+func (n *Node) waitApplied(index uint64, rq *readReq) {
 	n.mu.Lock()
-	if n.applied.Load() >= index {
+	if n.applied.Load() < index {
+		heap.Push(&n.readWait, readWaiter{index: index, req: rq})
 		n.mu.Unlock()
-		done(Outcome{Kind: Done})
 		return
 	}
-	heap.Push(&n.readWait, readWaiter{index: index, done: done})
 	n.mu.Unlock()
+	n.finishRead(rq)
+}
+
+func (n *Node) finishRead(rq *readReq) {
+	if !rq.view.Valid() {
+		rq.done(Outcome{Kind: NotLeader, Hint: n.hint(n.status.Load().Leader)})
+		return
+	}
+	if rq.tail > n.applied.Load() {
+		// A write stamped before expiry could still replace the value
+		// conditionally. Never project expiry past such a pending write.
+		// A tick alone cannot change the outcome, even on a full disk.
+		if n.eng.ExpiryDue(rq.key, rq.view.At) {
+			n.waitApplied(rq.tail, rq)
+			return
+		}
+		// Nothing in the applied state has expired. Linearize before
+		// pending proposals without waiting for their disk I/O.
+		rq.view.At = 0
+	}
+	rq.done(Outcome{Kind: Done, View: rq.view})
 }
 
 // releaseReads answers the reads that waited for the applied index.
 func (n *Node) releaseReads(applied uint64) {
-	var ready []func(Outcome)
+	var ready []*readReq
 	n.mu.Lock()
 	for len(n.readWait) > 0 && n.readWait[0].index <= applied {
-		ready = append(ready, heap.Pop(&n.readWait).(readWaiter).done)
+		ready = append(ready, heap.Pop(&n.readWait).(readWaiter).req)
 	}
 	n.mu.Unlock()
-	for _, d := range ready {
-		d(Outcome{Kind: Done})
+	for _, rq := range ready {
+		n.finishRead(rq)
 	}
 }
 
@@ -390,8 +470,24 @@ func (n *Node) sweep() {
 			rq.done(Outcome{Kind: Timeout})
 		}
 	}
+	// A read waiting for an earlier write may outlive the quorum or
+	// the leader that accepted the write. Bound this wait as well.
+	var expiredReads []*readReq
 	var expired []*waiter
 	n.mu.Lock()
+	liveReads := n.readWait[:0]
+	for _, w := range n.readWait {
+		if now.After(w.req.deadline) || !w.req.view.Valid() {
+			expiredReads = append(expiredReads, w.req)
+		} else {
+			liveReads = append(liveReads, w)
+		}
+	}
+	if len(expiredReads) > 0 {
+		clear(n.readWait[len(liveReads):])
+		n.readWait = liveReads
+		heap.Init(&n.readWait)
+	}
 	for idx, w := range n.waiters {
 		if now.After(w.deadline) {
 			delete(n.waiters, idx)
@@ -399,6 +495,9 @@ func (n *Node) sweep() {
 		}
 	}
 	n.mu.Unlock()
+	for _, rq := range expiredReads {
+		rq.done(Outcome{Kind: Timeout})
+	}
 	for _, w := range expired {
 		w.done(Outcome{Kind: Timeout})
 	}

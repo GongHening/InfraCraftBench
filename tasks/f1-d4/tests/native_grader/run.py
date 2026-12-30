@@ -6,9 +6,8 @@
 The grader re-executes itself inside a private user + network + mount
 namespace: the build and every test run without any outside network, node
 addresses are loopback IPs private to the run, and concurrent runs cannot
-collide. Stages follow spec §10.2: 0 static, 2 build, 3 provision,
-4 deploy + readiness gate, 5 suites, 7 summary (6 STM and 8/9 are not part of
-the P1a slice).
+collide. The task adapter in tests/native.py selects the container backend
+for build, deployment, readiness, workload execution and reporting.
 
 With --backend containers the grader instead runs as root on the grading host, and every node is a
 container (cbtools.runtime.containers), with a locally available Docker daemon.
@@ -153,9 +152,7 @@ CLEANUP_S = 120   # after the first alarm a test's cleanup (its finally blocks) 
 
 
 def run_limit(t: dict[str, Any]) -> float:
-    """Wall-clock limit of one run of a test. Generous against tests.yaml timeout_s, which nothing
-    enforced before P1b: it stops hung or runaway tests (a P1b test once ran 19 h), it does not grade
-    speed. The slowest normal run seen so far took 1.6 x timeout_s."""
+    """Bound a stalled run separately from the public latency and recovery deadlines."""
     s = float(t.get("timeout_s") or 1200)
     return max(3 * s, s + 600)
 
@@ -762,8 +759,7 @@ def http_status(url: str) -> int:
 
 
 def raise_nofile() -> None:
-    """Connection tests hold thousands of sockets open in this process; a sudo session in the grading VM
-    starts with the 1024-descriptor default (the P1a host had 1048576)."""
+    """Allow enough open descriptors for concurrent clients, within the host hard limit."""
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1 << 20, 1 << 20))

@@ -15,9 +15,9 @@ initial version is the dataset's initial policy. With `weight_sync.publish_every
 only with published versions, and the job never waits for an unpublished one.
 
 A published version has exactly one content for the life of the job. If the trainer
-recomputes updates after a failure, any version it publishes again must be bitwise equal
-to the version published before; publishing different weights under an existing version
-number is a defect even if the earlier copy was never loaded.
+recomputes updates after a failure or a resume, any version it publishes again must be
+bitwise equal to the version published before; publishing different weights under an
+existing version number is a defect even if the earlier copy was never loaded.
 
 ## Publication protocol
 

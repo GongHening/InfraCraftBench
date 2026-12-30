@@ -88,7 +88,10 @@ the stream; it is never definite.
 `GET /v1/models` lists the alias, the adapter alias and every serving release (`object: "list"`), and
 no other release.
 `GET /healthz` (process alive), `GET /readyz` (200 once every replica of the placement is ready),
-`GET /metrics` (`metrics.md`). These endpoints and the 4xx rejections of Section 5 answer within 10 s.
+`GET /metrics` (`metrics.md`). The readiness of the router does not depend on the billing service or on
+the controller. After a restart the router is ready only when it routes with the weight, the serving
+releases and the session assignments that it had before. These endpoints and the 4xx rejections of
+Section 5 answer within 10 s.
 
 ## 7. Idempotent replay
 
@@ -107,5 +110,17 @@ responses must not claim replay. Replays never touch device state or change the 
 
 A completed replay is not a new admission. It cannot start, refresh or change a session or count
 towards a rollout split. Session expiration and rollout boundaries do not remove completed entries.
-The router can store them under its node's persistent $IDD_DATA_DIR. The durability probe runs
-only after the original calls have completed and settled.
+The router can store them under its node's persistent $IDD_DATA_DIR.
+
+A SIGKILL can hit the router at any time, also while it recovers from an earlier one. What a client
+has seen is durable by then:
+
+- With the first event of a stream: the release of its session, and the body that belongs to its key.
+- With the end of a response (the JSON body or [DONE]): also the response and its usage.
+
+A request that ended earlier, because the client left, the engine failed or the router was killed,
+stays open: a repetition with the same key and body is executed as a new attempt of the same billing
+unit, on the release of its session, and a different body is still a conflict. If the response was
+already complete and stored, the repetition is answered with it. A router that was killed before the
+client had seen anything of the response may have forgotten the request. The usage of a request that
+the client left or the engine cut is durable within 2 s of its end.

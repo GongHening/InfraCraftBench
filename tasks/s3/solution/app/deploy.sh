@@ -10,7 +10,7 @@ case "${1:-}" in
 import ast
 from pathlib import Path
 import sys
-for name in ("idtrain", "juniper_io", "juniper_store", "node"):
+for name in ("device", "idtrain", "juniper_io", "juniper_store", "node"):
     source = Path(sys.argv[1]) / (name + ".py")
     ast.parse(source.read_bytes(), str(source))
 PYCODE

@@ -135,22 +135,26 @@ class RelayTests(unittest.TestCase):
             with self.assertRaises(relay.InfrastructureInvalid):
                 evaluate()
 
-    def test_all_three_relay_seeds_gate_and_legacy_plans_remain_required(self):
+    def test_every_plan_is_required_for_every_seed(self):
         profile = DRIVER["PROFILE"]
-        successes = {r["id"][3:]:{"pass":True} for r in profile["checks"]}
-        trials = {name:({relay.CODE:{"pass":True}} if name.startswith("relay-") else successes.copy())
+        basic = {code:{"pass":True} for code in DRIVER["SUITE"]}
+        trials = {name:{code:{"pass":True} for code in DRIVER["DECIDES"][name.rsplit("-", 1)[0]]}
                   for name in profile["coverage"]["case_ids"]}
-        verdict = lambda: DRIVER["verdict"](successes, trials, None)["status"]
-        self.assertEqual(len(trials), 12)
+        verdict = lambda: DRIVER["verdict"](basic, trials, None)["status"]
+        self.assertEqual(set(trials), {f"{plan}-{seed}" for plan in DRIVER["PLANS"] for seed in profile["seeds"]})
+        self.assertEqual(set().union(*trials.values()), set(DRIVER["CODES"]))
         self.assertEqual(verdict(), "PASS")
-        name = f"relay-{profile['seeds'][0]}"
-        trials[name][relay.CODE] = {"pass":False}
-        self.assertEqual(verdict(), "FAIL")
-        del trials[name]
-        self.assertEqual(verdict(), "INCONCLUSIVE")
-        trials[name] = {relay.CODE:{"pass":True}}
-        trials[f"restart-{profile['seeds'][1]}"]["SAF-001"] = {"pass":False}
-        self.assertEqual(verdict(), "FAIL")
+        for plan, code in (("relay", "RLY-001"), ("control", "DET-003"), ("control", "CTL-001"),
+                           ("interrupt", "ORD-001"), ("restart", "SAF-001")):
+            for seed in profile["seeds"]:
+                name = f"{plan}-{seed}"
+                with self.subTest(trial=name, check=code):
+                    trials[name][code] = {"pass":False}
+                    self.assertEqual(verdict(), "FAIL")
+                    observations = trials.pop(name)
+                    self.assertEqual(verdict(), "INCONCLUSIVE")
+                    trials[name] = {**observations, code:{"pass":True}}
+                    self.assertEqual(verdict(), "PASS")
 
 
 if __name__ == "__main__":

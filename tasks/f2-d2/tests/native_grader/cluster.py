@@ -10,10 +10,11 @@ import subprocess
 import time
 
 from native_grader.context import InfraError
+from native_grader.f2.device import Device
 from native_grader.f2.wire import request
 from cbtools.runtime.containers import ContainerCluster, sh
 from cbtools.runtime.namespace import cpus_spec, parse_cpus
-from cbtools.runtime.simaccel import SIM, Device, OraclePool, oracle_module
+from cbtools.runtime.simaccel import SIM, OraclePool, oracle_module
 
 
 def deployment_salt(depth):

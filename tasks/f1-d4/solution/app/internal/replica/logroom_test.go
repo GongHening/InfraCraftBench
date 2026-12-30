@@ -241,16 +241,119 @@ func TestTTLExpiresAfterLeaderChangeWithoutAnotherWrite(t *testing.T) {
 		t.Fatal("no new leader was elected")
 	}
 	read := make(chan Outcome, 1)
-	leader.Read(func(result Outcome) { read <- result })
-	if result := answer(t, "read barrier", read, 3*time.Second); result.Kind != Done {
+	leader.ReadData(key, func(result Outcome) { read <- result })
+	result := answer(t, "read barrier", read, 3*time.Second)
+	if result.Kind != Done {
 		t.Fatalf("read barrier failed: %+v", result)
 	}
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, _, status, _ := leader.eng.Get(key); status == engine.NotFound {
-			return
+	if _, _, status, _ := leader.eng.GetAt(key, result.View.At); status != engine.NotFound || !result.View.Valid() {
+		t.Fatal("the first successful read after election must already see expiry")
+	}
+	leader.Write(EncodePut(key, []byte("new"), true, 0, 0, false, 0, 0),
+		func(result Outcome) { put <- result })
+	if o := answer(t, "recreate", put, 2*time.Second); o.Kind != Done || o.Result != engine.OK || o.Version != 2 {
+		t.Fatalf("recreating an expired key must keep its version history: %+v", o)
+	}
+}
+
+// A new leader can confirm its read index before applying an inherited
+// TTL write. Drive both stages without a timer or a writable log.
+func TestReadBarrierExpiry(t *testing.T) {
+	const base = int64(time.Second)
+	key := []byte("k")
+	start := func(readKey []byte, tail uint64) (*Node, chan Outcome) {
+		n := &Node{eng: engine.New(1024)}
+		n.fsm = newFSM(n.eng, nil)
+		n.status.Store(&Status{Role: raft.RoleLeader, Term: 2})
+		ch := make(chan Outcome, 1)
+		n.reads = map[uint64]*readReq{1: {
+			key: readKey, view: ReadView{node: n, term: 2, At: base + int64(300*time.Millisecond)},
+			tail: tail, done: func(o Outcome) { ch <- o },
+		}}
+		n.readState(raft.ReadState{Ctx: 1, Index: 2, OK: true})
+		if len(ch) != 0 {
+			t.Fatal("answered before applying the read index")
+		}
+		put := EncodePut(key, []byte("v"), false, 0, 100, false, 0, 0)
+		stamp(put, base)
+		n.applyEntries([]raft.Entry{
+			{Index: 1, Term: 1, Type: raft.EntryNormal, Data: put},
+			{Index: 2, Term: 2, Type: raft.EntryNoop},
+		})
+		return n, ch
+	}
+	_, other := start([]byte("other"), 3)
+	if o := answer(t, "unrelated read", other, time.Second); o.Kind != Done {
+		t.Fatalf("unrelated read waited for the pending write: %+v", o)
+	}
+	n, ch := start(key, 0)
+	o := answer(t, "read with no tick", ch, time.Second)
+	if o.Kind != Done || !o.View.Valid() {
+		t.Fatalf("unexpected read outcome: %+v", o)
+	}
+	if _, _, res, _ := n.eng.GetAt(key, o.View.At); res != engine.NotFound {
+		t.Fatal("GET returned an expired value")
+	}
+	if n.fsm.clock.Load() != base {
+		t.Fatal("a read advanced the replicated clock")
+	}
+	// A full volume can hold a previously admitted write indefinitely.
+	// Only an unrelated write may be skipped when projecting expiry.
+	n.lastWrite = 3
+	for _, tc := range []struct {
+		pending string
+		want    uint64
+	}{{"other", 2}, {"k", 3}} {
+		cmd := EncodeDelete([]byte(tc.pending), false, 0, false, 0, 0)
+		stamp(cmd, base+int64(50*time.Millisecond))
+		n.r = raft.New(raft.Options{ID: "n", ElectionTicks: 10}, raft.Restored{
+			SnapIndex: 2, SnapTerm: 2, First: 3, Last: 3, Committed: 2, Applied: 2, Voters: []string{"n"},
+			Tail: []raft.Entry{{Index: 3, Term: 2, Type: raft.EntryNormal, Data: cmd}},
+		})
+		n.r.SetFull(true)
+		for _, k := range [][]byte{key, nil} {
+			if tail := n.readTail(k, o.View.At); tail != tc.want {
+				t.Fatalf("pending %q, read %q: waiting through %d, want %d", tc.pending, k, tail, tc.want)
+			}
 		}
 	}
-	t.Fatal("the expired key remained live on the new leader with no intervening writes")
+	n.status.Store(&Status{Role: raft.RoleFollower, Term: 3})
+	if o.View.Valid() {
+		t.Fatal("a queued response kept its authority after stepdown")
+	}
+
+	// A conditional overwrite proposed while the value was live can
+	// commit late. An intervening NOT_FOUND would be impossible.
+	n, ch = start(key, 3)
+	if len(ch) != 0 {
+		t.Fatal("projected expiry through a pending write")
+	}
+	put := EncodePut(key, []byte("replacement"), true, 1, 0, false, 0, 0)
+	stamp(put, base+int64(50*time.Millisecond))
+	n.applyEntries([]raft.Entry{{Index: 3, Term: 2, Type: raft.EntryNormal, Data: put}})
+	o = answer(t, "read after conditional overwrite", ch, time.Second)
+	v, value, res, _ := n.eng.GetAt(key, o.View.At)
+	if o.Kind != Done || res != engine.OK || v != 2 || string(value) != "replacement" {
+		t.Fatalf("delayed write lost: %+v, version %d, value %q, result %d", o, v, value, res)
+	}
+}
+
+func TestDrainReleasesSnapshotWait(t *testing.T) {
+	n := &Node{eng: engine.New(64), drainc: make(chan struct{}), propc: make(chan *proposal, 1)}
+	key := []byte("k")
+	n.eng.Put(key, make([]byte, 32), false, 0, 0)
+	cur := n.eng.BeginSnapshot()
+	defer cur.Close()
+	n.eng.Put(key, []byte("new"), false, 0, 0)
+	if n.eng.SnapPinned() <= n.eng.Capacity()/4 {
+		t.Fatal("snapshot did not pin enough bytes to block admission")
+	}
+	ch := make(chan Outcome, 1)
+	go n.Write(EncodeDelete(key, false, 0, false, 0, 0), func(o Outcome) { ch <- o })
+	n.BeginDrain()
+	if o := answer(t, "draining a blocked request", ch, time.Second); o.Kind != Timeout || len(n.propc) != 0 {
+		t.Fatalf("unexpected outcome or queued proposal while draining: %+v", o)
+	}
 }
 
 // TestWriteWaitsForAPendingLogSegment: the write that finds the log nearly through its segment, with the next one
@@ -329,7 +432,7 @@ func TestWriteGetsNoSpaceWhenTheVolumeRefuses(t *testing.T) {
 	}
 	waitFor("the core to learn that the node cannot persist", func() bool { return !canPersist(n) })
 	rd := make(chan Outcome, 1)
-	n.Read(func(o Outcome) { rd <- o })
+	n.ReadData([]byte("fill00"), func(o Outcome) { rd <- o })
 	if o := answer(t, "a read on a full volume", rd, 2*time.Second); o.Kind != Done {
 		t.Fatalf("read: %+v", o)
 	}

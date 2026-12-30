@@ -1,8 +1,4 @@
-"""Stage 0 static checks (spec §10.2, Appendix G.4) — P1a subset.
-
-Violations make the run score 0 (after human review in production); flags are
-recorded for diagnosis only.
-"""
+"""Inspect the submission before building. Violations block the build. Flags are diagnostic."""
 
 from __future__ import annotations
 

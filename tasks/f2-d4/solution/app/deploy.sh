@@ -17,11 +17,11 @@ case "$sub" in
     cp "$opt/lib/libsimtok.so" .idd-build/lib/
     cp "$opt/share/simtok-v0.merges" .idd-build/share/
     tmp="${TMPDIR:-/tmp}"
-    export GOTOOLCHAIN=local GOWORK=off GOCACHE="${GOCACHE:-$tmp/f2ref-gocache}"
+    export GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOSUMDB=off GOCACHE="${GOCACHE:-$tmp/f2ref-gocache}"
     export CGO_ENABLED=1 CGO_CFLAGS="-O2" CGO_LDFLAGS="-L$opt/lib -Wl,-rpath,\$ORIGIN/../lib"
     # The adapter stages vendor/ from the pinned asset before the offline build.
-    go build -trimpath -mod=vendor -buildvcs=false -o .idd-build/bin/ ./cmd/f2ref-server ./cmd/f2ref-gateway
+    go build -trimpath -mod=vendor -buildvcs=false -o .idd-build/bin/ ./cmd/f2ref-gateway ./cmd/f2ref-worker
     ;;
-  up|status|down) exec python3 -B deploy/cluster.py "$sub" "$@" ;;
+  up|status|down) exec python3 -B deploy/deployctl.py "$sub" "$@" ;;
   *) echo "usage: deploy.sh build | up --inventory F --out F | status --inventory F | down --inventory F" >&2; exit 2 ;;
 esac

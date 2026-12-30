@@ -1,210 +1,364 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package service
 
 import (
-    "bytes"
-    "context"
-    "encoding/json"
-    "errors"
-    "io"
-    "net/http"
-    "sort"
-    "strconv"
-    "strings"
-    "sync"
-    "sync/atomic"
-    "time"
-    "infracraftbench.local/harborstone/internal/store"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
-const bytesPerSecond = 12_000_000
-const wireChunk = 32 * 1024
+const (
+	laneRate  = 20_000_000 // bytes per second
+	laneChunk = 32 << 10
+	movers    = 4 // records that a repair copies at the same time
+)
 
-type pace struct { mu sync.Mutex; next time.Time }
-func (p *pace) wait(ctx context.Context,n int) error {
-    p.mu.Lock()
-    now:=time.Now(); if p.next.Before(now) { p.next=now }
-    start:=p.next; p.next=start.Add(time.Duration(int64(n)*int64(time.Second)/bytesPerSecond)); p.mu.Unlock()
-    wait:=time.Until(start); if wait<=0 { return ctx.Err() }
-    timer:=time.NewTimer(wait); defer timer.Stop()
-    select { case <-ctx.Done(): return ctx.Err(); case <-timer.C:return nil }
-}
-
-type pacedBody struct { ctx context.Context; body io.ReadCloser; budget *pace; count *atomic.Uint64 }
-func (p *pacedBody) Read(b []byte) (int,error) {
-    if len(b)>wireChunk { b=b[:wireChunk] }
-    n,err:=p.body.Read(b)
-    if n>0 {
-        p.count.Add(uint64(n))
-        if e:=p.budget.wait(p.ctx,n); e!=nil { return n,e }
-    }
-    return n,err
-}
-func (p *pacedBody) Close() error { return p.body.Close() }
-func (s *Server) repairReader(ctx context.Context,r io.ReadCloser) io.ReadCloser {
-    return &pacedBody{ctx,r,&s.repairBudget,&s.repairReceived}
+// lane carries the repair traffic of one node. All transfers in both directions share its rate,
+// which stays far below the limit of 50 MB in any second.
+type lane struct {
+	mu             sync.Mutex
+	next           time.Time
+	sent, received atomic.Uint64
 }
 
-func (s *Server) repairRequest(ctx context.Context,url string,input,output any) error {
-    data,err:=json.Marshal(input); if err!=nil { return err }
-    request,err:=http.NewRequestWithContext(ctx,"POST",url,&pacedBody{ctx,io.NopCloser(bytes.NewReader(data)),&s.repairBudget,&s.repairSent})
-    if err!=nil { return err }
-    request.Header.Set("Content-Type","application/json")
-    request.ContentLength=int64(len(data))
-    // Per-transfer context is supplied by the repair job, independently of
-    // foreground RPC timeouts; a large valid object can take multiple seconds.
-    client:=http.Client{Transport:s.client.Transport}
-    res,err:=client.Do(request); if err!=nil { return err }
-    body:=s.repairReader(ctx,res.Body); defer body.Close()
-    if res.StatusCode!=200 { return errors.New("repair peer unavailable") }
-    return json.NewDecoder(io.LimitReader(body,24*1024*1024)).Decode(output)
+// wait takes the turn of n bytes.
+func (l *lane) wait(ctx context.Context, n int) error {
+	l.mu.Lock()
+	start := time.Now()
+	if start.Before(l.next) {
+		start = l.next
+	}
+	l.next = start.Add(time.Duration(n) * time.Second / laneRate)
+	l.mu.Unlock()
+	if pause := time.Until(start); pause > 0 && !sleep(ctx, pause) {
+		return ctx.Err()
+	}
+	return nil
 }
 
-func (s *Server) repairReply(w http.ResponseWriter,r *http.Request,v any) {
-    data,err:=json.Marshal(v); if err!=nil { reply(w,503,fail("IO_ERROR",false,false)); return }
-    w.Header().Set("Content-Type","application/json")
-    body:=&pacedBody{r.Context(),io.NopCloser(bytes.NewReader(data)),&s.repairBudget,&s.repairSent}
-    _,_=io.Copy(w,body)
+// paced passes a stream on at the rate of its lane.
+type paced struct {
+	ctx    context.Context
+	lane   *lane
+	count  *atomic.Uint64
+	stream io.Reader
 }
 
-type listQuery struct {
-    Prefix,After,Target string
-    History bool
-}
-type recordHeader struct {
-    Key string
-    Version uint64
-    SessionKey string `json:",omitempty"`
-    Receipt *Receipt `json:",omitempty"`
-}
-type listPage struct { Rows []recordHeader; After string }
-
-func (s *Server) assigned(key,target string) bool {
-    for _,id:=range s.defaultRoutes()[shard(key)].Replicas {
-        if id==target { return true }
-    }
-    return false
+func (p paced) Read(b []byte) (int, error) {
+	n, err := p.stream.Read(b[:min(len(b), laneChunk)])
+	if n > 0 {
+		p.count.Add(uint64(n))
+		if late := p.lane.wait(p.ctx, n); late != nil {
+			return n, late
+		}
+	}
+	return n, err
 }
 
-func (s *Server) listRecords(w http.ResponseWriter,r *http.Request) {
-    var q listQuery; r.Body=s.repairReader(r.Context(),r.Body)
-    if !decode(w,r,&q) { return }
-    prefix:=q.Prefix
-    if q.History { prefix="session/" }
-    if (q.Prefix!="kv/" && q.Prefix!="obj/") || (q.After!="" && !strings.HasPrefix(q.After,prefix)) || s.node(q.Target).Role!="data" {
-        reply(w,400,fail("INVALID_REQUEST",true,false)); return
-    }
-    rows,err:=s.DB.Page(prefix,q.After); if err!=nil { reply(w,503,fail("IO_ERROR",false,false)); return }
-    page:=listPage{}
-    for key,encoded:=range rows {
-        // Advance even past a page containing only other shards or namespaces.
-        if key>page.After { page.After=key }
-        var meta recordHeader
-        if q.History {
-            var receipt Receipt
-            if json.Unmarshal(encoded,&receipt)!=nil { reply(w,503,fail("IO_ERROR",false,false)); return }
-            // A v0 receipt without a placement key remains available for
-            // legacy lookups. Do not guess its shard from the session ID.
-            if !strings.HasPrefix(receipt.Key,q.Prefix) || !s.assigned(receipt.Key,q.Target) { continue }
-            version,err:=strconv.ParseUint(receipt.Response.Version,10,64)
-            if err!=nil || version==0 { reply(w,503,fail("IO_ERROR",false,false)); return }
-            meta=recordHeader{Key:receipt.Key,Version:version,SessionKey:key,Receipt:&receipt}
-        } else {
-            if !s.assigned(key,q.Target) { continue }
-            if json.Unmarshal(encoded,&meta)!=nil || meta.Key!=key { reply(w,503,fail("IO_ERROR",false,false)); return }
-        }
-        page.Rows=append(page.Rows,meta)
-    }
-    sort.Slice(page.Rows,func(i,j int)bool{return page.Rows[i].Key<page.Rows[j].Key})
-    s.repairReply(w,r,page)
+func (l *lane) out(ctx context.Context) func(io.Reader) io.Reader {
+	return func(r io.Reader) io.Reader { return paced{ctx, l, &l.sent, r} }
 }
 
-func (s *Server) installReceipt(sk string,entry Receipt) error {
-    session:=&s.sessions[stripe(sk)]; session.Lock(); defer session.Unlock()
-    found,err:=s.checkReceipt(sk,entry)
-    if err!=nil || found { return err }
-    data,err:=json.Marshal(entry); if err!=nil { return err }
-    return s.DB.PutPair(sk,data,"",nil)
+func (l *lane) in(ctx context.Context) func(io.Reader) io.Reader {
+	return func(r io.Reader) io.Reader { return paced{ctx, l, &l.received, r} }
 }
 
-func (s *Server) fetchRecord(w http.ResponseWriter,r *http.Request) {
-    var q recordQuery; r.Body=s.repairReader(r.Context(),r.Body)
-    if !decode(w,r,&q) { return }
-    rec,err:=s.read(q.Key)
-    if err!=nil { reply(w,503,fail("UNAVAILABLE",true,true)); return }
-    s.repairReply(w,r,rec)
+// receive reads a request that came in on the lane, reply answers it.
+func (l *lane) receive(req *http.Request, v any) ([]byte, error) {
+	raw, err := readAll(l.in(req.Context())(req.Body), req.ContentLength)
+	if err != nil {
+		return nil, err
+	}
+	return raw, json.Unmarshal(raw, v)
 }
 
-func (s *Server) repair(w http.ResponseWriter,r *http.Request) {
-    var q struct{ Source,Prefix string }
-    if !decode(w,r,&q) { return }
-    src:=s.node(q.Source)
-    if src.Role!="data" || src.ID==s.Self.ID || (q.Prefix!="kv/" && q.Prefix!="obj/") { reply(w,400,fail("INVALID_REQUEST",true,false)); return }
-    s.repairMu.Lock(); defer s.repairMu.Unlock()
-    copied:=0
-    // Rebuild from a data peer even when the original gateway and its
-    // outbox are gone. Receipt repair is a separate pass: matching the
-    // latest version says nothing about earlier operations on this key.
-    for _,history:=range []bool{false,true} {
-        query:=listQuery{Prefix:q.Prefix,Target:s.Self.ID,History:history}
-        for {
-            var page listPage
-            if err:=s.repairRequest(r.Context(),src.URL+"/internal/repair/list",query,&page); err!=nil {
-                reply(w,503,fail("UNAVAILABLE",true,true)); return
-            }
-            if page.After=="" { break }
-            if page.After<=query.After { reply(w,503,fail("IO_ERROR",false,false)); return }
-            for _,item:=range page.Rows {
-                if !strings.HasPrefix(item.Key,q.Prefix) || !s.assigned(item.Key,s.Self.ID) || item.Version==0 ||
-                    history!=(item.Receipt!=nil) || (history && (!strings.HasPrefix(item.SessionKey,"session/") ||
-                    item.Receipt.Key!=item.Key || item.Receipt.Response.Version!=strconv.FormatUint(item.Version,10))) {
-                    reply(w,503,fail("IO_ERROR",false,false)); return
-                }
-                local,err:=s.read(item.Key)
-                if err!=nil && !errors.Is(err,store.ErrMissing) { reply(w,503,fail("IO_ERROR",false,false)); return }
-                // A write may arrive at the source between the two scans.
-                // Cover that version before publishing its receipt locally.
-                if local.Version<item.Version {
-                    var rec Record
-                    if err:=s.repairRequest(r.Context(),src.URL+"/internal/repair/fetch",recordQuery{Key:item.Key},&rec); err!=nil || rec.Key!=item.Key || rec.Version<item.Version {
-                        reply(w,503,fail("UNAVAILABLE",true,true)); return
-                    }
-                    if err:=s.install(rec); err!=nil { reply(w,503,fail("IO_ERROR",false,false)); return }
-                    local=rec
-                    copied++
-                }
-                if history {
-                    if local.Version==item.Version && (local.SessionKey!=item.SessionKey || local.Digest!=item.Receipt.Digest || local.Response!=item.Receipt.Response) {
-                        reply(w,503,fail("IO_ERROR",false,false)); return
-                    }
-                    if err:=s.installReceipt(item.SessionKey,*item.Receipt); err!=nil { reply(w,503,fail("IO_ERROR",false,false)); return }
-                }
-            }
-            query.After=page.After
-        }
-    }
-    reply(w,200,map[string]any{"status":"ok","records":copied})
+func (l *lane) reply(w http.ResponseWriter, req *http.Request, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = io.Copy(w, l.out(req.Context())(bytes.NewReader(body)))
 }
 
-// A missed third durable copy is journalled at the gateway before it acknowledges
-// the quorum. Replay is idempotent and uses the same repair ingress as manual jobs.
-func (s *Server) deliverBacklog(ctx context.Context) {
-    ticker:=time.NewTicker(time.Second); defer ticker.Stop()
-    cursor:=""
-    for {
-        select { case <-ctx.Done():return; case <-ticker.C: }
-        rows,err:=s.DB.Page("outbox/",cursor); if err!=nil || len(rows)==0 { cursor=""; continue }
-        keys:=make([]string,0,len(rows)); for key:=range rows { keys=append(keys,key) }; sort.Strings(keys)
-        for _,key:=range keys {
-            if ctx.Err()!=nil { return }
-            var rec Record; parts:=strings.SplitN(key,"/",3)
-            if len(parts)!=3 || json.Unmarshal(rows[key],&rec)!=nil { continue }
-            var result Response
-            request,cancel:=context.WithTimeout(ctx,10*time.Second)
-            err:=s.repairRequest(request,s.node(parts[1]).URL+"/internal/repair/apply",rec,&result)
-            cancel()
-            if err==nil && result.Status=="ok" { _=s.DB.Delete(key) }
-            cursor=key
-        }
-    }
+// apply stores a record that this node has missed.
+func (r *replica) apply(w http.ResponseWriter, req *http.Request) {
+	var h Header
+	raw, err := r.lane.receive(req, &h)
+	if err == nil {
+		err = r.install(req.Context(), h, raw)
+	}
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	r.lane.reply(w, req, []byte("{}"))
+}
+
+// fetch returns a record to a node that repairs itself.
+func (r *replica) fetch(w http.ResponseWriter, req *http.Request) {
+	var q query
+	_, err := r.lane.receive(req, &q)
+	var raw []byte
+	if err == nil {
+		raw, err = r.db.Get(q.Key)
+	}
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	r.lane.reply(w, req, raw)
+}
+
+// listing asks for one page of what a node holds for a target: the headers of its records, or its
+// receipts.
+type listing struct {
+	Prefix   string `json:"prefix"`
+	Target   string `json:"target"`
+	Receipts bool   `json:"receipts"`
+	After    string `json:"after"`
+}
+
+type page struct {
+	After    string     `json:"after"` // the last row that was looked at, empty at the end
+	Records  []Header   `json:"records,omitempty"`
+	Receipts []tokenRow `json:"receipts,omitempty"`
+}
+
+type tokenRow struct {
+	Token   string  `json:"token"`
+	Receipt Receipt `json:"receipt"`
+}
+
+func (r *replica) list(w http.ResponseWriter, req *http.Request) {
+	var q listing
+	if _, err := r.lane.receive(req, &q); err != nil {
+		refuse(w, err)
+		return
+	}
+	found, err := r.collect(q)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	body, err := json.Marshal(found)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	r.lane.reply(w, req, body)
+}
+
+func (r *replica) collect(q listing) (found page, err error) {
+	prefix := q.Prefix
+	if q.Receipts {
+		prefix = "session/"
+	}
+	rows, err := r.db.Page(prefix, q.After, 256)
+	if err != nil {
+		return found, err
+	}
+	for _, row := range rows {
+		found.After = row.Key
+		if q.Receipts {
+			var receipt Receipt
+			if err := json.Unmarshal(row.Value, &receipt); err != nil {
+				return found, fmt.Errorf("%s: %w", row.Key, err)
+			}
+			// A receipt of v0 does not name its key, so nobody can tell which nodes should have
+			// it. The gateway still finds it here.
+			if strings.HasPrefix(receipt.Key, q.Prefix) && r.assigned(receipt.Key, q.Target) {
+				found.Receipts = append(found.Receipts, tokenRow{row.Key, receipt})
+			}
+			continue
+		}
+		if !r.assigned(row.Key, q.Target) {
+			continue
+		}
+		var h Header
+		if err := json.Unmarshal(row.Value, &h); err != nil {
+			return found, fmt.Errorf("%s: %w", row.Key, err)
+		}
+		found.Records = append(found.Records, Header{Key: row.Key, Version: h.Version, Fence: h.Fence})
+	}
+	return found, nil
+}
+
+// repair brings this node up to date with another replica. It answers when all copies are durable.
+func (r *replica) repair(w http.ResponseWriter, req *http.Request) {
+	var q struct {
+		Source string `json:"source"`
+		Prefix string `json:"prefix"`
+	}
+	if !decode(w, req, &q) {
+		return
+	}
+	source := r.node(q.Source)
+	if source.Role != "data" || source.ID == r.Self.ID || q.Prefix != "kv/" && q.Prefix != "obj/" {
+		reply(w, http.StatusBadRequest, fail("INVALID_REQUEST", true, false))
+		return
+	}
+	var copied atomic.Uint64
+	unlock, err := r.repairs.lock(req.Context(), "repair")
+	if err == nil {
+		defer unlock()
+		err = r.pull(req.Context(), source, q.Prefix, &copied)
+	}
+	if err != nil {
+		log.Printf("repair of %s from %s: %v", q.Prefix, source.ID, err)
+		reply(w, http.StatusServiceUnavailable, fail("UNAVAILABLE", false, true))
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"status": "ok", "records": copied.Load()})
+}
+
+// pull copies the current records and then the receipts. The receipts need a pass of their own:
+// a record that is up to date says nothing about the earlier mutations of its key.
+func (r *replica) pull(ctx context.Context, source Node, prefix string, copied *atomic.Uint64) error {
+	for _, receipts := range []bool{false, true} {
+		q := listing{Prefix: prefix, Target: r.Self.ID, Receipts: receipts}
+		for {
+			answer, err := r.ask(ctx, source.URL+"/internal/repair/list", q)
+			if err != nil {
+				return err
+			}
+			var found page
+			if err := json.Unmarshal(answer, &found); err != nil {
+				return err
+			}
+			if found.After == "" {
+				break
+			}
+			if found.After <= q.After {
+				return errors.New("the source repeats itself")
+			}
+			q.After = found.After
+			err = each(ctx, found.Records, func(ctx context.Context, theirs Header) error {
+				return r.catchUp(ctx, source, theirs, copied)
+			})
+			if err != nil {
+				return err
+			}
+			err = each(ctx, found.Receipts, func(ctx context.Context, theirs tokenRow) error {
+				return r.restore(ctx, source, theirs, copied)
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ask sends a request to another node on the repair lane.
+func (r *replica) ask(ctx context.Context, url string, input any) ([]byte, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return r.exchange(ctx, url, body, r.lane.out(ctx), r.lane.in(ctx))
+}
+
+// catchUp copies a record if the source has a newer one.
+func (r *replica) catchUp(ctx context.Context, source Node, theirs Header, copied *atomic.Uint64) error {
+	unlock, err := r.keys.lock(ctx, theirs.Key)
+	if err != nil {
+		return err
+	}
+	have, err := r.header(theirs.Key)
+	unlock()
+	if err != nil || theirs.compare(have) <= 0 {
+		return err
+	}
+	raw, err := r.ask(ctx, source.URL+"/internal/repair/fetch", query{Key: theirs.Key})
+	if err != nil {
+		return err
+	}
+	var h Header
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return err
+	}
+	if h.SessionKey != "" {
+		if _, err := r.holds(h.SessionKey, h.receipt()); err != nil {
+			return err
+		}
+	}
+	copied.Add(1)
+	return r.install(ctx, h, raw)
+}
+
+// restore copies a receipt if its mutation is part of the history of the local record. The others
+// belong to mutations that have lost their version, and stay behind.
+func (r *replica) restore(ctx context.Context, source Node, theirs tokenRow, copied *atomic.Uint64) error {
+	receipt := theirs.Receipt
+	// If the mutation came after the pass over the records, its record comes first.
+	latest := Header{Key: receipt.Key, Version: receipt.version(), Fence: receipt.Origin}
+	if err := r.catchUp(ctx, source, latest, copied); err != nil {
+		return err
+	}
+	unlock, err := r.keys.lock(ctx, receipt.Key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	have, err := r.header(receipt.Key)
+	if err != nil || !have.includes(receipt) {
+		return err
+	}
+	if held, err := r.holds(theirs.Token, receipt); err != nil || held {
+		return err
+	}
+	return r.db.Write(row(theirs.Token, receipt))
+}
+
+// holds reports whether the node has a receipt already. It fails if the node has the receipt of a
+// different request for the same session and sequence: no copy may decide which of them is right.
+func (r *replica) holds(token string, theirs Receipt) (bool, error) {
+	var ours Receipt
+	if err := load(r.db, token, &ours); err != nil {
+		return false, err
+	}
+	if ours.Digest != "" && ours.Digest != theirs.Digest {
+		return false, fmt.Errorf("different receipts for %s", token)
+	}
+	return ours == theirs, nil
+}
+
+// each runs a function for all items on a few workers. The first error stops the others.
+func each[T any](ctx context.Context, items []T, work func(context.Context, T) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	queue := make(chan T, len(items))
+	for _, item := range items {
+		queue <- item
+	}
+	close(queue)
+	var workers sync.WaitGroup
+	for i := 0; i < min(movers, len(items)); i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for item := range queue {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := work(ctx, item); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+	return context.Cause(ctx)
 }

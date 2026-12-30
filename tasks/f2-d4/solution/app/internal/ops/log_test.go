@@ -34,7 +34,7 @@ func lines(t *testing.T, b *bytes.Buffer) []map[string]any {
 // Every line has exactly the fields of observability.md Section 4: ts (RFC 3339, UTC, milliseconds), level, service, node, msg.
 func TestLoggerFields(t *testing.T) {
 	var b bytes.Buffer
-	log := newLogger(&b, "f2ref", "n1", slog.LevelDebug)
+	log := NewLogger(&b, "f2ref", "n1", slog.LevelDebug)
 	before := time.Now().Add(-time.Second)
 	log.Debug("d")
 	log.Info("started", "listen", "127.0.1.1:8000", "blocks", 1344)
@@ -70,7 +70,7 @@ func TestLoggerFields(t *testing.T) {
 
 func TestLoggerLevelFilter(t *testing.T) {
 	var b bytes.Buffer
-	log := newLogger(&b, "f2ref", "", slog.LevelWarn)
+	log := NewLogger(&b, "f2ref", "", slog.LevelWarn)
 	log.Debug("no")
 	log.Info("no")
 	log.Warn("yes")
@@ -83,7 +83,7 @@ func TestLoggerLevelFilter(t *testing.T) {
 // A line is written by one Write, so concurrent loggers never interleave.
 func TestLoggerLinesDoNotInterleave(t *testing.T) {
 	var b bytes.Buffer
-	log := newLogger(&lockedWriter{w: &b}, "f2ref", "n1", slog.LevelInfo)
+	log := NewLogger(&lockedWriter{w: &b}, "f2ref", "n1", slog.LevelInfo)
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -119,21 +119,6 @@ func TestLevelName(t *testing.T) {
 	} {
 		if got := levelName(l); got != want {
 			t.Errorf("levelName(%v) = %q, want %q", l, got, want)
-		}
-	}
-}
-
-func TestParseLevel(t *testing.T) {
-	for in, want := range map[string]slog.Level{
-		"debug": slog.LevelDebug, "INFO": slog.LevelInfo, " warn ": slog.LevelWarn, "Warning": slog.LevelWarn, "error": slog.LevelError,
-	} {
-		if got, err := ParseLevel(in); err != nil || got != want {
-			t.Errorf("ParseLevel(%q) = %v, %v; want %v", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"", "trace", "fatal", "info+2"} {
-		if _, err := ParseLevel(in); err == nil {
-			t.Errorf("ParseLevel(%q) did not fail", in)
 		}
 	}
 }

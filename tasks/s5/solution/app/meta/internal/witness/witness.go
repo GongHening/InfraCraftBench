@@ -11,16 +11,43 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
 
-// Lease is the durable witness record.
+// featureEC is required to hold the lease while EC state exists.
+const featureEC = "ec-rs63-v1"
+
+// Lease is the durable witness record. OutOfSync names a member that may not take over
+// because it misses acknowledged records. ECState is set while objects have fragments.
 type Lease struct {
 	Holder    string `json:"holder"`
 	Epoch     uint64 `json:"epoch,string"`
 	Expires   int64  `json:"expires_unix_ms"`
 	OutOfSync string `json:"out_of_sync,omitempty"`
+	ECState   bool   `json:"ec_state,omitempty"`
+	Serial    uint64 `json:"serial,omitempty"`
+}
+
+// Request asks for a new lease or renews the current one. A 1.4 member sends only Node,
+// Epoch and TTLms. The holder may change OutOfSync and ECState together with a renewal.
+type Request struct {
+	Node      string   `json:"node"`
+	Epoch     uint64   `json:"epoch,string"`
+	TTLms     int64    `json:"ttl_ms"`
+	Features  []string `json:"features,omitempty"`
+	Serial    uint64   `json:"serial,omitempty"`
+	OutOfSync *string  `json:"out_of_sync,omitempty"`
+	ECState   *bool    `json:"ec_state,omitempty"`
+}
+
+type reply struct {
+	Holder      string `json:"holder"`
+	Epoch       uint64 `json:"epoch,string"`
+	ExpiresInMS int64  `json:"expires_in_ms"`
+	OutOfSync   string `json:"out_of_sync,omitempty"`
+	ECState     bool   `json:"ec_state,omitempty"`
 }
 
 // Server grants and renews leases.
@@ -33,6 +60,9 @@ type Server struct {
 // NewServer loads the lease record from dir.
 func NewServer(dir string) (*Server, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := syncDir(filepath.Dir(dir)); err != nil {
 		return nil, err
 	}
 	s := &Server{path: filepath.Join(dir, "lease.json")}
@@ -48,20 +78,6 @@ func NewServer(dir string) (*Server, error) {
 	return s, nil
 }
 
-type request struct {
-	Node      string  `json:"node"`
-	Epoch     uint64  `json:"epoch,string"`
-	TTLms     int64   `json:"ttl_ms"`
-	OutOfSync *string `json:"out_of_sync,omitempty"`
-}
-
-type reply struct {
-	Holder      string `json:"holder"`
-	Epoch       uint64 `json:"epoch,string"`
-	ExpiresInMS int64  `json:"expires_in_ms"`
-	OutOfSync   string `json:"out_of_sync,omitempty"`
-}
-
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/healthz":
@@ -72,7 +88,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, toReply(cur))
 	case r.URL.Path == "/v1/lease" && r.Method == http.MethodPost:
-		var req request
+		var req Request
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.Node == "" || req.TTLms <= 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_ARGUMENT"})
 			return
@@ -84,21 +100,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) acquire(req request) (int, reply) {
+func (s *Server) acquire(req Request) (int, reply) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UnixMilli()
-	renew := req.Node == s.cur.Holder && req.Epoch == s.cur.Epoch && s.cur.Expires > now
+	// The holder numbers its requests: one that was delayed on the way must not undo what a
+	// later one recorded.
+	renew := req.Node == s.cur.Holder && req.Epoch == s.cur.Epoch && s.cur.Expires > now && req.Serial >= s.cur.Serial
 	takeover := s.cur.Expires <= now && req.Epoch > s.cur.Epoch && req.Node != s.cur.OutOfSync
-	if !renew && !takeover {
+	capable := !s.cur.ECState || slices.Contains(req.Features, featureEC)
+	update := req.OutOfSync != nil || req.ECState != nil
+	if !renew && !takeover || !capable || update && !renew || req.OutOfSync != nil && *req.OutOfSync == req.Node {
 		return http.StatusConflict, toReply(s.cur)
 	}
-	next := Lease{Holder: req.Node, Epoch: req.Epoch, Expires: now + req.TTLms, OutOfSync: s.cur.OutOfSync}
+	next := Lease{Holder: req.Node, Epoch: req.Epoch, Expires: now + req.TTLms, OutOfSync: s.cur.OutOfSync,
+		ECState: s.cur.ECState, Serial: req.Serial}
 	if req.OutOfSync != nil {
-		if !renew || *req.OutOfSync == req.Node {
-			return http.StatusConflict, toReply(s.cur)
-		}
 		next.OutOfSync = *req.OutOfSync
+	}
+	if req.ECState != nil {
+		next.ECState = *req.ECState
 	}
 	if err := s.persist(next); err != nil {
 		return http.StatusServiceUnavailable, toReply(s.cur)
@@ -108,11 +129,8 @@ func (s *Server) acquire(req request) (int, reply) {
 }
 
 func toReply(l Lease) reply {
-	left := l.Expires - time.Now().UnixMilli()
-	if left < 0 {
-		left = 0
-	}
-	return reply{Holder: l.Holder, Epoch: l.Epoch, ExpiresInMS: left, OutOfSync: l.OutOfSync}
+	left := max(0, l.Expires-time.Now().UnixMilli())
+	return reply{Holder: l.Holder, Epoch: l.Epoch, ExpiresInMS: left, OutOfSync: l.OutOfSync, ECState: l.ECState}
 }
 
 func (s *Server) persist(l Lease) error {
@@ -139,7 +157,11 @@ func (s *Server) persist(l Lease) error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(s.path))
+	return syncDir(filepath.Dir(s.path))
+}
+
+func syncDir(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -159,17 +181,10 @@ type Client struct {
 	HTTP *http.Client
 }
 
-// Acquire requests or renews the lease. ok is false when another member holds it.
-func (c *Client) Acquire(node string, epoch uint64, ttl time.Duration) (bool, Lease, error) {
-	return c.acquire(node, epoch, ttl, nil)
-}
-
-func (c *Client) SetOutOfSync(node string, epoch uint64, ttl time.Duration, peer string) (bool, Lease, error) {
-	return c.acquire(node, epoch, ttl, &peer)
-}
-
-func (c *Client) acquire(node string, epoch uint64, ttl time.Duration, outOfSync *string) (bool, Lease, error) {
-	body, err := json.Marshal(request{Node: node, Epoch: epoch, TTLms: ttl.Milliseconds(), OutOfSync: outOfSync})
+// Acquire requests or renews the lease. granted is false when the witness refused; the
+// returned lease is the witness's record in both cases.
+func (c *Client) Acquire(req Request) (granted bool, lease Lease, err error) {
+	body, err := json.Marshal(req)
 	if err != nil {
 		return false, Lease{}, err
 	}
@@ -178,19 +193,11 @@ func (c *Client) acquire(node string, epoch uint64, ttl time.Duration, outOfSync
 		return false, Lease{}, err
 	}
 	defer resp.Body.Close()
-	var rep reply
-	if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
-		return false, Lease{}, err
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
+		return false, Lease{}, fmt.Errorf("witness replied %d", resp.StatusCode)
 	}
-	lease := Lease{Holder: rep.Holder, Epoch: rep.Epoch, Expires: time.Now().UnixMilli() + rep.ExpiresInMS, OutOfSync: rep.OutOfSync}
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return true, lease, nil
-	case http.StatusConflict:
-		return false, lease, nil
-	default:
-		return false, lease, fmt.Errorf("witness replied %d", resp.StatusCode)
-	}
+	lease, err = readLease(resp.Body)
+	return err == nil && resp.StatusCode == http.StatusOK, lease, err
 }
 
 // Current returns the witness's view of the lease.
@@ -200,9 +207,17 @@ func (c *Client) Current() (Lease, error) {
 		return Lease{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Lease{}, fmt.Errorf("witness replied %d", resp.StatusCode)
+	}
+	return readLease(resp.Body)
+}
+
+func readLease(body io.Reader) (Lease, error) {
 	var rep reply
-	if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
+	if err := json.NewDecoder(body).Decode(&rep); err != nil {
 		return Lease{}, err
 	}
-	return Lease{Holder: rep.Holder, Epoch: rep.Epoch, Expires: time.Now().UnixMilli() + rep.ExpiresInMS, OutOfSync: rep.OutOfSync}, nil
+	return Lease{Holder: rep.Holder, Epoch: rep.Epoch, Expires: time.Now().UnixMilli() + rep.ExpiresInMS,
+		OutOfSync: rep.OutOfSync, ECState: rep.ECState}, nil
 }

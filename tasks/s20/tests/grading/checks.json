@@ -257,6 +257,21 @@
     "method": "replay"
   },
   {
+    "id": "S20-CKP-001",
+    "requirements": [
+      "REQ-S20-CKP-001"
+    ],
+    "gate": true,
+    "description": "Damaged checkpoints",
+    "procedure": "Driver runs a 40-step W=4 job that saves every 5 steps and keeps 2 checkpoints. It SIGKILLs all ranks after step 16 or 17, flips a bit in the model file of the newest checkpoint directory, truncates the manifest of every older one and relaunches. It SIGKILLs all ranks again after step 6 or 7 and relaunches. It copies every commit, also a second one of the same step, and lists the job directory at the end. Grader compares the attempts, commits and loader states with each other and with the reference.",
+    "expected": "The second attempt starts at step 0 and the third one resumes from the newest commit of the second. Every damaged step is committed again. Each commit has a valid manifest for the job, step, writing attempt, world size and files. All commits of a step hold identical model and optimizer tensors. Recomputed steps have identical sids, token digests and loss bits, and the trajectory and all loader states equal the reference. The finished job keeps exactly its newest 2 checkpoints.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_train:damaged_checkpoints",
+    "method": "replay"
+  },
+  {
     "id": "S20-STA-001",
     "requirements": [
       "REQ-S20-STA-001"
@@ -330,6 +345,21 @@
       52007
     ],
     "entrypoint": "verify_faults:fallback",
+    "method": "evidence"
+  },
+  {
+    "id": "S20-FLT-004",
+    "requirements": [
+      "REQ-S20-FLT-004"
+    ],
+    "gate": true,
+    "description": "Slow path to a healthy worker, starved trainers",
+    "procedure": "Driver throttles all trainer nodes to 5% CPU for 60 s. Later, from the end of step 80 to the end of step 180, the relay holds every fetch response of one worker for 1.5 s and leaves the worker itself alone. Grader reduces /v1/workers and metric scrapes, proxy fetch logs and the final trajectory.",
+    "expected": "All workers stay up while only the trainers are throttled. The affected worker is reported slow before any rank ends step 160 and worker_slow reassignments increase. For fetches started more than 5 s after the first slow report and before the slow path ends, at most 10% of received samples come from that worker. After the slow path ends and before the last rank exits, the worker returns to up and serves a complete fetch. Each response lists all four workers exactly once. No other worker leaves the state up. Trajectory exact.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_faults:slow_path",
     "method": "evidence"
   },
   {
@@ -431,8 +461,8 @@
     ],
     "gate": true,
     "description": "Metric contract and reconciliation",
-    "procedure": "Grader checks the families in the final conformance scrape and in one scrape of every worker after the error-contract fetches, and reconciles the scrapes of the clean, worker-kill, fallback and coord-restart cases with the fault timeline.",
-    "expected": "The seven mandatory coordinator families have the specified types and labels. Both worker families are counters with exactly their label, with positive values for every source and for codes 200, 400, 404 and 409. No service exports wren_samples_total. Fallback and worker_slow counts stay unchanged in the clean case, worker_up and worker_lost follow each kill, fallback samples increase during the freeze, counters are monotonic across restarts and wren_coordinator_restarts_total rises by exactly 2.",
+    "procedure": "Grader checks the families in the final conformance scrape and in one scrape of every worker after the error-contract fetches, reconciles the scrapes of the clean, worker-kill, fallback and coord-restart cases with the fault timeline, and looks up every audited sample of the clean and fallback cases in the proxy log of the same trainer process.",
+    "expected": "The seven mandatory coordinator families have the specified types and labels. Both worker families are counters with exactly their label, with positive values for every source and for codes 200, 400, 404 and 409. No service exports wren_samples_total. Fallback and worker_slow counts stay unchanged in the clean case, where a valid worker response precedes every consumed sample. worker_up and worker_lost follow each kill. Fallback samples increase during the freeze by at least the number of consumed samples that no worker had delivered. Counters are monotonic across restarts and wren_coordinator_restarts_total rises by exactly 2.",
     "seeds": [
       52007
     ],
@@ -506,13 +536,28 @@
     ],
     "gate": true,
     "description": "Per-source epoch transition and cold replay",
-    "procedure": "Inject a complete A response for the same B IDs. Kill W4 after crossing a source boundary, restore at W2 with every worker frozen, then thaw. Compare audits, captured fetches, loader probes, snapshots and two-store Gloo replay.",
-    "expected": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Complete the first four B steps while workers are frozen, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
+    "procedure": "Inject a complete A response for the same B IDs. Kill W4 after crossing a source boundary, restore at W2 with the coordinator killed and every worker frozen, then restart and thaw them after the first four B steps of every rank or after 240 s. Compare audits, captured fetches, the fallback counter before the outage and after the training, loader probes, snapshots and two-store Gloo replay.",
+    "expected": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Start the new attempt and complete the first four B steps while the coordinator is down and every worker is frozen, report the samples packed meanwhile once the coordinator is back, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
     "seeds": [
       52007
     ],
     "entrypoint": "verify_revision:trajectory",
     "method": "replay"
+  },
+  {
+    "id": "S20-REV-003",
+    "requirements": [
+      "REQ-S20-REV-003"
+    ],
+    "gate": true,
+    "description": "Contended and interrupted publication",
+    "procedure": "Driver makes B visible and brings up one fresh deployment per round. In the first round it sends two different valid proposals four times each at once and SIGKILLs the coordinator after the last answer. In the other rounds it SIGKILLs the coordinator after a seeded part of the usual publication time, after the first, second and third change in its state directory, and right after the answer. In the round with the seeded moment a loader probe waits at its boundary. After every kill it restarts the coordinator, and reads the receipt and both plans. In the later rounds it then sends a proposal and reads them again: the same proposal when it is published or the loader waits for it, otherwise the other one.",
+    "expected": "Exactly one proposal is accepted: its copies all get the same 200 result, the others 409 REVISION_CONFLICT. After every restart plan A is back and the publication is complete or absent, complete when it had been acknowledged. The proposal after the restart gets its 200 result and is complete, also the other one where nothing was published. The loader delivers its 16 batches and one state before the boundary and nothing else until the publication, then the reference batches and states.",
+    "seeds": [
+      52007
+    ],
+    "entrypoint": "verify_revision:publication_crashes",
+    "method": "behavior"
   },
   {
     "id": "S20-OBS-001",

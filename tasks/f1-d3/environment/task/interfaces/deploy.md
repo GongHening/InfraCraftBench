@@ -220,12 +220,15 @@ if and only if `ready` is true.
 - The grader may also send SIGTERM to a server process directly to test graceful shutdown
   (REQ-F1-OPS-001); when it does, the service is not restarted even with `restart: on-failure` if it
   exits with code 0.
+- Clients of every kind listed in Section 5 of the spec may be connected at that moment, and none of them
+  has to close its connection first (REQ-F1-OPS-002).
 - The grader may kill server processes with SIGKILL at any time and may simulate a power loss
-  (`FAQ.md`, FAQ-08). Afterwards it restarts every service through the node agent with the same
-  command and environment, unless the agent has already restarted it (`restart: on-failure`), and
-  waits for readiness. The server MUST be ready within 90 s of that restart (REQ-F1-REC-001) or, where
-  REQ-F1-REC-004 allows it, have exited with code 3. For the shorter bound of REQ-F1-REC-002 the grader
-  counts from the moment it kills the processes.
+  (`FAQ.md`, FAQ-08), also while the server still recovers from an earlier fault (REQ-F1-REC-005).
+  Afterwards it restarts every service through the node agent with the same command and environment,
+  unless the agent has already restarted it (`restart: on-failure`), and waits for readiness. The data
+  volume may be full at that moment. The server MUST be ready within 90 s of that restart
+  (REQ-F1-REC-001) or, where REQ-F1-REC-004 allows it, have exited with code 3. For the shorter bound of
+  REQ-F1-REC-002 the grader counts from the moment it kills the processes.
 - Exit code 3 means a server process refused to start because it detected corruption
   (REQ-F1-REC-004); exit code 4 means it stopped after a failed fsync (REQ-F1-DUR-005). The grader
   records both and does not restart a process that exited with code 3. Before the grader changes the

@@ -6,7 +6,6 @@ demonstrably broke it (FAIL). Never use bare assert for predicates: python -O wo
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 import re
@@ -16,8 +15,10 @@ from pathlib import Path
 
 NS = 1_000_000_000
 MS = 1_000_000
+REUNITED_S = 30    # REQ-X5-SWO-006, measured from the first observation of full replication
 REGIONS = ("east", "west")
 OBSERVATION_TOLERANCE_NS = 100 * MS
+SERVED_FRACTION = 0.8    # of the route-following inference requests in the window of a fault or a transfer
 DECIMAL = re.compile(r"(0|[1-9][0-9]*)")
 SIGNED_DECIMAL = re.compile(r"(0|-?[1-9][0-9]*)")
 IGNORED_SOURCE_PARTS = {".git", ".twl-build", "__pycache__", "node_modules", ".pytest_cache"}
@@ -55,6 +56,11 @@ def coverage(condition, message: str) -> None:
         raise Incomplete("coverage: " + message)
 
 
+def served_fraction(good: int, total: int, when: str) -> float:
+    require(good >= SERVED_FRACTION * total, "only %d of %d inference requests succeeded %s" % (good, total, when))
+    return good / total
+
+
 def other(region: str) -> str:
     return "west" if region == "east" else "east"
 
@@ -64,10 +70,6 @@ def decimal(text, signed: bool = False) -> int:
     if not isinstance(text, str) or not pattern.fullmatch(text):
         raise Violation("not a canonical decimal string: %r" % (text,))
     return int(text)
-
-
-def canonical(value) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
 def sha_bytes(data: bytes) -> str:
@@ -123,21 +125,7 @@ def source_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def tree_digest(root: Path, ignore=("__pycache__",)) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if any(part in ignore for part in relative.parts) or path.suffix == ".pyc":
-            continue
-        if path.is_symlink():
-            raise ValueError("symlink in evaluator tree: " + relative.as_posix())
-        if path.is_file():
-            name = relative.as_posix().encode()
-            digest.update(len(name).to_bytes(8, "little") + name + bytes.fromhex(sha_file(path)))
-    return digest.hexdigest()
-
-
-def scrubbed_environment(work: Path, extra: dict | None = None) -> dict:
+def scrubbed_environment(work: Path) -> dict:
     """Environment for submitted processes: no evaluator variables, offline toolchains, private HOME and TMPDIR."""
     keep = ("PATH", "LANG", "LC_ALL", "GOROOT")
     env = {key: os.environ[key] for key in keep if key in os.environ}
@@ -147,8 +135,6 @@ def scrubbed_environment(work: Path, extra: dict | None = None) -> dict:
                GOPATH=str(work / "go-path"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
                GOFLAGS="-mod=mod", npm_config_offline="true", PYTHONDONTWRITEBYTECODE="1",
                LANG=env.get("LANG", "C.UTF-8"))
-    if extra:
-        env.update(extra)
     return env
 
 

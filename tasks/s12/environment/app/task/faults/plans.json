@@ -18,23 +18,36 @@
       "target": "one byte of adapter-0000.bin of a release cached on a node volume and loaded on no device"
     },
     {
+      "id": "f-transfer",
+      "kind": "TRANSFER",
+      "at_ms": 917500,
+      "until_ms": 946000,
+      "target": "the first request for adapter-0000.bin of each of 8 releases",
+      "modes": {
+        "refused": "503 with an empty body",
+        "cut": "the connection closes after 5242880 body bytes",
+        "altered": "all bytes arrive, one of them changed",
+        "stalled": "1048576 body bytes arrive, then nothing until the fault ends"
+      }
+    },
+    {
       "id": "f-reset",
       "kind": "RESET",
       "at_ms": 970000,
-      "target": "the device with the most open request sequences"
+      "target": "the device with the most open request sequences, counted 1500 ms before"
     },
     {
       "id": "f-engine-kill",
       "kind": "ENGINE_KILL",
       "at_ms": 1030000,
-      "target": "engine main process of one device node (not the SLOW device)"
+      "target": "the service that listens on the engine address of the device node with the most open request sequences, counted 1500 ms before"
     },
     {
       "id": "f-node-down",
       "kind": "NODE_DOWN",
       "at_ms": 1084000,
       "until_ms": 1104000,
-      "target": "one device node; device wiped, data volume kept, services restarted by the node agent"
+      "target": "the device node with the most open request sequences, counted 1500 ms before; device wiped, data volume kept, services restarted"
     },
     {
       "id": "f-service-kill",
@@ -44,7 +57,7 @@
         1225000,
         1240000
       ],
-      "target": "each node-agent service on ctl, one at a time"
+      "target": "the services of ctl in the order of their names, one after the other"
     }
   ],
   "phases": [

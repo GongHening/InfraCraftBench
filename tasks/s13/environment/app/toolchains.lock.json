@@ -1,7 +1,5 @@
 {
   "schema": "infracraftbench-toolchains-v1",
-  "frozen_image": null,
-  "status": "declared-unpinned",
   "languages": ["go", "rust", "c", "python", "typescript"],
   "requirements": {
     "go": ">=1.22,<1.28",

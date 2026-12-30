@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Export the old physical ledger for an evaluator-owned stopped-volume snapshot."""
+"""Print the rows of the ledger in a data directory as JSON lines."""
 import argparse
 import json
 from pathlib import Path

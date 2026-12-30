@@ -9,14 +9,16 @@ reduced gradients (stage 2) across ranks, keep training bitwise identical to the
 canonical world-size-independent definition at world sizes 3, 4 and 6, write the
 sharded osprey-ckpt-v2 format with per-shard checksums and an atomic manifest
 commit, save asynchronously within the memory budget, reject partial or corrupt
-checkpoints and fall back to the previous committed one, reshard Adam moments and
-counters when a job is resized 4 -> 3 -> 6, import legacy v1 checkpoints, make
-`osprey-inspect` agree with your platform, and expose the specified metrics and
-events. Also support opt-in osprey-ckpt-v3 with one XOR parity file, validated
-read-only block repair, resharded import and fallback through multiple damaged
-checkpoints (task/interfaces/checkpoint-v3.md). Jobs without parity retain all
-v2 behavior. The changes cross the Python engine, the C++ writer, the Go controller,
-the inspector and deployment; plan the decomposition before coding.
+checkpoints and fall back to the previous committed one, reshard Adam moments
+and counters when a job is resized 4 -> 3 -> 6, survive the death of ranks and
+node agents at any point of a save, a restore or a resize, import legacy v1
+checkpoints, make `osprey-inspect` agree with your platform, and expose the
+specified metrics and events. Also support opt-in osprey-ckpt-v3 with one XOR
+parity file, validated read-only block repair, resharded import and fallback
+through multiple damaged checkpoints (task/interfaces/checkpoint-v3.md). Jobs
+without parity retain all v2 behavior. The changes cross the Python engine, the
+C++ writer, the Go controller, the inspector and deployment; plan the
+decomposition before coding.
 
 ## Deliverables
 
@@ -53,7 +55,7 @@ the inspector and deployment; plan the decomposition before coding.
 One controller and six workers (2 vCPU, 4 GiB memory.max each, one rank per
 worker), a shared POSIX volume, the evaluator's frozen CPU PyTorch runtime and
 fixed synthetic corpus, an evaluator audit socket, and external observers and fault
-injectors (`task/topology.json`, `environment.md`, `faults/plans.json`).
+injectors (`task/topology.json`, `task/interfaces/environment.md`, `task/faults/plans.json`).
 
 Every required functional check applies on every seed. Submission performance
 must reach 95% of the correct reference's performance on the same machine and
@@ -64,14 +66,17 @@ The evaluator skips the separate writer recovery time only when it verifies
 that the reference used no separate writer process on any seed.
 When the reference reports a value, the submission must report one too.
 
-The single-host profile uses 24 steps, `memory_log2_rows=12` and two warmup
-steps. Use the runtime lock supplied at grading time. The runtime recipe pins
-PyTorch 2.6.0+cpu, NumPy 2.2.6 and safetensors 0.5.3. Run rank r on `worker-r`
-for filesystem fault injection. Rename rejected checkpoint directories with a
-`.quarantine-` prefix so recovery is observable. The grader serves `/shared` over FUSE.
-Use ordinary file I/O for checkpoints and imports. This mount does not
-support memory mapping, special files or links. Report `writer_pid` in the deployment status
-when using a checkpoint writer daemon.
+The jobs of the single-host profile have 24 steps, `memory_log2_rows=12` and two
+warmup steps, except for `large_state`. It runs on the first training seed only,
+with 9 steps, `memory_log2_rows=20` and one warmup step.
+Use the runtime lock supplied at grading time. The runtime recipe
+pins PyTorch 2.6.0+cpu, NumPy 2.2.6 and safetensors 0.5.3. Run rank r on
+`worker-r` for filesystem fault injection. Rename rejected checkpoint
+directories with a `.quarantine-` prefix so recovery is observable. The grader
+serves `/shared` over FUSE. Use ordinary file I/O for checkpoints and imports.
+This mount does not support memory mapping, special files or links. Report
+`agent_pid`, and `writer_pid` when using a checkpoint writer daemon, in the
+deployment status.
 
 ## Rules
 

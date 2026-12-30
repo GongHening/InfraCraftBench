@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -20,10 +21,15 @@ func (s *Service) registerDataAdmin(mux *http.ServeMux) {
 }
 
 func (s *Service) serveDataAdmin(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	id := r.URL.Query().Get("shard_id")
 	if id == "" && r.Pattern == "GET /admin/v1/stats" {
 		live, used := s.totals(s.table.Load())
 		s.writeStats(w, live, used, 0, 0)
+		return
+	}
+	if id == "" {
+		writePlacementFailure(w, placementFailure(http.StatusBadRequest, "shard_id is required"))
 		return
 	}
 	g := s.local(id)
@@ -38,11 +44,21 @@ func (s *Service) serveDataAdmin(w http.ResponseWriter, r *http.Request) {
 		live, used, _ := g.eng.Stats()
 		s.writeStats(w, live, used, g.node.LogBytes(), g.node.SnapshotIndex())
 	case "POST /admin/v1/snapshot":
-		index, err := g.node.Snapshot(true)
+		if r.ContentLength != 0 && !readAdminJSON(w, r, &struct{}{}) {
+			writePlacementFailure(w, placementFailure(http.StatusBadRequest, "malformed snapshot request"))
+			return
+		}
+		// Reserve time for the response within the eight-second HTTP budget.
+		ctx, cancel := context.WithDeadline(r.Context(), started.Add(7900*time.Millisecond))
+		defer cancel()
+		index, err := g.node.SnapshotContext(ctx, started)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if errors.Is(err, replica.ErrSnapshotBusy) {
 			writePlacementFailure(w, placementFailure(http.StatusConflict, "snapshot in progress"))
 		} else if err != nil {
-			writePlacementFailure(w, placementFailure(http.StatusServiceUnavailable, "snapshot did not persist"))
+			writePlacementFailure(w, placementFailure(http.StatusServiceUnavailable, "snapshot completion was not confirmed"))
 		} else {
 			writeAdminJSON(w, http.StatusOK, map[string]string{"snapshot_index": strconv.FormatUint(index, 10)})
 		}

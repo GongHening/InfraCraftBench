@@ -48,6 +48,21 @@ reassignment costs are defined below. Windows specify which events and steps
 to observe. Sampling jitter and the optional client histogram discrepancy
 are reported only for diagnosis.
 
+Differences below the resolution of the measurement do not count. A cost below
+its floor is raised to the floor, for the reference and the submission alike:
+
+| Floor | Costs |
+|---|---|
+| 0.02 | every overhead |
+| 0.05 | p99 `D_s` divided by median `T_s` |
+| 0.25 s | every maximum `D_s` |
+| 2 s | publication of the revision |
+| 5 s | rejection of a mismatched tokenizer, first valid fetch after the thaw |
+| 10 s | detection of a killed worker, reassignment after its loss, reassignment of a throttled worker |
+| 20 s | deployment |
+| 30 s | cold W=2 recovery |
+| 120 s | clean offline build |
+
 ## Time limits
 
 The evaluator stops waiting after these limits. A check that depends on an
@@ -63,6 +78,10 @@ results. An expired build limit counts as a failed build.
 | `/v1/fetch`, `/v1/plan?include=keepers` and `/v1/samples/{sid}/documents` requests | 30 s |
 | `/v1/resolve` requests | 60 s |
 | requests that publish or query a revision | 900 s |
+| publication scenario: each publication after the competing ones | 60 s plus ten times the duration of the accepted one |
+| publication scenario: `/v1/plan` 200 after `start-coord`, then each query about the publication | 120 s, 60 s |
+| publication scenario: a waiting loader delivers everything before the boundary | 180 s |
+| outage of the coordinator and all workers in the revision job | ends after 240 s at the latest |
 | `/healthz` 200 of a worker that was started while the coordinator is down | 60 s |
 | first `/v1/plan` answer after a `start-coord` without a durable plan | 70 s |
 | one `wrenctl` command / `wren-coord validate` | 30 s / 120 s |
@@ -76,11 +95,22 @@ results. An expired build limit counts as a failed build.
 
 For each trainer process: `F(t)` = number of sample records received in complete,
 validated `200` fetch responses up to `t` (each record counts once per response,
-retries included), `C(t)` = 4 x number of `batch` audit records up to `t`. At every
-observed event `F(t) - C(t) <= 512`. During a 60 s CPU throttle of all trainer
-nodes (5% CPU), each trainer process's RSS may grow by at most 256 MiB over its
-value at throttle start. Each worker cgroup's `memory.peak` stays <= 1 GiB in that
-case (<= 1.5 GiB anywhere, `deploy.md` budgets elsewhere).
+retries included; a response that the relay dropped because the trainer had closed
+the connection is not received), `C(t)` = 4 x number of `batch` audit records up to
+`t`. At every observed event `F(t) - C(t) <= 512`. During a 60 s CPU throttle of all
+trainer nodes (5% CPU), each trainer process's RSS may grow by at most 256 MiB over
+its value at throttle start. Each worker cgroup's `memory.peak` stays <= 1 GiB in
+that case (<= 1.5 GiB anywhere, `deploy.md` budgets elsewhere).
+
+## Origin of consumed samples
+
+A consumed sample is *unfetched* when its `batch` audit record precedes every
+complete, valid `200` response with that sample id to the same trainer process.
+The healthy run has no unfetched sample. In the run with all workers frozen, the
+increase of `wren_fallback_samples_total` over the whole run is at least the
+number of unfetched samples of all ranks and attempts. In the revision job its
+increase from before the outage until the training has ended is at least the
+number of unfetched samples of the W=2 attempt.
 
 ## Worker fault observations
 
@@ -91,6 +121,17 @@ case (<= 1.5 GiB anywhere, `deploy.md` budgets elsewhere).
 * During a worker throttle, observe a `worker_slow` reassignment. Measure
   seconds from throttle start to the first counter increase. Healthy runs
   must record zero such reassignments.
+* In the trainer starvation run the evaluator reads `/v1/workers` once per
+  second. From the start of the CPU throttle to the start of the slow path every
+  answer shows all workers `up`. The slow path lasts from the end of step 80 to
+  the end of step 180. An answer must show the affected worker `slow` before any
+  rank completes step 160, and a `worker_slow` reassignment must be observed while
+  the slow path lasts. Of the sample records received (as in `F(t)`) in fetches
+  that start later than 5 s after this first `slow` answer and before the end of
+  the slow path, at most 10% come from the affected worker. After the slow path it
+  is reported `up` and serves a complete fetch again before the job ends. From the
+  start of the throttle to the end of the job the affected worker is reported only
+  as `up` or `slow` and every other worker only as `up`.
 
 ## Mixture windows
 

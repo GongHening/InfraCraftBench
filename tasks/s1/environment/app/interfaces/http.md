@@ -45,9 +45,15 @@ proves that this invocation made no mutation. An indefinite result may have comm
 | PROTOCOL | false | false | SDK |
 
 Every successful operation is linearizable. An acknowledged mutation is persisted
-on at least two of the shard's three data volumes. After any allowed restart the
-acknowledged value/version remains readable unless superseded by a later legal
-mutation. Concurrent object overwrites are atomic, never mixed byte ranges.
+on at least two of the shard's three data volumes, with its receipt. After any allowed
+restart the acknowledged value/version remains readable unless superseded by a later
+legal mutation. Concurrent object overwrites are atomic, never mixed byte ranges.
+
+The outcome of a mutation without an answer stays open until an answer depends on it. A
+read may return the value before it or its value. From then on every answer must agree
+with that outcome. If another mutation got the version, a retry with the old condition
+is a CONFLICT, although a replica that was absent may still hold the record and the
+receipt of the first one. This also applies to mutations that v0 left on one replica.
 
 `GET /admin/v1/nodes` on every controller returns an object with `cluster_id` and
 `nodes`, an array of exactly five objects containing `id`, `health`
@@ -57,7 +63,9 @@ mutation. Concurrent object overwrites are atomic, never mixed byte ranges.
 the replicas. `isolated` marks a slow device. Report a stopped or restarting node
 with `reachable:false` instead; in the relay plan every controller must do so by the
 end of the 15 s for which the stopped replica is down. Health and placement changes
-must preserve safety.
+must preserve safety. While two controllers stay up, the epoch of a shard never
+decreases: no controller may show an older epoch than it has shown before, or than
+another controller has shown 3 s earlier.
 
 The controllers must converge on one view. Two views agree when the JSON of both
 endpoints is equal on all three controllers: the same fields and values, with
@@ -72,6 +80,10 @@ and from 1 s after it no client-driven backend read may reach the slow node. In
 the jitter plan the incident includes every off interval. The evaluator measures
 the longest disagreement.
 
+Controllers keep nothing on disk, and any one of them can be killed at any time. The
+other two must then converge on one view of their own. A restarted controller must not
+report `ready:true` before both endpoints answer with the current view.
+
 Existing data-node maintenance API: `POST /admin/v1/repair` with `source` (node id)
 and `prefix` (`kv/` or `obj/`) copies missing/older assigned records. It must finish
 or return an explicit error, preserve all newer records, and use the same resource
@@ -80,13 +92,17 @@ budget as automatic repair. A successful repair returns HTTP 200 with
 by the prefix, restore all session receipts issued since the upgrade, even when
 the target already has an equal or newer record. Installing an older receipt
 must never restore an old value or erase a tombstone. Conflicting digests
-for one token must not be silently overwritten. Evaluators can request at
-least 64 MiB of missing replica data to exercise the repair limits.
+for one token must not be silently overwritten. The target can hold an interrupted
+mutation under a version that another mutation owns by now. This is no error: the
+repair replaces it with the owner of the version. Evaluators can request at least
+64 MiB of missing replica data to exercise the repair limits.
 
 Only SUT members access `/internal/*`. Route client-driven backend reads
 through `/internal/get` and repair traffic through paths under
 `/internal/repair/` on the inventory URLs so the independent witness can
-count them. The other internal paths and message formats are editable.
+count them. Every successful client GET takes its value from such a read; the gateway
+does not serve values from a copy of its own. The other internal paths and message
+formats are editable.
 
 ### Durable v0 data on a data volume
 
@@ -112,8 +128,9 @@ Preserve these v0 JSON fields and types.
   and `response`, even for earlier versions of a key. The latter is the
   original success response with a decimal-string version. Additional
   fields and indexes are allowed, including a receipt-to-record index.
-* For relay mutations, the digest is lowercase SHA-256 hex of the v0 Go
-  Request JSON. Encode UTF-8 without whitespace, in the order `op`, `key`,
-  `value`, `session`, `sequence`, `expected_version`. Omit absent or empty
-  optional fields. Relay sessions are ASCII hexadecimal strings. Treat the
-  condition `"0"` as present. No data-node HTTP audit endpoint is required.
+* For mutations of the relay and interrupt plans, the digest is lowercase
+  SHA-256 hex of the v0 Go Request JSON. Encode UTF-8 without whitespace, in the
+  order `op`, `key`, `value`, `session`, `sequence`, `expected_version`. Omit
+  absent or empty optional fields. The sessions of both plans are ASCII
+  hexadecimal strings. Treat the condition `"0"` as present. No data-node HTTP
+  audit endpoint is required.

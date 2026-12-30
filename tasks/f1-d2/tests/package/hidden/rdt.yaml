@@ -1,8 +1,10 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Reference decomposition tree and coupling constraints for F1-D2. KVP clients and the deployer
-# interact with the in-memory service through its public interfaces. The client and environment
-# roles are external to the tree. See trace.csv for the mapping from requirements and checks to
-# nodes and traps.
+# Reference decomposition tree of F1-D2, the contracts of its nodes and its coupling edges.
+# For maintainers; nothing in the task documents refers to it.
+# - tests.yaml names the node of every check (`rdt_node`); hidden/trace.csv joins them with REQs and traps.
+# - A coupling edge is a constraint that no single branch can meet alone; every trap ID names one edge, and
+#   its number the kind of constraint. `client` and `environment` stand for the parties outside the tree:
+#   KVP clients, and the node agent plus deployer of interfaces/deploy.md.
 task: F1-D2
 nodes:
   - id: root
@@ -23,7 +25,8 @@ nodes:
     name: In-memory engine
     responsibility: >-
       Versioned keys and tombstones (retained at least 60 s), TTL with absolute expiry, the ordered
-      index and stateless scan cursors, used-bytes accounting and the capacity check.
+      index and stateless scan cursors, used-bytes accounting and the capacity check, and the removal
+      of what has expired or may be reclaimed in steps that clients do not notice.
     contract: >-
       Get/Put/Delete/Scan/Stats with the version, tombstone, expiry, scan and capacity rules of
       interfaces/kvp.md sections 1.4-1.8; results are values, never transport errors.
@@ -49,6 +52,13 @@ coupling_edges:
       single-key operations stay linearizable across pipelined connections; no per-connection read
       cache or reordering of a key's operations
     reqs: [REQ-F1-SEM-001, REQ-F1-API-003]
+  - trap: F1-D2:T3b
+    between: [root/engine, root/proto]
+    kind: end-to-end invariant
+    constraint: >-
+      an expiry is one event in the history of its key: every operation on every connection, each entry
+      of a SCAN and the housekeeping agree on when it happens, and it leaves later writes alone
+    reqs: [REQ-F1-SEM-012, REQ-F1-SEM-013, REQ-F1-SEM-001]
   - trap: F1-D2:T4
     between: [root/proto, root/engine]
     kind: global budget
@@ -56,6 +66,20 @@ coupling_edges:
       engine bytes plus connection buffers stay within RSS <= capacity + 16 MiB x connections + 512 MiB;
       a slow reader is back-pressured, not buffered without bound; expired values leave the used bytes
     reqs: [REQ-F1-RES-001, REQ-F1-RES-002, REQ-F1-RES-003, REQ-F1-ROB-002]
+  - trap: F1-D2:T4b
+    between: [root/proto, root/engine]
+    kind: global budget
+    constraint: >-
+      the capacity check and the change of the used bytes are one step for all connections: nothing is
+      reserved for a PUT that is rejected, and nothing is counted from a value that is no longer there
+    reqs: [REQ-F1-RES-001, REQ-F1-RES-005]
+  - trap: F1-D2:T4c
+    between: [root/engine, client]
+    kind: global budget
+    constraint: >-
+      timers, queues and other records of expiries and tombstones are bounded by the keys in the store,
+      not by the number of writes
+    reqs: [REQ-F1-RES-002, REQ-F1-RES-004]
   - trap: F1-D2:T6a
     between: [root/proto, client]
     kind: interface semantics
@@ -87,6 +111,13 @@ coupling_edges:
       on SIGTERM, readiness drops, the listener closes, in-flight requests finish within 5 s and the
       process exits 0
     reqs: [REQ-F1-OPS-001, REQ-F1-OBS-002]
+  - trap: F1-D2:T8b
+    between: [root/ops, client]
+    kind: lifecycle
+    constraint: >-
+      every connection drains on its own: idle, stalled and busy clients neither hold up the exit nor
+      cost another client a response
+    reqs: [REQ-F1-OPS-001, REQ-F1-OPS-002]
   - trap: F1-D2:T9
     between: [root/ops, root/proto]
     kind: observability contract
@@ -101,7 +132,14 @@ coupling_edges:
       engine locking and connection handling together keep GET and PUT p99 within the threshold,
       also with idle and slowloris connections open
     reqs: [REQ-F1-SLO-001, REQ-F1-ROB-003]
-deliberate_blanks:   # spec §2.3 R5: hidden tests check invariants only, never these choices
+  - trap: F1-D2:T12b
+    between: [root/engine, root/proto]
+    kind: SLO budget
+    constraint: >-
+      expiry, reclamation and SCANs over tombstones never hold what the operations of other clients need
+      for longer than these can wait
+    reqs: [REQ-F1-ROB-004]
+deliberate_blanks:   # free choices of a submission: hidden tests check invariants only, never these
   design_freedom:
     - process structure and threading model
     - data structures

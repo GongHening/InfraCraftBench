@@ -32,7 +32,9 @@ applicable measurements meet its threshold.
 WL-X2-VIEWS spans the online rebuild. X2-VIEW-001 checks historical membership,
 immediate session removal and invalid tokens. X2-VIEW-002 compares two independent
 views with live traffic after rebuild and compaction, and asks both again after the upgrade and
-rollback. SDK checks exercise explicit view propagation.
+rollback. X2-VIEW-003 opens views while other clients write (WL-X2-VIEW-RACE), checks that each is
+a consistent cut, and reads them again after the purge. SDK checks exercise explicit view
+propagation.
 
 The object store bucket is inspected as `task/interfaces/deletion.md` section 4 defines. The
 inspection for removed versions takes place once their 600 s have passed.

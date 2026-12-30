@@ -9,22 +9,22 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Server holds the router's shared state.
 type Server struct {
-	cfg              Config
-	catalog          *Catalog
-	pool             *Pool
-	usage            *Usage
-	adapterUsage     *adapterUsage
-	catalogAdmission [256]sync.RWMutex
-	aliases          aliasHistory
-	metrics          *Metrics
-	keys             map[string]Tenant
+	cfg          Config
+	keys         map[string]Tenant
+	pool         *Pool
+	metrics      *Metrics
+	usage        *Usage
+	adapterUsage *adapterUsage
+	registrySeen atomic.Bool
+	aliases      aliasHistory
+	aliasGates   [256]sync.RWMutex
 }
 
 func indexTenants(tenants []Tenant) map[string]Tenant {
@@ -39,23 +39,24 @@ func indexTenants(tenants []Tenant) map[string]Tenant {
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := s.authenticate(r)
 	if !ok {
-		writeError(w, apiError{http.StatusUnauthorized, "unauthorized", "missing or unknown API key", false})
+		writeError(w, &apiError{http.StatusUnauthorized, "unauthorized", "missing or unknown API key", false})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "usage", "tenant": tenant.ID, "data": s.usage.Report(tenant.ID)})
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if !s.catalog.Ready() || s.pool.Healthy() == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ready": false})
-		return
+	ready := s.registrySeen.Load() && s.pool.Healthy() > 0
+	status := http.StatusOK
+	if !ready {
+		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ready": true, "catalog_revision": strconv.FormatInt(s.catalog.Revision(), 10)})
+	writeJSON(w, status, map[string]any{"ready": ready})
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	s.metrics.Write(w, s.catalog.Revision(), s.pool.Healthy())
+	s.metrics.Write(w, s.pool.Healthy())
 }
 
 func main() {
@@ -63,11 +64,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("juniper-router: %v", err)
 	}
-	stop := make(chan struct{})
-	catalog := NewCatalog(cfg.RegistryURL, cfg.snapshotTTL())
-	go catalog.Run(stop)
-	pool := NewPool(cfg.Engines)
-	go pool.Run(stop)
 	dataDir := os.Getenv("IDD_DATA_DIR")
 	if dataDir == "" {
 		log.Fatal("juniper-router: IDD_DATA_DIR is required")
@@ -76,8 +72,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("juniper-router: adapter usage: %v", err)
 	}
-	defer adapterUsage.file.Close()
-	server := &Server{cfg: cfg, catalog: catalog, pool: pool, usage: NewUsage(), adapterUsage: adapterUsage, metrics: NewMetrics(), keys: indexTenants(cfg.Tenants)}
+	server := &Server{
+		cfg:          cfg,
+		keys:         indexTenants(cfg.Tenants),
+		pool:         NewPool(cfg.Engines),
+		metrics:      NewMetrics(),
+		usage:        NewUsage(),
+		adapterUsage: adapterUsage,
+	}
+	server.pool.Watch()
+	go server.awaitRegistry()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", server.handleChat)
 	mux.HandleFunc("/v1/adapters", server.handleAdapters)
@@ -92,8 +96,5 @@ func main() {
 	})
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("juniper-router: listening on %s with %d engines", cfg.Listen, len(cfg.Engines))
-	if err := httpServer.ListenAndServe(); err != nil {
-		close(stop)
-		log.Fatalf("juniper-router: %v", err)
-	}
+	log.Fatalf("juniper-router: %v", httpServer.ListenAndServe())
 }

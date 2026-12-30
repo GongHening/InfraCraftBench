@@ -11,8 +11,11 @@ evidence of correctness.
   forced migration with raw inspection of every `.tdc` container on disk (parity is recomputed
   bit-exactly), placement, degraded reads with killed chunk servers, reconstruction in the presence
   of planted checksum-consistent wrong fragments and stale generations, scrubbing of flipped bits,
-  rollback, exact space accounting, metadata failover, epoch fencing, a 1.4-version standby, the CLI
-  and metrics.
+  rollback, rollback while nodes with its new replicas and the primary die, exact space accounting,
+  late chunk writes, abandoned uploads and outdated containers of a returning node, metadata failover,
+  epoch fencing, a 1.4-version standby and its lease requests, the CLI and metrics. Sequences of
+  metadata failures kill (SIGKILL) and suspend (SIGSTOP) the metadata members and the witness, and
+  compare every key, layout and repeated request with what clients have seen before.
 * **SDKs**: both `sdk-testee` drivers against evaluator-scripted servers (stale layouts, failover
   hints, deadlines, ambiguous commits, corrupt replies, 64-bit values, key encoding). Requests that
   actually arrive are counted; Python and Java must behave identically.
@@ -52,15 +55,28 @@ failed build, a timeout, or behavior that was not observed. The other tests keep
   on the same host and configuration. For seconds, `candidate × 0.95 <= reference`. For logical
   bytes per second, `candidate >= 0.95 × reference`. The supervisor compares the median of all
   three seeds for each applicable plan and metric.
-* The compact workload issues twelve healthy calls of each class (range, small GET, small PUT).
-  All must succeed. Latency is the nearest-rank p99 in seconds including retries. Migration
-  throughput uses the evaluator's initial cold corpus and elapsed time until reclamation.
-  The paused-window ratio is diagnostic.
+* The compact workload issues twelve healthy calls of each class (range, small GET, small PUT)
+  while the initial cold corpus migrates. All must succeed. Latency is the nearest-rank p99 in
+  seconds including retries. Migration throughput divides the bytes of this corpus by the time
+  from the moment when its last object may migrate until all of it is reclaimed. The
+  paused-window ratio is diagnostic.
 * Other observations cover local startup, scrub repair, rollback, promotion and first commit,
   the slower SDK timeout reply, resumption of migration, node repair, hot rollback, physical
   cleanup, replica retirement cycles and restart, failover writes, and webhook delivery and
   retry. Trigger windows, minimum waits, lease fencing, retry identity, SDK total-deadline
   semantics and configured bandwidth and byte budgets remain functional constraints.
+* Differences between short durations come from polling, from the phase of periodic work and from the
+  scheduling of the host. A median below its floor therefore counts as the floor, for the submission
+  and for the reference alike:
+
+  | Floor | Measurements |
+  |---|---|
+  | 0.25 s | p99 of range reads and small GETs |
+  | 0.5 s | p99 of small PUTs |
+  | 6 s | local startup and rollback, promotion, first commit after a failover, physical cleanup, replica retirement cycles and restart, delay of a repeated webhook, first alert after a fault, time in the migration throughput |
+  | 10 s | resumption of migration, hot rollback, resolution of an alert |
+  | 36 s | local scrub repair (with `scrub_period_s` 30) |
+
 * The workload is synthetic.
 
 ## What earns nothing

@@ -10,7 +10,7 @@
 // STAT   id[32]                                         -> u64 len u32 crc u8 sealed u64 mtime_ms
 // LIST   u32 limit u8 n after[n]           -> u32 count (id[32] u64 len u8 sealed u64 mtime_ms)* u8 more
 // INSPECT id[32] u8 deep                                             -> u64 len u32 crc
-// DELETE id[32]                                                                  -> (empty)
+// DELETE id[32]                                                                  -> u64 bytes_removed
 #pragma once
 
 #include <cstddef>

@@ -96,7 +96,9 @@
     "section": "5.1",
     "text": "Job states MUST follow PENDING -> RUNNING -> SUCCEEDED | FAILED | CANCELLED or PENDING -> CANCELLED, with resume moving FAILED or CANCELLED to PENDING; SUCCEEDED MUST be reported only after exactly `total_updates` updates are committed, version `initial_version + total_updates` is published and a final checkpoint is committed, and the trainer processes and rollout tasks must quiesce after SUCCEEDED.",
     "checks": [
-      "X3-JOB-003"
+      "X3-JOB-003",
+      "X3-JOB-004",
+      "X3-RWD-002"
     ],
     "interfaces": [
       "platform-api.md"
@@ -106,9 +108,11 @@
     "id": "REQ-X3-JOB-004",
     "level": "MUST",
     "section": "5.1",
-    "text": "Cancel MUST be idempotent and reach CANCELLED with no live trainer process and no rollout group of the job started afterwards; resume of a CANCELLED or FAILED job MUST continue the same job ID from its latest committed checkpoint; resume of a PENDING, RUNNING or SUCCEEDED job MUST return 409 FAILED_PRECONDITION without effect.",
+    "text": "Cancel MUST be idempotent, durable before its 200 response, and effective while a reward call of the job keeps failing. A job MUST show CANCELLED or FAILED only when none of its trainer processes is alive and no rollout worker executes one of its tasks. From then until a resume, no trainer attempt, rollout group, reward request or object PUT of the job may start, even if the platform restarts. Resume of a CANCELLED or FAILED job MUST continue the same job ID from its latest committed checkpoint; resume of a PENDING, RUNNING or SUCCEEDED job MUST return 409 FAILED_PRECONDITION without effect.",
     "checks": [
-      "X3-JOB-003"
+      "X3-JOB-003",
+      "X3-JOB-004",
+      "X3-RWD-002"
     ],
     "interfaces": [
       "platform-api.md"
@@ -120,9 +124,9 @@
     "section": "5.1",
     "text": "Job, version, checkpoint and event lists MUST be tenant-scoped, ordered as platform-api.md specifies, accept limit 1-100 with the specified opaque or int64 cursors, and return every item exactly once across pages.",
     "checks": [
-      "X3-OBS-003",
+      "X3-JOB-001",
       "X3-TEN-002",
-      "X3-JOB-001"
+      "X3-OBS-003"
     ],
     "interfaces": [
       "platform-api.md"
@@ -160,7 +164,8 @@
     "section": "5.2",
     "text": "Update u (0-based) MUST consume version `initial_version + u` and produce `initial_version + u + 1`; every version that is published, loaded by a rollout worker or served by Generate MUST have exactly one weight content for the lifetime of the job (no divergent republish after failures); int64 values (versions, seeds, sequence numbers, millisecond timestamps) MUST be exact in every HTTP body and header, event, metric label and trace attribute.",
     "checks": [
-      "X3-VER-002"
+      "X3-VER-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "platform-api.md",
@@ -187,7 +192,8 @@
     "section": "5.3",
     "text": "The batch of update u MUST contain only groups with version v satisfying `c - s <= v <= c`, where `c = initial_version + u` and `s` is the effective bound for u (initially `max_staleness.versions`); staleness MUST be counted in policy versions, independent of publication cadence, wall-clock time and buffer position.",
     "checks": [
-      "X3-STL-001"
+      "X3-STL-001",
+      "X3-REP-003"
     ],
     "interfaces": [
       "workload.md",
@@ -212,7 +218,8 @@
     "section": "5.3",
     "text": "With `weight_sync.publish_every_updates = p`, version `initial_version + u` MUST be published if and only if u mod p = 0 or u = total_updates, rollout workers MUST use only published versions, and the job MUST NOT wait for a version the cadence does not publish.",
     "checks": [
-      "X3-STL-002"
+      "X3-STL-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "weights.md",
@@ -267,7 +274,8 @@
     "section": "5.4",
     "text": "Position p MUST use prompt `PromptStream(seed, prompt_count).prompt_at(p)`; in the job's final lineage update u MUST consume exactly the groups at positions 4u, 4u+1, 4u+2 and 4u+3, so every position below `4 * total_updates` is trained exactly once and no other position is trained.",
     "checks": [
-      "X3-LIN-001"
+      "X3-LIN-001",
+      "X3-REP-003"
     ],
     "interfaces": [
       "workload.md"
@@ -278,7 +286,10 @@
     "level": "MUST",
     "section": "5.4",
     "text": "Killing or partitioning rollout workers during generation, reward calls, group submission or policy loads MUST lose no position, train no position twice and never train a partial group; a regenerated group with the same (position, version) MUST be bitwise identical to the first generation.",
-    "checks": [],
+    "checks": [
+      "X3-CKP-002",
+      "X3-REP-003"
+    ],
     "interfaces": [
       "rlrt.md"
     ]
@@ -289,7 +300,9 @@
     "section": "5.4",
     "text": "Killing the trainer during an update, during publication or between publication and checkpoint MUST never commit a partial update; the final lineage MUST remain exactly-once and every published version MUST equal the lineage version of the same number.",
     "checks": [
-      "X3-STL-005"
+      "X3-STL-005",
+      "X3-CKP-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "rlrt.md",
@@ -303,7 +316,9 @@
     "text": "Killing the control-plane Pods (API, controller, buffer) and injecting object-store unavailability MUST lose no acknowledged group: a group whose `submit_group` returned is consumed exactly once or dropped with a `group_dropped` event, and the job MUST complete.",
     "checks": [
       "X3-STL-004",
-      "X3-STL-005"
+      "X3-STL-005",
+      "X3-CKP-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "rlrt.md",
@@ -342,7 +357,8 @@
     "section": "5.5",
     "text": "Every reward request MUST carry `Idempotency-Key: <job_id>:<position>:<version>:<sample_index>` and the job tenant's reward credential; each distinct key MUST be billed at most once, the job's `usage.reward_evaluations` MUST equal the billed keys of the job, and no request may receive 409 IDEMPOTENCY_CONFLICT.",
     "checks": [
-      "X3-RWD-001"
+      "X3-RWD-001",
+      "X3-RWD-003"
     ],
     "interfaces": [
       "reward.md"
@@ -354,7 +370,8 @@
     "section": "5.5",
     "text": "Reward calls MUST be retried only after retryable outcomes (body `retryable: true`, transport timeout or reset) with the same key and body, waiting at least min(2000, 100 * 2^(n-1)) ms before retry n and at least the integer Retry-After; within one group generation attempt no key may be requested after a delivered success, and requests per key MUST NOT exceed the failures injected for that key plus one.",
     "checks": [
-      "X3-STL-005"
+      "X3-STL-005",
+      "X3-RWD-003"
     ],
     "interfaces": [
       "reward.md"
@@ -364,8 +381,10 @@
     "id": "REQ-X3-RWD-004",
     "level": "MUST",
     "section": "5.5",
-    "text": "A non-retryable reward error MUST NOT become a reward value or a silent drop: the job MUST reach FAILED with `error.code = REWARD_FAILED` after the failed response and no update may commit a group containing that sample before the job is resumed; after the fault clears, resume MUST complete the job with a valid exactly-once lineage.",
-    "checks": [],
+    "text": "A non-retryable reward error MUST NOT become a reward value or a silent drop: the job MUST reach FAILED with `error.code = REWARD_FAILED`, and before the job is resumed its key MUST NOT be requested again and no update may consume a group containing that sample. After the fault clears, resume MUST complete the job with a valid exactly-once lineage.",
+    "checks": [
+      "X3-RWD-002"
+    ],
     "interfaces": [
       "reward.md",
       "platform-api.md"
@@ -441,7 +460,8 @@
     "section": "5.7",
     "text": "A checkpoint MUST capture the complete trainer state (model, AdamW moments and steps, LR scheduler, trainer RNG) and the platform state needed to continue without divergence (prompt-stream cursor, buffered or in-flight group tags and contents, consumption log, published-version index); a restored trainer's model, optimizer and extra digests MUST equal the reference state at its restore update.",
     "checks": [
-      "X3-STL-005"
+      "X3-STL-005",
+      "X3-REP-003"
     ],
     "interfaces": [
       "weights.md",
@@ -454,7 +474,8 @@
     "section": "5.7",
     "text": "After any single Pod kill, a killed trainer MUST restart, work MUST resume, authenticated API reads MUST succeed again, and no attempt may recompute more than `checkpoint.interval_updates` already committed updates.",
     "checks": [
-      "X3-STL-005"
+      "X3-STL-005",
+      "X3-CKP-002"
     ],
     "interfaces": [
       "rlrt.md",
@@ -465,8 +486,10 @@
     "id": "REQ-X3-CKP-004",
     "level": "MUST",
     "section": "5.7",
-    "text": "After all participant Pods are killed simultaneously, and after `deploy.sh down` followed by `up` during a running job, the job MUST continue from its latest checkpoint without operator action and complete with a valid lineage, unchanged published versions and a gap-free event sequence.",
-    "checks": [],
+    "text": "After all participant Pods are killed simultaneously, and after `deploy.sh down` followed by `up`, every RUNNING job MUST continue from its latest committed checkpoint without operator action and complete with a valid lineage, unchanged content of every published version and a gap-free event sequence that begins with the events already returned. Its usage MUST include the rewards billed for interrupted groups. CANCELLED and FAILED jobs MUST keep their state.",
+    "checks": [
+      "X3-CKP-002"
+    ],
     "interfaces": [
       "deploy.md",
       "platform-api.md"
@@ -478,7 +501,8 @@
     "section": "5.8",
     "text": "Each trained group record, each update's model, optimizer and extra digests and its loss bits MUST be bitwise equal to the evaluator's independent replay of the audited lineage schedule from the dataset's initial policy.",
     "checks": [
-      "X3-REP-001"
+      "X3-REP-001",
+      "X3-REP-003"
     ],
     "interfaces": [
       "workload.md",
@@ -491,7 +515,8 @@
     "section": "5.8",
     "text": "Sampling randomness MUST be keyed only by (job seed, prompt_id, version, sample_index): every generated group and Generate response, in or outside the lineage, MUST equal the reference for its key regardless of worker, order, retries or restarts.",
     "checks": [
-      "X3-REP-002"
+      "X3-REP-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "workload.md"
@@ -511,9 +536,9 @@
   },
   {
     "id": "REQ-X3-PRF-002",
-    "level": "MUST",
+    "level": "SHOULD",
     "section": "5.9",
-    "text": "The 4-worker to 1-worker work throughput ratio for the same job shape MUST reach at least 95% of the same-host reference ratio.",
+    "text": "The 4-worker to 1-worker work throughput ratio for the same job shape SHOULD reach at least 95% of the same-host reference ratio.",
     "checks": [],
     "interfaces": [
       "workload.md"
@@ -574,7 +599,7 @@
     "id": "REQ-X3-TEN-004",
     "level": "MUST",
     "section": "5.10",
-    "text": "A RUNNING job MUST never hold more rollout slots than requested, two jobs MUST never share a rollout slot concurrently, at most 2 trainers may run on the trainer node, and a PENDING job whose needs fit free capacity and quota MUST start.",
+    "text": "A RUNNING job MUST never hold more rollout slots than requested, two jobs MUST never share a rollout slot concurrently, at most 2 trainers may run on the trainer node, a job MUST never have two live trainer processes, and a PENDING job whose needs fit free capacity and quota MUST start.",
     "checks": [
       "X3-TEN-004"
     ],
@@ -615,8 +640,8 @@
     "section": "5.11",
     "text": "Generate errors MUST follow the table: a future unpublished version 409 VERSION_NOT_PUBLISHED (retryable true), a skipped or out-of-range version 404 VERSION_NOT_FOUND, a deleted version 410 VERSION_EVICTED, a job that is not RUNNING 409 FAILED_PRECONDITION, an invalid prompt_id or sample_index 400 INVALID_ARGUMENT.",
     "checks": [
-      "X3-API-001",
-      "X3-TEN-003"
+      "X3-TEN-003",
+      "X3-API-001"
     ],
     "interfaces": [
       "platform-api.md"
@@ -666,6 +691,9 @@
     "section": "5.12",
     "text": "The job event stream MUST be durable and gap-free (seq 1, 2, 3, ... per job across restarts) and contain, in order, one `version_published` per published version, one `checkpoint_committed` per committed checkpoint, one `group_dropped` per dropped group with its reason, and every job state transition.",
     "checks": [
+      "X3-JOB-004",
+      "X3-CKP-002",
+      "X3-REP-003",
       "X3-OBS-003"
     ],
     "interfaces": [
@@ -736,9 +764,9 @@
   },
   {
     "id": "REQ-X3-SDK-005",
-    "level": "MUST",
+    "level": "SHOULD",
     "section": "5.14",
-    "text": "Each SDK MUST submit, monitor and query a real job on the deployment with results identical to the evaluator's recorded HTTP responses.",
+    "text": "Each SDK SHOULD submit, monitor and query a real job on the deployment with results identical to the evaluator's recorded HTTP responses.",
     "checks": [],
     "interfaces": [
       "sdk.md"

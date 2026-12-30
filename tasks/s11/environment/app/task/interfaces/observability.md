@@ -33,9 +33,10 @@ The outcome of an import is the outcome the device logs for it (`simaccel.md` Se
 evaluator compares the increments of these counters between two scrapes taken while no request is in
 flight with the device transfer logs of the same interval (`task/spec.md`, OBS).
 
-For the live decode migration of Section 4.12 of `task/spec.md`, include all four import
-outcomes. The interrupted attempt contributes one `link_down` and no applied bytes.
-Both the successful prefix and the tail count as separate applied transfers.
+For the leading stream of Section 4.12 of `task/spec.md`, include all four import outcomes. The
+interrupted attempt contributes one `link_down` and no applied bytes. Both the successful prefix
+and the tail count as separate applied transfers. The copy that the client of the second stream
+abandons counts as well, with the outcome that the device logs for it.
 
 ## 3. Format rules
 

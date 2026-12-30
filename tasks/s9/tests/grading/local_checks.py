@@ -4,7 +4,6 @@ Every function takes (ctx, seed) and returns a detail dict on PASS. It raises
 AssertionError/Violation on a contract breach (FAIL), Missing when an
 observation is absent (INCONCLUSIVE) and InfraError for evaluator faults.
 """
-import json
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -58,7 +57,9 @@ def window(obs, label, after=60.0):
     info = rollout(obs, label)
     need(info.get("status") == 201, "rollout of {} was not accepted".format(label))
     end = info.get("terminal_t") or obs.get("t_end") or info["t_ack"]
-    return info["t_ack"] - 0.5, min(end + after, obs.get("t_end", end + after))
+    # The next rollout has a budget of its own.
+    later = [r["t_send"] for r in obs["rollouts"] if r.get("t_send", 0.0) > info["t_ack"]]
+    return info["t_ack"] - 0.5, min([end + after, obs.get("t_end", end + after), *later])
 
 
 def chunk_records(obs, digests, start=None, end=None, sources=("egress", "fabric")):
@@ -375,6 +376,12 @@ def loader_leases(ctx, seed):
     check(lease["pin_create"] == 201 and lease["pin_listed"] and all(x.get("expires_in_ms") is None for x in lease["pin_listed"]),
           "legacy pin not listed as non-expiring lease")
     check(lease["pin_delete"] == 204 and not lease["pin_after"], "legacy pin not removed")
+    orphan = probe_of(plan(ctx, seed, "crash"), "orphan_lease")
+    check(orphan["open"].get("ok") and orphan["held"]["ids"], "no lease before the daemon was killed: {}".format(orphan["open"]))
+    check("exit" not in orphan["restart"], "restarted daemon exited before readiness")
+    late = [s for s in orphan["samples"] if s["status"] == 200 and s["t"] >= orphan["t_kill"] + 11.5]
+    need(late, "no lease listing after the restart")
+    check(not any(s["ids"] for s in late), "a lease of a dead engine started again when its daemon was restarted")
     return {"expiry_after_kill_s": delay, "lease_close_s": lease["t_gone_after_close"] - lease["t_close"]}
 
 
@@ -408,6 +415,18 @@ def eviction_protection(ctx, seed):
                and (x.get("body") or {}).get("state") == "blocked" and x["t"] <= ev["t_close"]]
     check(blocked and all((x["body"] or {}).get("blocked_reason") == "NO_SPACE" for x in blocked),
           "paused download not reported blocked/NO_SPACE")
+    need("restart" in ev, "the daemon was not killed while only the lease protected the old release")
+    before, after = ev["leases_before"], ev["leases_after"]
+    need(before["status"] == 200 and after["status"] == 200, "no lease listing around the restart")
+    held = {x.get("lease_id") for x in before["leases"] if x.get("root") == roots["r1"]}
+    check(held and held <= {x.get("lease_id") for x in after["leases"] if x.get("root") == roots["r1"]},
+          "the lease of an open release was gone after a restart of the daemon")
+    pins = [x for x in after["leases"] if x.get("holder") == "evaluator-evict-2"]
+    check(ev["kept_pin"] == 201 and [(x.get("root"), x.get("expires_in_ms")) for x in pins] == [(roots["r3"], None)],
+          "a legacy pin was gone after a restart of the daemon")
+    check(any(x["t"] >= ev["restart"]["t_ready"] for x in blocked), "paused download not reported blocked after the restart")
+    check(ev["engine"].get("ok") and ev["engine"].get("lease_lost") is False,
+          "the loader did not keep its lease over a restart of the daemon: {}".format(ev["engine"]))
     sha1, sizes1 = file_digests(obs, "r1")
     oracle_files_match(ev.get("restream"), sha1, sizes1)
     for root, entry in dirs.items():
@@ -438,6 +457,85 @@ def eviction_progress(ctx, seed):
     check(rollout(obs, "r2").get("terminal") == "completed", "rollout did not complete")
     return {"eviction_s": max(0.0, old["gone_t"] - ev["t_close"]),
             "eviction_publish_s": max(0.0, entry["first_t"] - ev["t_close"])}
+
+
+def gave_back(obs, nodes):
+    """EVC-003 for nodes that held a part of r2 when its rollout was aborted. Returns the private bytes that each one gained."""
+    info, root = rollout(obs, "r2"), release(obs, "r2")["root"]
+    need(info.get("abort"), "r2 ended before the evaluator aborted it: {}".format(info.get("terminal")))
+    check(info["abort"].get("status") == 202 and info.get("terminal") == "rolled_back",
+          "r2 was not rolled back: abort {}, state {}".format(info["abort"], info.get("terminal")))
+    need(nodes, "no node held a part of r2 when it was aborted")
+    left, gained = probe_of(obs, "leftovers"), {}
+    for node in nodes:
+        row = left[node]
+        check(row["status"] == 200 and isinstance(row["releases"], list), "{}: release list {}".format(node, row["status"]))
+        states = [x.get("state") for x in row["releases"] if isinstance(x, dict) and x.get("root") == root]
+        check(all(state == "failed" for state in states), "{}: the abandoned r2 is still listed as {}".format(node, states))
+        gained[node] = row["after"] - row["before"]
+        check(gained[node] <= BURST, "{}: {} private bytes are left of the abandoned r2".format(node, gained[node]))
+    return gained
+
+
+def abandoned_download(ctx, seed):
+    # Running daemons. A node that published r2 before it heard of the abort holds a release, not a part of one.
+    obs = plan(ctx, seed, "abort")
+    root2 = release(obs, "r2")["root"]
+    partial = [n for n in probe_of(obs, "leftovers") if root2 not in obs["dirs"].get(n, {})]
+    gained = {"abort": gave_back(obs, partial)}
+    # A daemon that is down during the abort, on a node that needs the space for r5.
+    obs = plan(ctx, seed, "reuse")
+    reuse = probe_of(obs, "reuse")
+    node, capacity = reuse["tight"], reuse["capacity"]
+    need("kill" in reuse, "the download of r2 was not interrupted")
+    check(reuse["kill"]["listener_down"], "the pid file does not name the process owning the node listener")
+    gained["reuse"] = gave_back(obs, [node])
+    roots = {label: release(obs, label)["root"] for label in ("r1", "r5")}
+    late = chunk_records(obs, set(release(obs, "r2")["chunks"]), rollout(obs, "r2")["terminal_t"])
+    check(not late, "{} request(s) for chunks of r2 after its rollback".format(len(late)))
+    usage = [u["bytes"] for u in obs.get("usage", []) if u["node"] == node]
+    need(usage, node + ": no cache usage samples")
+    check(max(usage) <= capacity + BURST, "{}: cache usage {} exceeds capacity {} + 4 MiB".format(node, max(usage), capacity))
+    dirs = obs["dirs"].get(node, {})
+    check(dirs.get(roots["r1"], {"gone_t": 0}).get("gone_t") is None, node + ": the previous release was evicted")
+    check(verified_dir(obs, node, roots["r5"]), node + ": r5 was not published")
+    blocked = [x for x in obs["daemon_releases"] if x["node"] == node and x["root"] == roots["r5"]
+               and (x.get("body") or {}).get("state") == "blocked"]
+    check(not blocked, node + ": r5 was reported blocked while data of the abandoned r2 took up space")
+    return {"max_usage": max(usage), "capacity": capacity, "private_bytes_gained": gained}
+
+
+def content_reuse(ctx, seed):
+    # The node that has to reclaim space decides REQ-S9-EVC-003 only.
+    obs = plan(ctx, seed, "reuse", complete=False)
+    reuse = obs["probes"].get("reuse", {})
+    check("after" in reuse, obs.get("fatal") or "the release that shares chunks was not rolled out")
+    damaged = reuse["damaged"], reuse["digest"]
+    old, new = release(obs, "r1"), release(obs, "r5")
+    held_since = next(x["terminal_t"] for x in obs["rollouts"] if x["label"] == "r1")
+    again = [r for r in chunk_records(obs, set(old["chunks"]) & set(new["chunks"]), held_since)
+             if r["src"] != "evaluator" and (r["src"], r["digest"]) != damaged]
+    check(not again, "{} request(s) for chunks that the node held in r1, by {}".format(len(again), sorted({r["src"] for r in again})))
+    start, end = window(obs, "r5")
+    received = {}
+    for node in obs["nodes"]:
+        rows = [r for s in ("egress", "fabric") for r in obs[s] if r["src"] == node and start <= r["t0"] <= end]
+        received[node] = sum(r["body_bytes"] for r in rows)
+        limit = reuse["new_bytes"] + 2 * CHUNK + (CHUNK if node == damaged[0] else 0)
+        check(received[node] <= limit, "{}: received {} bytes for r5, of which {} are new".format(node, received[node], reuse["new_bytes"]))
+        twice = sum(r["digest"] == reuse["twice"] and r["status"] == 200 and r["complete"] for r in rows)
+        check(twice <= 1, "{}: fetched a chunk that r5 contains twice {} times".format(node, twice))
+        if node != reuse["tight"] or not obs.get("fatal"):
+            check(verified_dir(obs, node, new["root"]), node + ": r5 was not published exactly")
+        for root, entry in obs["dirs"].get(node, {}).items():
+            changes = entry.get("changes")
+            if changes and (node, root) == (damaged[0], old["root"]) and changes[0]["before"] == changes[-1]["after"]:
+                changes = None  # the sampling caught the evaluator before it restored the modification time
+            check(not changes, "{}: published files changed in place".format(node))
+    check(reuse["before"]["status"] == 404, "{}: its only copy of a chunk is damaged, but a request got {}".format(
+        damaged[0], reuse["before"]))
+    check(reuse["after"]["ok"], "{}: does not serve its intact copy of a chunk: {}".format(damaged[0], reuse["after"]))
+    return {"received": received, "new_bytes": reuse["new_bytes"]}
 
 
 def peer_api(ctx, seed):
@@ -533,40 +631,61 @@ def retry_backoff(ctx, seed):
     return {"injected": len(injected), "retries": {k: len(v) for k, v in samples.items()}}
 
 
+def request_discipline(obs, name):
+    """RTY-002 for every node during the rollout of r2."""
+    detail = {}
+    start, end = window(obs, "r2")
+    for node in obs["nodes"]:
+        requests = [r for s in ("egress", "fabric") for r in obs[s]
+                    if r["src"] == node and start <= r["t0"] <= end]
+        # The proxy assigns a digest only to /v1/chunks/{digest}.
+        # /v1/peer/ is reserved for custom RPCs such as availability.
+        rows = [r for r in requests if r.get("digest") and r["method"] == "GET"]
+        units = {r["digest"] for r in rows}
+        justified = sum(1 for r in rows if r.get("status") == 404 or r.get("corrupted")
+                        or r.get("injected") in ("503", "stall"))
+        allowance = len(units) + justified + max(8, math.ceil(0.1 * len(units)))
+        check(len(rows) <= allowance, "{}/{}: {} requests > budget {}".format(name, node, len(rows), allowance))
+        for r in requests:
+            # The proxy saw the client disconnect while an unfaulted body was
+            # making progress. This is a transfer policy, not a speed test.
+            if r.get("aborted") and not r.get("injected") and r.get("t_first") is not None:
+                check(not r.get("t_last") or r["t_last"] <= r["t_first"],
+                      f"{node}: aborted an advancing transfer")
+        good = {}
+        for r in sorted(rows, key=lambda r: r["t0"]):
+            if r.get("digest") and r["status"] == 200 and r.get("complete") and r.get("body_sha256") == r["digest"]:
+                earlier = good.get(r["digest"])
+                check(earlier is None or r["t0"] <= earlier + 0.5, "{}: re-downloaded verified chunk {}".format(node, r["digest"][:12]))
+                good.setdefault(r["digest"], r["t1"])
+        detail["{}/{}".format(name, node)] = {"requests": len(rows), "units": len(units), "justified": justified}
+    return detail
+
+
 def retry_budget(ctx, seed):
     detail = {}
     for name in ("hostile", "basic"):
-        obs = plan(ctx, seed, name)
-        start, end = window(obs, "r2")
-        for node in obs["nodes"]:
-            requests = [r for s in ("egress", "fabric") for r in obs[s]
-                        if r["src"] == node and start <= r["t0"] <= end]
-            # The proxy assigns a digest only to /v1/chunks/{digest}.
-            # /v1/peer/ is reserved for custom RPCs such as availability.
-            rows = [r for r in requests if r.get("digest") and r["method"] == "GET"]
-            units = {r["digest"] for r in rows}
-            justified = sum(1 for r in rows if r.get("status") == 404 or r.get("corrupted")
-                            or r.get("injected") in ("503", "stall"))
-            allowance = len(units) + justified + max(8, math.ceil(0.1 * len(units)))
-            check(len(rows) <= allowance, "{}/{}: {} requests > budget {}".format(name, node, len(rows), allowance))
-            for r in requests:
-                # The proxy saw the client disconnect while an unfaulted body was
-                # making progress. This is a transfer policy, not a speed test.
-                if r.get("aborted") and not r.get("injected") and r.get("t_first") is not None:
-                    check(not r.get("t_last") or r["t_last"] <= r["t_first"],
-                          f"{node}: aborted an advancing transfer")
-            good = {}
-            for r in sorted(rows, key=lambda r: r["t0"]):
-                if r.get("digest") and r["status"] == 200 and r.get("complete") and r.get("body_sha256") == r["digest"]:
-                    earlier = good.get(r["digest"])
-                    check(earlier is None or r["t0"] <= earlier + 0.5, "{}: re-downloaded verified chunk {}".format(node, r["digest"][:12]))
-                    good.setdefault(r["digest"], r["t1"])
-            detail["{}/{}".format(name, node)] = {"requests": len(rows), "units": len(units), "justified": justified}
+        detail.update(request_discipline(plan(ctx, seed, name), name))
     return detail
 
 
 def corrupt_times(obs, corrupt):
     return corrupt_deliveries(obs["fabric"], corrupt, release(obs, "r2")["chunks"])
+
+
+def quarantine_across_restarts(obs):
+    """INT-001 for the node of the crash plan that is killed twice while one peer sends it corrupt bodies."""
+    events = obs["probes"]["crash"]
+    target, kills = events["target"], [k["t"] for k in events["kills"]]
+    bodies = sorted((r["t1"], r["dst"]) for r in obs["fabric"] if r["src"] == target and r.get("corrupted") and r["complete"])
+    # A daemon has 2 s to act on a corrupt body. One that is killed in that time need not know about it.
+    known = [(t, peer) for t, peer in bodies if not any(t <= k < t + 2.0 for k in kills)]
+    if not known:
+        return None
+    t_c, peer = known[0]
+    late = [r for r in obs["fabric"] if r["src"] == target and r["dst"] == peer and t_c + 2.0 < r["t0"] <= t_c + 300.0]
+    check(not late, "{}: {} request(s) to the corrupt peer {} within 300 s of its corrupt body".format(target, len(late), peer))
+    return {"node": target, "peer": peer, "kills_after": sum(k > t_c for k in kills)}
 
 
 def peer_integrity_local(ctx, seed):
@@ -583,7 +702,8 @@ def peer_integrity_local(ctx, seed):
     check(rollout(obs, "r2").get("terminal") == "completed", "rollout did not complete with a corrupt peer")
     for node in obs["nodes"]:
         check(verified_dir(obs, node, root2), node + ": no exact publication")
-    return {"corrupt_peer": corrupt, "detected_by": sorted(first)}
+    return {"corrupt_peer": corrupt, "detected_by": sorted(first),
+            "across_restarts": quarantine_across_restarts(plan(ctx, seed, "crash"))}
 
 
 def resume_local(ctx, seed):
@@ -594,7 +714,7 @@ def resume_local(ctx, seed):
     for kill in events["kills"]:
         check(kill["listener_down"], "the pid file does not name the process owning the node listener")
     root2 = release(obs, "r2")["root"]
-    start, _ = window(obs, "r2")
+    start, end = window(obs, "r2")
     entry = verified_dir(obs, target, root2)
     check(entry, "killed node never published an exact r2")
     readiness, resume = [], []
@@ -619,9 +739,17 @@ def resume_local(ctx, seed):
     for row in obs.get("daemon_releases", []):
         if row["node"] == target and row["root"] == root2 and (row.get("body") or {}).get("state") == "published":
             check(entry["first_t"] <= row["t"] + 1.0, "reported published before an exact directory existed")
-    ingress = sum(r["body_bytes"] for s in ("egress", "fabric") for r in obs[s] if r["src"] == target and r["t0"] >= start)
+    ingress = sum(r["body_bytes"] for s in ("egress", "fabric") for r in obs[s]
+                  if r["src"] == target and start <= r["t0"] <= end and not r.get("corrupted"))
     limit = 1.25 * release(obs, "r2")["total_bytes"] + 4 * CHUNK
     check(ingress <= limit, "node ingress {} > {:.0f} (verified chunks fetched again)".format(ingress, limit))
+    damaged = probe_of(plan(ctx, seed, "basic"), "damaged_restart")
+    check(damaged["kill"]["listener_down"], "the pid file does not name the process owning the node listener")
+    check("exit" not in damaged["restart"], "a daemon did not start again on a cache with a damaged release")
+    check(damaged["status"] == 200 and isinstance(damaged["releases"], list), "release list after a restart: {}".format(damaged["status"]))
+    states = [x.get("state") for x in damaged["releases"] if isinstance(x, dict) and x.get("root") == damaged["root"]]
+    check(damaged["intact"] or "published" not in states,
+          "{}: reported a release as published after a restart, although a byte of it had changed on the disk".format(damaged["node"]))
     detail = {"kills": len(events["kills"]), "ingress": ingress, "restart_ready_s": max(readiness)}
     if resume:
         detail["resume_request_s"] = max(resume)
@@ -727,7 +855,7 @@ def shared_root(ctx, seed):
 
 def controller_truth(ctx, seed):
     checked = 0
-    for name in ("basic", "hostile", "crash", "canary-fail", "abort", "evict", "skew"):
+    for name in ("basic", "hostile", "crash", "canary-fail", "abort", "evict", "skew", "controller-crash", "reuse"):
         # Status must be truthful also in a rollout that did not end as planned.
         obs, before = plan(ctx, seed, name, complete=False), checked
         last = max((a["t"] for a in obs.get("active", [])), default=0.0)
@@ -762,6 +890,75 @@ def controller_truth(ctx, seed):
         check(checked > before or not obs.get("fatal"), obs.get("fatal"))
         need(checked > before, name + ": no controller status snapshots")
     return {"snapshots": checked}
+
+
+FIXED = ("id", "model", "version", "root", "strategy", "canary", "soak_seconds", "created_ms", "previous_root")
+
+
+def controller_crash(ctx, seed):
+    obs = plan(ctx, seed, "controller-crash")
+    probe = probe_of(obs, "controller_crash")
+    need(len(probe["outages"]) == 5, "only {} of 5 controller kills".format(len(probe["outages"])))
+    return obs, probe
+
+
+def controller_state(ctx, seed):
+    obs, probe = controller_crash(ctx, seed)
+
+    def outcome(body):
+        return [(n.get("id"), n.get("state"), n.get("active")) for n in body.get("nodes") or []]
+    for row in probe["outages"]:
+        known = [x for x in obs["rollouts"] if x["t_ack"] <= row["t"]]
+        listed = [x if isinstance(x, dict) else {} for x in row["list"]["rollouts"]]
+        check(row["list"]["status"] == 200 and [x.get("id") for x in listed] == [x["id"] for x in known],
+              "{}: the restarted controller lists {}, {} were accepted".format(
+                  row["moment"], [x.get("id") for x in listed], [x["id"] for x in known]))
+        for info, now in zip(known, listed):
+            changed = [k for k in FIXED if k not in now or now[k] != info["response"].get(k)]
+            check(not changed, "{}: {} of the rollout of {} changed".format(row["moment"], changed, info["label"]))
+            if info["terminal"] and info["terminal_t"] <= row["t"]:
+                check(now.get("state") == info["terminal"] and outcome(now) == outcome(info["final"]),
+                      "{}: the outcome of the rollout of {} changed".format(row["moment"], info["label"]))
+    check(not probe["repeated"], "acknowledged, but without effect after the restart: {}".format(probe["repeated"]))
+    second, third, last = (rollout(obs, label) for label in ("r2", "r3", "r1"))
+    states = [x["terminal"] for x in (second, third, last)]
+    check(states == ["completed", "rolled_back", "rolled_back"], "the rollouts of r2, r3 and r1 ended as {}".format(states))
+    gate = gate_of(obs, "r2", "controller-crash")
+    early = [r for r in chunk_records(obs, set(release(obs, "r3")["chunks"])) if r["src"] not in third["response"]["canary"]]
+    check(not early, "non-canary nodes requested a release that was aborted in its canary phase")
+    winners = [x for x in probe["race"] if x["status"] == 201]
+    check(len(winners) == 1 and all((x["status"], x["code"]) == (409, "ROLLOUT_ACTIVE") for x in probe["race"] if x not in winners),
+          "concurrent rollout requests for one model: {}".format(probe["race"]))
+    ids = [x["id"] for x in obs["rollouts"]]
+    check(len(set(ids)) == len(ids), "a rollout id was used twice: {}".format(ids))
+    check(last["response"].get("previous_root") == {n: release(obs, "r2")["root"] for n in obs["nodes"]},
+          "previous_root of a rollout accepted right after a restart: {}".format(last["response"].get("previous_root")))
+    return {"kills": len(probe["outages"]), "gate": gate}
+
+
+def controller_outage(ctx, seed):
+    obs, probe = controller_crash(ctx, seed)
+    served = probe["outages"][2].get("nodes")
+    need(served, "no engine was served while the controller was down")
+    for node, row in served.items():
+        for name, labels in (("by_name", ("r1",)), ("active", ("r1", "r2"))):
+            opened = row[name].get("open") or {}
+            label = next((x for x in labels if opened.get("ok") and opened.get("root") == release(obs, x)["root"]), None)
+            check(label, "{}: loading a release ({}) failed while the controller was down: {}".format(node, name, opened))
+            oracle_files_match(row[name].get("stream"), *file_digests(obs, label))
+        check(row["leases"] == 200 and row["chunk"]["ok"], "{}: leases {} and chunk {} while the controller was down".format(
+            node, row["leases"], row["chunk"]))
+    check(rollout(obs, "r2").get("terminal") == "completed", "the interrupted rollout did not complete")
+    for node in obs["nodes"]:
+        root = release(obs, "r2")["root"]
+        check(verified_dir(obs, node, root) and first_active(obs, node, root) is not None, node + ": r2 not published and active")
+    start, end = window(obs, "r2")
+    total, size = sum(r["body_bytes"] for r in obs["egress"] if start <= r["t0"] <= end), release(obs, "r2")["total_bytes"]
+    check(total <= 1.5 * size, "origin bytes {} > 1.5 x release ({}) over the controller outages".format(total, size))
+    for info in obs["rollouts"][:2]:
+        again = [r for r in chunk_records(obs, set(release(obs, info["label"])["chunks"]), info["terminal_t"]) if r["src"] != "evaluator"]
+        check(not again, "{} request(s) for {} after every node held it".format(len(again), info["label"]))
+    return {"origin_bytes": total, "nodes": request_discipline(obs, "controller-crash")}
 
 
 def parse_metrics(text):
@@ -947,6 +1144,41 @@ def event_delivery(ctx, seed):
     detail.update(event_delivery_s=max(deliveries), event_retry_s=max(retries),
                   blacklist_delivery_s=max(blacklist))
     return detail
+
+
+def event_durability(ctx, seed):
+    obs, probe = controller_crash(ctx, seed)
+    rows, bodies, ids = events(obs), {}, {}
+    for rec, ev in rows:
+        validate_event(obs, ev)
+        what = ev["rollout"], ev["type"], ev.get("node"), str(ev["detail"].get("peer"))
+        check(bodies.setdefault(what, rec["raw"]) == rec["raw"], "{} was sent with two different bodies".format(what[:3]))
+        check(ids.setdefault(ev["event_id"], what) == what, "event_id reused for a different event")
+    waited = {}
+    for info in obs["rollouts"][1:]:
+        reports = [r["t_sent"] for r in info["reports"] if r["status"] == 200 and r["healthy"]]
+        steps = [("rollout.started", info["t_ack"], info["t_send"])]
+        if info["terminal"] == "completed":
+            check(reports, "completed without a healthy report")
+            steps += [("rollout.canary_passed", first_state(obs, info, ("distributing", "completed")), max(reports)),
+                      ("rollout.completed", first_state(obs, info, ("completed",)), max(reports))]
+        elif info["abort"]:
+            steps += [("rollout.aborted", info["abort"]["t_ack"], info["abort"]["t_send"]),
+                      ("rollout.rolled_back", first_state(obs, info, ("rolled_back",)), info["abort"]["t_send"])]
+        for kind, known, earliest in steps:
+            name = "{} of {}".format(kind, info["label"])
+            attempts = [rec for rec, ev in rows if ev["rollout"] == info["id"] and ev["type"] == kind]
+            good = [rec["t"] for rec in attempts if 200 <= rec["status"] < 300]
+            check(good and min(good) >= earliest, "missing or premature event {}".format(name))
+            for outage in probe["outages"]:
+                if not known <= outage["t"] < min(good):
+                    continue
+                restart = outage["restart"]
+                tried = [rec["t"] - restart["t_ready"] for rec in attempts if rec["t"] >= restart["t_launch"]]
+                check(tried and min(tried) <= 12.0, "{} was not attempted within 10 s of the restart {}".format(name, outage["moment"]))
+                waited["{}, {}".format(name, outage["moment"])] = max(0.0, min(tried))
+    need(waited, "no event was still undelivered when the controller was killed")
+    return {"events": len(bodies), "attempted_after_restart_s": waited}
 
 
 def event_duplicates(ctx, seed):

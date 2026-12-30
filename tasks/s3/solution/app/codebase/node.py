@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Deploy and stop one node, with PID/start-time ownership and I/O supervision."""
 import argparse
 import contextlib
@@ -85,17 +86,11 @@ def supervise():
 
 
 def stop():
-    _, node = identity()
     leader = saved(STATE)
-    if leader and node["role"] == "worker":
-        base = f'http://{node["address"]}:{node["api_port"]}'
-        try:
-            with urllib.request.urlopen(urllib.request.Request(base + "/worker/stop", data=b"{}"), timeout=3) as reply:
-                reply.read()
-        except OSError:
-            pass
     if leader:
-        for sig, duration in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
+        # On SIGTERM a worker agent first ends its training processes, which have a group of their
+        # own, and the I/O supervisor its service. SIGKILL is left for a leader that hangs.
+        for sig, duration in ((signal.SIGTERM, 10), (signal.SIGKILL, 2)):
             if process(leader["pid"]) != leader:
                 break
             with contextlib.suppress(ProcessLookupError):

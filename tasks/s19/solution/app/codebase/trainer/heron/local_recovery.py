@@ -16,9 +16,12 @@ class LocalRecovery:
     def __init__(self, cfg):
         self.cfg = cfg
         # The agent supplies the same node-local job directory on replacement.
-        job_dir = Path(os.environ["HERON_JOB_SPEC"]).parent
-        self.images = job_dir / "rollback" / cfg.attempt_id / f"stage-{cfg.stage}"
-        self.replacement = "HERON_REPLACES_PID" in os.environ
+        rollback = Path(os.environ["HERON_JOB_SPEC"]).parent / "rollback"
+        for old in rollback.glob("*"):
+            if old.name != cfg.attempt_id:  # left by an attempt that was fenced
+                shutil.rmtree(old)
+        self.images = rollback / cfg.attempt_id / f"stage-{cfg.stage}"
+        self.replacement = cfg.incarnation > 0
         self.control = cfg.ckpt_root / cfg.job_id / "meta" / f"local-{cfg.attempt_id}"
         self.control.mkdir(parents=True, exist_ok=True)
 

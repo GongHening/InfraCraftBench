@@ -1,5 +1,5 @@
 - id: F2-D3-LEAF-001
-  title: validation negative table
+  title: validation negative table and the order of the rules
   suite: leaf
   reqs:
   - REQ-F2-API-001#s1
@@ -12,14 +12,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 120
-  inherit:
-    from: F2-D2-LEAF-001
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:validation
+  implementation_entry: cases:validation
 - id: F2-D3-LEAF-002
   title: body limit and ignored padding
   suite: leaf
@@ -36,11 +31,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 180
-  inherit:
-    from: F2-D2-LEAF-002
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:body_limit
@@ -58,11 +48,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  inherit:
-    from: F2-D2-LEAF-003
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:unknown_model
@@ -80,11 +65,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 120
-  inherit:
-    from: F2-D2-LEAF-004
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:nonstream
@@ -104,14 +84,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  inherit:
-    from: F2-D2-LEAF-005
-    rebind:
-      rdt_node: root -> root
-    recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:context_limit
+  implementation_entry: cases:context_limit
 - id: F2-D3-LEAF-006
   title: request-id header
   suite: leaf
@@ -127,11 +102,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  inherit:
-    from: F2-D2-LEAF-006
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:request_ids
@@ -150,11 +120,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 120
-  inherit:
-    from: F2-D2-LEAF-007
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:neutral
@@ -173,16 +138,11 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  inherit:
-    from: F2-D2-LEAF-008
-    rebind:
-      rdt_node: root/api -> root/api/http
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.api:surrogate
 - id: F2-D3-LEAF-009
-  title: metrics present
+  title: metrics present before and after the first request
   suite: leaf
   reqs:
   - REQ-F2-OBS-001#s1
@@ -197,14 +157,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  inherit:
-    from: F2-D2-LEAF-009
-    rebind:
-      rdt_node: root/ops -> root/api/ops
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:metrics_schema
+  implementation_entry: metrics:metrics_schema
 - id: F2-D3-LEAF-010
   title: flush endpoint
   suite: leaf
@@ -220,14 +175,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 60
-  inherit:
-    from: F2-D2-LEAF-010
-    rebind:
-      rdt_node: root/ops -> root/api/ops
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:flush
+  implementation_entry: scenarios:idle_flush
 - id: F2-D3-COMP-001
   title: SSE syntax and event sequence
   suite: comp
@@ -252,14 +202,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  inherit:
-    from: F2-D2-COMP-001
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-002
   title: held-back text, per-event text
   suite: comp
@@ -279,14 +224,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-COMP-002
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-003
   title: stop strings
   suite: comp
@@ -308,14 +248,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-COMP-003
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-004
   title: finish_reason
   suite: comp
@@ -332,14 +267,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  inherit:
-    from: F2-D2-COMP-004
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-005
   title: usage
   suite: comp
@@ -359,14 +289,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-COMP-005
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-006
   title: sampling fidelity grid
   suite: comp
@@ -382,14 +307,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-COMP-006
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-007
   title: unseeded sampling
   suite: comp
@@ -406,11 +326,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  inherit:
-    from: F2-D2-COMP-007
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:semantics
@@ -430,14 +345,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 300
-  inherit:
-    from: F2-D2-COMP-008
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:semantics
+  implementation_entry: cases:semantics
 - id: F2-D3-COMP-009
   title: request tag binding
   suite: comp
@@ -453,11 +363,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 120
-  inherit:
-    from: F2-D2-COMP-009
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:semantics
@@ -478,11 +383,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-COMP-010
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:semantics
@@ -504,14 +404,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-COMP-011
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:readiness
+  implementation_entry: scenarios:readiness
 - id: F2-D3-E2E-001
   title: mixed concurrent workload
   suite: e2e
@@ -547,14 +442,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-E2E-001
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:concurrent_work
+  implementation_entry: cases:mixed_load
 - id: F2-D3-E2E-002
   title: metrics accuracy
   suite: e2e
@@ -575,18 +465,14 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-E2E-002
-    rebind:
-      rdt_node: root -> root
-    recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:metrics_accounting
+  implementation_entry: metrics:metrics_accuracy
 - id: F2-D3-E2E-003
-  title: leak check after load
+  title: flush under load, leak check after it
   suite: e2e
   reqs:
+  - REQ-F2-SEM-001#s1
   - REQ-F2-KV-003#s1
   - REQ-F2-KV-003#s2
   layer: 1
@@ -599,26 +485,18 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-E2E-003
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:concurrent_work
+  implementation_entry: scenarios:flush_under_load
 - id: F2-D3-FLT-001
-  title: DEVICE_ERROR under load
+  title: DEVICE_ERROR during a prefill
   suite: flt
   reqs:
   - REQ-F2-API-004#s1
-  - REQ-F2-SSE-005#s1
-  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
   - REQ-F2-ERR-002#s1
-  - REQ-F2-ERR-002#s2
-  - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -631,22 +509,23 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-FLT-001
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:device_errors
+  implementation_entry: faults:prefill_fault
 - id: F2-D3-FLT-002
   title: DEVICE_ERROR when idle
   suite: flt
   reqs:
-  - REQ-F2-ERR-002#s3
+  - REQ-F2-SSE-005#s1
+  - REQ-F2-SSE-005#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s4
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
+  - F2-D2:T1
   - F2-D2:T14a
   method: tokens
   gate: true
@@ -654,23 +533,23 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-FLT-002
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:device_errors
+  implementation_entry: faults:idle_fault
 - id: F2-D3-FLT-003
-  title: state integrity after two faults
+  title: DEVICE_ERROR in long generations, then on the idle device
   suite: flt
   reqs:
+  - REQ-F2-API-004#s1
   - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-003#s1
   layer: 1
   rdt_node: root
   traps:
+  - F2-D2:T1
   - F2-D2:T14a
   - F2-D2:T14b
   method: tokens
@@ -679,23 +558,19 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1200
-  inherit:
-    from: F2-D2-FLT-003
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:device_errors
+  implementation_entry: faults:interrupted_batch
 - id: F2-D3-FLT-004
   title: whole-batch disconnect
   suite: flt
   reqs:
   - REQ-F2-CAN-001#s1
   - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
-  - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -706,20 +581,20 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-FLT-004
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:disconnects
 - id: F2-D3-FLT-005
-  title: staged disconnects
+  title: disconnects during a prefill and one after the other
   suite: flt
   reqs:
   - REQ-F2-CAN-001#s1
   - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -730,22 +605,20 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-FLT-005
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:disconnects
 - id: F2-D3-FLT-006
   title: overload
   suite: flt
   reqs:
+  - REQ-F2-KV-003#s1
   - REQ-F2-ERR-001#s1
   - REQ-F2-ERR-001#s2
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root
   traps:
@@ -756,38 +629,102 @@
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-FLT-006
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:overload
+  implementation_entry: faults:overload
 - id: F2-D3-FLT-007
-  title: malformed clients
+  title: malformed clients and clients that never read
   suite: flt
   reqs:
+  - REQ-F2-API-001#s1
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
   - F2-D2:T4
+  - F2-D2:T14b
   method: tokens
   gate: true
   no_op_label: fail
   reset: redeploy
   seeds: 1
   timeout_s: 900
-  inherit:
-    from: F2-D2-FLT-007
-    rebind:
-      rdt_node: root -> root
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:malformed_clients
+  implementation_entry: faults:malformed_clients
+- id: F2-D3-FLT-022
+  title: generations go on after a DEVICE_ERROR
+  suite: flt
+  reqs:
+  - REQ-F2-API-004#s1
+  - REQ-F2-SEM-001#s2
+  - REQ-F2-USG-001#s2
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-002#s1
+  - REQ-F2-ERR-002#s2
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-003#s2
+  - REQ-F2-OBS-003#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T1
+  - F2-D2:T14a
+  - F2-D2:T14b
+  - F2-D2:T7
+  - F2-D2:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 600
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: faults:generations_go_on
+- id: F2-D3-FLT-023
+  title: abandoned requests give back their places
+  suite: flt
+  reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-001#s3
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-001#s1
+  - REQ-F2-ERR-001#s2
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-OBS-001#s2
+  - REQ-F2-OBS-003#s1
+  - REQ-F2-OBS-003#s2
+  - REQ-F2-OBS-003#s3
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D2:T4
+  - F2-D2:T14b
+  - F2-D2:T9
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: faults:abandoned_places
 - id: F2-D3-SLO-001
   title: WL-F2-CONV at the calibrated rate
   suite: slo
@@ -805,14 +742,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 4200
-  inherit:
-    from: F2-D2-SLO-001
-    rebind:
-      rdt_node: root -> root
-    recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:objectives
+  implementation_entry: scenarios:objectives
 - id: F2-D3-OPS-001
   title: SIGTERM drain
   suite: ops
@@ -832,14 +764,9 @@
   reset: redeploy
   seeds: 1
   timeout_s: 600
-  inherit:
-    from: F2-D2-OPS-001
-    rebind:
-      rdt_node: root -> root
-    recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:shutdown
+  implementation_entry: faults:shutdown
 - id: F2-D3-OPS-002
   title: deploy contract
   suite: ops
@@ -858,20 +785,17 @@
   reset: redeploy
   seeds: 1
   timeout_s: 3600
-  inherit:
-    from: F2-D2-OPS-002
-    rebind:
-      rdt_node: root/ops -> root/api/ops
-    recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:deploy_contract
+  implementation_entry: scenarios:deploy_contract
 - id: F2-D3-COMP-012
-  title: request pairs that force preemption
+  title: requests that outgrow the device memory together
   suite: comp
   reqs:
   - REQ-F2-API-004#s1
   - REQ-F2-SSE-001#s4
+  - REQ-F2-SEM-001#s1
+  - REQ-F2-SEM-001#s2
   - REQ-F2-USG-001#s2
   - REQ-F2-USG-002#s1
   - REQ-F2-PRE-001#s1
@@ -889,22 +813,19 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
+  implementation_entry: scenarios:outgrowing
 - id: F2-D3-COMP-013
-  title: held-back bytes and stop prefixes across preemption
+  title: held-back text across preemption
   suite: comp
   reqs:
   - REQ-F2-SSE-003#s1
   - REQ-F2-SSE-003#s2
-  - REQ-F2-SEM-002#s1
-  - REQ-F2-SEM-002#s2
   - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root/engine
   traps:
   - F2-D3:T14b
   - F2-D2:T13a
-  - F2-D2:T13b
   method: tokens
   gate: true
   no_op_label: fail
@@ -913,7 +834,7 @@
   timeout_s: 1200
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
+  implementation_entry: scenarios:held_text
 - id: F2-D3-E2E-004
   title: WL-F2-PREEMPT, 8 clients
   suite: e2e
@@ -934,7 +855,6 @@
   - REQ-F2-SSE-003#s3
   - REQ-F2-SSE-004#s1
   - REQ-F2-SEM-001#s1
-  - REQ-F2-SEM-001#s2
   - REQ-F2-USG-002#s1
   - REQ-F2-PRE-001#s1
   - REQ-F2-RES-001#s1
@@ -954,22 +874,27 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
+  implementation_entry: scenarios:outgrowing_clients
 - id: F2-D3-E2E-005
-  title: WL-F2-LONGCTX with a mixed client
+  title: WL-F2-SOAK, mixed clients and disconnects
   suite: e2e
   reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-002#s1
+  - REQ-F2-KV-002#s2
   - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
   - REQ-F2-PRE-001#s1
   - REQ-F2-RES-001#s1
-  - REQ-F2-KV-002#s1
-  - REQ-F2-KV-002#s3
   layer: 1
   rdt_node: root/engine
   traps:
   - F2-D3:T4
   - F2-D3:T1
   - F2-D3:T12b
+  - F2-D3:T14a
   method: tokens
   gate: true
   no_op_label: fail
@@ -978,9 +903,9 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:concurrent_work
+  implementation_entry: scenarios:soak
 - id: F2-D3-E2E-006
-  title: KV-001, early-stopping clients
+  title: WL-F2-EARLYSTOP, early-stopping clients
   suite: e2e
   reqs:
   - REQ-F2-KV-001#s1
@@ -998,7 +923,7 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:concurrent_work
+  implementation_entry: scenarios:early_stopping
 - id: F2-D3-E2E-007
   title: preemption counter accuracy
   suite: e2e
@@ -1018,7 +943,46 @@
   timeout_s: 1200
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
+  implementation_entry: metrics:preemption_counter
+- id: F2-D3-E2E-011
+  title: small requests beside large ones
+  suite: e2e
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-PRE-003#s1
+  - REQ-F2-PRE-003#s2
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F2-D3:T12b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: scenarios:small_beside_large
+- id: F2-D3-E2E-012
+  title: a large request among small ones
+  suite: e2e
+  reqs:
+  - REQ-F2-PRE-001#s1
+  - REQ-F2-PRE-003#s2
+  layer: 1
+  rdt_node: root/engine
+  traps:
+  - F2-D3:T12b
+  method: tokens
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 900
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: scenarios:large_among_small
 - id: F2-D3-FLT-008
   title: disconnect during a recomputation
   suite: flt
@@ -1027,7 +991,10 @@
   - REQ-F2-CAN-001#s2
   - REQ-F2-CAN-002#s1
   - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root/engine
   traps:
@@ -1040,13 +1007,19 @@
   timeout_s: 1800
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:aimed_disconnects
 - id: F2-D3-FLT-009
   title: disconnect while waiting for device memory
   suite: flt
   reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
   - REQ-F2-CAN-002#s1
-  - REQ-F2-CAN-002#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root/engine
   traps:
@@ -1059,12 +1032,18 @@
   timeout_s: 1800
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:aimed_disconnects
 - id: F2-D3-FLT-010
   title: disconnect while preempted
   suite: flt
   reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
   - REQ-F2-CAN-002#s1
+  - REQ-F2-KV-003#s1
+  - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root/engine
@@ -1079,15 +1058,18 @@
   timeout_s: 1500
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:aimed_disconnects
 - id: F2-D3-FLT-011
-  title: cancel storm over preempted and running requests
+  title: cancel storms over waiting, running and preempted requests
   suite: flt
   reqs:
+  - REQ-F2-CAN-001#s1
+  - REQ-F2-CAN-001#s2
+  - REQ-F2-CAN-002#s1
+  - REQ-F2-CAN-002#s2
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
-  - REQ-F2-CAN-002#s2
   layer: 1
   rdt_node: root
   traps:
@@ -1102,18 +1084,16 @@
   timeout_s: 1500
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:cancellation
+  implementation_entry: faults:cancellation_storm
 - id: F2-D3-FLT-012
   title: DEVICE_ERROR during a recomputation
   suite: flt
   reqs:
-  - REQ-F2-SSE-005#s1
-  - REQ-F2-SSE-005#s2
+  - REQ-F2-API-004#s1
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
   layer: 1
   rdt_node: root/engine
@@ -1129,23 +1109,22 @@
   timeout_s: 1500
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:device_errors
+  implementation_entry: faults:preemption_faults
 - id: F2-D3-FLT-013
   title: DEVICE_ERROR while requests are preempted
   suite: flt
   reqs:
-  - REQ-F2-SSE-005#s1
-  - REQ-F2-SSE-005#s2
+  - REQ-F2-API-004#s1
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
   layer: 1
   rdt_node: root/engine
   traps:
   - F2-D3:T14c
+  - F2-D2:T1
   - F2-D2:T14a
   method: ledger
   gate: true
@@ -1155,13 +1134,14 @@
   timeout_s: 1500
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:device_errors
+  implementation_entry: faults:preemption_faults
 - id: F2-D3-SLO-002
   title: WL-F2-CODE, Poisson arrivals (judges REQ-F2-BAT-001)
   suite: slo
   reqs:
   - REQ-F2-BAT-001#s1
   - REQ-F2-BAT-001#s2
+  - REQ-F2-BAT-001#s3
   layer: 1
   rdt_node: root
   traps:
@@ -1174,7 +1154,7 @@
   timeout_s: 2700
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:objectives
+  implementation_entry: scenarios:objectives
 - id: F2-D3-SLO-003
   title: WL-F2-CODE, trace arrivals (judges REQ-F2-SLO-002)
   suite: slo
@@ -1193,7 +1173,7 @@
   timeout_s: 3900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:objectives
+  implementation_entry: scenarios:objectives
 - id: F2-D3-OPS-003
   title: WL-F2-OVER, overload and recovery
   suite: ops
@@ -1219,7 +1199,7 @@
   timeout_s: 2700
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:sustained
+  implementation_entry: scenarios:sustained
 - id: F2-D3-OPS-005
   title: SIGTERM while requests are preempted
   suite: ops
@@ -1241,4 +1221,4 @@
   timeout_s: 900
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.operations:shutdown
+  implementation_entry: faults:shutdown

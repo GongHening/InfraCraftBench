@@ -23,9 +23,10 @@ provide background and no text is reproduced from them.
 
 The failure modes in the incident (non-atomic directory promotion during leader
 failover, garbage collection racing open files, leaked orphan chunks, listings
-showing half-written checkpoints, unit and errno mismatches across language
-boundaries) are generic patterns of disaggregated storage systems; their particular
-combination, timeline and magnitudes are invented.
+showing half-written checkpoints, wrong bytes from a failing disk, a process that
+hangs and continues, unit and errno mismatches across language boundaries) are
+generic patterns of disaggregated storage systems; their particular combination,
+timeline and magnitudes are invented.
 
 The compact filesystem spans five languages. Its synthetic fault, power-loss
 and clock-skew scenarios have no independent realism or calibration data.

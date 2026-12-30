@@ -3,40 +3,27 @@ package io.juniper.client;
 
 import java.util.Map;
 
-/** One row of a usage report. */
+/** One row of a usage report: the counters of an adapter version. */
 public final class UsageRow {
-    public final String model;
     public final String adapter;
     public final long version;
     public final String release;
-    public final long deviceTokens;
     public final long requests;
     public final long promptTokens;
     public final long completionTokens;
-    public final long totalTokens;
+    public final long deviceTokens;
 
     private UsageRow(Map<String, Object> row) {
-        String model = (String) row.get("model");
-        long requests = count(row, "requests");
-        long promptTokens = count(row, "prompt_tokens");
-        long completionTokens = count(row, "completion_tokens");
-        long totalTokens = count(row, "total_tokens");
         this.adapter = (String) row.get("adapter");
-        this.version = count(row, "version");
+        this.version = (Long) row.get("version");
         this.release = (String) row.get("release");
-        this.deviceTokens = count(row, "device_tokens");
-        this.model = model;
-        this.requests = requests;
-        this.promptTokens = promptTokens;
-        this.completionTokens = completionTokens;
-        this.totalTokens = totalTokens;
+        this.requests = (Long) row.get("requests");
+        this.promptTokens = (Long) row.get("prompt_tokens");
+        this.completionTokens = (Long) row.get("completion_tokens");
+        this.deviceTokens = (Long) row.get("device_tokens");
     }
 
-    static long count(Map<String, Object> row, String key) {
-        Object value = row.get(key);
-        return value instanceof Number n ? n.longValue() : 0;
-    }
-
+    /** Throws a RuntimeException if a counter is missing or a member has another type. */
     static UsageRow from(Map<String, Object> row) {
         return new UsageRow(row);
     }

@@ -17,7 +17,7 @@ import traceback
 from urllib.parse import urlencode
 
 from capture import Adapter, Clock, Proxy, auth, b64, document, exchange, mapping
-from common import ROOT, canonical
+from common import BILLING_RECOVERY_MS, ROOT, canonical
 from device_capture import Audit
 from evidence import ALIASES, CHANNELS, DURATION, SLOW_PROBES, WEIGHTS, WORKLOAD, oracle_applicable
 from simaccel_oracle.oracle import Oracle
@@ -31,11 +31,18 @@ PRIVATE = Path("/private")
 OUT = Path("/capture")
 DEVICES = ("r1", "r2", "r3", "r4")
 REPLAY_WATCHDOG_S = 900  # Missing evidence on exhaustion, never a performance verdict.
+# The recovery subtrial goes on after these waits. Its checks judge the recorded times.
+ROUTER_WAIT_S = 120
+BILLING_WAIT_S = 60
+ROLLOUT_WAIT_S = 270
 PHASES = ("existing-api", "template-edge", "tenant-scope", "stop-strings", "billing-retry")
 MERGES = Path(os.environ["HALYARD_SIMTOK_MERGES"])
 # The router has to answer each of these stop values with 400.
 STOP_PROBES = {"stop-empty": "", "stop-list-empty": ["ok", ""], "stop-33-bytes": "s" * 33, "stop-33-bytes-utf8": "。" * 11}
 RETIRED = {"canary-rollback": "sim-7b-v2", "full-rollout-slow": "sim-7b-v1"}
+# The recovery subtrial ends the active rollout. In both plans sim-7b-v1 is the release that leaves.
+ENDING = {"canary-rollback": "finalize", "full-rollout-slow": "rollback"}
+LEAVING = "sim-7b-v1"
 ROUTER, ADMIN, BILLING = ("http://edge:8080", "http://edge:8070", "http://edge:8090")
 ROLLOUTS = "/admin/v1/rollouts"
 
@@ -47,9 +54,9 @@ def write(path, doc):
 
 
 def agent(inventory, node, method, path):
-    """One node-agent call. A lost answer to a GET or DELETE is asked for again."""
+    """One node-agent call. A lost answer is asked for again, except to a kill."""
     config = next(row for row in inventory["nodes"] if row["name"] == node)
-    for _ in range(1 if method == "POST" else 3):
+    for _ in range(1 if path.endswith(("/kill", "/hold")) else 3):
         status, _, raw = exchange(config["agent_url"] + "/v1/services/" + path, method,
                                   headers=auth(config["agent_token"]), timeout=30)
         if status:
@@ -92,7 +99,7 @@ class Trial:
                                     slow_replica=f"r{1 + (seed // 7) % 4}" if plan == "full-rollout-slow" else None)
         self.proxy = Proxy(ROUTER, self.clock, self.run["wire"])
         self.control_key = hashlib.sha256(f"{plan}/{seed}".encode()).hexdigest()
-        self.rollout = ROLLOUTS + "/missing-create"
+        self.rollout = self.next_rollout = ROLLOUTS + "/missing-create"
         self.checked_terminal = False
         self.roles = []
         prefix = os.environ["CB_S13_CONTAINER_PREFIX"]
@@ -114,19 +121,22 @@ class Trial:
             self.run["gaps"].setdefault(observation, f"{type(error).__name__}: {error}")
             return None
 
-    def control(self, label, path, body=None, key=None, token=None):
+    def command(self, label, path, body=None, key=None, token=None):
+        """One exchange with the controller, in the form that the evidence keeps."""
         headers = auth(token or self.config["admin_token"])
         if key is not None:
             headers["Idempotency-Key"] = self.control_key + key
         method = "POST" if body is not None else "GET"
         sent = self.clock.now()
         code, _, raw = exchange(ADMIN + path, method, body, headers, timeout=30)
-        value = document(raw)
-        self.run["control"].append(dict(id=f"{label}/{len(self.run['control'])}", label=label, sent_ms=sent,
-                                        ended_ms=self.clock.now(), method=method, path=path, status=code,
-                                        request_headers={k.lower(): v for k, v in headers.items()},
-                                        request_body=body, response_body=value))
-        return value
+        row = dict(id=f"{label}/{len(self.run['control'])}", label=label, sent_ms=sent, ended_ms=self.clock.now(),
+                   method=method, path=path, status=code, request_headers={k.lower(): v for k, v in headers.items()},
+                   request_body=body, response_body=document(raw))
+        self.run["control"].append(row)
+        return row
+
+    def control(self, *args, **options):
+        return self.command(*args, **options)["response_body"]
 
     def metrics(self, label, service="router", node=None):
         url = (ROUTER if node is None else f"http://{node}:8100") + "/metrics"
@@ -175,19 +185,21 @@ class Trial:
                 for name in DEVICES:
                     self.metrics("periodic", "engine", name)
 
-    def kill(self, node, service, scope):
+    def kill(self, node, service, scope, action="kill"):
         # The agent refuses the kill during the moment in which it restarts an ended process.
         for retry in range(20):
             try:
-                detail = agent(self.inventory, node, "POST", service + "/kill")
+                detail = agent(self.inventory, node, "POST", f"{service}/{action}")
                 break
             except RuntimeError:
                 if retry == 19:
                     raise
                 time.sleep(0.5)
-        self.run["faults"].append(dict(kind="SIGKILL", target=node if service == "engine" else service, scope=scope,
-                                       started_ms=self.clock.unix(detail["unix_ms"]), ended_ms=None, factor=None,
-                                       pid=detail["pid"], signal=9))
+        fault = dict(kind="SIGKILL", target=node if service == "engine" else service, scope=scope,
+                     started_ms=self.clock.unix(detail["unix_ms"]), ended_ms=None, factor=None,
+                     pid=detail["pid"], signal=9)
+        self.run["faults"].append(fault)
+        return fault
 
     def control_plan(self):
         clock, plan = self.clock, self.plan
@@ -263,54 +275,62 @@ class Trial:
             else:
                 self.usage(label)
 
+    def record_query(self, label, tenant, since, at_ms=None):
+        start = (self.clock.epoch_ms + since) // 1000 - 1
+        if at_ms is not None:
+            self.clock.wait(at_ms)
+        end = int(time.time()) + 1
+        query = urlencode(dict(tenant=tenant, **{"from": start, "to": end}, limit=1000))
+        sent = self.clock.now()
+        code, _, raw = exchange(BILLING + "/v1/billing/records?" + query, headers=auth(self.keys[tenant]))
+        return dict(label=label, tenant=tenant, sent_ms=sent, status=code,
+                    body=mapping(raw), **{"from": start, "to": end})
+
     def replay_records(self, label, since):
         for tenant in ("acme", "globex"):
-            start = (self.clock.epoch_ms + since) // 1000 - 1
-            end = int(time.time()) + 1
-            sent = self.clock.now()
-            query = urlencode(dict(tenant=tenant, **{"from": start, "to": end}, limit=1000))
-            code, _, raw = exchange(BILLING + "/v1/billing/records?" + query, headers=auth(self.keys[tenant]))
-            self.run["record_queries"].append(dict(label=label, tenant=tenant, sent_ms=sent, status=code,
-                                                   body=mapping(raw), **{"from": start, "to": end}))
+            self.run["record_queries"].append(self.record_query(label, tenant, since))
 
-    def restart_router(self):
-        self.kill("edge", "router", "durable-replay")
-        fault = self.run["faults"][-1]
-        deadline = time.monotonic() + REPLAY_WATCHDOG_S
+    def restarted(self, node, service, url, fault):
+        """Whether a killed service is ready again in a new process, and what the agent and /readyz answered."""
+        state = agent(self.inventory, node, "GET", service)
+        starts = [dict(at_ms=self.clock.unix(row["unix_ms"]), pid=row["pid"]) for row in state["starts"]]
+        code, _, _ = exchange(url + "/readyz", timeout=1)
+        ready = (code == 200 and state["state"] == "running"
+                 and bool(starts) and starts[-1]["at_ms"] > fault["started_ms"])
+        return ready, dict(scope=fault["scope"], at_ms=self.clock.now(), status=code, state=state["state"], starts=starts)
+
+    def await_router(self, fault, limit_s):
+        """Wait until the router is ready again after its kill, record what was seen, and say whether it is ready."""
+        deadline = time.monotonic() + limit_s
         while True:
-            state = agent(self.inventory, "edge", "GET", "router")
-            starts = [dict(at_ms=self.clock.unix(row["unix_ms"]), pid=row["pid"]) for row in state["starts"]]
-            code, _, _ = exchange(ROUTER + "/readyz", timeout=1)
-            now = self.clock.now()
-            if (code == 200 and state["state"] == "running"
-                    and starts and starts[-1]["at_ms"] > fault["started_ms"]):
-                self.run["router_restarts"].append(dict(at_ms=now, status=code, state=state["state"], starts=starts))
-                return
-            if time.monotonic() >= deadline:
-                raise TimeoutError("router recovery observation incomplete")
-            self.clock.wait(now + 250)
+            ready, seen = self.restarted("edge", "router", ROUTER, fault)
+            if ready or time.monotonic() >= deadline:
+                self.run["router_restarts"].append(seen)
+                return ready
+            self.clock.wait(seen["at_ms"] + 250)
+
+    def batch(self, phase, groups, threads, delay=3000):
+        """Run one phase that starts after delay ms. Returns its start when every call has ended."""
+        start = int(self.clock.now()) + delay
+        self.run["subtrial_starts_ms"][phase] = start
+        self.phase(groups[phase], phase, start, threads)
+        return start
+
+    def settle(self):
+        self.clock.wait(max(c["finished_ms"] for c in self.run["calls"]) + 11000)
 
     def durable_replay(self, groups, threads):
         """An independent pair of rollouts on the same quiescent v1 deployment."""
-        def batch(phase, delay=3000):
-            start = int(self.clock.now()) + delay
-            self.run["subtrial_starts_ms"][phase] = start
-            self.phase(groups[phase], phase, start, threads)
-            return start
-
         def create(label, weight):
             body = dict(family="sim-7b", to_release="sim-7b-v2", weight=weight)
             row = self.control(label, ROLLOUTS, body, label)
             ident = row.get("id") if isinstance(row, dict) else None
             return ROLLOUTS + "/" + (ident if isinstance(ident, str) else "missing-create")
 
-        def settle():
-            self.clock.wait(max(c["finished_ms"] for c in self.run["calls"]) + 11000)
-
-        settle()
+        self.settle()
         a = create("rpl-create-a", 100)
-        start = batch("rpl-original", 11000)
-        settle()
+        start = self.batch("rpl-original", groups, threads, 11000)
+        self.settle()
         self.replay_records("original", start)
         self.control("rpl-rollback", a + "/rollback", {}, "rpl-rollback")
         deadline = time.monotonic() + REPLAY_WATCHDOG_S
@@ -322,22 +342,147 @@ class Trial:
                 raise TimeoutError("rollout A terminal observation incomplete")
             self.clock.wait(self.clock.now() + 1000)
 
-        self.restart_router()
+        if not self.await_router(self.kill("edge", "router", "durable-replay"), REPLAY_WATCHDOG_S):
+            raise TimeoutError("router recovery observation incomplete")
         self.metrics("pre-replay")
-        batch("rpl-offline")
-        settle()
+        self.batch("rpl-offline", groups, threads)
+        self.settle()
         self.metrics("post-retired")
         self.replay_records("retired", start)
 
-        b = create("rpl-create-b", 0)
-        batch("rpl-bind", 11000)
+        b = self.next_rollout = create("rpl-create-b", 0)
+        self.batch("rpl-bind", groups, threads, 11000)
         self.control("rpl-weight", b + "/weight", {"weight": 100}, "rpl-weight")
-        batch("rpl-replay", 11000)
-        batch("rpl-route")
-        settle()
+        self.batch("rpl-replay", groups, threads, 11000)
+        self.batch("rpl-route", groups, threads)
+        self.settle()
         self.metrics("post-replay")
         self.replay_records("active", start)
         self.usage("post-replay")
+
+    def recovery_weight(self, step, weight):
+        self.control("rec-weight-" + step, self.next_rollout + "/weight", {"weight": weight}, "rec-weight-" + step)
+
+    def cut_router(self, calls):
+        """Kill the router when the short call has just ended and every stream has begun."""
+        short = {c["id"] for c in calls if c["case"] == "last"}
+        streams = {c["id"] for c in calls} - short
+        deadline = time.monotonic() + 60
+        while not (short <= self.proxy.ended and streams <= self.proxy.begun | self.proxy.ended):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the calls around the router kill did not run")
+            time.sleep(0.002)
+        return self.kill("edge", "router", "edge-recovery")
+
+    def edge_recovery(self, groups, threads):
+        """The router is killed while billing is down. Routing, stored responses and usage have to survive."""
+        self.recovery_weight("low", 0)
+        start = self.batch("rec-low", groups, threads, 11000)
+        self.recovery_weight("high", 100)
+        self.batch("rec-high", groups, threads, 11000)
+        outage = self.kill("edge", "billing", "edge-recovery", "hold")
+        try:
+            self.batch("rec-outage", groups, threads)
+            killed = threads.submit(self.cut_router, groups["rec-cut"])
+            try:
+                self.batch("rec-cut", groups, threads)
+            finally:
+                fault = killed.result()
+            if self.await_router(fault, ROUTER_WAIT_S):
+                # The process that has just taken up the state of the killed one is killed as well.
+                self.await_router(self.kill("edge", "router", "edge-recovery"), ROUTER_WAIT_S)
+            self.batch("rec-restored", groups, threads)
+            self.recovery_weight("new", 0)
+            self.batch("rec-new", groups, threads, 11000)
+        finally:
+            outage["ended_ms"] = self.clock.now()
+            agent(self.inventory, "edge", "POST", "billing/release")
+        self.recovered_records(outage, start, threads)
+
+    def recovered_records(self, outage, since, threads):
+        """Schedule both probes from the first observed healthy response, after the router restarts."""
+        deadline = time.monotonic() + BILLING_WAIT_S
+        while True:
+            # billing.md allows the initial health response to wait for startup.
+            timeout = min(20, max(0.001, deadline - time.monotonic()))
+            status = exchange(BILLING + "/healthz", timeout=timeout)[0]
+            observed = self.clock.now()
+            if status == 200 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
+        outage["billing_health"] = dict(status=status, at_ms=observed)
+        if status != 200:
+            return
+        # Neither tenant's response latency may delay the other tenant's request.
+        at_ms = observed + BILLING_RECOVERY_MS
+        probes = [threads.submit(self.record_query, "recovered", tenant, since, at_ms)
+                  for tenant in ("acme", "globex")]
+        self.run["record_queries"].extend(probe.result() for probe in probes)
+
+    def holds_leaving(self, name):
+        return any(row["release"] == LEAVING and row["state"] == "LOADED_LOADED"
+                   for row in self.devices[name].rpc("ListLoaded")["item"])
+
+    def changed(self, holders, deadline):
+        """The first replica that has given up the leaving release, or None."""
+        while holders and time.monotonic() < deadline:
+            for name in holders:
+                try:
+                    if not self.holds_leaving(name):
+                        return name
+                except InfraError:
+                    continue  # One late answer. The next round asks again.
+            time.sleep(0.05)
+        return None
+
+    def kill_changed_engine(self, holders, deadline):
+        """SIGKILL the engine of the first replica that has changed, and wait until its next process is ready."""
+        name = self.changed(holders, deadline)
+        if name is None:
+            return  # An engine that still serves the leaving release has to load it again, so it is not killed.
+        fault = self.kill(name, "engine", "control-recovery")
+        while time.monotonic() < deadline and not self.restarted(name, "engine", f"http://{name}:8100", fault)[0]:
+            time.sleep(0.25)
+
+    def control_recovery(self, groups, threads):
+        """The controller and then an engine are killed while the active rollout ends."""
+        verb = ENDING[self.plan]
+        path = f"{self.next_rollout}/{verb}"
+        self.recovery_weight("end", 100)
+        self.control("rec-list-before", ROLLOUTS)
+        holders = [name for name in DEVICES if self.holds_leaving(name)]
+        traffic = threads.submit(self.batch, "rec-transition", groups, threads, 11000)
+        self.clock.wait(self.clock.now() + 14000)
+        accepted = self.command("rec-" + verb, path, {}, "rec-" + verb)
+        if accepted["status"] == 202:
+            deadline = time.monotonic() + ROLLOUT_WAIT_S
+            self.clock.wait(accepted["ended_ms"] + 1000 + 3000 * (self.seed // 4 % 3))
+            self.kill("edge", "controller", "control-recovery")
+            engine = threads.submit(self.kill_changed_engine, holders, deadline)
+            self.await_rollout_end(engine, deadline)
+            engine.result()
+        traffic.result()
+        self.batch("rec-final", groups, threads)
+        self.control("rec-placement", "/admin/v1/placement")
+        # Repetitions of a transition, of the first create and of the create that was refused at that time.
+        self.control("rec-repeat-transition", path, {}, "rec-" + verb)
+        body = dict(family="sim-7b", to_release="sim-7b-v2", weight=WEIGHTS[self.plan][0])
+        self.control("rec-repeat-create", ROLLOUTS, body, "create")
+        self.control("rec-repeat-conflict", ROLLOUTS, body, "conflict")
+        self.control("rec-list-after", ROLLOUTS)
+
+    def await_rollout_end(self, engine, deadline):
+        """Poll until the killed engine is back, the rollout has ended and every replica serves."""
+        while True:
+            back = engine.done()
+            state = self.control("rec-status", self.next_rollout)
+            placement = self.control("rec-placement", "/admin/v1/placement")
+            rows = placement.get("replicas") if isinstance(placement, dict) else None
+            serving = isinstance(rows, list) and all(isinstance(r, dict) and r.get("state") == "serving" for r in rows)
+            ended = isinstance(state, dict) and state.get("state") in ("rolled_back", "finalized")
+            if (back and ended and serving) or time.monotonic() >= deadline:
+                return
+            self.clock.wait(self.clock.now() + 1000)
 
     def probe(self, name, body=None, path="/v1/chat/completions", key=None):
         """One request that has to be rejected, or a read of a public endpoint, on the quiescent deployment."""
@@ -366,8 +511,8 @@ class Trial:
         if self.plan == "full-rollout-slow":
             # The other plan continues with the replay rollouts.
             row = self.control("next-create", ROLLOUTS, dict(family="sim-7b", to_release="sim-7b-v1", weight=0), "next-create")
-            ident = row.get("id") if isinstance(row, dict) else None
-            self.control("early-finalize", f"{ROLLOUTS}/{ident}/finalize", {}, "early-finalize")
+            self.next_rollout = f"{ROLLOUTS}/{row.get('id') if isinstance(row, dict) else None}"
+            self.control("early-finalize", self.next_rollout + "/finalize", {}, "early-finalize")
 
     def direct(self, row):
         key = self.keys[row["tenant"]]
@@ -607,6 +752,8 @@ class Trial:
                 self.attempt("probes", self.rejections)
                 if self.plan == "canary-rollback":
                     self.attempt("replay", self.durable_replay, subtrials, threads)
+                self.attempt("edge-recovery", self.edge_recovery, subtrials, threads)
+                self.attempt("control-recovery", self.control_recovery, subtrials, threads)
         finally:
             self.stop_sampling.set()
             for sampler in samplers:

@@ -77,10 +77,25 @@ class PowerCache:
     def stats(self):
         return self.call("GET", "/stats")
 
+    def name_changes(self):
+        """Every new name and every sync of a directory so far, in order.
+
+        The disk keeps a name without a sync, so a forgotten sync shows only in this log.
+        """
+        rows = []
+        with self.trace.open(errors="replace") as log:
+            for line in log:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue  # the line that is being written
+                if row["op"] in ("create", "mkdir", "link", "rename", "fsyncdir") and row["errno"] == 0:
+                    rows.append({key: row[key] for key in ("op", "path", "to") if key in row})
+        return rows
+
     def arm(self):
-        # The gate holds a real fsync before it commits. At 30% network
-        # progress any subsequent weight-file fsync is within the intended
-        # mid-download window, while isolating the dirty-data witness.
+        # The gate holds a real fsync before it commits, so that unsynced data exists when the
+        # power fails. In the middle of the download the next fsync belongs to a weight file.
         return self.call("POST", "/arm", {"op": "fsync", "when": "before", "nth": 1})
 
     def wait_dirty(self):

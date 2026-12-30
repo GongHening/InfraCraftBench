@@ -273,6 +273,7 @@ def drctl_contract(ctx, seed):
                       "version_id": "v1", "sha256": "0" * 64, "old_epoch": str(epoch - 1), "state": "open"},
                      {"id": "c-%d-2" % seed, "tenant": "alpha", "kind": "alias", "alias": "prod-large",
                       "ref": "chat-large@3", "old_epoch": str(epoch - 1), "state": "open"}]
+        dependent = err(409, "CONFLICT", depends_on="c-%d-1" % seed)
         run = new("conflicts")
 
         def conflict_script(region, method, path, body, n):
@@ -282,6 +283,8 @@ def drctl_contract(ctx, seed):
                 return 200, {"conflicts": conflicts}
             if method == "POST" and path == "/geo/v1/conflicts/c-%d-1/resolve" % seed:
                 return 200, dict(conflicts[0], state="discarded")
+            if method == "POST" and path == "/geo/v1/conflicts/c-%d-2/resolve" % seed:
+                return dependent
             return err(404, "NOT_FOUND")
         run.script.respond = conflict_script
         code, out, _ = run.run("conflicts", "list", "--json")
@@ -291,6 +294,8 @@ def drctl_contract(ctx, seed):
         run.expect(code == 0 and len(posts) == 1 and posts[0]["region"] == "east"
                    and posts[0]["path"] == "/geo/v1/conflicts/c-%d-1/resolve" % seed
                    and _body(posts[0]) == {"action": "discard"}, "resolve request %r" % ([_body(p) for p in posts],))
+        code, out, _ = run.run("conflicts", "resolve", "c-%d-2" % seed, "--action", "reapply")
+        run.expect(code == 5 and out == dependent[1], "dependent conflict exit %s output %r" % (code, out))
 
         run = new("usage")
         run.script.respond = lambda *a: (200, {})

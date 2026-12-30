@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 import stat
 import threading
-import time
 
 from cluster import ClockTrace
 

@@ -64,7 +64,7 @@ func (d *nullDev) Close() error { return nil }
 // BenchmarkStep256 is the engine's own time per Step for a batch of 256 decoding jobs (the call to the device costs nothing here).
 func BenchmarkStep256(b *testing.B) {
 	dev := &nullDev{}
-	e := New(dev, Config{ModelID: "sim-7b-v1", VocabFingerprint: 1, NewStream: refFactory(byteTokens()), FormWindow: time.Millisecond, IdlePoll: time.Hour})
+	e := New(dev, Config{ModelID: "sim-7b-v1", VocabFingerprint: 1, NewStream: refFactory(byteTokens()), IdlePoll: time.Hour})
 	e.Start()
 	for !e.Started() {
 		time.Sleep(time.Millisecond)

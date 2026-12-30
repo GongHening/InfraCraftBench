@@ -1,6 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-// Container files under <data_dir>/tdc. Replicas are r-<object>-<chunk>.tdc; the
-// ec-migrate prototype stores one fragment file per stripe position.
+// Container files under <data_dir>/tdc: replicas are r-<object>-<chunk>.tdc, fragments are
+// f-<object>-<stripe>-<generation>-<position>.tdc.
 #pragma once
 
 #include <cstdint>

@@ -37,19 +37,23 @@ class Lease:
     ttl_ms = 3500
     detection_ms = 3000
 
-    def __init__(self, region, initial_primary, witness_url, key, lock, on_epoch):
+    def __init__(self, region, initial_primary, witness_url, key, lock, last, on_epoch):
         self.region = region
         self.initial_primary = initial_primary
         self.url = witness_url.rstrip("/") + "/v1/leases/twinlake-primary"
         self.key = key
         self.lock = lock
         self.on_epoch = on_epoch
-        self.epoch = 0
-        self.holder = initial_primary
+        # A restarted region goes on from the newest epoch it has learned. If it held the lease then, it
+        # stays fenced until a renewal succeeds.
+        self.epoch, holder = last
+        self.holder = holder or initial_primary
         self.valid_until = 0.
         self.draining = False
-        self.last_contact = time.monotonic()
+        self.vacant = None    # (epoch, when the witness was first seen to report its lease as over)
+        self.may_succeed = lambda epoch, vacant_since: False
         self.stop = threading.Event()
+        self.wake = threading.Event()
         self.rpc_lock = threading.Lock()
         # Epoch changes take the journal lock and then this short lock. Same-epoch
         # renewal must not queue behind a burst of synchronous WAL commits.
@@ -103,6 +107,11 @@ class Lease:
                 # Anchor safety to the send time, allowing 1% drift and 250 ms scheduling uncertainty.
                 self.valid_until = start + self.ttl_ms / 1000 * 0.99 - 0.250
 
+    def fence(self, epoch):
+        with self.deadline_lock:
+            if self.epoch == epoch:
+                self.valid_until = 0
+
     def update(self, forced=False):
         with self.rpc_lock:
             _, status, report = self.call()
@@ -114,21 +123,15 @@ class Lease:
                 current = int(report["epoch"])
                 self.observe(current, report["holder"])
                 if report["state"] == "held":
-                    if report["holder"] != self.region:
-                        if forced:
-                            raise APIError("PRIMARY_ALIVE")
-                        return
-                    start, code, reply = self.call("renew", {"holder": self.region, "epoch": str(current),
-                                                            "ttl_ms": self.ttl_ms})
-                    if code == 200:
-                        self.confirmed(start, reply["epoch"])
-                    else:
-                        with self.deadline_lock:
-                            if self.epoch == current:
-                                self.valid_until = 0
+                    if report["holder"] == self.region:
+                        self.renew(current)
+                    elif forced:
+                        raise APIError("PRIMARY_ALIVE")
                     return
-                if not forced and report["holder"] != self.region and (
-                        time.monotonic() - self.last_contact < self.detection_ms / 1000):
+                if self.vacant is None or self.vacant[0] != current:
+                    self.vacant = current, time.monotonic()
+                if (not forced and report["holder"] != self.region
+                        and not self.may_succeed(current, self.vacant[1])):
                     return
             else:
                 raise OSError("witness GET failed with HTTP %s" % status)
@@ -141,19 +144,42 @@ class Lease:
             elif forced:
                 raise APIError("PRIMARY_ALIVE")
 
-    def transfer(self, target):
-        with self.rpc_lock, self.lock:
-            if not self.draining or self.role != "draining":
-                raise APIError("REGION_FENCED")
-            # A lost transfer reply may already have handed off ownership. Fence before sending.
-            with self.deadline_lock:
-                self.valid_until = 0
-            _, status, reply = self.call("transfer", {"holder": self.region, "epoch": str(self.epoch),
-                                                     "to": target, "ttl_ms": self.ttl_ms})
-            if status != 200:
-                raise APIError("REGION_FENCED")
-            self.observe(reply["epoch"], reply["holder"])
-            return self.epoch
+    def renew(self, epoch):
+        start, status, reply = self.call("renew", {"holder": self.region, "epoch": str(epoch), "ttl_ms": self.ttl_ms})
+        if status == 200:
+            self.confirmed(start, reply["epoch"])
+        else:
+            self.fence(epoch)
+
+    def hand_over(self, target=None):
+        """End the epoch of this region: transfer it to `target`, or let it run out if there is none.
+
+        A transfer whose reply is lost may still take effect later. This region therefore never commits
+        under the epoch again once it has asked. It also stops renewing, so that the lease settles an
+        unanswered request at the latest when it ends: the witness transfers no lease that is over.
+        """
+        with self.rpc_lock:
+            with self.lock:
+                if self.role != "draining":
+                    raise APIError("REGION_FENCED")
+                epoch = self.epoch
+                self.fence(epoch)
+            while self.epoch == epoch and not self.stop.is_set():
+                try:
+                    if target is not None:
+                        _, status, reply = self.call("transfer", {"holder": self.region, "epoch": str(epoch),
+                                                                 "to": target, "ttl_ms": self.ttl_ms})
+                        if status == 200:
+                            self.observe(reply["epoch"], reply["holder"])
+                            return
+                    _, status, report = self.call()
+                    if status == 200:
+                        self.observe(report["epoch"], report["holder"])
+                        if report["state"] != "held":
+                            return
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                self.stop.wait(0.25)
 
     def run(self):
         while not self.stop.is_set():
@@ -161,4 +187,5 @@ class Lease:
                 self.update()
             except (OSError, ValueError, http.client.HTTPException):
                 pass
-            self.stop.wait(0.35)
+            self.wake.wait(0.35)
+            self.wake.clear()

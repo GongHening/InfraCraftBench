@@ -8,7 +8,7 @@ kind = "scenario"
 depth = 5
 
 [verifier]
-profile = "juniper-single-host-v5"
+profile = "juniper-single-host-v6"
 performance = "separate"
 
 [environment]

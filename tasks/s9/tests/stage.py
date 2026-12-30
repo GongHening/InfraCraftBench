@@ -1,7 +1,6 @@
 """Copy an exact candidate snapshot into the offline build sandbox."""
 import argparse
 from pathlib import Path
-import shutil
 import sys
 
 parser = argparse.ArgumentParser()

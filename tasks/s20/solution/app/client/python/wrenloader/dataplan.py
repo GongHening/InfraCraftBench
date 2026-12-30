@@ -18,6 +18,22 @@ def canonical(obj):
 REVISION_ROOT = Path("/run/wren/revision")
 
 
+def verify_plan(plan, manifest_digest):
+    """Raise ValueError unless this is a complete plan of the dataset with exactly the keepers that its id covers."""
+    try:
+        summary = plan["plan"]
+        if (summary["dataset_manifest_sha256"] != manifest_digest
+                or hashlib.sha256(canonical(summary)).hexdigest() != plan["plan_id"]):
+            raise ValueError("plan identity mismatch")
+        for source, groups in zip(summary["sources"], plan["keepers"], strict=True):
+            for shard, ids in zip(source["shards"], groups, strict=True):
+                encoded = b"".join(struct.pack("<I", d) for d in ids)
+                if len(ids) != shard["keepers"] or hashlib.sha256(encoded).hexdigest() != shard["keeper_digest"]:
+                    raise ValueError("keeper digest mismatch")
+    except (LookupError, TypeError, struct.error) as error:
+        raise ValueError("malformed plan") from error
+
+
 def validate_revision(spec):
     if (not isinstance(spec, dict) or set(spec) != {"from_step", "manifest_sha256"}
             or type(spec["from_step"]) is not int or not 0 <= spec["from_step"] < 100000

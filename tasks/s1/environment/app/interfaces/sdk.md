@@ -21,7 +21,8 @@ fail. Binary args remain base64, and 64-bit quantities remain decimal strings.
 
 Both SDKs MUST default to a **1000 ms total operation deadline** and at most two
 attempts including hedges. The deadline begins before the first attempt and is
-shared across all waits and requests. A configured 300 ms means 300 ms total,
+shared across all waits and requests. It ends with the last byte of the response, so a
+body that arrives slowly does not extend it. A configured 300 ms means 300 ms total,
 not 300 ms per hop. Only `definite:true` AND `retryable:true` permits an automatic
 second attempt; TIMEOUT and CONNECTION therefore do not retry automatically.
 Retryable definite responses may retry immediately (no backoff constraint in S1).

@@ -22,7 +22,7 @@ import (
 // Cluster is the replication layer (replica.Node).
 type Cluster interface {
 	Leading() (leader bool, hint string)
-	Read(done func(replica.Outcome))
+	ReadData(key []byte, done func(replica.Outcome))
 	Write(cmd []byte, done func(replica.Outcome))
 }
 
@@ -179,7 +179,8 @@ func (q *outQueue) run() {
 }
 
 // clusterRead runs exec once a read is linearizable, or answers why not.
-func (c *conn) clusterRead(op int, opcode uint8, rid uint64, cost int, t0 time.Time, exec func(cw *conn)) {
+func (c *conn) clusterRead(op int, opcode uint8, rid uint64, cost int, t0 time.Time, key []byte,
+	exec func(cw *conn, view replica.ReadView)) {
 	leader, hint := c.s.cfg.Cluster.Leading()
 	if !leader {
 		c.notLeaderResp(op, opcode, rid, hint, t0)
@@ -187,11 +188,11 @@ func (c *conn) clusterRead(op int, opcode uint8, rid uint64, cost int, t0 time.T
 	}
 	q := c.out
 	q.begin(cost)
-	c.s.cfg.Cluster.Read(func(o replica.Outcome) {
+	c.s.cfg.Cluster.ReadData(key, func(o replica.Outcome) {
 		q.complete(cost, func(cw *conn) {
 			switch o.Kind {
 			case replica.Done:
-				exec(cw)
+				exec(cw, o.View)
 			case replica.NotLeader:
 				cw.notLeaderResp(op, opcode, rid, o.Hint, t0)
 			default:
@@ -232,9 +233,13 @@ func (c *conn) clusterWrite(op int, opcode uint8, rid uint64, cost int, t0 time.
 }
 
 // getNow answers a GET from the state machine.
-func (c *conn) getNow(op int, opcode uint8, rid uint64, key []byte, t0 time.Time) {
+func (c *conn) getNow(op int, opcode uint8, rid uint64, key []byte, t0 time.Time, view replica.ReadView) {
 	sc := c.s.cfg.Schema
-	ver, val, res, _ := c.s.cfg.Engine.Get(key)
+	ver, val, res, _ := c.s.cfg.Engine.GetAt(key, view.At)
+	if !view.Valid() {
+		c.errorResp(op, opcode, rid, proto.StTimeout, "leadership changed during read", t0)
+		return
+	}
 	if res != engine.OK {
 		c.errorResp(op, opcode, rid, proto.StNotFound, "", t0)
 		return

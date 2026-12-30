@@ -4,7 +4,6 @@ package replica
 
 import (
 	"bufio"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -46,11 +45,10 @@ type peer struct {
 	name, addr string
 	q          chan []byte
 	stopc      chan struct{}
-	security   *tls.Config
 }
 
-func newPeer(name, addr string, hello []byte, stopc chan struct{}, security *tls.Config) *peer {
-	p := &peer{name: name, addr: addr, q: make(chan []byte, peerQueue), stopc: stopc, security: security}
+func newPeer(name, addr string, hello []byte, stopc chan struct{}) *peer {
+	p := &peer{name: name, addr: addr, q: make(chan []byte, peerQueue), stopc: stopc}
 	go p.run(hello)
 	return p
 }
@@ -63,14 +61,8 @@ func (p *peer) send(frame []byte) {
 	}
 }
 
-func dialPeer(addr string, security *tls.Config) (net.Conn, error) {
-	var c net.Conn
-	var err error
-	if security == nil {
-		c, err = net.DialTimeout("tcp", addr, dialTimeout)
-	} else {
-		c, err = tls.DialWithDialer(&net.Dialer{Timeout: dialTimeout}, "tcp", addr, security)
-	}
+func dialPeer(addr string) (net.Conn, error) {
+	c, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -79,9 +71,6 @@ func dialPeer(addr string, security *tls.Config) (net.Conn, error) {
 }
 
 func tunePeerConn(c net.Conn) {
-	if secured, ok := c.(*tls.Conn); ok {
-		c = secured.NetConn()
-	}
 	tc, ok := c.(*net.TCPConn)
 	if !ok {
 		return
@@ -94,9 +83,6 @@ func tunePeerConn(c net.Conn) {
 
 // setUserTimeout sets TCP_USER_TIMEOUT, in milliseconds, on a TCP connection.
 func setUserTimeout(c net.Conn, ms int) {
-	if secured, ok := c.(*tls.Conn); ok {
-		c = secured.NetConn()
-	}
 	tc, ok := c.(*net.TCPConn)
 	if !ok {
 		return
@@ -114,7 +100,7 @@ func (p *peer) run(hello []byte) {
 	backoff := 50 * time.Millisecond
 	var retry [][]byte // frames of a batch whose write failed: sent again first
 	for !p.stopped() {
-		c, err := dialPeer(p.addr, p.security)
+		c, err := dialPeer(p.addr)
 		if err != nil {
 			select {
 			case <-time.After(backoff):

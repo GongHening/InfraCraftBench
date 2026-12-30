@@ -1,8 +1,9 @@
-"""Local behavioral plans (basic, hostile, crash, canary-fail, abort, evict, skew, shared-root).
+"""Local behavioral plans, listed in PLANS.
 
 Each plan builds a fresh local topology, drives it through the public contracts
 and records raw observations only. Predicates in local_checks.py decide.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -17,15 +18,19 @@ import large_file
 from cluster import Cluster, Engine, Observer, as_json, as_object, call, run as run_command, sample_get
 from common import CHUNK, MODEL_LOCAL, InfraError, Missing, WATCHDOG_S, Violation
 
-PLANS = ("basic", "hostile", "crash", "canary-fail", "abort", "evict", "skew", "shared-root")
+PLANS = ("basic", "hostile", "crash", "canary-fail", "abort", "evict", "skew", "shared-root", "controller-crash", "reuse")
+NODES = ("n01", "n02", "n03", "n04")
 TERMINAL = ("completed", "rolled_back", "failed")
+RECLAIM_S = 12.0  # a daemon has 10 s after a rollback to give the space of an abandoned download back
 
 
 class Run:
-    def __init__(self, ctx, seed, plan, capacity=None):
+    def __init__(self, ctx, seed, plan):
         self.ctx, self.seed, self.plan = ctx, seed, plan
-        self.rng = random.Random("{}:{}".format(seed, plan))
+        # Every node role and kill time comes from here. It cannot be predicted, and both systems of a pair share it.
+        self.rng = random.Random(oracle.derive_key(ctx.nonce, seed, plan, "roles"))
         self.work = os.path.join(ctx.work, "local", str(seed), plan)
+        capacity = CAPACITIES[plan](self.rng) if plan in CAPACITIES else None
         self.cluster = Cluster(ctx.build, self.work, ctx.env, seed, capacity=capacity)
         self.clock = self.cluster.clock
         self.oracles = {}
@@ -104,6 +109,16 @@ class Run:
             entry = self.observer.dirs[node].get(root)
             return bool(entry and entry["verified"] is True and entry["gone_t"] is None)
 
+    def blocked(self, node, root):
+        """The samples in which `node` reported `root` as blocked."""
+        with self.observer.lock:
+            return [x for x in self.observer.releases if x["node"] == node and x["root"] == root
+                    and (x["body"] or {}).get("state") == "blocked"]
+
+    def active_root(self, node):
+        status, raw, _ = sample_get("{}/v1/models/{}/active".format(self.cluster.node(node), MODEL_LOCAL), timeout=5)
+        return as_object(raw).get("root") if status == 200 else None
+
     def live_engine(self):
         """The shared engine host. A loader that crashed it fails one load, not the later ones."""
         if self.engine.process.poll() is not None:
@@ -155,10 +170,15 @@ class Run:
         rel = self.releases[label]
         body = {"model": rel.model, "version": rel.version}
         body.update(extra or {})
-        info = {"label": label, "root": rel.root, "request": body, "t_send": self.clock.now(), "reports": [],
-                "terminal": None, "terminal_t": None, "abort": None, "events": {}}
+        sent = self.clock.now()
         status, raw, _ = call("POST", self.cluster.controller + "/v1/rollouts", body, timeout=60)
-        info.update(t_ack=self.clock.now(), status=status, response=as_json(raw))
+        return self.accept(label, body, sent, status, raw)
+
+    def accept(self, label, body, sent, status, raw):
+        """Record the answer to a rollout request and observe that rollout from now on."""
+        info = {"label": label, "root": self.releases[label].root, "request": body, "t_send": sent,
+                "t_ack": self.clock.now(), "status": status, "response": as_json(raw), "reports": [],
+                "terminal": None, "terminal_t": None, "abort": None}
         self.obs["rollouts"].append(info)
         if status != 201 or not isinstance(info["response"], dict) or "id" not in info["response"]:
             self.fatal("rollout of {} not accepted: {} {}".format(label, status, raw[:200]))
@@ -171,9 +191,28 @@ class Run:
             self.observer.rollout = info["id"]
         return info
 
-    def rollout(self, label, extra=None, report="healthy", timeout=WATCHDOG_S, on_tick=None, linger_after=None):
+    def abort(self, info):
+        """The operator aborts a rollout."""
+        sent = self.clock.now()
+        status, raw, _ = call("POST", "{}/v1/rollouts/{}/abort".format(self.cluster.controller, info["id"]), b"", timeout=30)
+        info["abort"] = {"t_send": sent, "t_ack": self.clock.now(), "status": status, "body": as_json(raw)}
+        return info["abort"]
+
+    def restart(self, ident, kill):
+        """Start a killed component 2.1 to 4 s after its kill, or later if the caller took longer."""
+        time.sleep(max(0.0, kill["t"] + self.rng.uniform(2.1, 4.0) - self.clock.now()))
+        row = self.cluster.start(ident)
+        if "exit" in row:
+            self.fatal("{}: exited before readiness after its restart".format(ident))
+        return row
+
+    def rollout(self, label, extra=None, report="healthy", timeout=WATCHDOG_S, on_tick=None, linger_after=None,
+                on_accept=None, accepted=None):
+        """Drive one rollout to its terminal state. `accepted` is one that has already been requested."""
         rel = self.releases[label]
-        info = self.begin(label, extra)
+        info = accepted or self.begin(label, extra)
+        if on_accept is not None and not self.obs["fatal"]:
+            on_accept(info)
         if self.obs["fatal"]:
             return info
         rollout_id = info["id"]
@@ -201,7 +240,7 @@ class Run:
                 healthy = report == "healthy"
                 sent = self.clock.now()
                 rstatus, rraw, _ = call("POST", "{}/v1/rollouts/{}/canary-report".format(self.cluster.controller, rollout_id),
-                                        {"node": node, "healthy": healthy, "detail": "evaluator engine probe"}, timeout=10)
+                                        {"node": node, "healthy": healthy, "detail": "evaluator engine probe"}, timeout=30)
                 info["reports"].append({"node": node, "healthy": healthy, "t_sent": sent, "t_ack": self.clock.now(),
                                         "status": rstatus, "body": as_json(rraw), "probe": probe})
                 if rstatus == 200:
@@ -441,9 +480,51 @@ def loader_errors(r, node):
 
 def sigterm_probe(r, node):
     """Run one component in the foreground mode of deploy.sh and end it with SIGTERM."""
-    r.cluster.kill_node(node)
-    start = r.cluster.start_node(node)
-    return dict(start, **({} if "exit" in start else r.cluster.terminate_node(node)))
+    r.cluster.kill(node)
+    start = r.cluster.start(node)
+    return dict(start, **({} if "exit" in start else r.cluster.terminate(node)))
+
+
+def damaged_restart_probe(r, node, label):
+    """Restart the daemon of the node on which `corrupt_probe` has changed a byte of a published file."""
+    rel, damage = r.releases[label], r.obs["probes"]["corrupt"]
+    if not damage.get("applied"):
+        raise Missing("no published file was damaged")
+    # A daemon may fetch what it has lost. That is outside the budgets of the rollout, which end 60 s after it.
+    time.sleep(max(0.0, r.obs["rollouts"][-1]["terminal_t"] + 60.0 - r.clock.now()))
+    kill = r.cluster.kill(node)
+    time.sleep(max(0.0, kill["t"] + 2.1 - r.clock.now()))
+    out = {"node": node, "root": rel.root, "kill": kill, "restart": r.cluster.start(node)}
+    if "exit" in out["restart"]:
+        return out
+    status, raw, _ = call("GET", r.cluster.node(node) + "/v1/releases", timeout=30)
+    out.update(status=status, releases=as_object(raw).get("releases"))
+    try:
+        with open(os.path.join(r.cluster.cache[node], "releases", rel.root, damage["file"]), "rb") as handle:
+            out["intact"] = handle.read() == rel.files[damage["file"]]
+    except OSError:
+        out["intact"] = False  # the daemon has taken the release away
+    r.cluster.terminate(node)
+    return out
+
+
+def orphan_lease_probe(r, node, label):
+    """Kill an engine that holds a lease, then its daemon. The lease runs out while the daemon is down."""
+    c, rel = r.cluster, r.releases[label]
+    engine = Engine(c, r.ctx.python)
+    out = {"node": node, "open": engine.open(c.node(node), rel.model, rel.version, rel.root, "orphan", False, 6000),
+           "held": lease_ids(r, node, rel.root), "samples": []}
+    engine.kill()
+    out["t_kill"] = r.clock.now()
+    out["daemon_kill"] = c.kill(node)
+    time.sleep(max(0.0, out["t_kill"] + 7.0 - r.clock.now()))
+    out["restart"] = c.start(node)
+    if "exit" not in out["restart"]:
+        while r.clock.now() < max(out["t_kill"] + 14.0, out["restart"]["t_ready"] + 1.0):
+            t = r.clock.now()
+            out["samples"].append(dict(lease_ids(r, node, rel.root), t=t))
+            time.sleep(0.25)
+    return out
 
 
 def lease_probe(r, node, label):
@@ -507,16 +588,18 @@ def lease_probe(r, node, label):
     return out
 
 
+def peer_chunk(r, node, digest):
+    """Ask a node for one chunk as another daemon would."""
+    status, raw, _ = call("GET", "{}/v1/chunks/{}".format(r.cluster.probe(node), digest),
+                          headers={"X-Bramble-Node": "evaluator"}, timeout=30)
+    return {"digest": digest, "status": status, "ok": status == 200 and hashlib.sha256(raw).hexdigest() == digest}
+
+
 def peer_probes(r, label):
-    c, rel, out = r.cluster, r.releases[label], {}
-    digests = sorted(rel.chunks)
+    c, out = r.cluster, {}
+    digests = sorted(r.releases[label].chunks)
     for n in c.ids:
-        rows = []
-        for digest in r.rng.sample(digests, min(3, len(digests))):
-            status, raw, _ = call("GET", "{}/v1/chunks/{}".format(c.probe(n), digest),
-                                  headers={"X-Bramble-Node": "evaluator", "X-Bramble-Root": rel.root}, timeout=30)
-            rows.append({"digest": digest, "status": status,
-                         "ok": status == 200 and hashlib.sha256(raw).hexdigest() == digest})
+        rows = [peer_chunk(r, n, digest) for digest in r.rng.sample(digests, min(3, len(digests)))]
         status, raw, _ = call("GET", "{}/v1/chunks/{}".format(c.probe(n), secrets.token_hex(32)),
                               headers={"X-Bramble-Node": "evaluator"}, timeout=10)
         unknown = {"status": status, "code": as_object(raw).get("code")}
@@ -526,19 +609,26 @@ def peer_probes(r, label):
     return out
 
 
+def flip_byte(r, node, label, name, offset):
+    """Damage one byte of a published file as a failing disk would, without a new modification time."""
+    path = os.path.join(r.cluster.cache[node], "releases", r.releases[label].root, name)
+    info = os.stat(path)
+    os.chmod(path, 0o644)
+    with open(path, "r+b") as handle:
+        handle.seek(offset)
+        byte = handle.read(1)
+        handle.seek(offset)
+        handle.write(bytes([byte[0] ^ 0xA5]))
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
 def corrupt_probe(r, node, label):
     rel = r.releases[label]
     name = max(rel.files, key=lambda f: len(rel.files[f]))
-    path = os.path.join(r.cluster.cache[node], "releases", rel.root, name)
     out = {"node": node, "file": name, "applied": False, "leases_before": lease_ids(r, node, rel.root)}
     try:
-        os.chmod(path, 0o644)
-        offset = (r.seed * 7919) % len(rel.files[name])
-        with open(path, "r+b") as handle:
-            handle.seek(offset)
-            byte = handle.read(1)
-            handle.seek(offset)
-            handle.write(bytes([byte[0] ^ 0xA5]))
+        offset = r.rng.randrange(len(rel.files[name]))
+        flip_byte(r, node, label, name, offset)
         out.update(applied=True, offset=offset)
     except OSError as exc:
         out["error"] = str(exc)
@@ -548,10 +638,31 @@ def corrupt_probe(r, node, label):
     return out
 
 
-def lease_ids(r, node, root):
+def leases_of(r, node):
     status, raw, _ = call("GET", r.cluster.node(node) + "/v1/leases", timeout=5)
-    return {"status": status, "ids": [x.get("lease_id") for x in as_object(raw).get("leases") or []
-                                      if isinstance(x, dict) and x.get("root") == root]}
+    return {"status": status, "t": r.clock.now(),
+            "leases": [x for x in as_object(raw).get("leases") or [] if isinstance(x, dict)]}
+
+
+def lease_ids(r, node, root):
+    listed = leases_of(r, node)
+    return {"status": listed["status"], "ids": [x.get("lease_id") for x in listed["leases"] if x.get("root") == root]}
+
+
+def private_bytes(r, node):
+    """What a node keeps outside releases/."""
+    cache = r.cluster.cache[node]
+    return cluster.tree_bytes(cache) - cluster.tree_bytes(os.path.join(cache, "releases"))
+
+
+def leftovers(r, before):
+    """What nodes keep and list after an abandoned download. `before` has their private bytes from before it."""
+    out = {}
+    for node, count in before.items():
+        status, raw, _ = call("GET", r.cluster.node(node) + "/v1/releases", timeout=10)
+        out[node] = {"before": count, "after": private_bytes(r, node), "status": status,
+                     "releases": as_object(raw).get("releases")}
+    return out
 
 
 def damaged_manifest_probe(r, node, label):
@@ -605,15 +716,14 @@ def plan_basic(r):
         out["active"] = r.load(canary[0], "r2", root2, active=True, handle="active")
         return out
 
-    def pick(offset):
-        return r.cluster.ids[(r.seed + offset) % len(r.cluster.ids)]
+    leased, corrupt, damaged, last = r.rng.sample(r.cluster.ids, 4)
     r.probe("loads", loads)
-    r.probe("lease", lease_probe, r, pick(0), "r2")
+    r.probe("lease", lease_probe, r, leased, "r2")
     r.probe("peers", peer_probes, r, "r2")
     r.observer.finish()
-    r.probe("corrupt", corrupt_probe, r, pick(1), "r2")
-    r.probe("damaged_manifest", damaged_manifest_probe, r, pick(2), "r2")
-    r.probe("loader_errors", loader_errors, r, pick(3))
+    r.probe("corrupt", corrupt_probe, r, corrupt, "r2")
+    r.probe("damaged_manifest", damaged_manifest_probe, r, damaged, "r2")
+    r.probe("loader_errors", loader_errors, r, last)
     r.probe("large_file", lambda: large_file.probe(r.live_engine(), r.work))
     r.obs["selftest_t0"] = r.clock.now()
     junit = os.path.join(r.work, "selftest.xml")
@@ -622,7 +732,8 @@ def plan_basic(r):
                               os.path.join(r.cluster.logs, "selftest.log"), 600)
     r.obs["selftest"] = {"rc": rc, "seconds": seconds, "junit": junit if os.path.isfile(junit) else None}
     r.probe("rollout_errors", rollout_errors, r)
-    r.probe("sigterm", sigterm_probe, r, pick(3))
+    r.probe("damaged_restart", damaged_restart_probe, r, corrupt, "r2")
+    r.probe("sigterm", sigterm_probe, r, last)
 
 
 def plan_hostile(r):
@@ -652,36 +763,45 @@ def plan_hostile(r):
 
 
 def plan_crash(r):
-    for label in ("r1", "r2"):
+    for label in ("r1", "r2", "r3"):
         r.release(label)
-    if not r.deploy() or not r.publish("r1", "r2"):
+    if not r.deploy() or not r.publish("r1", "r2", "r3"):
         return
     r.start_observer()
     r.rollout("r1", {"strategy": "all"})
-    ids = r.cluster.ids
-    target = ids[1 + r.seed % (len(ids) - 1)]
-    root = r.releases["r2"].root
-    r.observer.release_roots[target] = {root}
-    r.cluster.faults.throttle_src(target, 4_000_000)
+    target, holder = r.rng.sample(r.cluster.ids, 2)
+    r.observer.release_roots[target] = {r.releases["r2"].root}
+    faults, fabric = r.cluster.faults, r.cluster.fabric.recorder
+    faults.throttle_src(target, 4_000_000)
+    with faults.lock:
+        faults.corrupt_src = target
     size = r.releases["r2"].total_bytes
     since = r.baseline([target])
-    events = {"target": target, "kills": [], "restarts": []}
+    events = r.obs["probes"]["crash"] = {"target": target, "kills": [], "restarts": []}
+    shares = [(r.rng.uniform(0.30, 0.45), 0.60), (r.rng.uniform(0.68, 0.78), 0.88)]
+
+    def detecting():
+        """INT-001 gives a daemon 2 s to act on a corrupt body. A kill in that time proves nothing."""
+        return any(x["src"] == target and x["corrupted"] and x["complete"] and x["t1"] > r.clock.now() - 2.2
+                   for x in fabric.snapshot()[0])
 
     def crash_tick(info, state):
+        if len(events["kills"]) == len(shares):
+            return
+        earliest, latest = shares[len(events["kills"])]
         delivered = r.progress([target], since)
-        kills = len(events["kills"])
-        if (kills == 0 and delivered >= 0.40 * size) or (kills == 1 and delivered >= 0.75 * size):
-            kill = r.cluster.kill_node(target)
-            kill["delivered"] = delivered
-            events["kills"].append(kill)
-            time.sleep(2.0)
-            restart = r.cluster.start_node(target)
-            events["restarts"].append(restart)
-            if "exit" in restart:
-                r.fatal(f"{target}: restarted daemon exited before readiness")
+        if delivered < earliest * size or (delivered < latest * size and detecting()):
+            return
+        kill = dict(r.cluster.kill(target), delivered=delivered)
+        events["kills"].append(kill)
+        events["restarts"].append(r.restart(target, kill))
     r.rollout("r2", {"strategy": "all"}, on_tick=crash_tick)
-    r.cluster.faults.clear_throttles()
-    r.obs["probes"]["crash"] = events
+    faults.clear_throttles()
+    if r.obs["fatal"]:
+        return
+    # The quarantine outlives the restarts, also for a release that comes later.
+    r.rollout("r3", {"strategy": "all"})
+    r.probe("orphan_lease", orphan_lease_probe, r, holder, "r3")
 
 
 def plan_canary_fail(r):
@@ -691,7 +811,7 @@ def plan_canary_fail(r):
         return
     r.start_observer()
     r.rollout("r1", {"strategy": "all"})
-    canary = [r.cluster.ids[r.seed % len(r.cluster.ids)]]
+    canary = [r.rng.choice(r.cluster.ids)]
 
     def linger():
         info = r.obs["rollouts"][-1]
@@ -709,35 +829,36 @@ def plan_abort(r):
     r.start_observer()
     r.rollout("r1", {"strategy": "all"})
     ids = r.cluster.ids
-    canary = [ids[(r.seed + 2) % len(ids)]]
+    canary = [r.rng.choice(ids)]
     bulk = [n for n in ids if n not in canary]
     for n in ids:
         r.cluster.faults.throttle_src(n, 4_000_000)
     size = r.releases["r2"].total_bytes
-    since = r.baseline(bulk)
+    since, before = r.baseline(bulk), {n: private_bytes(r, n) for n in bulk}
     abort = {"canary": canary}
 
     def abort_tick(info, state):
         if "t_send" in abort or (state or {}).get("state") in ("completed",):
             return
         if r.progress(bulk, since) >= 0.30 * size * len(bulk):
-            abort["t_send"] = r.clock.now()
-            status, raw, _ = call("POST", "{}/v1/rollouts/{}/abort".format(r.cluster.controller, info["id"]), b"", timeout=10)
-            abort.update(t_ack=r.clock.now(), status=status, body=as_json(raw))
-            info["abort"] = dict(abort)
+            abort.update(r.abort(info))
 
     def linger():
-        return abort["t_ack"] + 35.0 if "t_ack" in abort else None
+        if "t_ack" not in abort:
+            return None
+        return max(abort["t_ack"] + 35.0, r.obs["rollouts"][-1]["terminal_t"] + RECLAIM_S)
     r.rollout("r2", {"canary": canary, "soak_seconds": 3}, on_tick=abort_tick, linger_after=linger)
     r.cluster.faults.clear_throttles()
     r.obs["probes"]["abort"] = abort
+    r.probe("leftovers", leftovers, r, before)
 
 
-def evict_capacities():
-    """n04 fits r2 only without r1. n03 also has room for r4 (as large as r3), so evicting r1 alone is enough."""
-    sizes = {label: sum(size for _, size in files) for label, files in oracle.LOCAL_LAYOUT.items()}
-    tight = sizes["r1"] + sizes["r0"] + sizes["r3"] + sizes["r2"] - (3 * sizes["r1"]) // 4
-    return {"n04": tight, "n03": tight + sizes["r3"]}
+def evict_capacities(rng):
+    """The tight node fits r2 only without r1. The other one also has room for r4 (as large as r3), so evicting
+    r1 alone is enough there."""
+    capacity = SIZES["r1"] + SIZES["r0"] + SIZES["r3"] + SIZES["r2"] - (3 * SIZES["r1"]) // 4
+    tight, lru = rng.sample(NODES, 2)
+    return {tight: capacity, lru: capacity + SIZES["r3"]}
 
 
 def plan_evict(r):
@@ -746,7 +867,7 @@ def plan_evict(r):
     key = oracle.derive_key(r.ctx.nonce, r.seed, "r4")
     r.register("r4", oracle.Release(MODEL_LOCAL, "r4", [(name, oracle.file_bytes(key, MODEL_LOCAL, "r4", name, size))
                                                         for name, size in oracle.LOCAL_LAYOUT["r3"]]))
-    lru, tight = r.cluster.ids[-2:]
+    tight, lru = sorted(r.cluster.ids, key=r.cluster.capacity.get)[:2]
     if not r.deploy() or not r.publish("r0", "r1", "r2", "r3", "r4"):
         return
     r.start_observer(track_capacity=[lru, tight])
@@ -760,25 +881,36 @@ def plan_evict(r):
         "node": tight, "lru_node": lru, "capacities": {n: r.cluster.capacity[n] for n in (lru, tight)},
         # Published first but opened last: r1 is the least recently used release on this node.
         "lru_open": r.load(lru, "r4", r.releases["r4"].root)}
-    # First only a legacy pin protects r1 on the tight node, then only a loader lease.
+    # First only a legacy pin protects r1 on the tight node, then only a loader lease, also while the daemon restarts.
     holder, pins = "evaluator-evict", r.cluster.node(tight) + "/v1/pins"
     events["pin"] = call("POST", pins, {"model": MODEL_LOCAL, "version": "r1", "holder": holder})[0]
 
     def evict_tick(info, state):
         if "t_close" in events or ("lease_open" in events and not events["lease_open"]["open"].get("ok")):
             return
-        with r.observer.lock:
-            rows = [x["t"] for x in r.observer.releases if x["node"] == tight and x["root"] == root2
-                    and (x["body"] or {}).get("state") == "blocked" and x["t"] >= events.get("t_lease", 0)]
+        since = events["restart"]["t_ready"] if "restart" in events else events.get("t_lease", 0)
+        rows = [x["t"] for x in r.blocked(tight, root2) if x["t"] >= since]
         if not rows or rows[-1] - rows[0] < 3.0:
             return
         if "t_lease" not in events:
-            events["lease_open"] = r.load(tight, "r1", root1, handle="old", keep=True)
+            events["lease_open"] = r.load(tight, "r1", root1, handle="old", keep=True, ttl=24000)
             # The same engine process opens and closes another release meanwhile.
             events["other_load"] = r.load(tight, "r3", handle="other")
             events["unpin"] = call("DELETE", pins + "/" + holder)[0]
             events["t_lease"] = r.clock.now()
             return
+        if "kill" not in events:
+            # This pin has to outlive the restart too. r3 is the active release, so it protects nothing else.
+            events["kept_pin"] = call("POST", pins, {"model": MODEL_LOCAL, "version": "r3", "holder": holder + "-2"})[0]
+            events["leases_before"] = leases_of(r, tight)
+            events["kill"] = r.cluster.kill(tight)
+            events["restart"] = r.restart(tight, events["kill"])
+            if not r.obs["fatal"]:
+                events["leases_after"] = leases_of(r, tight)
+            return
+        if r.clock.now() < events["kill"]["t"] + 30.0:
+            return  # without a renewal the lease expires at the latest 29 s after the kill
+        events["engine"] = r.engine.send({"cmd": "status", "handle": "old"})
         events["restream"] = r.engine.stream("old")
         events["t_close"] = r.clock.now()
         events["close"] = r.engine.close_release("old")
@@ -796,7 +928,7 @@ def plan_skew(r):
         return
     r.start_observer()
     r.rollout("r1", {"strategy": "all"})
-    canary = [r.cluster.ids[(r.seed + 3) % len(r.cluster.ids)]]
+    canary = [r.rng.choice(r.cluster.ids)]
     reseal = {}
 
     def reseal_tick(info, state):
@@ -818,16 +950,211 @@ def plan_skew(r):
     r.probe("alternate_load", lambda: r.load(r.cluster.ids[0], "r2", alternate.root, handle="skew-alt"))
 
 
+def plan_controller_crash(r):
+    """Kill the controller after each kind of acknowledgement, in the bulk phase and between two rollouts."""
+    for label in ("r1", "r2", "r3"):
+        r.release(label)
+    if not r.deploy() or not r.publish("r1", "r2", "r3"):
+        return
+    r.start_observer()
+    r.rollout("r1", {"strategy": "all"})
+    if r.obs["fatal"]:
+        return
+    c, ids, outages = r.cluster, r.cluster.ids, []
+    url = c.controller + "/v1/rollouts"
+    crash = r.obs["probes"]["controller_crash"] = {"outages": outages, "repeated": []}
+    canary = r.rng.choice(ids)
+    bulk = [n for n in ids if n != canary]
+    enough = r.rng.uniform(0.3, 0.6) * r.releases["r2"].total_bytes * len(bulk)
+    since = {}
+
+    def outage(moment, during=None):
+        """Kill the controller, restart it and list its rollouts before anything else asks for one."""
+        row = dict(c.kill("controller"), moment=moment)
+        outages.append(row)
+        if not row["listener_down"]:
+            return r.fatal("the pid file does not name the process owning the controller listener")
+        if during is not None:
+            during(row)
+        row["restart"] = r.restart("controller", row)
+        if r.obs["fatal"]:
+            return
+        status, raw, _ = call("GET", url, timeout=30)
+        listed = as_object(raw).get("rollouts")
+        row["list"] = {"status": status, "rollouts": listed if isinstance(listed, list) else []}
+        known = {x.get("id") for x in row["list"]["rollouts"] if isinstance(x, dict)}
+        if any(x.get("id") not in known for x in r.obs["rollouts"]):
+            r.fatal("{}: the restarted controller does not list every accepted rollout".format(moment))
+
+    def attempted(info, start):
+        return any(x["t"] >= start and isinstance(x["event"], dict) and x["event"].get("rollout") == info["id"]
+                   for x in c.webhook.snapshot())
+
+    def accepted(info):
+        outage("right after a 201")
+        if r.obs["fatal"]:
+            return
+        # Let the restarted controller try the event of this rollout, which the webhook still refuses.
+        restart = outages[0]["restart"]
+        while r.clock.now() < restart["t_ready"] + 12.0 and not attempted(info, restart["t_launch"]):
+            time.sleep(0.1)
+
+    def engines(row):
+        """What engines and other daemons get from every node while there is no controller."""
+        old = r.releases["r1"]
+        for n in r.rng.sample(ids, len(ids)):
+            if r.clock.now() < row["t"] + 20.0:
+                row.setdefault("nodes", {})[n] = {
+                    "by_name": r.load(n, "r1", old.root, handle="outage"),
+                    "active": r.load(n, "r1", active=True, handle="outage-active"),
+                    "leases": lease_ids(r, n, old.root)["status"],
+                    "chunk": peer_chunk(r, n, r.rng.choice(sorted(old.chunks)))}
+
+    def tick(info, state):
+        if len(outages) == 1 and any(x["status"] == 200 for x in info["reports"]):
+            for n in ids:
+                c.faults.throttle_src(n, 4_000_000)
+            since.update(r.baseline(bulk))
+            outage("right after the canary report", during=lambda row: setattr(c.webhook, "refusing", False))
+        elif len(outages) == 2 and r.progress(bulk, since) >= enough:
+            outage("in the bulk phase", during=engines)
+            c.faults.clear_throttles()
+        elif len(outages) == 2 and not crash["repeated"] and state.get("state") in ("canary", "soaking") \
+                and r.clock.now() > outages[1]["restart"]["t_ready"] + info["request"]["soak_seconds"] + 20.0:
+            crash["repeated"].append("canary report")
+            call("POST", "{}/{}/canary-report".format(url, info["id"]),
+                 {"node": canary, "healthy": True, "detail": "again"}, timeout=30)
+
+    c.webhook.refusing = True
+    r.rollout("r2", {"canary": [canary], "soak_seconds": 8}, on_accept=accepted, on_tick=tick)
+    if r.obs["fatal"]:
+        return
+
+    def aborting(node, label, kill):
+        """Abort as soon as the canary is active. Nobody reports, so the rollout waits until then."""
+        def tick(info, state):
+            if info["abort"] is None:
+                if r.active_root(node) != r.releases[label].root:
+                    return
+                if r.abort(info)["status"] != 202:
+                    return r.fatal("abort of {} not accepted: {}".format(label, info["abort"]))
+                if kill:
+                    outage("right after the 202 of an abort")
+            elif kill and "abort" not in crash["repeated"] and state.get("state") not in ("aborting", "rolled_back") \
+                    and r.clock.now() > outages[-1]["restart"]["t_ready"] + 30.0:
+                crash["repeated"].append("abort")
+                call("POST", "{}/{}/abort".format(url, info["id"]), b"", timeout=30)
+        return tick
+
+    node = r.rng.choice(ids)
+    r.rollout("r3", {"canary": [node], "soak_seconds": 5}, report=None, on_tick=aborting(node, "r3", True))
+    if r.obs["fatal"]:
+        return
+    outage("between two rollouts")
+    if r.obs["fatal"]:
+        return
+    node = r.rng.choice(ids)
+    body, sent = {"model": MODEL_LOCAL, "version": "r1", "canary": [node], "soak_seconds": 5}, r.clock.now()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(lambda _: call("POST", url, body, timeout=60), range(4)))
+    crash["race"] = [dict(answer(x), id=as_object(x[1]).get("id")) for x in answers]
+    status, raw, _ = min(answers, key=lambda x: x[0] != 201)
+    r.rollout("r1", report=None, accepted=r.accept("r1", body, sent, status, raw),
+              on_tick=aborting(node, "r1", False))
+    if r.obs["fatal"]:
+        return
+    kinds = {"completed": ("started", "canary_passed", "completed"), "rolled_back": ("started", "aborted", "rolled_back")}
+    expected = {("rollout." + kind, info["id"]) for info in r.obs["rollouts"][1:] for kind in kinds.get(info["terminal"], ())}
+    deadline = r.clock.now() + 60.0
+    while r.clock.now() < deadline and not expected <= {
+            (x["event"].get("type"), x["event"].get("rollout")) for x in c.webhook.snapshot()
+            if x["status"] == 204 and isinstance(x["event"], dict)}:
+        time.sleep(0.25)
+
+
+def reuse_release(r, twice):
+    """New chunks, `twice` among them two times, and every chunk of r1 under another file name or offset."""
+    key, old = oracle.derive_key(r.ctx.nonce, r.seed, "r5"), r.releases["r1"].files
+
+    def new(name, size):
+        return oracle.file_bytes(key, MODEL_LOCAL, "r5", name, size)
+    shared = old["layers-00.bin"]
+    return oracle.Release(MODEL_LOCAL, "r5", [
+        ("base-config.json", old["config.json"]), ("config.json", new("config.json", 933)),
+        ("layers-00.bin", old["layers-01.bin"]), ("layers-01.bin", twice + shared[CHUNK:] + shared[:CHUNK]),
+        ("layers-02.bin", new("layers-02.bin", 10485760)),
+        ("tok_embeddings.bin", twice + new("tok_embeddings.bin", 10485760))])
+
+
+def reuse_capacities(rng):
+    """One node has room for r1 and one more release, but not also for a part of r2 that nobody needs any more."""
+    return {rng.choice(NODES): SIZES["r1"] + SIZES["r2"] + CHUNK}
+
+
+def plan_reuse(r):
+    for label in ("r1", "r2"):
+        r.release(label)
+    twice = oracle.file_bytes(oracle.derive_key(r.ctx.nonce, r.seed, "twice"), MODEL_LOCAL, "r5", "twice", CHUNK)
+    fifth = r.register("r5", reuse_release(r, twice))
+    if not r.deploy() or not r.publish("r1", "r2", "r5"):
+        return
+    c = r.cluster
+    tight = min(c.ids, key=c.capacity.get)
+    damaged = r.rng.choice([n for n in c.ids if n != tight])
+    r.start_observer(track_capacity=[tight])
+    r.rollout("r1", {"strategy": "all"})
+    if r.obs["fatal"]:
+        return
+    r.observer.release_roots[tight] = {r.releases["r2"].root, fifth.root}
+    reuse = r.obs["probes"]["reuse"] = {
+        "tight": tight, "damaged": damaged, "capacity": c.capacity[tight], "twice": hashlib.sha256(twice).hexdigest(),
+        "new_bytes": sum(fifth.chunks[d][2] for d in fifth.digest_set() - r.releases["r1"].digest_set())}
+    c.faults.throttle_src(tight, 4_000_000)
+    since, before = r.baseline([tight]), {tight: private_bytes(r, tight)}
+    enough = r.rng.uniform(0.40, 0.65) * r.releases["r2"].total_bytes
+
+    def abandon(info, state):
+        if "kill" in reuse or r.progress([tight], since) < enough:
+            return
+        reuse["kill"] = c.kill(tight)
+        r.abort(info)
+        c.faults.clear_throttles()
+        reuse["restart"] = r.restart(tight, reuse["kill"])
+    second = r.rollout("r2", {"strategy": "all"}, on_tick=abandon)
+    if r.obs["fatal"]:
+        return
+    name = "layers-01.bin"
+    data = r.releases["r1"].files[name]
+    offset = r.rng.randrange(len(data))
+    start = offset - offset % CHUNK
+    reuse["digest"] = hashlib.sha256(data[start:start + CHUNK]).hexdigest()
+    flip_byte(r, damaged, "r1", name, offset)
+    reuse["before"] = peer_chunk(r, damaged, reuse["digest"])
+
+    def watch(info, state):
+        rows = r.blocked(tight, fifth.root)
+        if rows and rows[-1]["t"] - rows[0]["t"] > 60.0:
+            r.fatal("{} reports r5 as blocked, although the abandoned download would make room for it".format(tight))
+    r.rollout("r5", {"strategy": "all"}, on_tick=watch)
+    reuse["after"] = peer_chunk(r, damaged, reuse["digest"])
+    if r.obs["fatal"]:
+        return
+    time.sleep(max(0.0, second["terminal_t"] + RECLAIM_S - r.clock.now()))
+    r.probe("leftovers", leftovers, r, before)
+
+
+SIZES = {label: sum(size for _, size in files) for label, files in oracle.LOCAL_LAYOUT.items()}
+CAPACITIES = {"evict": evict_capacities, "reuse": reuse_capacities}
 PLAN_FUNCTIONS = {"basic": plan_basic, "hostile": plan_hostile, "crash": plan_crash, "canary-fail": plan_canary_fail,
-                  "abort": plan_abort, "evict": plan_evict, "skew": plan_skew, "shared-root": plan_shared_root}
+                  "abort": plan_abort, "evict": plan_evict, "skew": plan_skew, "shared-root": plan_shared_root,
+                  "controller-crash": plan_controller_crash, "reuse": plan_reuse}
 
 
 def execute(ctx, seed, plan):
     """Runs one plan; never raises. Evaluator-side failures are recorded as infra."""
     r = None
     try:
-        capacity = evict_capacities() if plan == "evict" else None
-        r = Run(ctx, seed, plan, capacity=capacity)
+        r = Run(ctx, seed, plan)
         PLAN_FUNCTIONS[plan](r)
     except Violation as exc:
         if r is not None:

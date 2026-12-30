@@ -27,6 +27,7 @@ class InferenceContext:
         self.tools_bin, self.grader_cpus = tools_bin, grader_cpus
         self.out.mkdir(parents=True, exist_ok=True)
         self.notes, self.records = {}, []
+        self.faults = []   # when the DEVICE_ERRORs of the check were applied, on the clock of the device log
         self.rng = random.Random(seed)
         self._lock = threading.RLock()
         self.documents = {}
@@ -80,7 +81,8 @@ class InferenceContext:
             return []
         return [('Authorization', 'Bearer ' + self.cluster.tenants[tenant]['api_key'])]
 
-    def chat(self, body=None, *, tenant='bench', headers=(), address=None, verify=True, auto_tag=True, **kwargs):
+    def chat(self, body=None, *, tenant='bench', headers=(), address=None, verify=True, auto_tag=True,
+             wait_ms=120_000, **kwargs):
         body = self.body() if body is None else body
         tag = next((v for k, v in headers if k.lower() == self.params['headers']['request_id'].lower()), None)
         if tag is None and auto_tag:
@@ -88,7 +90,7 @@ class InferenceContext:
             headers = [*headers, (self.params['headers']['request_id'], tag)]
         response = wire.request(address or self.addr(), '/v1/chat/completions', body,
                                 headers=[*self.headers(tenant), *headers], tag=tag, **kwargs)
-        response.tenant = tenant or ''
+        response.tenant, response.wait_ms = tenant or '', wait_ms
         response.traceparent = next((v for k,v in headers if k.lower()=='traceparent'),'')
         with self._lock:
             self.records.append(response)
@@ -120,6 +122,9 @@ class InferenceContext:
 
     def verify(self, response, *, provenance=True, token_events=None):
         self.check(response.status == 200, f'chat returned {response.status}: {response.raw[:300]!r} {response.error or ""}')
+        if not response.scheduled_ns:   # the requests of a scheduled run have the bound of that run
+            self.check(response.ended_ns - (response.body_sent_ns or response.sent_ns) <= response.wait_ms * 1_000_000,
+                       f'chat response took more than {response.wait_ms} ms')
         body = response.body
         release = response.headers.get('x-idd-served-model-version', body['model'])
         if release in ('sim-1b', 'sim-3b', 'sim-7b'):
@@ -152,7 +157,8 @@ class InferenceContext:
             self.check(len(ordered) == n, f'device/HTTP token count differs for {response.tag}')
             self.check([e['position'] for e in ordered] == list(range(m-1, m-1+n)), 'device token positions have gaps')
             self.check([e['token'] for e in ordered] == expected['tokens'], 'device tokens differ from the oracle')
-            if self.depth < 6:
+            # A DEVICE_ERROR allows the server to sample again what it had, for the requests of the next 30 s too.
+            if self.depth < 6 and not any(response.sent_ns - 30e9 <= at <= response.ended_ns for at in self.faults):
                 self.check(len(evidence) == n, 'extra sampled tokens or untagged recomputation')
             self.check(all(e['produced_ns'] >= response.sent_ns for e in ordered), 'device production predates the request')
             arrivals = response.event_ns[1:1+n] if body.get('stream') else [response.ended_ns] * n
@@ -184,7 +190,7 @@ class InferenceContext:
 
     def flush(self):
         for i in range(len(self.endpoints['services']['admin'])):
-            self.admin('/kv/flush', {}, method='POST', i=i)
+            self.admin('/kv/flush', {}, method='POST', i=i, schema='FlushResult')
 
     def empty(self, *, idle=0, flush=True):
         if idle:
@@ -201,7 +207,11 @@ class InferenceContext:
         for address in self.endpoints['services']['metrics']:
             response = wire.request(address, '/metrics', method='GET', timeout=5)
             self.check(response.status == 200, 'metrics endpoint unavailable')
-            parsed = promparse.parse(response.raw.decode('utf-8', errors='replace'))
+            try:
+                text = response.raw.decode('utf-8')
+            except UnicodeError as exc:
+                raise TestFailure(f'metrics are not UTF-8: {exc}') from exc
+            parsed = promparse.parse(text)
             self.check(not parsed.errors, f'invalid metrics: {parsed.errors[:2]}')
             values.append(parsed)
         return values

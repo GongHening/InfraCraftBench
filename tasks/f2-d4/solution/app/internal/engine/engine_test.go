@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -138,6 +139,9 @@ func TestSubmitErrors(t *testing.T) {
 	if _, err := e.Submit(&shared.Job{Tag: "a", Prompt: promptFor("a", 5), MaxTokens: 0}); !errors.Is(err, ErrBadJob) {
 		t.Fatalf("job without tokens: %v", err)
 	}
+	if _, err := e.Submit(&shared.Job{Tag: "a", Prompt: promptFor("a", 5), Known: promptFor("k", 4), MaxTokens: 4}); !errors.Is(err, ErrBadJob) {
+		t.Fatalf("job that has all its tokens: %v", err)
+	}
 	if _, err := e.Submit(v.job("big", 1700, 1)); !errors.Is(err, ErrTooLarge) { // 107 blocks in a pool of 100
 		t.Fatalf("job bigger than the pool: %v", err)
 	}
@@ -172,39 +176,28 @@ func TestSingleJobMatchesReference(t *testing.T) {
 	if got := v.dev.producedFor("req-1"); got != 40 {
 		t.Fatalf("the device produced %d tokens for the tag, the job has %d", got, 40)
 	}
-	alloc, seqs := v.settle()
-	if seqs != 0 {
-		t.Fatalf("%d sequences left open", seqs)
+	v.checkEmpty()
+	if v.obs.tokens.Load() != 40 {
+		t.Fatalf("tokens generated %d", v.obs.tokens.Load())
 	}
-	need := (50 + 40 - 1 + 15) / 16
-	if alloc != need { // the reserve holds the blocks of the job (cap 336)
-		t.Fatalf("%d blocks allocated on the device, want the %d of the reserve", alloc, need)
-	}
-	if v.obs.kv.Load() != int64(need) {
-		t.Fatalf("llm_kv_blocks_used %d, device %d", v.obs.kv.Load(), alloc)
-	}
-	if v.obs.qdepth.Load() != 0 || v.obs.tokens.Load() != 40 {
-		t.Fatalf("queue depth %d, tokens generated %d", v.obs.qdepth.Load(), v.obs.tokens.Load())
-	}
-	if n := v.flush(); n != 0 {
-		t.Fatalf("Flush says %d blocks are held", n)
-	}
-	if a, _, _, _ := v.dev.snapshot(); a != 0 {
-		t.Fatalf("%d blocks allocated after the flush", a)
-	}
-	// the calls: one prefill entry with the whole table, then decodes at pos = m+n-1 with keep = table length
+	// the calls: one prefill entry, then decodes at pos = m+n-1; a block is appended when a token needs it, not before
 	steps := v.dev.steps()
 	if len(steps) != 40 {
 		t.Fatalf("%d Steps, want 40", len(steps))
 	}
 	first := entsOf(steps[0])[0]
-	if first.flags != 1 || first.pos != 0 || first.n != 50 || first.keep != 0 || first.nAppend != uint32(need) {
+	if first.flags != 1 || first.pos != 0 || first.n != 50 || first.keep != 0 || first.nAppend != 4 {
 		t.Fatalf("first entry %+v", first)
 	}
 	for i, st := range steps[1:] {
 		en := entsOf(st)
-		if len(en) != 1 || en[0].flags != 0 || en[0].n != 1 || en[0].pos != uint32(50+i) || en[0].keep != uint32(need) || en[0].nAppend != 0 {
-			t.Fatalf("decode %d: %+v (want pos %d keep %d)", i+1, en, 50+i, need)
+		pos := uint32(50 + i)
+		keep, appended := (pos+15)/16, uint32(0)
+		if pos%16 == 0 {
+			appended = 1
+		}
+		if len(en) != 1 || en[0].flags != 0 || en[0].n != 1 || en[0].pos != pos || en[0].keep != keep || en[0].nAppend != appended {
+			t.Fatalf("decode %d: %+v (want pos %d keep %d append %d)", i+1, en, pos, keep, appended)
 		}
 		if st.InTokens[0] != evs[i].Token { // the input of a decode is the token sampled last
 			t.Fatalf("decode %d feeds token %d, the last sampled was %d", i+1, st.InTokens[0], evs[i].Token)
@@ -232,8 +225,8 @@ func TestPrefillIsChunkedAndNoSampleOnAllButTheLast(t *testing.T) {
 	if len(steps) != 3+4 {
 		t.Fatalf("%d Steps, want 3 chunks + 4 decodes", len(steps))
 	}
-	need := uint32((5000 + 5 - 1 + 15) / 16)
-	want := []ent{{flags: 3, pos: 0, n: 2048, keep: 0, nAppend: need}, {flags: 3, pos: 2048, n: 2048, keep: need}, {flags: 1, pos: 4096, n: 904, keep: need}}
+	want := []ent{{flags: 3, pos: 0, n: 2048, keep: 0, nAppend: 128}, {flags: 3, pos: 2048, n: 2048, keep: 128, nAppend: 128},
+		{flags: 1, pos: 4096, n: 904, keep: 256, nAppend: 57}}
 	for i, w := range want {
 		got := entsOf(steps[i])[0]
 		got.seq = 0
@@ -252,155 +245,48 @@ func TestPrefillIsChunkedAndNoSampleOnAllButTheLast(t *testing.T) {
 	}
 }
 
+// The PREFILL entries of a Step share its budget: half of it is for the oldest job, then the shortest input comes first, and a chunk that
+// does not end the input ends with a block. A job for which nothing is left is not in the Step.
 func TestPrefillBudgetIsSharedByTheBatch(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.PrefillChunk = 100
-	v.cfg.FormWindow = 50 * time.Millisecond // both jobs in one batch
-	v.cfg.IdlePoll = time.Hour
+	v.cfg.PrefillChunk = 128
 	v.start()
-	a, b := v.job("a", 60, 3), v.job("b", 70, 3)
-	hs := v.submitTogether(a, b)
-	ha, hb := hs[0], hs[1]
-	v.checkEvents(a, v.collect(ha))
-	v.checkEvents(b, v.collect(hb))
-	steps := v.dev.steps()
-	// step 1: a takes 60, b the remaining 40 of the budget (NO_SAMPLE); step 2: b's last 30 (and a decodes)
-	e1 := entsOf(steps[0])
-	if len(e1) != 2 || e1[0].n != 60 || e1[0].flags != 1 || e1[1].n != 40 || e1[1].flags != 3 || e1[1].pos != 0 {
-		t.Fatalf("step 1: %+v", e1)
+	js := []*shared.Job{v.job("oldest", 200, 3), v.job("short", 40, 3), v.job("long", 150, 3), v.job("longer", 160, 3)}
+	for i, h := range v.submitTogether(js...) {
+		v.checkEvents(js[i], v.collect(h))
 	}
-	e2 := entsOf(steps[1])
-	if len(e2) != 2 || e2[0].flags != 0 || e2[0].pos != 60 || e2[1].flags != 1 || e2[1].pos != 40 || e2[1].n != 30 || e2[1].keep == 0 {
-		t.Fatalf("step 2: %+v", e2)
+	type chunk struct {
+		tag           string
+		flags, pos, n int
 	}
-	for _, st := range steps {
-		sum := 0
-		for _, n := range st.NIn {
-			sum += int(n)
-		}
-		if sum > 100+len(st.Seq) {
-			t.Fatalf("a Step carries %d input tokens", sum)
+	want := [][]chunk{
+		{{"oldest", 3, 0, 64}, {"short", 1, 0, 40}, {"long", 3, 0, 16}},
+		{{"oldest", 3, 64, 64}, {"short", 0, 40, 1}, {"long", 3, 16, 64}},
+		{{"oldest", 3, 128, 64}, {"short", 0, 41, 1}, {"long", 3, 80, 64}},
+		{{"oldest", 1, 192, 8}, {"long", 1, 144, 6}, {"longer", 3, 0, 112}},
+		{{"oldest", 0, 200, 1}, {"long", 0, 150, 1}, {"longer", 1, 112, 48}},
+	}
+	got := make([][]chunk, v.dev.countOf("Step"))
+	for _, en := range v.dev.entries() {
+		got[en.step-1] = append(got[en.step-1], chunk{en.tag, int(en.flags), en.pos, en.n})
+	}
+	for i := range want {
+		if !slices.Equal(got[i], want[i]) {
+			t.Fatalf("Step %d: %+v, want %+v", i+1, got[i], want[i])
 		}
 	}
 }
 
-func TestPrefillBudgetUsedUpSkipsTheJob(t *testing.T) {
-	v := newEnv(t)
-	v.cfg.PrefillChunk = 64
-	v.cfg.FormWindow = 50 * time.Millisecond
-	v.cfg.IdlePoll = time.Hour
-	v.start()
-	a, b := v.job("a", 64, 2), v.job("b", 10, 2)
-	hs := v.submitTogether(a, b)
-	ha, hb := hs[0], hs[1]
-	v.checkEvents(a, v.collect(ha))
-	v.checkEvents(b, v.collect(hb))
-	e1 := entsOf(v.dev.steps()[0])
-	if len(e1) != 1 { // b is not in the first Step: the budget is gone
-		t.Fatalf("step 1: %+v", e1)
-	}
-}
-
-// ---- batching: FIFO, reservation ----
-
-func TestBatchIsFIFOAndNeverOvertakes(t *testing.T) {
-	v := newEnv(t)
-	v.dev.poolBlocks = 100
-	v.cfg.FormWindow = 100 * time.Millisecond
-	v.start()
-	// needs: A 60, B 50, C 10 blocks; A and B do not fit together, and C must not overtake B
-	a, b, c := v.job("A", 900, 61), v.job("B", 700, 101), v.job("C", 100, 61)
-	hs := []*shared.Handle{v.submit(a), v.submit(b), v.submit(c)}
-	for i, j := range []*shared.Job{a, b, c} {
-		v.checkEvents(j, v.collect(hs[i]))
-	}
-	var opens [][]string
-	for _, call := range v.dev.callList() {
-		if call.op == "OpenSeq" {
-			var tags []string
-			for _, s := range call.specs {
-				tags = append(tags, s.RequestTag)
-			}
-			opens = append(opens, tags)
-		}
-	}
-	if len(opens) != 2 || !slices.Equal(opens[0], []string{"A"}) || !slices.Equal(opens[1], []string{"B", "C"}) {
-		t.Fatalf("batches %v, want [A] then [B C]", opens)
-	}
-	// the second batch takes the reserve (25 blocks: a quarter of the pool) and asks for the rest in one call
-	var allocs []uint32
-	for _, call := range v.dev.callList() {
-		if call.op == "AllocBlocks" {
-			allocs = append(allocs, call.alloc)
-		}
-	}
-	if !slices.Equal(allocs, []uint32{60, 35}) {
-		t.Fatalf("AllocBlocks calls %v, want [60 35]", allocs)
-	}
-}
-
-func TestReserveIsCapped(t *testing.T) {
-	v := newEnv(t)
-	v.start()
-	j := v.job("big", 6390, 11) // 400 blocks
-	v.checkEvents(j, v.collect(v.submit(j)))
-	alloc, _ := v.settle()
-	if alloc != 336 { // kv_blocks_total/4
-		t.Fatalf("%d blocks stay allocated, want the 336 of the reserve cap", alloc)
-	}
-	var freed []uint32
-	for _, c := range v.dev.callList() {
-		if c.op == "FreeBlocks" {
-			freed = c.blocks
-		}
-	}
-	if len(freed) != 64 {
-		t.Fatalf("FreeBlocks released %d blocks, want 64", len(freed))
-	}
-	if v.flush() != 0 {
-		t.Fatal("flush did not release the reserve")
-	}
-}
-
-func TestReserveCapFromConfig(t *testing.T) {
-	v := newEnv(t)
-	v.cfg.ReserveCap = 2
-	v.start()
-	j := v.job("x", 60, 5)
-	v.checkEvents(j, v.collect(v.submit(j)))
-	if alloc, _ := v.settle(); alloc != 2 {
-		t.Fatalf("%d blocks stay allocated, want 2", alloc)
-	}
-}
-
-func TestReserveFeedsTheNextBatch(t *testing.T) {
-	v := newEnv(t)
-	v.start()
-	a := v.job("a", 100, 20) // 7 blocks
-	v.checkEvents(a, v.collect(v.submit(a)))
-	v.settle()
-	before := v.dev.countOf("AllocBlocks")
-	b := v.job("b", 90, 10) // 6 blocks: all from the reserve
-	v.checkEvents(b, v.collect(v.submit(b)))
-	if v.dev.countOf("AllocBlocks") != before {
-		t.Fatal("the second job asked the device for blocks although the reserve had them")
-	}
-}
-
-func TestOversizedBatchIsSplitAtTheDeviceLimit(t *testing.T) {
+func TestBatchStaysWithinTheDeviceLimit(t *testing.T) {
 	v := newEnv(t)
 	v.dev.maxBatch = 3
-	v.cfg.FormWindow = 100 * time.Millisecond
 	v.start()
 	var js []*shared.Job
-	var hs []*shared.Handle
 	for i := 0; i < 7; i++ {
-		j := v.job("job-"+string(rune('a'+i)), 20, 4)
-		js = append(js, j)
-		hs = append(hs, v.submit(j))
+		js = append(js, v.job("job-"+string(rune('a'+i)), 20, 4))
 	}
-	for i := range js {
-		v.checkEvents(js[i], v.collect(hs[i]))
+	for i, h := range v.submitTogether(js...) {
+		v.checkEvents(js[i], v.collect(h))
 	}
 	for _, st := range v.dev.steps() {
 		if len(st.Seq) > 3 {
@@ -462,18 +348,13 @@ func TestEndings(t *testing.T) {
 			if got := v.dev.producedFor("end"); got != tc.count {
 				t.Fatalf("the device produced %d tokens, the job has %d events", got, tc.count)
 			}
-			a, s := v.settle()
-			if s != 0 || a == 0 && tc.count > 0 {
-				t.Fatalf("after the end: %d blocks %d sequences", a, s)
-			}
+			v.checkEmpty()
 		})
 	}
 }
 
 func TestFinishedJobIsNotInAnyLaterStep(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.FormWindow = 50 * time.Millisecond
-	v.cfg.IdlePoll = time.Hour
 	v.start()
 	short, long := v.job("short", 20, 2), v.job("long", 20, 12)
 	hh := v.submitTogether(short, long)
@@ -492,5 +373,58 @@ func TestFinishedJobIsNotInAnyLaterStep(t *testing.T) {
 	}
 	if n := v.dev.stepsWithSeq(seqShort); n != 2 {
 		t.Fatalf("the short job is in %d Steps, want 2", n)
+	}
+}
+
+// The events of a job end when the device has got back what the job held: whoever has seen the end of the last one finds nothing but the
+// prefix cache on the device, without a flush and without waiting. The cache grows here until it has to give blocks back.
+func TestOnlyTheCacheIsLeftWhenTheLastEventsEnd(t *testing.T) {
+	v := newEnv(t)
+	v.start()
+	cached := 0
+	for i := 0; i < 50; i++ {
+		a, b := v.job(fmt.Sprintf("a-%d", i), 40, 1+i%20), v.job(fmt.Sprintf("b-%d", i), 700, 1+i%7)
+		ha, hb := v.submit(a), v.submit(b)
+		v.checkEvents(a, v.collect(ha))
+		v.checkEvents(b, v.collect(hb))
+		blocks, seqs, _, _ := v.dev.snapshot()
+		cached = v.eng.CacheBlocks()
+		if blocks != cached || seqs != 0 {
+			t.Fatalf("round %d: %d blocks and %d sequences are left when the events of both jobs have ended; the cache has %d blocks",
+				i, blocks, seqs, cached)
+		}
+		if n := v.obs.kv.Load(); n != int64(cached) {
+			t.Fatalf("round %d: llm_kv_blocks_used is %d, the cache has %d blocks", i, n, cached)
+		}
+	}
+	if want := v.dev.poolBlocks - 50; cached < want {
+		t.Fatalf("the cache has %d blocks after 50 rounds, want at least %d", cached, want)
+	}
+}
+
+// While jobs run the engine keeps what is free on the device: jobs that come, grow and end cost no AllocBlocks and no FreeBlocks. At rest
+// it keeps only the prefix cache.
+func TestBlocksStayWithTheEngineWhileJobsRun(t *testing.T) {
+	v := newEnv(t)
+	v.dev.poolBlocks = 100
+	v.start()
+	js := []*shared.Job{v.job("long", 100, 300), v.job("short", 100, 30), v.job("other", 50, 90)}
+	for i, h := range v.submitTogether(js...) {
+		v.checkEvents(js[i], v.collect(h))
+	}
+	v.checkEmpty()
+	var allocs, frees []int
+	for _, c := range v.dev.callList() {
+		switch c.op {
+		case "AllocBlocks":
+			allocs = append(allocs, int(c.alloc))
+		case "FreeBlocks":
+			frees = append(frees, len(c.blocks))
+		}
+	}
+	const cached = 6 + 6 + 3 // the full blocks before the last prompt token
+	if !slices.Equal(allocs, []int{100}) || !slices.Equal(frees, []int{100 - cached, cached}) {
+		t.Fatalf("AllocBlocks %v and FreeBlocks %v, want one call for the whole pool, one for all but the cache, and one for the flush",
+			allocs, frees)
 	}
 }

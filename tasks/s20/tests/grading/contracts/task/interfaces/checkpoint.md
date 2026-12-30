@@ -28,11 +28,22 @@ fsync files and directory, rename). Readers never see partial state. Keep the
 newest `keep_last` committed checkpoints; remove older ones and abandoned
 temporary directories. At completion rank 0 writes `<job>/final.safetensors`.
 
+The shared volume can damage any file of a published directory while the job is
+down. A directory whose manifest is not valid JSON of the format above, does not
+name this job and step, or does not match the size and SHA-256 of every file is
+*damaged* and no longer a committed checkpoint, whatever its step number:
+
+* it is never restored and does not count toward `keep_last`, so it cannot
+  displace a committed checkpoint of a lower step;
+* the job commits its step again when it gets there, and the new directory
+  replaces the damaged one;
+* a finished job leaves no damaged directory behind.
+
 ## Restore and world-size changes
 
-`trainkit.restore` validates the manifest and every file digest of the newest
-committed checkpoint (falling back to the next older valid one when invalid) and
-then, for live world size `W'` and rank `r'`:
+`trainkit.restore` validates the manifest and every file digest and restores the
+newest committed checkpoint, on all ranks the same one. When every directory is
+damaged, the job starts from step 0. For live world size `W'` and rank `r'`:
 
 * model, optimizer and scheduler from the checkpoint (they are rank-independent);
 * evaluation RNG from `eval_rng_hex` (only rank 0 consumes it);

@@ -378,6 +378,72 @@ func TestStatusLineWaitsForTheFirstToken(t *testing.T) {
 	}
 }
 
+// The last token event goes out at once like every other one. The response ends, with the finish event or with the body of a
+// non-streaming answer, only when the engine has closed the events of the job: then the device has got back what the job held.
+func TestResponseEndsAfterItsJob(t *testing.T) {
+	h := newHarness(t)
+	gate := make(chan struct{})
+	h.eng.set(func(e *fakeEngine) {
+		e.script = func(j *fakeJob) {
+			say("stop", "a", "b")(j)
+			j.wait(gate)
+		}
+	})
+	answered := make(chan reply, 1)
+	go func() {
+		r, err := h.try(userBody("Hi", `"max_tokens":9`), nil)
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- r
+	}()
+	events := make(chan string, 16)
+	go func() {
+		defer close(events)
+		resp, err := h.cli.Post(h.ts.URL+chatPath, "application/json", strings.NewReader(userBody("Hi", `"max_tokens":9,"stream":true`)))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
+			if sc.Text() != "" {
+				events <- sc.Text()
+			}
+		}
+	}()
+	next := func() string {
+		t.Helper()
+		select {
+		case ev := <-events:
+			return ev
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event for 5 s")
+			return ""
+		}
+	}
+	for i := 0; i < 3; i++ { // the role event and both token events
+		if ev := next(); !strings.Contains(ev, `"finish_reason":null`) {
+			t.Fatalf("event %d: %q", i+1, ev)
+		}
+	}
+	waitFor(t, "both jobs", 5*time.Second, func() bool { return h.eng.submitted() == 2 })
+	select {
+	case ev := <-events:
+		t.Fatalf("an event after the last token event, before the job had ended: %q", ev)
+	case r := <-answered:
+		t.Fatalf("an answer before the job had ended: %d %q", r.status, r.body)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	if finish, done := next(), next(); !strings.Contains(finish, `"finish_reason":"stop"`) || done != "data: [DONE]" {
+		t.Fatalf("the end of the stream: %q, %q", finish, done)
+	}
+	if r := <-answered; r.status != 200 {
+		t.Fatalf("the non-streaming answer: %d %q", r.status, r.body)
+	}
+}
+
 // A job that fails before its first token event is an HTTP 500, streaming or not (the status line has not gone out).
 func TestFailureBeforeTheFirstToken(t *testing.T) {
 	for _, stream := range []bool{true, false} {
@@ -858,7 +924,7 @@ func TestInFlightLimit(t *testing.T) {
 	}
 }
 
-// 512 requests at once, as in the overload burst of the card: 256 are served, 256 are refused at once.
+// 512 requests at once: as many as the in-flight limit allows are served, the others are refused at once.
 func TestOverloadBurst(t *testing.T) {
 	h := newHarness(t)
 	gate := make(chan struct{})
@@ -921,26 +987,32 @@ func TestOverloadBurst(t *testing.T) {
 
 // ---- the client goes away (Section 13) ----
 
-// closing a connection while the job is queued, or in the middle of a stream, reaches the engine at once, as a Cancel.
+// disconnect is a client that goes away.
+type disconnect struct {
+	name   string
+	stream bool
+	tokens int  // the token events of the job before the client closes; the client of a stream has read them
+	final  bool // the last of them is the last one of the job, and only the end of the job is still to come
+	rst    bool
+}
+
+// Closing a connection reaches the engine at once, as a Cancel: while the job is queued, in the middle of a stream, and between the
+// last token and the end of the job.
 func TestDisconnect(t *testing.T) {
-	type tc struct {
-		name   string
-		stream bool
-		tokens int // token events the client has read when it closes
-		rst    bool
-	}
-	for _, c := range []tc{
-		{"queued stream FIN", true, 0, false},
-		{"queued stream RST", true, 0, true},
-		{"queued non-streaming FIN", false, 0, false},
-		{"queued non-streaming RST", false, 0, true},
-		{"mid-stream FIN", true, 2, false},
-		{"mid-stream RST", true, 2, true},
+	for _, d := range []disconnect{
+		{"queued stream FIN", true, 0, false, false},
+		{"queued stream RST", true, 0, false, true},
+		{"queued non-streaming FIN", false, 0, false, false},
+		{"queued non-streaming RST", false, 0, false, true},
+		{"mid-stream FIN", true, 2, false, false},
+		{"mid-stream RST", true, 2, false, true},
+		{"stream with its last token FIN", true, 2, true, false},
+		{"non-streaming with its last token RST", false, 2, true, true},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(d.name, func(t *testing.T) {
 			var latency time.Duration
 			for attempt := 1; attempt <= 3; attempt++ { // the host is shared: a late Cancel is tried again, a systematic delay fails all three
-				latency = disconnectOnce(t, c.stream, c.tokens, c.rst)
+				latency = disconnectOnce(t, d)
 				t.Logf("attempt %d: the engine was told %v after the close", attempt, latency)
 				if latency < 50*time.Millisecond {
 					return
@@ -951,12 +1023,16 @@ func TestDisconnect(t *testing.T) {
 	}
 }
 
-func disconnectOnce(t *testing.T, stream bool, tokens int, rst bool) time.Duration {
+func disconnectOnce(t *testing.T, d disconnect) time.Duration {
 	h := newHarness(t)
 	h.eng.set(func(e *fakeEngine) {
 		e.script = func(j *fakeJob) {
-			for i := 1; i <= tokens; i++ {
-				if !j.emit(tokenEvent(i, "t")) {
+			for i := 1; i <= d.tokens; i++ {
+				ev := tokenEvent(i, "t")
+				if d.final && i == d.tokens {
+					ev.Final, ev.Finish = true, "stop"
+				}
+				if !j.emit(ev) {
 					return
 				}
 			}
@@ -964,22 +1040,23 @@ func disconnectOnce(t *testing.T, stream bool, tokens int, rst bool) time.Durati
 		}
 	})
 	extra := `"max_tokens":50`
-	if stream {
+	if d.stream {
 		extra += `,"stream":true`
 	}
+	answering := d.stream && d.tokens > 0
 	c := h.dial()
 	c.send(request(chatPath, []string{"X-IDD-Request-Id: dc-1"}, userBody("Hi", extra)))
 	waitFor(t, "the job", 5*time.Second, func() bool { return h.eng.submitted() == 1 })
 	if h.srv.InFlight() != 1 {
 		t.Fatalf("in flight %d", h.srv.InFlight())
 	}
-	if tokens > 0 {
+	if answering {
 		resp, err := http.ReadResponse(c.br, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		br := bufio.NewReader(resp.Body)
-		for seen := 0; seen < tokens+1; { // the role event and the token events
+		for seen := 0; seen < d.tokens+1; { // the role event and the token events
 			_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			line, err := br.ReadString('\n')
 			if err != nil {
@@ -992,7 +1069,7 @@ func disconnectOnce(t *testing.T, stream bool, tokens int, rst bool) time.Durati
 	} else {
 		_ = c.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		if _, err := c.br.Peek(1); err == nil {
-			t.Fatal("bytes arrived for a queued request")
+			t.Fatal("bytes arrived before the first token of a stream or the end of a job")
 		}
 		_ = c.conn.SetReadDeadline(time.Time{})
 	}
@@ -1001,7 +1078,7 @@ func disconnectOnce(t *testing.T, stream bool, tokens int, rst bool) time.Durati
 		t.Fatal("cancelled before the close")
 	}
 	closedAt := time.Now()
-	if rst {
+	if d.rst {
 		c.closeRST()
 	} else {
 		c.closeFIN()
@@ -1014,16 +1091,16 @@ func disconnectOnce(t *testing.T, stream bool, tokens int, rst bool) time.Durati
 		t.Errorf("Cancel called %d times, want once", n)
 	}
 	calls := h.obs.all()
-	if tokens == 0 && len(calls) != 0 {
+	if !answering && len(calls) != 0 {
 		t.Errorf("a request cancelled before its status line is in the metrics: %v", calls)
 	}
-	if tokens > 0 && (len(calls) != 1 || calls[0].kind != "response" || calls[0].code != 200) {
+	if answering && (len(calls) != 1 || calls[0].kind != "response" || calls[0].code != 200) {
 		t.Errorf("a stream cancelled after its status line: metrics %v, want one response of 200 and no TTFT or TPOT", calls)
 	}
 	return at.Sub(closedAt)
 }
 
-// Cancel is for jobs that did not end: it is not called for a job whose last event the handler has seen.
+// Cancel is for jobs that did not end: it is not called for a job whose events the handler has seen to their end.
 func TestNoCancelAfterTheJobEnded(t *testing.T) {
 	h := newHarness(t)
 	for i, script := range []func(*fakeJob){say("stop", "a"), say("length", "a", "b", "c"), sayThenFail(shared.ErrDevice, "a"), sayThenFail(shared.ErrDevice)} {
@@ -1124,7 +1201,7 @@ func TestMetering(t *testing.T) {
 	if d := calls[1].d; d < 80*time.Millisecond || d > 3*time.Second {
 		t.Errorf("TTFT %v, the first token came after 80 ms", d)
 	}
-	// the last token event goes out with the finish event; the tokens before it were 40 ms apart
+	// the time after the last token event, before the job ends, does not count
 	if d := calls[2].d; d < 30*time.Millisecond || d > 2*time.Second {
 		t.Errorf("TPOT %v, tokens were 40 ms apart", d)
 	}

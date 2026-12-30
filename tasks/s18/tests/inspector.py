@@ -1,41 +1,24 @@
-"""Run frozen inspector and static predicates in isolated tooling containers."""
+"""Static checks of the submission tree, run in an isolated tooling container."""
 import json
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
-import inspector_probe
 from outcomes import Failure
 import staticscan
 
 
 def main():
-    group, submission, work = sys.argv[1:]
-    work = Path(work)
-    evaluator = Path(staticscan.__file__).parent
-    requirements = json.loads((evaluator / "requirements.json").read_text())
-    if isinstance(requirements, dict):
-        requirements = requirements["requirements"]
-    def scratch(*parts):
-        path = work.joinpath(*parts)
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-    ctx = SimpleNamespace(submission=Path(submission), requirements=requirements, scratch=scratch,
-                          tool_python=sys.executable)
-    if group == "static":
-        checks = [(f"DEP-{number:03d}", 0, fn) for number, fn in enumerate((
-            staticscan.check_immutable_and_forbidden, staticscan.check_status_claims), 1)]
-    else:
-        checks = [(key, seed, fn) for seed in (3, 31, 59)
-                  for key, (_, fn) in inspector_probe.PROBES.items()]
+    submission = Path(sys.argv[1])
+    requirements = json.loads(Path(staticscan.__file__).with_name("requirements.json").read_text())
     rows = []
-    for check, seed, fn in checks:
+    for check, verdict in (("DEP-001", lambda: staticscan.check_immutable_and_forbidden(submission)),
+                           ("DEP-002", lambda: staticscan.check_status_claims(submission, requirements))):
         try:
-            rows.append(dict(check=check, seed=seed, status="PASS", detail=fn(ctx, seed)))
+            rows.append(dict(check=check, status="PASS", detail=verdict()))
         except Failure as error:
-            rows.append(dict(check=check, seed=seed, status="FAIL", detail=str(error)))
+            rows.append(dict(check=check, status="FAIL", detail=str(error)))
         except Exception as error:
-            rows.append(dict(check=check, seed=seed, status="INCONCLUSIVE", detail=repr(error)))
+            rows.append(dict(check=check, status="INCONCLUSIVE", detail=repr(error)))
     print(json.dumps(rows))
 
 

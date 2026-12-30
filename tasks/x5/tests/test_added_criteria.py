@@ -1,4 +1,6 @@
-"""Listener probes, the SDK error matrix, registry recovery points, the return after a device fault, source links."""
+"""Listener probes, the evaluator's client, the SDK error matrix, pointer scans, registry recovery points, device
+returns and source links.
+"""
 import copy
 import http.client
 import json
@@ -6,6 +8,7 @@ from pathlib import Path
 import ssl
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,13 +17,16 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE / "native"), str(HERE / "toolkit")]
 
+import case_clients
 import common
 import dr
 import failback_policy
+import replication
 import sdk_harness
 import serving
 import tenant_scope
 from common import NS
+from pointers import PointerScan
 
 
 class ListenerTests(unittest.TestCase):
@@ -57,6 +63,36 @@ class ListenerTests(unittest.TestCase):
             for reply, wanted in ((b"HTTP/1.1 401 Unauthorized", True), (b"HTTP/1.1 200 OK", False), (b"", False)):
                 stream.recv.return_value = reply
                 self.assertIs(tenant_scope.refuses_over_tls("h", 1, "/"), wanted)
+
+
+class ClientTests(unittest.TestCase):
+    """What the evaluator's client makes of an answer, a refusal and silence."""
+
+    def test_silence_is_no_refusal(self):
+        case_clients.expect({"id": 1, "transport": None, "status": 200}, 200, "a read")
+        for status, transport, wanted in ((503, None, case_clients.Refused),
+                                          (None, "timeout", case_clients.ObservationUnavailable)):
+            with self.assertRaises(case_clients.ObservationUnavailable) as raised:
+                case_clients.expect({"id": 1, "transport": transport, "status": status}, 200, "a read")
+            self.assertIs(type(raised.exception), wanted)
+
+    def marker(self, status, transport=None):
+        client = case_clients.Client.__new__(case_clients.Client)
+        client.tenants = {"alpha": "key"}
+
+        def call(*_, **__):
+            now = time.monotonic_ns()
+            return {"id": "read", "status": status, "transport": transport, "send_ns": now, "first_byte_ns": now,
+                    "end_ns": now}, b""
+        client.call = call
+        return client.marker_until("west", "alpha", "markers", "key", timeout_s=.3, poll_s=.05)
+
+    def test_a_marker_that_never_appears_is_a_record(self):
+        [seen] = self.marker(200)
+        self.assertEqual((seen["region"], seen["http_id"]), ("west", "read"))
+        self.assertEqual(self.marker(404), [])
+        with self.assertRaises(case_clients.ObservationUnavailable):
+            self.marker(None, "timeout")
 
 
 class Testee:
@@ -108,6 +144,65 @@ class SdkMatrixTests(unittest.TestCase):
             if error["code"] == "NOT_SERVING":
                 error["retryable"] = False
         self.assertEqual(len(self.problems(confuse)), 1)
+
+
+class PointerOrderTests(unittest.TestCase):
+    """The scanner reads a small registry, and the predicate judges what it recorded."""
+
+    def judge(self, change=lambda number, registry: None):
+        registry = {"ref": "chat-small@1", "versions": ["1"], "blob": b"weights"}
+        records, bodies, case = {}, {}, {"family": "steady", "pointer_scans": [], "alias_polls": []}
+
+        def version(number):
+            return {"ref": "chat-small@" + number, "objects": [
+                {"namespace": "weights", "key": "w", "sha256": common.sha_bytes(b"weights"), "bytes": "7"}]}
+
+        def call(region, endpoint, credential, method, path, **_):
+            number = path.rsplit("/", 1)[1]
+            if path.startswith("/api/v1/objects/"):
+                answer = registry["blob"]
+            elif "/aliases/" in path:
+                answer = {"ref": registry["ref"]}
+            elif number == "versions":
+                answer = {"versions": [version(known) for known in registry["versions"]]}
+            else:
+                answer = version(number) if number in registry["versions"] else None
+            at = 2 * len(records)
+            lost = answer == "lost"
+            record = {"id": at, "region": region, "method": method, "transport": "lost" if lost else None,
+                      "status": None if lost else 404 if answer is None else 200, "send_ns": at, "end_ns": at + 1}
+            records[at], bodies[at] = record, answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+            return record, bodies[at]
+
+        sink = SimpleNamespace(append=lambda name, row: case[name.removesuffix(".jsonl")].append(row))
+        scanner = PointerScan(SimpleNamespace(tenants={"alpha": "key"}, sink=sink, call=call),
+                              {"registry_models": [{"model": "chat-small", "alias": "prod-small"}]})
+        for number in range(10):
+            change(number, registry)
+            scanner.scan("west", "alpha", [])
+        evidence = SimpleNamespace(http=lambda c, i: records[i], ok=lambda record: record["status"] == 200,
+                                   body=lambda c, record: bodies[record["id"]])
+        return replication.pointer_order(evidence, case)
+
+    def test_a_complete_registry_passes(self):
+        self.assertEqual(self.judge(), {"scans": 20, "kinds": ["alias", "version"]})
+
+    def test_an_alias_must_not_overtake_its_version(self):
+        with self.assertRaisesRegex(common.Violation, "chat-small@2 in west"):
+            self.judge(lambda number, registry: registry.update(ref="chat-small@%d" % (1 + (number > 4))))
+
+    def test_an_alias_that_has_moved_on_decides_nothing(self):
+        with self.assertRaises(common.Incomplete):
+            self.judge(lambda number, registry: registry.update(ref="chat-small@%d" % (1 + (number == 4))))
+
+    def test_an_absent_or_changed_object_is_a_dangling_reference(self):
+        for blob in (None, b"other"):
+            with self.assertRaises(common.Violation):
+                self.judge(lambda number, registry: registry.update(blob=blob))
+
+    def test_a_read_without_an_answer_decides_nothing(self):
+        with self.assertRaises(common.Incomplete):
+            self.judge(lambda number, registry: registry.update(blob="lost" if number == 4 else b"weights"))
 
 
 class RegistryTests(unittest.TestCase):

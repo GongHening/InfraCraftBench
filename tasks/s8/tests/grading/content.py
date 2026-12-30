@@ -87,3 +87,43 @@ def chunk_sha256(token, index, size):
 
 def chunks_of(size):
     return range((size + CHUNK - 1) // CHUNK)
+
+
+class Version:
+    """The exact bytes of one file version: the stream of a token, cut at size, with patches in the order written."""
+
+    def __init__(self, token, size, patches=()):
+        self.token, self.size, self.patches = token, size, tuple(patches)
+        self.digests = {}
+
+    def patched(self, at, data):
+        """The version after a write at `at`, which is not beyond the end of the file."""
+        end = at + len(data)
+        changed = Version(self.token, max(self.size, end), (*self.patches, (at, data)))
+        changed.digests = {k: value for k, value in self.digests.items() if not at // CHUNK <= k <= (end - 1) // CHUNK}
+        return changed
+
+    def truncated(self, size):
+        """The version cut at `size`, which is not beyond the end of the file."""
+        cut = Version(self.token, size, [(at, data[:size - at]) for at, data in self.patches if at < size])
+        cut.digests = {k: value for k, value in self.digests.items() if (k + 1) * CHUNK <= size}
+        return cut
+
+    def read(self, offset, count):
+        end = min(self.size, offset + count)
+        out = bytearray(stream(self.token, offset, end - offset))
+        for at, data in self.patches:
+            first, last = max(at, offset), min(at + len(data), end)
+            if first < last:
+                out[first - offset:last - offset] = data[first - at:last - at]
+        return bytes(out)
+
+    def digest(self, index):
+        """SHA-256 of chunk `index`, which is also the digest of each of its valid replica files."""
+        if index not in self.digests:
+            self.digests[index] = hashlib.sha256(self.read(index * CHUNK, CHUNK)).hexdigest()
+        return self.digests[index]
+
+    def key(self):
+        """Size and digest of every chunk: equal for equal contents."""
+        return self.size, tuple(self.digest(index) for index in chunks_of(self.size))

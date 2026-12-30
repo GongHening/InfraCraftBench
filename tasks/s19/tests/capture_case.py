@@ -7,6 +7,7 @@ import time
 import traceback
 
 from cluster import Cluster, ROLES, dump, strict_json
+from evaluator.plan import EVENT_PAGE_LIMITS, HEALTHY_KINDS
 from faults import Faults
 from observe import Observer
 from readiness import observe_readiness
@@ -140,7 +141,8 @@ def records(observer, case, directory, rel):
                                  "first_byte_ns": first["clock_ns"], "last_byte_ns": row["clock_ns"], "trace_ref": rel("hooks.jsonl")})
     if any(sent.values()):
         conflicts.extend({"reason": "unpaired send", **hooks[i]} for values in sent.values() for i in values)
-        if case["kind"] not in {"kill", "stop", "partition", "ckptrace", "corrupt", "controller", "launchdelay", "crashloop", "cancel"}:
+        # A process that is killed can leave a transfer unfinished. The local replacement drains them all first.
+        if case["kind"] in {*HEALTHY_KINDS, "local"}:
             complete = False
     for commit in observer.commits:
         target = f"/shared/ckpt/{case['job_id']}/manifests/{commit['step']:08d}.json"
@@ -156,7 +158,7 @@ def records(observer, case, directory, rel):
     lines(directory / "p2p.jsonl", messages)
     dump(directory / "transport-conflicts.json", conflicts)
     return {**paths, "groups": groups, "commits": observer.commits,
-            "p2p_observer": {"complete": complete, "method": "paired Gloo calls", "conflicts": len(conflicts)}}
+            "p2p_observer": {"complete": complete, "conflicts": len(conflicts)}}
 
 
 def run_case(docker, runtime, app, output, plan, probes):
@@ -191,8 +193,8 @@ def fault(directory, case, error, *fields):
 
 def _run_case(docker, runtime, app, output, directory, plan, probes, case, found):
     rel = lambda name: str((directory / name).relative_to(output))
-    proxy = "management" if plan["kind"] == "launchdelay" else None
-    cluster = Cluster(docker, runtime, app, directory, proxy_kind=proxy, pinned=plan["kind"] == "perf")
+    proxied = any(row["kind"].startswith("management_") for row in plan["faults"])
+    cluster = Cluster(docker, runtime, app, directory, proxied=proxied, pinned=plan["kind"] == "perf")
     observer = Observer(cluster, output)
     # The driver fills these while it runs, so that what it saw before an error stays available.
     run = {"faults": None, "ready": [], "metrics": [], "status": []}
@@ -244,7 +246,7 @@ def drive(cluster, observer, plan, probes, case, found, run):
     seen, current_events = set(), []
     next_status, next_scrape, next_events = 0.0, 0.0, 0.0
     terminal_at = None
-    local_spec = plan["spec"] if plan["kind"] == "local" else None
+    local_spec = plan["spec"] if plan["spec"].get("recovery_mode") == "local_stage" else None
 
     def scrape_metrics():
         response = cluster.http("/metrics", raw=True)
@@ -300,13 +302,15 @@ def drive(cluster, observer, plan, probes, case, found, run):
         if any(row["kind"] == "SIGSTOP" and row["effective"] for row in faults.rows[prior_faults:]):
             # A correct controller may detect the stop before the next scheduled scrape.
             scrape_metrics()
-        delayed_cancel = faults.pending and faults.pending[0]["kind"] == "api_cancel" and "after_seconds" in faults.pending[0]
-        if (terminal_at is not None and now - terminal_at >= plan["quiescence_seconds"] and not delayed_cancel
+        # The repeated cancel request goes to a job that has reached its terminal state.
+        upcoming = faults.pending[0] if faults.pending else {}
+        repeats_cancel = upcoming.get("kind") == "api_cancel" and "after_seconds" in upcoming
+        if (terminal_at is not None and now - terminal_at >= plan["quiescence_seconds"] and not repeats_cancel
                 and not faults.partition):
             break
         time.sleep(0.015 if faults.pending else 0.04)
     take_inventory()
-    final = [pages(cluster, job, limit) for limit in (1, 7, 500)]
+    final = [pages(cluster, job, limit) for limit in EVENT_PAGE_LIMITS]
     case["events_pages"] = [row[0] for row in final]
     case["events_final"] = final[-1][1]
     if probes:
@@ -362,11 +366,16 @@ def reduce_case(cluster, observer, case, faults, directory, rel):
             if name in faults.extras:
                 case[key] = faults.extras[name]
         path = directory / "proxy.jsonl"
-        delayed_packets = sum(line.startswith("{") for line in path.read_text().splitlines()) if path.exists() else 0
+        log = path.read_text().splitlines() if path.exists() else []
+        proxied = [json.loads(line) for line in log if line.startswith("{")]
         delayed_calls = sum(item["kind"] == "link_delayed" for item in observer.hooks)
         for row in faults.rows:
             if row["kind"] == "management_delay":
-                row.update(delayed_packets=delayed_packets, effective=delayed_packets > 0)
+                delayed = sum(request["event"] == "delayed" for request in proxied)
+                row.update(delayed_requests=delayed, effective=delayed > 0)
+            if row["kind"] == "management_redelivery":
+                copies = [request for request in proxied if request["event"] == "redelivered"]
+                row.update(detail={"copies": copies}, effective=len(copies) > 0)
             if row["kind"] == "link_delay":
                 row["detail"]["delayed_calls"] = delayed_calls
                 row["effective"] = delayed_calls > 0

@@ -8,7 +8,7 @@ kind = "scenario"
 depth = 6
 
 [verifier]
-profile = "single-host-v2.2"
+profile = "single-host-v2.3"
 performance = "separate"
 positive_metrics = ["clean_tokens_per_second"]
 

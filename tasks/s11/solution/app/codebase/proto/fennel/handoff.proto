@@ -1,0 +1,41 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+// Records that hand the KV of a request from one engine to another. The codec is hand-written
+// (engine/src/handoff.rs); the gateway forwards the records as they are
+// (gateway/internal/pd/handoff.go). In JSON the fields keep the names below. Numbers, also the
+// 64-bit ones, are JSON numbers and are always written. Empty strings, empty lists and a false
+// precopy are omitted.
+syntax = "proto3";
+
+package fennel.handoff.v1;
+
+message SamplingParams {
+  float temperature = 1;
+  float top_p = 2;
+  int64 seed = 3;
+  uint32 max_tokens = 4;
+  repeated string stop = 5;
+}
+
+message KvHandoff {
+  string request_id = 1;
+  string export_handle = 2;    // opaque SimAccel export handle ("kvx1.")
+  uint64 export_id = 3;
+  uint32 prompt_tokens = 4;
+  uint32 blocks = 5;           // blocks listed in the export
+  uint32 block_tokens = 6;
+  uint32 first_token = 7;      // token sampled at the end of the prefill
+  SamplingParams sampling = 8;
+  string source_node = 9;
+  uint64 source_epoch = 10;
+  uint64 config_version = 11;
+  repeated uint32 prompt = 12; // the destination compares it with its own encoding of the messages
+  bool precopy = 13;           // the source goes on decoding: the export has full blocks only, a Tail follows
+}
+
+// The blocks that the source of a live migration has written since its precopy.
+message Tail {
+  string export_handle = 1;
+  uint32 first = 2;            // index of the first block in the block table
+  uint32 blocks = 3;
+  uint32 written = 4;          // KV positions that the destination holds after this import
+}

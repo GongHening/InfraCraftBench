@@ -47,14 +47,9 @@ def check_tokens(exchanges):
 def bucket_markers(work, versions):
     """Raw inspection of the exported bucket: the encodings in which each version's marker occurs."""
     with tempfile.TemporaryDirectory(dir=work.cluster.path) as directory:
-        folder = Path(directory)
-        work.cluster.facility.store.export(folder / "bucket")
-        (folder / "markers.json").write_text(json.dumps({"markers": sorted({v.marker for v in versions})}))
-        rawscan.main(["--markers", str(folder / "markers.json"), "--target", f"bucket:run:{folder / 'bucket'}",
-                      "--out", str(folder / "scan.json")])
-        scan = json.loads((folder / "scan.json").read_text())
-    need(all(target["complete"] for target in scan["targets"]), "incomplete bucket inspection")
-    return {marker: {hit["encoding"] for hit in hits} for marker, hits in scan["markers"].items()}
+        bucket = Path(directory) / "bucket"
+        work.cluster.facility.store.export(bucket)
+        return rawscan.scan(bucket, {v.marker for v in versions})
 
 
 def acknowledged_versions(grade, case):
@@ -412,10 +407,8 @@ def verified_deletion_failure(out, observations):
         if not all(p.is_file() and p.stat().st_size and p.resolve() == p for p in files):
             continue
         try:
-            evidence = Evidence(out, {"format":"x2-evidence-v1", "nonce":"deletion", "environment":{}},
-                                "deletion", None, None, None)
-            case = Case(evidence, f"deletion:{seed}", dict(family="deletion", seed=seed,
-                        ops=ref(files[0], out), exchanges=ref(files[1], out)))
+            case = Case(Evidence(out), f"deletion:{seed}", dict(seed=seed, ops=ref(files[0], out),
+                                                                exchanges=ref(files[1], out)))
             reason = deletion_witness(case)
         except (Incomplete, InfraError, AssertionError, OSError, ValueError, TypeError, KeyError, AttributeError):
             continue

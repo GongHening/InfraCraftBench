@@ -14,32 +14,40 @@ import (
 	"kvref/internal/engine"
 )
 
-// replaySegment applies the batches of one segment with LSN > from. It
-// returns the end offset of the last good batch, the last LSN seen, and
-// whether the segment ended in a torn (unacknowledged) batch.
-func replaySegment(path string, last bool, from uint64, eng *engine.Engine) (end int64, lastLSN uint64, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return 0, 0, err
-	}
-	name := filepath.Base(path)
-	corrupt := func(off int64, why string) error {
-		return &CorruptionError{File: name, Offset: off, Why: why}
-	}
-	allZero := func(b []byte) bool {
-		for len(b) > 0 {
-			n := min(len(b), len(zeros))
-			if !bytes.Equal(b[:n], zeros[:n]) {
-				return false
-			}
-			b = b[n:]
+var zeros = make([]byte, 64<<10)
+
+func allZero(b []byte) bool {
+	for len(b) > 0 {
+		n := min(len(b), len(zeros))
+		if !bytes.Equal(b[:n], zeros[:n]) {
+			return false
 		}
-		return true
+		b = b[n:]
+	}
+	return true
+}
+
+// load applies a decoded record to the engine. The record's value is in the buffer it was read into, which is used
+// again: the engine copies the values it owns, and the others are copied here.
+func load(eng *engine.Engine, m *engine.Mutation, lsn uint64) {
+	if !eng.Owns(len(m.Value)) {
+		m.Value = bytes.Clone(m.Value)
+	}
+	eng.Load(m, lsn)
+}
+
+// replayed is what the replay of a segment has found.
+type replayed struct {
+	end     int64  // where the last good batch ends
+	lastLSN uint64 // 0 if the segment holds none
+	bytes   int64  // of the records applied, as Store.Append counts them
+}
+
+// replaySegment applies the batches of a segment, given its name and content, with LSN > from. Only the newest
+// segment (last) may end in a batch that a power loss has torn.
+func replaySegment(name string, data []byte, last bool, from uint64, eng *engine.Engine) (r replayed, err error) {
+	corrupt := func(why string) (replayed, error) {
+		return r, &CorruptionError{File: name, Offset: r.end, Why: why}
 	}
 	// tornBatch reports whether the batch at data[off:e], whose trailer is not
 	// valid, is what a write cut short by a power loss leaves in the newest
@@ -58,8 +66,8 @@ func replaySegment(path string, last bool, from uint64, eng *engine.Engine) (end
 			return false
 		}
 		var want [trailerBytes]byte
-		binary.BigEndian.PutUint32(want[:], commitMagic)
-		binary.BigEndian.PutUint32(want[4:], crc32.Checksum(data[off:e-trailerBytes], castagnoli))
+		binary.BigEndian.PutUint32(want[:], crc32.Checksum(data[off:e-trailerBytes], castagnoli))
+		binary.BigEndian.PutUint32(want[4:], commitMagic)
 		t := data[e-trailerBytes : e]
 		i := 0
 		for i < trailerBytes && t[i] == want[i] {
@@ -67,31 +75,28 @@ func replaySegment(path string, last bool, from uint64, eng *engine.Engine) (end
 		}
 		return allZero(t[i:]) && allZero(data[e:])
 	}
-	off := int64(0)
 	for {
+		off := r.end
 		if off+headerBytes > int64(len(data)) {
-			if allZero(data[off:]) {
-				return off, lastLSN, nil
+			if last || allZero(data[off:]) { // torn inside a header at the very end, or nothing is there
+				return r, nil
 			}
-			if last {
-				return off, lastLSN, nil // torn inside a header at the very end
-			}
-			return 0, 0, corrupt(off, "truncated batch header")
+			return corrupt("truncated batch header")
 		}
 		h := data[off : off+headerBytes]
 		if allZero(h) {
-			if !allZero(data[off:]) && !last {
-				return 0, 0, corrupt(off, "data after the end of the log")
+			if !last && !allZero(data[off:]) {
+				return corrupt("data after the end of the log")
 			}
-			return off, lastLSN, nil
+			return r, nil
 		}
 		hdrOK := binary.BigEndian.Uint32(h) == batchMagic &&
 			crc32.Checksum(h[:24], castagnoli) == binary.BigEndian.Uint32(h[24:])
 		if !hdrOK {
 			if last && allZero(data[off+headerBytes:]) {
-				return off, lastLSN, nil // header torn by a power loss
+				return r, nil // header torn by a power loss
 			}
-			return 0, 0, corrupt(off, "bad batch header")
+			return corrupt("bad batch header")
 		}
 		count := binary.BigEndian.Uint32(h[4:])
 		first := binary.BigEndian.Uint64(h[8:])
@@ -99,66 +104,90 @@ func replaySegment(path string, last bool, from uint64, eng *engine.Engine) (end
 		e := off + headerBytes + bodyLen + trailerBytes
 		if e > int64(len(data)) {
 			if last && allZero(data[min(e-trailerBytes, int64(len(data))):]) {
-				return off, lastLSN, nil
+				return r, nil
 			}
-			return 0, 0, corrupt(off, "batch extends past the end of the segment")
+			return corrupt("batch extends past the end of the segment")
 		}
 		t := data[e-trailerBytes : e]
-		committed := binary.BigEndian.Uint32(t) == commitMagic &&
-			crc32.Checksum(data[off:e-trailerBytes], castagnoli) == binary.BigEndian.Uint32(t[4:])
+		committed := binary.BigEndian.Uint32(t[4:]) == commitMagic &&
+			crc32.Checksum(data[off:e-trailerBytes], castagnoli) == binary.BigEndian.Uint32(t)
 		if !committed {
 			if last && tornBatch(off, e) {
-				return off, lastLSN, nil // torn before the commit trailer: never acknowledged
+				return r, nil // torn before the commit trailer: never acknowledged
 			}
-			return 0, 0, corrupt(off, "batch checksum mismatch")
+			return corrupt("batch checksum mismatch")
 		}
 		body := data[off+headerBytes : e-trailerBytes]
 		if crc32.Checksum(body, castagnoli) != binary.BigEndian.Uint32(h[20:]) {
-			return 0, 0, corrupt(off, "batch body checksum mismatch")
+			return corrupt("batch body checksum mismatch")
 		}
 		lsn := first
 		for i := uint32(0); i < count; i++ {
 			m, rest, ok := decodeRecord(body)
 			if !ok {
-				return 0, 0, corrupt(off, "bad record in batch")
+				return corrupt("bad record in batch")
 			}
 			body = rest
 			if lsn > from {
-				eng.Load(&m, lsn)
+				r.bytes += int64(recordSize(&m))
+				load(eng, &m, lsn)
 			}
-			lastLSN = lsn
+			r.lastLSN = lsn
 			lsn++
 		}
 		if len(body) != 0 {
-			return 0, 0, corrupt(off, "trailing bytes in batch")
+			return corrupt("trailing bytes in batch")
 		}
-		off = e
+		r.end = e
 	}
 }
 
-var zeros = make([]byte, 64<<10)
+// readFile reads the file at path into buf, or into new memory if buf is too small.
+func readFile(path string, buf []byte) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if int64(cap(buf)) < st.Size() {
+		buf = make([]byte, st.Size())
+	}
+	buf = buf[:st.Size()]
+	_, err = io.ReadFull(f, buf)
+	return buf, err
+}
 
-// recover rebuilds the engine from the newest snapshot and the WAL. It
-// removes temporary files, and zeroes a torn tail so later batches append
-// cleanly.
-func recoverState(dir string, eng *engine.Engine) (w *WAL, snapLSN uint64, err error) {
+// recoverState rebuilds the engine from the newest snapshot and the log, and opens the log for more. logged is the
+// size of the records behind the snapshot. It removes what the crash has left half done, in an order in which a
+// second crash, at any moment, leaves a directory that recovers to the same state (REQ-F1-REC-005).
+func recoverState(dir string, eng *engine.Engine) (w *WAL, snapLSN uint64, logged int64, err error) {
+	fail := func(err error) (*WAL, uint64, int64, error) { return nil, 0, 0, err }
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, 0, err
+		return fail(err)
 	}
 	for _, e := range ents {
 		if strings.HasSuffix(e.Name(), ".tmp") {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+	// A SIGKILL can come between the rename of a snapshot and the sync of the directory: the new name must be on
+	// disk before the older snapshot and the log behind it go.
+	if err := syncDir(dir); err != nil {
+		return fail(err)
+	}
 	snaps, err := listSnapshots(dir)
 	if err != nil {
-		return nil, 0, err
+		return fail(err)
 	}
 	if len(snaps) > 0 {
-		s := snaps[len(snaps)-1]
-		if snapLSN, err = loadSnapshot(s.path, eng); err != nil {
-			return nil, 0, err
+		newest := snaps[len(snaps)-1]
+		if snapLSN, err = loadSnapshot(newest.path, eng); err != nil {
+			return fail(err)
 		}
 		for _, old := range snaps[:len(snaps)-1] {
 			os.Remove(old.path)
@@ -166,62 +195,69 @@ func recoverState(dir string, eng *engine.Engine) (w *WAL, snapLSN uint64, err e
 	}
 	segs, err := listSegments(dir)
 	if err != nil {
-		return nil, 0, err
+		return fail(err)
 	}
-	w = &WAL{dir: dir}
-	last := snapLSN
+	w = &WAL{dir: dir, segments: segs}
+	lastLSN := snapLSN
+	var data []byte
 	for i := range segs {
-		isLast := i == len(segs)-1
-		end, l, err := replaySegment(segs[i].path, isLast, snapLSN, eng)
+		s := &segs[i]
+		if data, err = readFile(s.path, data); err != nil {
+			return fail(err)
+		}
+		last := i == len(segs)-1
+		r, err := replaySegment(filepath.Base(s.path), data, last, snapLSN, eng)
 		if err != nil {
-			return nil, 0, err
+			return fail(err)
 		}
-		if l > last {
-			last = l
-		}
-		segs[i].lastLSN = l
-		if isLast {
-			f, err := os.OpenFile(segs[i].path, os.O_RDWR, 0)
-			if err != nil {
-				return nil, 0, err
+		s.lastLSN = r.lastLSN
+		lastLSN = max(lastLSN, r.lastLSN)
+		logged += r.bytes
+		if last {
+			if err := w.reopen(s.path, r.end, data); err != nil {
+				return fail(err)
 			}
-			st, _ := f.Stat()
-			if st.Size() < SegmentBytes {
-				if err := f.Truncate(SegmentBytes); err != nil {
-					f.Close()
-					return nil, 0, err
-				}
-			}
-			// Zero whatever a torn batch left after the last good one.
-			for o := end; o < SegmentBytes; o += int64(len(zeros)) {
-				n := min(int64(len(zeros)), SegmentBytes-o)
-				buf := make([]byte, n)
-				if _, err := f.ReadAt(buf, o); err != nil && err != io.EOF {
-					break
-				}
-				if bytes.Equal(buf, zeros[:n]) && o > end+int64(maxBatchBody)+headerBytes+trailerBytes {
-					break
-				}
-				if !bytes.Equal(buf, zeros[:n]) {
-					f.WriteAt(zeros[:n], o)
-				}
-			}
-			// The zeros, and whatever the replay read that a SIGKILL left in
-			// the page cache, must be on disk before the log serves writes: a
-			// later power loss keeps only a prefix of what is unsynced, which
-			// could cut through them.
-			if err := syncFile(f); err != nil {
-				f.Close()
-				return nil, 0, err
-			}
-			w.seg, w.segFirst, w.segOff = f, segs[i].first, end
 		}
 	}
 	eng.SortTombQueue()
-	w.segments = segs
-	w.nextLSN = last + 1
-	w.durable.Store(last)
-	w.appended.Store(last)
+	w.nextLSN = lastLSN + 1
+	w.durable.Store(lastLSN)
+	w.appended.Store(lastLSN)
 	w.walBytes.Store(int64(len(segs)) * SegmentBytes)
-	return w, snapLSN, nil
+	w.DropBefore(snapLSN) // the crash may have come between a snapshot and the truncation of the log
+	return w, snapLSN, logged, nil
+}
+
+// reopen makes the newest segment, whose content is data and whose last good batch ends at end, the one the log
+// writes to.
+//
+// What a torn batch has left behind end must go before the next batch is written there. It is cut off in one step: if
+// zeros were written over it, a power loss could tear that write too, and leave half a header that the next recovery
+// takes for damage. Until its space is reserved again the segment is shorter than SegmentBytes, so a crash in between
+// is seen. If the volume refuses the space, the segment takes no more batches, and the log goes on in the next one.
+func (w *WAL) reopen(path string, end int64, data []byte) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	w.seg, w.segOff = f, end
+	if int64(len(data)) < SegmentBytes || !allZero(data[end:]) {
+		if err := f.Truncate(end); err != nil {
+			f.Close()
+			return err
+		}
+		preallocMu.Lock()
+		err := reserveSpace(fallocate, f, end)
+		preallocMu.Unlock()
+		if err != nil {
+			w.segOff = SegmentBytes
+		}
+	}
+	// What the replay has read may be in the page cache only (a SIGKILL leaves it there). It must be on disk before
+	// the log takes writes: a later power loss keeps no more than a prefix of what is unsynced.
+	if err := syncFile(f); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
 }

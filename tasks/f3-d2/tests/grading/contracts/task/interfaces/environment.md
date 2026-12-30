@@ -22,8 +22,14 @@ Set these variables before importing PyTorch: `OMP_NUM_THREADS=1`,
 `MKL_NUM_THREADS=1`, `MKL_CBWR=AVX2`, `ATEN_CPU_CAPABILITY=avx2`,
 `ONEDNN_MAX_CPU_ISA=AVX2`, `PYTHONHASHSEED=0`. The script refuses other values,
 sets both torch thread pools to one, seeds Python/numpy/torch, and enables
-deterministic algorithms. The evaluator verifies the image and installed wheel
-contents independently; a version string alone is insufficient.
+deterministic algorithms.
+
+Before grading, the evaluator checks x86-64-v3 support and compares the corpus
+manifest digest with the lock. Either check failing stops the run. It also records
+the digest of each wheel whose files match the installed distribution. The grader
+compares those digests with the lock when judging checkpoints and training
+trajectories. If the digests differ, the grader lacks the evidence required to
+pass the affected checks. Other checks can still earn credit.
 
 The corpus mount contains `manifest.json`, `train.bin`, `eval.bin`, and
 `tokenizer.json`. Manifest fields are `format: corpus-v1`, `vocab_size: 4096`,
@@ -41,4 +47,5 @@ SO_PEERCRED, validates executable/cmdline/script/import provenance, and records 
 monotonic timestamp and PID. It never exposes its evidence directory to the SUT.
 The participant must neither open this socket nor substitute its client; only
 the immutable workload uses it. D2 has no in-process fault socket: process kills,
-ENOSPC, corruption, and flush tracing are external evaluator operations.
+losses of power, ENOSPC, corruption, and flush tracing are external evaluator
+operations.

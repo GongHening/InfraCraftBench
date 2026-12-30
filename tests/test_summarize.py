@@ -479,7 +479,7 @@ class SummaryTests(unittest.TestCase):
         self.assertAlmostEqual(report["tasks"]["S1"]["partial_score"], 1 - owner["weight"] / 100)
 
     def test_performance_exempts_only_confirmed_optional_reference_events(self):
-        for task, owner in (("S11", "S11-FLT-002"), ("S12", "S12-REC-003"), ("S18", "S18-CKP-005")):
+        for task, owner in (("S11", "S11-FLT-002"), ("S18", "S18-CKP-005")):
             policy = json.loads((checkout_root() / "tasks" / task.lower() / "tests/performance.json").read_bytes())
             omitted = [metric for metric, rule in policy.items() if rule["check"] == owner]
             run = self.fixture(task, omitted=omitted)
@@ -549,7 +549,7 @@ class SummaryTests(unittest.TestCase):
         full = self.fixture("X3", full=True)
         report = summarize([full])
         self.assertEqual(report["x3_mode"], "full")
-        self.assertEqual(report["tasks"]["X3"]["profile"], "single-host-v7-full")
+        self.assertEqual(report["tasks"]["X3"]["profile"], "single-host-v8-full")
         with self.assertRaisesRegex(ValueError, "duplicate task"):
             summarize([full, self.fixture("X3")])
         with self.assertRaisesRegex(ValueError, "profile"):

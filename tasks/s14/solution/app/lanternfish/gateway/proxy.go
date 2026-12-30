@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -11,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
+	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -36,53 +38,81 @@ type chatRequest struct {
 	PromptRef    string
 }
 
-type engineCache struct {
-	HitBlocks   int    `json:"hit_blocks"`
-	OwnerTenant uint64 `json:"owner_tenant"`
+// admission is what a chat request fixes before its dispatch. The engine, the answer and the usage event all use
+// this state, whatever an administrator changes while the request runs.
+type admission struct {
+	eventID   string // names this request alone, unlike the ID that the client may choose
+	requestID string
+	record    KeyRecord
+	tenant    string
+	request   chatRequest
+	messages  []Message // including the text of the referenced prompt
+	version   int64     // of the referenced prompt, 0 without a reference
+	at        time.Time
 }
 
 // engineEvent is one NDJSON line of the engine's /v1/generate stream.
 type engineEvent struct {
-	Kind               string      `json:"kind"`
-	PromptTokens       int         `json:"prompt_tokens"`
-	CachedBlocks       int         `json:"cached_blocks"`
-	SharedCachedBlocks int         `json:"shared_cached_blocks"`
-	CacheOwner         uint64      `json:"cache_owner"`
-	BlockTokens        int         `json:"block_tokens"`
-	Index              int         `json:"index"`
-	TokenID            int         `json:"token_id"`
-	Text               string      `json:"text"`
-	CompletionTokens   int         `json:"completion_tokens"`
-	FinishReason       string      `json:"finish_reason"`
-	Status             int         `json:"status"`
-	Code               string      `json:"code"`
-	Message            string      `json:"message"`
-	Cache              engineCache `json:"cache"`
+	Kind               string `json:"kind"`
+	PromptTokens       int    `json:"prompt_tokens"`
+	CachedBlocks       int    `json:"cached_blocks"`
+	SharedCachedBlocks int    `json:"shared_cached_blocks"`
+	BlockTokens        int    `json:"block_tokens"`
+	Text               string `json:"text"`
+	CompletionTokens   int    `json:"completion_tokens"`
+	FinishReason       string `json:"finish_reason"`
+	Message            string `json:"message"`
+}
+
+// completion is an admitted request that an engine has started.
+type completion struct {
+	*admission
+	model   string
+	created int64
+	cached  int // prompt tokens read from the cache
+	shared  int // the part of them that belongs to the shared namespace
 }
 
 // Gateway is one replica of the public API.
 type Gateway struct {
 	cfg          Config
+	control      *controlClient
 	keys         *KeyCache
 	prompts      *PromptLibrary
 	router       *Router
 	billing      *BillingClient
+	outbox       *Outbox
 	metrics      *Metrics
 	engineClient *http.Client
 }
 
 // NewGateway wires the replica's components.
-func NewGateway(cfg Config) *Gateway {
+func NewGateway(cfg Config) (*Gateway, error) {
 	metrics := NewMetrics(cfg.Replica)
-	return &Gateway{
-		cfg:          cfg,
-		keys:         NewKeyCache(cfg),
-		prompts:      NewPromptLibrary(cfg),
-		router:       NewRouter(cfg.Engines),
-		billing:      NewBillingClient(cfg, metrics),
-		metrics:      metrics,
-		engineClient: &http.Client{Timeout: 10 * time.Minute},
+	billing := NewBillingClient(cfg)
+	outbox, err := OpenOutbox(filepath.Join(cfg.DataDir, "usage"), billing.Store, metrics)
+	if err != nil {
+		return nil, fmt.Errorf("usage outbox: %w", err)
 	}
+	control := newControlClient(cfg)
+	return &Gateway{
+		cfg:     cfg,
+		control: control,
+		keys:    NewKeyCache(control),
+		prompts: NewPromptLibrary(control),
+		router:  NewRouter(cfg.Engines),
+		billing: billing,
+		outbox:  outbox,
+		metrics: metrics,
+		engineClient: &http.Client{
+			Timeout: 10 * time.Minute,
+			// Engines close the connection after each answer.
+			Transport: &http.Transport{
+				DialContext:       (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+				DisableKeepAlives: true,
+			},
+		},
+	}, nil
 }
 
 var allowedFields = map[string]bool{
@@ -192,12 +222,16 @@ func validRequestID(id string) bool {
 	return true
 }
 
-func newRequestID() string {
+func randomID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		panic(err)
 	}
-	return "lf-" + hex.EncodeToString(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func newRequestID() string {
+	return "lf-" + randomID()
 }
 
 func errorType(status int) string {
@@ -219,29 +253,34 @@ func errorType(status int) string {
 	}
 }
 
+func errorBody(status int, code, message string) map[string]any {
+	return map[string]any{"error": map[string]any{"type": errorType(status), "code": code, "message": message}}
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// fail answers with an error. Every status but 500 states that the request had no effect (lanternfish-api.md §6).
 func (g *Gateway) fail(w http.ResponseWriter, tenant string, status int, code, message string) {
-	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
-		w.Header().Set("Retry-After", "1")
-	}
-	switch status {
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		// The request was refused before any engine took it (lanternfish-api.md §6).
+	if status != http.StatusInternalServerError {
 		w.Header().Set("X-LF-Definite", "true")
 	}
-	writeJSON(w, status, map[string]any{"error": map[string]any{"type": errorType(status), "code": code, "message": message}})
-	g.metrics.Request(tenant, strconv.Itoa(status), "")
+	switch status {
+	case http.StatusUnauthorized:
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	case http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "1")
+	}
+	writeJSON(w, status, errorBody(status, code, message))
+	g.metrics.Request(tenant, strconv.Itoa(status))
 }
 
 func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (KeyRecord, bool) {
 	key, ok := bearer(r)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Bearer")
 		g.fail(w, "none", http.StatusUnauthorized, "invalid_api_key", "missing API key")
 		return KeyRecord{}, false
 	}
@@ -250,93 +289,110 @@ func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (KeyRecor
 	case err == nil:
 		return record, true
 	case errors.Is(err, errRevokedKey):
-		w.Header().Set("WWW-Authenticate", "Bearer")
 		g.fail(w, "none", http.StatusUnauthorized, "key_revoked", "revoked API key")
 	case errors.Is(err, errUnknownKey):
-		w.Header().Set("WWW-Authenticate", "Bearer")
 		g.fail(w, "none", http.StatusUnauthorized, "invalid_api_key", "unknown API key")
 	default:
-		w.Header().Set("X-LF-Definite", "true")
 		g.fail(w, "none", http.StatusServiceUnavailable, "auth_unavailable", "authentication is unavailable")
 	}
 	return KeyRecord{}, false
 }
 
-func readEvent(reader *bufio.Reader) (engineEvent, error) {
-	var event engineEvent
-	line, err := reader.ReadBytes('\n')
-	if len(bytes.TrimSpace(line)) == 0 {
-		if err == nil {
-			err = io.ErrUnexpectedEOF
+// admit checks a chat request, expands its prompt reference and fixes the policy that it runs under.
+func (g *Gateway) admit(w http.ResponseWriter, r *http.Request) (*admission, bool) {
+	record, ok := g.authenticate(w, r)
+	if !ok {
+		return nil, false
+	}
+	tenant := strconv.FormatInt(record.TenantID, 10)
+	refuse := func(status int, code, message string) (*admission, bool) {
+		g.fail(w, tenant, status, code, message)
+		return nil, false
+	}
+	requestID := r.Header.Get("X-LF-Request-Id")
+	if requestID == "" {
+		requestID = newRequestID()
+	} else if !validRequestID(requestID) {
+		return refuse(http.StatusBadRequest, "invalid_request", "invalid X-LF-Request-Id")
+	}
+	w.Header().Set("X-LF-Request-Id", requestID)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.cfg.MaxBodyBytes))
+	if err != nil {
+		return refuse(http.StatusBadRequest, "invalid_request", "request body too large or unreadable")
+	}
+	request, err := parseChat(body)
+	if err != nil {
+		return refuse(http.StatusBadRequest, "invalid_request", err.Error())
+	}
+	if request.Model != "" && request.Model != g.cfg.Model && request.Model != "sim-7b" {
+		return refuse(http.StatusNotFound, "model_not_found", "unknown model "+request.Model)
+	}
+	messages, version := request.Messages, int64(0)
+	if request.PromptRef != "" {
+		prompt, err := g.prompts.Get(request.PromptRef)
+		if errors.Is(err, errPromptNotFound) {
+			return refuse(http.StatusNotFound, "prompt_not_found", "unknown prompt "+request.PromptRef)
 		}
-		return event, err
+		if err != nil {
+			return refuse(http.StatusServiceUnavailable, "overloaded", "the prompt library is unavailable")
+		}
+		messages = append([]Message{{Role: "system", Content: prompt.Text}}, messages...)
+		version = prompt.Version
 	}
-	if decodeErr := json.Unmarshal(line, &event); decodeErr != nil {
-		return event, decodeErr
+	// Reading the body and expanding the prompt may have outlived the first lease on the key.
+	if record, ok = g.authenticate(w, r); !ok {
+		return nil, false
 	}
-	return event, nil
+	return &admission{
+		eventID:   randomID(),
+		requestID: requestID,
+		record:    record,
+		tenant:    tenant,
+		request:   request,
+		messages:  messages,
+		version:   version,
+		at:        time.Now(),
+	}, true
 }
 
-func (g *Gateway) dispatch(ctx context.Context, payload []byte, requestID, affinity string) (*http.Response, bool, error) {
-	var lastErr error
-	for attempt, engine := range g.router.Order(affinity) {
-		if attempt >= 2 {
-			break
-		}
+var errNoEngine = errors.New("no engine accepts connections")
+
+// dispatch sends the request to the first engine that accepts a connection. From then on that engine may execute
+// the request, so no later failure moves it to another one.
+func (g *Gateway) dispatch(ctx context.Context, a *admission) (*http.Response, error) {
+	payload, err := json.Marshal(map[string]any{
+		"messages":    a.messages,
+		"max_tokens":  a.request.MaxTokens,
+		"temperature": a.request.Temperature,
+		"top_p":       a.request.TopP,
+		"seed":        a.request.Seed,
+		"lf": map[string]any{
+			"tenant_id":      a.record.TenantID,
+			"prompt_ref":     a.request.PromptRef,
+			"prompt_version": a.version,
+			"shared_opt_in":  a.record.SharedOptIn,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, engine := range g.router.Order(a.tenant + "/" + affinityKey(a.messages)) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, engine.URL+"/v1/generate", bytes.NewReader(payload))
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-IDD-Request-Id", requestID)
-		request.Header.Set("X-LF-Request-Id", requestID)
+		request.Header.Set("X-IDD-Request-Id", a.eventID)
+		request.Header.Set("X-LF-Request-Id", a.requestID)
 		request.Header.Set("X-LF-Internal-Token", g.cfg.InternalToken)
 		response, err := g.engineClient.Do(request)
-		if err != nil {
-			// The replica did not answer; the next one in rendezvous order gets the request.
-			lastErr = err
-			continue
+		var failure *net.OpError
+		if err == nil || ctx.Err() != nil || !errors.As(err, &failure) || failure.Op != "dial" {
+			return response, err
 		}
-		return response, attempt == 0, nil
+		g.router.Mark(engine.URL, false)
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no engine is configured")
-	}
-	return nil, false, lastErr
-}
-
-func usageObject(prompt, completion, cached, shared int) map[string]any {
-	return map[string]any{
-		"prompt_tokens":         prompt,
-		"completion_tokens":     completion,
-		"total_tokens":          prompt + completion,
-		"prompt_tokens_details": map[string]any{"cached_tokens": cached, "shared_cached_tokens": shared},
-	}
-}
-
-func chunk(id string, created int64, model string, delta map[string]any, finish any) map[string]any {
-	return map[string]any{
-		"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
-		"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
-	}
-}
-
-func (g *Gateway) report(record KeyRecord, requestID string, req chatRequest, version int64, admitted time.Time, prompt, completion, cached, shared int) {
-	event := UsageEvent{
-		RequestID:          requestID,
-		TenantID:           record.TenantID,
-		KeyID:              record.KeyID,
-		PricesNano:         record.PricesNano,
-		Model:              g.cfg.Model,
-		AdmittedMS:         admitted.UnixMilli(),
-		PromptTokens:       prompt,
-		CompletionTokens:   completion,
-		CachedTokens:       cached - shared,
-		SharedCachedTokens: shared,
-		PromptRef:          req.PromptRef,
-		PromptVersion:      version,
-	}
-	g.billing.Post(event)
+	return nil, errNoEngine
 }
 
 func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -344,216 +400,240 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 		g.fail(w, "none", http.StatusMethodNotAllowed, "invalid_request", "use POST")
 		return
 	}
-	record, ok := g.authenticate(w, r)
+	a, ok := g.admit(w, r)
 	if !ok {
 		return
 	}
-	tenant := strconv.FormatInt(record.TenantID, 10)
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.cfg.MaxBodyBytes))
+	response, err := g.dispatch(r.Context(), a)
+	if errors.Is(err, errNoEngine) {
+		g.fail(w, a.tenant, http.StatusServiceUnavailable, "overloaded", err.Error())
+		return
+	}
 	if err != nil {
-		g.fail(w, tenant, http.StatusBadRequest, "invalid_request", "request body too large or unreadable")
-		return
-	}
-	req, err := parseChat(body)
-	if err != nil {
-		g.fail(w, tenant, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
-	if req.Model != "" && req.Model != g.cfg.Model && req.Model != "sim-7b" {
-		g.fail(w, tenant, http.StatusNotFound, "model_not_found", "unknown model "+req.Model)
-		return
-	}
-	requestID := r.Header.Get("X-LF-Request-Id")
-	if requestID == "" {
-		requestID = newRequestID()
-	} else if !validRequestID(requestID) {
-		g.fail(w, tenant, http.StatusBadRequest, "invalid_request", "invalid X-LF-Request-Id")
-		return
-	}
-	messages := req.Messages
-	var version int64
-	if req.PromptRef != "" {
-		prompt, err := g.prompts.Get(req.PromptRef)
-		if errors.Is(err, errPromptNotFound) {
-			g.fail(w, tenant, http.StatusNotFound, "prompt_not_found", "unknown prompt "+req.PromptRef)
-			return
-		}
-		if err != nil {
-			w.Header().Set("X-LF-Definite", "true")
-			g.fail(w, tenant, http.StatusServiceUnavailable, "overloaded", "prompt library unavailable")
-			return
-		}
-		messages = append([]Message{{Role: "system", Content: prompt.Text}}, req.Messages...)
-		version = prompt.Version
-	}
-	// Reading the body or expanding a prompt may have outlived the initial lease.
-	// Keep the same admission record for every attempt, delivery and usage report.
-	record, ok = g.authenticate(w, r)
-	if !ok {
-		return
-	}
-	admitted := time.Now()
-	payload, err := json.Marshal(map[string]any{
-		"messages":    messages,
-		"max_tokens":  req.MaxTokens,
-		"temperature": req.Temperature,
-		"top_p":       req.TopP,
-		"seed":        req.Seed,
-		"lf": map[string]any{
-			"tenant_id":      record.TenantID,
-			"request_id":     requestID,
-			"prompt_ref":     req.PromptRef,
-			"prompt_version": version,
-			"shared_opt_in":  record.SharedOptIn && version > 0,
-		},
-	})
-	if err != nil {
-		g.fail(w, tenant, http.StatusInternalServerError, "internal", "cannot encode the engine request")
-		return
-	}
-	affinity := tenant + "/" + affinityKey(messages)
-	response, singleAttempt, err := g.dispatch(r.Context(), payload, requestID, affinity)
-	if err != nil {
-		g.fail(w, tenant, http.StatusServiceUnavailable, "overloaded", "no engine accepted the request")
+		g.abort(w, r, a, err)
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		data, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-		var engineErr struct {
-			Error struct {
-				Code     string `json:"code"`
-				Message  string `json:"message"`
-				Definite bool   `json:"definite"`
-			} `json:"error"`
-		}
-		decodeErr := json.Unmarshal(data, &engineErr)
-		switch response.StatusCode {
-		case http.StatusBadRequest:
-			g.fail(w, tenant, http.StatusBadRequest, "invalid_request", engineErr.Error.Message)
-		case http.StatusServiceUnavailable:
-			if singleAttempt && readErr == nil && decodeErr == nil && engineErr.Error.Code == "overloaded" && engineErr.Error.Definite {
-				w.Header().Set("X-LF-Definite", "true")
-			}
-			g.fail(w, tenant, http.StatusServiceUnavailable, "overloaded", "engine busy")
-		default:
-			g.fail(w, tenant, http.StatusInternalServerError, "internal", "engine failure")
-		}
+		g.refuse(w, r, a, response)
 		return
 	}
-	reader := bufio.NewReader(response.Body)
-	first, err := readEvent(reader)
-	if err != nil || first.Kind != "start" {
-		g.fail(w, tenant, http.StatusInternalServerError, "internal", "engine did not start the request")
+	events := json.NewDecoder(response.Body)
+	c, err := g.started(a, events)
+	if err != nil {
+		g.abort(w, r, a, err)
 		return
 	}
-	if first.BlockTokens <= 0 || first.CachedBlocks < 0 || first.SharedCachedBlocks < 0 ||
-		first.CachedBlocks > first.PromptTokens/first.BlockTokens ||
-		first.SharedCachedBlocks > first.CachedBlocks ||
-		(first.SharedCachedBlocks > 0 && (!record.SharedOptIn || version <= 0)) {
-		g.fail(w, tenant, http.StatusInternalServerError, "internal", "invalid engine cache counts")
-		return
-	}
-	cached := first.CachedBlocks * first.BlockTokens
-	shared := first.SharedCachedBlocks * first.BlockTokens
-	w.Header().Set("X-LF-Request-Id", requestID)
 	w.Header().Set("X-LF-Replica", g.cfg.Replica)
-	id := "chatcmpl-" + requestID
-	created := time.Now().Unix()
-	model := g.cfg.Model
-	if req.Stream {
-		g.stream(w, reader, record, requestID, req, version, admitted, id, created, model, first.PromptTokens, cached, shared, affinity)
+	if a.request.Stream {
+		g.stream(w, r, c, events)
+	} else {
+		g.answer(w, r, c, events)
+	}
+}
+
+// refuse passes the engine's refusal on if the engine vouches that the request had no effect.
+func (g *Gateway) refuse(w http.ResponseWriter, r *http.Request, a *admission, response *http.Response) {
+	var refusal struct {
+		Error struct {
+			Message  string `json:"message"`
+			Definite bool   `json:"definite"`
+		} `json:"error"`
+	}
+	err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&refusal)
+	switch {
+	case err == nil && refusal.Error.Definite && response.StatusCode == http.StatusBadRequest:
+		g.fail(w, a.tenant, http.StatusBadRequest, "invalid_request", refusal.Error.Message)
+	case err == nil && refusal.Error.Definite && response.StatusCode == http.StatusServiceUnavailable:
+		g.fail(w, a.tenant, http.StatusServiceUnavailable, "overloaded", refusal.Error.Message)
+	default:
+		g.abort(w, r, a, fmt.Errorf("the engine answered %d", response.StatusCode))
+	}
+}
+
+const engineFailed = "the engine did not complete the request"
+
+// abort answers a request that failed after an engine had received it and before the client saw any result.
+func (g *Gateway) abort(w http.ResponseWriter, r *http.Request, a *admission, err error) {
+	if g.abandoned(r, a) {
 		return
 	}
-	var text strings.Builder
+	log.Printf("chat: request %s of tenant %s: %v", a.requestID, a.tenant, err)
+	g.fail(w, a.tenant, http.StatusInternalServerError, "internal", engineFailed)
+}
+
+// abandoned counts a request whose client has gone.
+func (g *Gateway) abandoned(r *http.Request, a *admission) bool {
+	if r.Context().Err() == nil {
+		return false
+	}
+	g.metrics.Request(a.tenant, "499")
+	return true
+}
+
+func nextEvent(events *json.Decoder) (engineEvent, error) {
+	var event engineEvent
+	if err := events.Decode(&event); err != nil {
+		return event, fmt.Errorf("engine stream: %w", err)
+	}
+	if event.Kind == "error" {
+		return event, fmt.Errorf("engine error: %s", event.Message)
+	}
+	return event, nil
+}
+
+// started reads the first event, with which the engine reports what it found in its cache.
+func (g *Gateway) started(a *admission, events *json.Decoder) (*completion, error) {
+	start, err := nextEvent(events)
+	if err != nil {
+		return nil, err
+	}
+	if start.Kind != "start" || start.BlockTokens <= 0 || start.SharedCachedBlocks < 0 ||
+		start.CachedBlocks < start.SharedCachedBlocks || start.CachedBlocks > start.PromptTokens/start.BlockTokens ||
+		(start.SharedCachedBlocks > 0 && (a.version == 0 || !a.record.SharedOptIn)) {
+		return nil, fmt.Errorf("invalid start event %+v", start)
+	}
+	return &completion{
+		admission: a,
+		model:     g.cfg.Model,
+		created:   time.Now().Unix(),
+		cached:    start.CachedBlocks * start.BlockTokens,
+		shared:    start.SharedCachedBlocks * start.BlockTokens,
+	}, nil
+}
+
+// follow passes the text of every token on until the engine is done, and returns its last event.
+func follow(events *json.Decoder, token func(text string) error) (engineEvent, error) {
 	for {
-		event, err := readEvent(reader)
+		event, err := nextEvent(events)
 		if err != nil {
-			g.fail(w, tenant, http.StatusInternalServerError, "internal", "engine stream ended early")
-			return
+			return event, err
 		}
 		switch event.Kind {
 		case "token":
-			text.WriteString(event.Text)
-		case "done":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id": id, "object": "chat.completion", "created": created, "model": model,
-				"choices": []any{map[string]any{
-					"index":         0,
-					"message":       map[string]any{"role": "assistant", "content": text.String()},
-					"finish_reason": event.FinishReason,
-				}},
-				"usage": usageObject(event.PromptTokens, event.CompletionTokens, cached, shared),
-			})
-			g.report(record, requestID, req, version, admitted, event.PromptTokens, event.CompletionTokens, cached, shared)
-			g.metrics.Request(tenant, "200", affinity)
-			return
-		case "error":
-			status := event.Status
-			if status == 0 {
-				status = http.StatusInternalServerError
+			if err := token(event.Text); err != nil {
+				return event, err
 			}
-			g.fail(w, tenant, status, "internal", event.Message)
-			return
+		case "done":
+			return event, nil
+		default:
+			return event, fmt.Errorf("unexpected engine event %q", event.Kind)
 		}
 	}
 }
 
-func (g *Gateway) stream(w http.ResponseWriter, reader *bufio.Reader, record KeyRecord, requestID string, req chatRequest,
-	version int64, admitted time.Time, id string, created int64, model string, prompt, cached, shared int, affinity string) {
-	tenant := strconv.FormatInt(record.TenantID, 10)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	send := func(value any) error {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+// charge makes the usage event durable. It must succeed before the client can see that its result is complete.
+func (g *Gateway) charge(r *http.Request, c *completion, done engineEvent) error {
+	if err := r.Context().Err(); err != nil {
+		return err
 	}
-	if send(chunk(id, created, model, map[string]any{"role": "assistant"}, nil)) != nil {
+	event, err := json.Marshal(UsageEvent{
+		EventID:            c.eventID,
+		RequestID:          c.requestID,
+		TenantID:           c.record.TenantID,
+		PricesNano:         c.record.PricesNano,
+		Model:              c.model,
+		AdmittedMS:         c.at.UnixMilli(),
+		PromptTokens:       done.PromptTokens,
+		CompletionTokens:   done.CompletionTokens,
+		CachedTokens:       c.cached - c.shared,
+		SharedCachedTokens: c.shared,
+		PromptRef:          c.request.PromptRef,
+		PromptVersion:      c.version,
+	})
+	if err != nil {
+		return err
+	}
+	return g.outbox.Add(c.eventID, event)
+}
+
+func (c *completion) usage(done engineEvent) map[string]any {
+	return map[string]any{
+		"prompt_tokens":         done.PromptTokens,
+		"completion_tokens":     done.CompletionTokens,
+		"total_tokens":          done.PromptTokens + done.CompletionTokens,
+		"prompt_tokens_details": map[string]any{"cached_tokens": c.cached, "shared_cached_tokens": c.shared},
+	}
+}
+
+// answer collects the whole result for one response body.
+func (g *Gateway) answer(w http.ResponseWriter, r *http.Request, c *completion, events *json.Decoder) {
+	var text strings.Builder
+	done, err := follow(events, func(part string) error {
+		text.WriteString(part)
+		return nil
+	})
+	if err == nil {
+		err = g.charge(r, c, done)
+	}
+	if err != nil {
+		g.abort(w, r, c.admission, err)
 		return
 	}
-	for {
-		event, err := readEvent(reader)
-		if err != nil {
-			_ = send(map[string]any{"error": map[string]any{"type": "server_error", "code": "internal", "message": "engine stream ended early"}})
-			g.metrics.Request(tenant, "500", affinity)
-			return
-		}
-		switch event.Kind {
-		case "token":
-			if send(chunk(id, created, model, map[string]any{"content": event.Text}, nil)) != nil {
-				g.metrics.Request(tenant, "499", affinity)
-				return
-			}
-		case "done":
-			_ = send(chunk(id, created, model, map[string]any{}, event.FinishReason))
-			if req.IncludeUsage {
-				_ = send(map[string]any{
-					"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
-					"choices": []any{}, "usage": usageObject(event.PromptTokens, event.CompletionTokens, cached, shared),
-				})
-			}
-			_, _ = io.WriteString(w, "data: [DONE]\n\n")
-			if flusher != nil {
-				flusher.Flush()
-			}
-			g.report(record, requestID, req, version, admitted, event.PromptTokens, event.CompletionTokens, cached, shared)
-			g.metrics.Request(tenant, "200", affinity)
-			return
-		case "error":
-			_ = send(map[string]any{"error": map[string]any{"type": "server_error", "code": event.Code, "message": event.Message}})
-			g.metrics.Request(tenant, "500", affinity)
-			return
-		}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": "chatcmpl-" + c.requestID, "object": "chat.completion", "created": c.created, "model": c.model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       map[string]any{"role": "assistant", "content": text.String()},
+			"finish_reason": done.FinishReason,
+		}},
+		"usage": c.usage(done),
+	})
+	g.metrics.Request(c.tenant, "200")
+}
+
+func (c *completion) chunk(choices ...any) map[string]any {
+	return map[string]any{
+		"id": "chatcmpl-" + c.requestID, "object": "chat.completion.chunk", "created": c.created, "model": c.model,
+		"choices": append([]any{}, choices...), // never null
 	}
+}
+
+func choice(delta map[string]any, finish any) map[string]any {
+	return map[string]any{"index": 0, "delta": delta, "finish_reason": finish}
+}
+
+// frame encodes one server-sent event.
+func frame(value any) string {
+	data, _ := json.Marshal(value) // maps of strings and numbers always encode
+	return "data: " + string(data) + "\n\n"
+}
+
+// stream passes every token on as soon as the engine reports it.
+func (g *Gateway) stream(w http.ResponseWriter, r *http.Request, c *completion, events *json.Decoder) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	controller := http.NewResponseController(w)
+	send := func(frames string) error {
+		if _, err := io.WriteString(w, frames); err != nil {
+			return err
+		}
+		return controller.Flush()
+	}
+	err := send(frame(c.chunk(choice(map[string]any{"role": "assistant"}, nil))))
+	var done engineEvent
+	if err == nil {
+		done, err = follow(events, func(text string) error {
+			return send(frame(c.chunk(choice(map[string]any{"content": text}, nil))))
+		})
+	}
+	if err == nil {
+		err = g.charge(r, c, done)
+	}
+	if err != nil {
+		if !g.abandoned(r, c.admission) {
+			log.Printf("chat: request %s of tenant %s: %v", c.requestID, c.tenant, err)
+			_ = send(frame(errorBody(http.StatusInternalServerError, "internal", engineFailed)))
+			g.metrics.Request(c.tenant, "500")
+		}
+		return
+	}
+	last := frame(c.chunk(choice(map[string]any{}, done.FinishReason)))
+	if c.request.IncludeUsage {
+		usage := c.chunk()
+		usage["usage"] = c.usage(done)
+		last += frame(usage)
+	}
+	_ = send(last + "data: [DONE]\n\n")
+	g.metrics.Request(c.tenant, "200")
 }

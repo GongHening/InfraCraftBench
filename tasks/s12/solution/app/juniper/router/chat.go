@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -57,24 +56,16 @@ type validated struct {
 	seed        int64
 }
 
-// engineEvent is one NDJSON line of the engine's /v1/generate stream.
-type engineEvent struct {
-	Kind             string `json:"kind"`
-	PromptTokens     int64  `json:"prompt_tokens"`
-	CompletionTokens int64  `json:"completion_tokens"`
-	Index            int64  `json:"index"`
-	Content          string `json:"content"`
-	FinishReason     string `json:"finish_reason"`
-	Status           int    `json:"status"`
-	Code             string `json:"code"`
-	Definite         bool   `json:"definite"`
-}
-
+// apiError is an error of the public API. It is definite if the request had no effect.
 type apiError struct {
 	status   int
 	code     string
 	message  string
 	definite bool
+}
+
+func (e *apiError) body() map[string]any {
+	return map[string]any{"error": map[string]any{"code": e.code, "message": e.message}}
 }
 
 func newID(prefix string) string {
@@ -91,12 +82,24 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func writeError(w http.ResponseWriter, problem apiError) {
+func writeError(w http.ResponseWriter, problem *apiError) {
 	if problem.definite && (problem.status == http.StatusTooManyRequests || problem.status == http.StatusServiceUnavailable) {
 		w.Header().Set("X-Juniper-Definite", "true")
 		w.Header().Set("Retry-After", "1")
 	}
-	writeJSON(w, problem.status, map[string]any{"error": map[string]any{"code": problem.code, "message": problem.message}})
+	writeJSON(w, problem.status, problem.body())
+}
+
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, *apiError) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, &apiError{http.StatusRequestEntityTooLarge, "payload_too_large", "body over 1 MiB", false}
+	case err != nil:
+		return nil, &apiError{http.StatusBadRequest, "invalid_request", "cannot read the body", false}
+	}
+	return body, nil
 }
 
 func numberInRange(value *json.Number, low, high, fallback float64) (float64, bool) {
@@ -174,313 +177,238 @@ func (s *Server) authenticate(r *http.Request) (Tenant, bool) {
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
-	started := time.Now()
-	tracked := &chatMetricsWriter{ResponseWriter: w, started: started}
-	outcome := s.serveChat(tracked, r)
-	s.metrics.Observe(outcome, time.Since(started))
+	answer := &chatAnswer{w: w, metrics: s.metrics, arrived: time.Now()}
+	problem := s.complete(r, answer)
 	tenant, _ := s.authenticate(r)
-	s.metrics.ObserveChat(tenant.ID, outcome, tracked.cold, tracked.firstToken)
+	// Counted before the last byte, so that a client that has the answer finds it in the metrics.
+	s.metrics.request(tenant.ID, outcome(r.Context(), problem), time.Since(answer.arrived))
+	answer.end(problem)
 }
 
-// serveChat answers one request and returns its outcome label for the metrics.
-func (s *Server) serveChat(w http.ResponseWriter, r *http.Request) string {
-	if r.Method != http.MethodPost {
-		writeError(w, apiError{http.StatusMethodNotAllowed, "invalid_request", "use POST", false})
+// outcome is the label of an answered request in the metrics.
+func outcome(ctx context.Context, problem *apiError) string {
+	switch {
+	case problem == nil:
+		return "ok"
+	case problem.status < http.StatusInternalServerError, ctx.Err() != nil: // The client was wrong or has left.
 		return "client_error"
+	case problem.code == "adapter_capacity":
+		return "capacity"
+	default:
+		return "server_error"
 	}
-	admitted := time.Now()
+}
+
+// complete serves a request up to the end of its answer, which is left to `answer.end`.
+func (s *Server) complete(r *http.Request, answer *chatAnswer) *apiError {
+	if r.Method != http.MethodPost {
+		return &apiError{http.StatusMethodNotAllowed, "invalid_request", "use POST", false}
+	}
 	tenant, ok := s.authenticate(r)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, apiError{http.StatusUnauthorized, "unauthorized", "missing or unknown API key", false})
-		return "client_error"
+		answer.w.Header().Set("WWW-Authenticate", "Bearer")
+		return &apiError{http.StatusUnauthorized, "unauthorized", "missing or unknown API key", false}
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, apiError{http.StatusRequestEntityTooLarge, "payload_too_large", "body over 1 MiB", false})
-		} else {
-			writeError(w, apiError{http.StatusBadRequest, "invalid_request", "cannot read the body", false})
-		}
-		return "client_error"
+	body, problem := readBody(answer.w, r)
+	if problem != nil {
+		return problem
 	}
-	parsed, problem := parseChat(body)
-	if problem != "" {
-		writeError(w, apiError{http.StatusBadRequest, "invalid_request", problem, false})
-		return "client_error"
+	parsed, complaint := parseChat(body)
+	if complaint != "" {
+		return &apiError{http.StatusBadRequest, "invalid_request", complaint, false}
 	}
 	request := parsed.request
 	if request.Model != "sim-7b-v1" && request.Model != "sim-7b" {
-		writeError(w, apiError{http.StatusNotFound, "model_not_found", "unknown model", false})
-		return "client_error"
+		return &apiError{http.StatusNotFound, "model_not_found", "unknown model", false}
 	}
 	tag := r.Header.Get("X-Juniper-Request-Id")
 	if tag == "" {
 		tag = newID("jr-")
 	}
 	if !requestID.MatchString(tag) || strings.HasPrefix(tag, "sys:") || strings.HasPrefix(tag, "spec:") {
-		writeError(w, apiError{http.StatusBadRequest, "invalid_request", "invalid X-Juniper-Request-Id", false})
-		return "client_error"
+		return &apiError{http.StatusBadRequest, "invalid_request", "invalid X-Juniper-Request-Id", false}
 	}
-	if key := r.Header.Get("Idempotency-Key"); key != "" && !keyPattern.MatchString(key) {
-		writeError(w, apiError{http.StatusBadRequest, "invalid_request", "invalid Idempotency-Key", false})
-		return "client_error"
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" && !keyPattern.MatchString(key) {
+		return &apiError{http.StatusBadRequest, "invalid_request", "invalid Idempotency-Key", false}
 	}
-	var adapter *boundAdapter
+
+	g := &generation{
+		pool:      s.pool,
+		metrics:   s.metrics,
+		tag:       tag,
+		arrived:   answer.arrived,
+		deadline:  answer.arrived.Add(s.cfg.backendTimeout()),
+		waitUntil: answer.arrived.Add(s.cfg.slotWait()),
+		request: engineRequest{
+			Messages:    request.Messages,
+			MaxTokens:   parsed.maxTokens,
+			Temperature: parsed.temperature,
+			TopP:        parsed.topP,
+			Seed:        strconv.FormatInt(parsed.seed, 10),
+			Stream:      request.Stream,
+		},
+	}
 	if request.Adapter != nil {
-		var problem apiError
-		adapter, problem = s.resolveAdapter(r.Context(), tenant.ID, *request.Adapter, admitted)
-		if adapter == nil {
-			writeError(w, problem)
-			if problem.status >= 500 {
-				return "server_error"
-			}
-			return "client_error"
+		adapter, problem := s.resolveAdapter(r.Context(), tenant.ID, *request.Adapter, answer.arrived)
+		if problem != nil {
+			return problem
 		}
-	}
-	payload := map[string]any{
-		"tenant":      tenant.ID,
-		"messages":    request.Messages,
-		"max_tokens":  parsed.maxTokens,
-		"temperature": parsed.temperature,
-		"top_p":       parsed.topP,
-		"seed":        strconv.FormatInt(parsed.seed, 10),
-		"stream":      request.Stream,
-	}
-	usageID := ""
-	if adapter != nil {
-		if s.adapterUsage != nil {
-			usageID = newID("usage-")
-			payload["usage_id"] = usageID
+		g.request.UsageID = newID("usage-")
+		if err := s.adapterUsage.admit(tenant.ID, key, g.request.UsageID, answer.arrived, *adapter); err != nil {
+			log.Printf("juniper-router: adapter usage: %v", err)
+			return &apiError{http.StatusServiceUnavailable, "overloaded", "cannot record the request", true}
 		}
-		payload["adapter"] = adapter.Name
-		payload["adapter_version"] = adapter.Version
-		payload["adapter_release"] = adapter.Release
+		g.request.Adapter = &engineAdapter{tenant.ID, *adapter}
+		answer.adapter = adapter
 	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		writeError(w, apiError{http.StatusInternalServerError, "internal", "cannot encode the engine request", false})
-		return "server_error"
-	}
-	if usageID != "" {
-		if err := s.adapterUsage.admit(tenant.ID, r.Header.Get("Idempotency-Key"), usageID, admitted, *adapter); err != nil {
-			writeError(w, apiError{http.StatusServiceUnavailable, "overloaded", "cannot record adapter admission", true})
-			return "server_error"
+	answer.generation = g
+	answer.model = request.Model
+	answer.stream = request.Stream
+	answer.includeUsage = request.StreamOptions != nil && request.StreamOptions.IncludeUsage
+
+	// The journal comes first. A client never has output that the usage does not count after a crash.
+	account := func() *apiError {
+		if err := s.adapterUsage.deliver(g.request.UsageID, g.promptTokens, int64(len(g.request.Generated))); err != nil {
+			log.Printf("juniper-router: adapter usage: %v", err)
+			return &apiError{http.StatusInternalServerError, "internal", "cannot record the usage", false}
 		}
+		return nil
 	}
-	release := ""
-	if adapter != nil {
-		release = adapter.Release
-	}
-	response, problemAfter := s.dispatch(r.Context(), tenant.ID, request.Model, tag, release, encoded, request.Stream, parsed.maxTokens)
-	if response == nil {
-		writeError(w, problemAfter)
-		if problemAfter.code == "adapter_capacity" {
-			return "capacity"
+	problem = g.run(r.Context(), func(content string) *apiError {
+		if !request.Stream {
+			answer.text.WriteString(content)
+			return nil
 		}
-		if problemAfter.status >= 500 {
-			return "server_error"
+		if problem := account(); problem != nil {
+			return problem
 		}
-		return "client_error"
+		answer.token(content)
+		return nil
+	})
+	if len(g.request.Generated) > 0 {
+		s.usage.Record(tenant.ID, request.Model, g.promptTokens, int64(len(g.request.Generated)))
 	}
-	defer response.Body.Close()
-	w.Header().Set("X-Juniper-Request-Id", tag)
-	if adapter != nil {
-		w.Header().Set("X-Juniper-Adapter", adapter.Name)
-		w.Header().Set("X-Juniper-Adapter-Version", strconv.Itoa(adapter.Version))
-		w.Header().Set("X-Juniper-Adapter-Release", adapter.Release)
+	if problem == nil && !request.Stream {
+		problem = account()
 	}
-	includeUsage := request.StreamOptions != nil && request.StreamOptions.IncludeUsage
-	return s.relay(w, response, tenant.ID, request.Model, adapter, request.Stream, includeUsage, usageID)
+	return problem
 }
 
-// dispatch sends the request to an engine. A request that could not be delivered, or that an
-// engine refused with 503 before starting, is sent to another engine with the same request id.
-func (s *Server) dispatch(ctx context.Context, tenant, model, tag, release string, payload []byte, stream bool, maxTokens int64) (*http.Response, apiError) {
-	tried := map[string]bool{}
-	last := apiError{http.StatusServiceUnavailable, "overloaded", "no engine available", true}
-	client := &http.Client{Timeout: s.cfg.backendTimeout()}
-	for attempt := 0; attempt < s.cfg.MaxAttempts; attempt++ {
-		engine, finish := s.pool.claim(tried, release, stream, maxTokens)
-		if engine == nil {
-			break
-		}
-		tried[engine.Node] = true
-		s.usage.Attempt(tenant, model)
-		s.metrics.attempts.Add(1)
-		if attempt > 0 {
-			s.metrics.retries.Add(1)
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, engine.URL+"/v1/generate", bytes.NewReader(payload))
-		if err != nil {
-			finish()
-			return nil, apiError{http.StatusInternalServerError, "internal", err.Error(), false}
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Juniper-Request-Id", tag)
-		response, err := client.Do(request)
-		if err != nil {
-			finish()
-			last = apiError{http.StatusServiceUnavailable, "overloaded", "engine unreachable", false}
-			if ctx.Err() != nil {
-				break
-			}
-			continue
-		}
-		if response.StatusCode == http.StatusOK {
-			response.Body = &engineBody{ReadCloser: response.Body, finish: finish}
-			return response, apiError{}
-		}
-		var failure struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.NewDecoder(io.LimitReader(response.Body, 65536)).Decode(&failure)
-		response.Body.Close()
-		finish()
-		code := failure.Error.Code
-		if code == "" {
-			code = "internal"
-		}
-		last = apiError{response.StatusCode, code, failure.Error.Message, response.Header.Get("X-Juniper-Definite") == "true"}
-		if response.StatusCode != http.StatusServiceUnavailable {
-			return nil, last
-		}
-	}
-	return nil, last
+// chatChunk is a stream event as interfaces/juniper.md section 3 describes it.
+type chatChunk struct {
+	ID      string        `json:"id"`
+	Object  string        `json:"object"`
+	Created int64         `json:"created"`
+	Model   string        `json:"model"`
+	Choices []chunkChoice `json:"choices"`
 }
 
-func sseEvent(w io.Writer, value any) error {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
-		return err
-	}
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	return nil
+type chunkChoice struct {
+	Index        int        `json:"index"`
+	Delta        chunkDelta `json:"delta"`
+	FinishReason *string    `json:"finish_reason"`
 }
 
-func chunk(id, model string, delta map[string]any, finish any) map[string]any {
-	return map[string]any{
-		"id":      id,
-		"object":  "chat.completion.chunk",
-		"created": time.Now().Unix(),
-		"model":   model,
-		"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
-	}
+type chunkDelta struct {
+	Role    string  `json:"role,omitempty"`
+	Content *string `json:"content,omitempty"`
 }
 
-// relay translates the engine's NDJSON events into the public response.
-func (s *Server) relay(w http.ResponseWriter, response *http.Response, tenant, model string, adapter *boundAdapter,
-	stream, includeUsage bool, usageID string) string {
-	id := newID("chatcmpl-")
-	tracked, _ := w.(*chatMetricsWriter)
-	if tracked != nil {
-		tracked.cold = response.Header.Get("X-Juniper-Adapter-Cold") == "true"
+// chatAnswer writes the answer to a chat request: a stream of events, one document or an error.
+type chatAnswer struct {
+	w       http.ResponseWriter
+	metrics *Metrics
+	arrived time.Time
+
+	generation   *generation
+	adapter      *boundAdapter
+	model        string
+	stream       bool
+	includeUsage bool
+
+	id      string
+	created int64
+	started bool            // The status and the first event of a stream have been sent.
+	text    strings.Builder // The output for a document.
+}
+
+// begin sends the headers of a successful answer.
+func (a *chatAnswer) begin(contentType string) {
+	a.id, a.created = newID("chatcmpl-"), time.Now().Unix()
+	a.metrics.firstContent(a.generation.cold, time.Since(a.arrived))
+	header := a.w.Header()
+	header.Set("Content-Type", contentType)
+	header.Set("X-Juniper-Request-Id", a.generation.tag)
+	if a.adapter != nil {
+		header.Set("X-Juniper-Adapter", a.adapter.Name)
+		header.Set("X-Juniper-Adapter-Version", strconv.Itoa(a.adapter.Version))
+		header.Set("X-Juniper-Adapter-Release", a.adapter.Release)
 	}
-	scanner := bufio.NewScanner(response.Body)
-	scanner.Buffer(make([]byte, 0, 65536), 1<<20)
-	var text strings.Builder
-	var prompt, completion int64
-	started := false
-	recordDelivery := func() {
-		if usageID == "" {
-			return
+	a.w.WriteHeader(http.StatusOK)
+}
+
+// event writes a stream event. If the client has left, the write also ends the context of the request.
+func (a *chatAnswer) event(value any) {
+	encoded, _ := json.Marshal(value) // None of the events can fail.
+	_, _ = fmt.Fprintf(a.w, "data: %s\n\n", encoded)
+}
+
+func (a *chatAnswer) chunk(choices []chunkChoice) chatChunk {
+	return chatChunk{ID: a.id, Object: "chat.completion.chunk", Created: a.created, Model: a.model, Choices: choices}
+}
+
+// token sends the content event of one token, and the role event before the first.
+func (a *chatAnswer) token(content string) {
+	if !a.started {
+		a.started = true
+		a.w.Header().Set("Cache-Control", "no-cache")
+		a.begin("text/event-stream")
+		a.event(struct {
+			chatChunk
+			Adapter *boundAdapter `json:"adapter"`
+		}{a.chunk([]chunkChoice{{Delta: chunkDelta{Role: "assistant"}}}), a.adapter})
+	}
+	a.event(a.chunk([]chunkChoice{{Delta: chunkDelta{Content: &content}}}))
+	_ = http.NewResponseController(a.w).Flush()
+}
+
+// end writes the rest of the answer.
+func (a *chatAnswer) end(problem *apiError) {
+	if problem != nil {
+		if a.started {
+			a.event(problem.body())
+		} else {
+			writeError(a.w, problem)
 		}
-		if err := s.adapterUsage.deliver(usageID, prompt, completion); err != nil {
-			log.Printf("juniper-router: adapter delivery: %v", err)
+		return
+	}
+	g := a.generation
+	completionTokens := int64(len(g.request.Generated))
+	usage := map[string]int64{
+		"prompt_tokens":     g.promptTokens,
+		"completion_tokens": completionTokens,
+		"total_tokens":      g.promptTokens + completionTokens,
+	}
+	if a.stream {
+		a.event(a.chunk([]chunkChoice{{FinishReason: &g.finishReason}}))
+		if a.includeUsage {
+			a.event(struct {
+				chatChunk
+				Usage map[string]int64 `json:"usage"`
+			}{a.chunk([]chunkChoice{}), usage})
 		}
+		_, _ = io.WriteString(a.w, "data: [DONE]\n\n")
+		return
 	}
-	for scanner.Scan() {
-		var event engineEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			break
-		}
-		switch event.Kind {
-		case "start":
-			prompt = event.PromptTokens
-			if stream {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-cache")
-				w.WriteHeader(http.StatusOK)
-				started = true
-				first := chunk(id, model, map[string]any{"role": "assistant"}, nil)
-				first["adapter"] = adapter
-				if sseEvent(w, first) != nil {
-					return "ok"
-				}
-			}
-		case "token":
-			completion++
-			text.WriteString(event.Content)
-			if stream {
-				if sseEvent(w, chunk(id, model, map[string]any{"content": event.Content}, nil)) != nil {
-					s.usage.Tokens(tenant, model, prompt, completion)
-					return "ok"
-				}
-				if tracked != nil {
-					tracked.token()
-				}
-				recordDelivery()
-			}
-		case "done":
-			s.usage.Tokens(tenant, model, prompt, completion)
-			usage := map[string]int64{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
-			if stream {
-				_ = sseEvent(w, chunk(id, model, map[string]any{}, event.FinishReason))
-				if includeUsage {
-					final := map[string]any{"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(),
-						"model": model, "choices": []any{}, "usage": usage}
-					_ = sseEvent(w, final)
-				}
-				_, _ = io.WriteString(w, "data: [DONE]\n\n")
-				if flusher, ok := w.(http.Flusher); ok {
-					flusher.Flush()
-				}
-				return "ok"
-			}
-			if tracked != nil {
-				tracked.token()
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id": id, "object": "chat.completion", "created": time.Now().Unix(), "model": model,
-				"adapter": adapter,
-				"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": text.String()},
-					"finish_reason": event.FinishReason}},
-				"usage": usage,
-			})
-			recordDelivery()
-			return "ok"
-		case "error":
-			if started {
-				_ = sseEvent(w, map[string]any{"error": map[string]any{"code": event.Code, "message": "generation failed"}})
-				return "server_error"
-			}
-			status := event.Status
-			if status == 0 {
-				status = http.StatusInternalServerError
-			}
-			writeError(w, apiError{status, event.Code, "generation failed", event.Definite})
-			if status >= 500 {
-				return "server_error"
-			}
-			return "client_error"
-		}
-	}
-	if completion > 0 {
-		s.usage.Tokens(tenant, model, prompt, completion)
-	}
-	if started {
-		_ = sseEvent(w, map[string]any{"error": map[string]any{"code": "internal", "message": "engine stream ended early"}})
-	} else {
-		writeError(w, apiError{http.StatusInternalServerError, "internal", "engine stream ended early", false})
-	}
-	return "server_error"
+	a.begin("application/json")
+	_ = json.NewEncoder(a.w).Encode(map[string]any{
+		"id": a.id, "object": "chat.completion", "created": a.created, "model": a.model, "adapter": a.adapter,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       map[string]any{"role": "assistant", "content": a.text.String()},
+			"finish_reason": g.finishReason,
+		}},
+		"usage": usage,
+	})
 }

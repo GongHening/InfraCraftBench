@@ -145,25 +145,29 @@ func TestErrorBodies(t *testing.T) {
 		{&apiError{status: 503, typ: "overloaded", msg: "in-flight limit reached"}, `{"error":{"message":"in-flight limit reached","type":"overloaded","param":null,"code":null}}`},
 		{badRequest("temperature", `say "x"`), `{"error":{"message":"say \"x\"","type":"invalid_request_error","param":"temperature","code":null}}`},
 		{tooLarge(4194304), `{"error":{"message":"the request body is larger than 4194304 bytes","type":"invalid_request_error","param":null,"code":null}}`},
+		{tenantSuspended(), `{"error":{"message":"the tenant of this API key is suspended","type":"permission_error","param":null,"code":"tenant_suspended"}}`},
 	} {
 		if got := string(c.e.appendBody(nil)); got != c.want {
 			t.Errorf("error body:\n got %s\nwant %s", got, c.want)
 		}
 	}
-	// writeError: status, Content-Length, Retry-After on a 503 only
+	// writeError: status, Content-Length, Retry-After on a 503 only, WWW-Authenticate on a 401 only
 	for _, c := range []struct {
-		e          *apiError
-		retryAfter string
+		e                        *apiError
+		retryAfter, authenticate string
 	}{
-		{&apiError{status: 503, typ: "overloaded", msg: "x"}, "1"},
-		{&apiError{status: 500, typ: "internal_error", msg: "x"}, ""},
-		{badRequest("", "x"), ""},
-		{modelNotFound("x"), ""},
-		{tooLarge(1), ""},
+		{&apiError{status: 503, typ: "overloaded", msg: "x"}, "1", ""},
+		{&apiError{status: 500, typ: "internal_error", msg: "x"}, "", ""},
+		{badRequest("", "x"), "", ""},
+		{modelNotFound("x"), "", ""},
+		{tooLarge(1), "", ""},
+		{invalidAPIKey(), "", "Bearer"},
+		{tenantSuspended(), "", ""},
 	} {
 		rec := httptest.NewRecorder()
 		writeError(rec, c.e)
-		if rec.Code != c.e.status || rec.Header().Get("Retry-After") != c.retryAfter || rec.Header().Get("Content-Type") != "application/json" {
+		if rec.Code != c.e.status || rec.Header().Get("Retry-After") != c.retryAfter || rec.Header().Get("WWW-Authenticate") != c.authenticate ||
+			rec.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("status %d: %d %v", c.e.status, rec.Code, rec.Header())
 		}
 		if rec.Header().Get("Content-Length") != strconv.Itoa(rec.Body.Len()) {

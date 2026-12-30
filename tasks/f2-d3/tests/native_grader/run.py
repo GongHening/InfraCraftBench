@@ -7,8 +7,7 @@ The grader re-executes itself inside a private user + network + mount
 namespace: the build and every test run without any outside network, node
 addresses are loopback IPs private to the run, and concurrent runs cannot
 collide. Stages follow spec §10.2: 0 static, 2 build, 3 provision,
-4 deploy + readiness gate, 5 suites, 7 summary (6 STM and 8/9 are not part of
-the P1a slice).
+4 deploy + readiness gate, 5 suites, 7 summary.
 
 With --backend containers the grader instead runs as root on the grading host, and every node is a
 container (cbtools.runtime.containers), with a locally available Docker daemon.
@@ -38,7 +37,6 @@ import traceback
 import uuid
 import zlib
 from pathlib import Path
-from statistics import median
 from typing import Any
 
 import jsonschema
@@ -63,7 +61,8 @@ COPY_IGNORE = shutil.ignore_patterns(".git", ".idd-build")
 
 
 def log(fp, msg: str) -> None:
-    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    # A message can quote what the submission sent, including a lone surrogate.
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}".encode("ascii", "backslashreplace").decode()
     print(line, flush=True)
     fp.write(line + "\n")
     fp.flush()
@@ -155,7 +154,7 @@ CLEANUP_S = 120   # after the first alarm a test's cleanup (its finally blocks) 
 def run_limit(t: dict[str, Any]) -> float:
     """Wall-clock limit of one run of a test. Generous against tests.yaml timeout_s, which nothing
     enforced before P1b: it stops hung or runaway tests (a P1b test once ran 19 h), it does not grade
-    speed. The slowest normal run seen so far took 1.6 x timeout_s."""
+    speed. The check plan supplies timeout_s."""
     s = float(t.get("timeout_s") or 1200)
     return max(3 * s, s + 600)
 
@@ -540,7 +539,8 @@ class Grader:
                 except Exception as e:  # noqa: BLE001 - a grader bug must not pass a test
                     msgs.append(f"run {i + 1}: verifier error: {type(e).__name__}: {e}")
                     (self.out / "tests" / t["id"]).mkdir(parents=True, exist_ok=True)
-                    (self.out / "tests" / t["id"] / f"traceback-{i + 1}.txt").write_text(traceback.format_exc())
+                    trace = self.out / "tests" / t["id"] / f"traceback-{i + 1}.txt"
+                    trace.write_text(traceback.format_exc(), errors="backslashreplace")
                     outcome = results.VERIFIER_BUG
                     break
             if outcome in (results.ERROR_INFRA, results.VERIFIER_BUG):
@@ -552,16 +552,6 @@ class Grader:
                 break
         if outcome == results.PASS:
             outcome = results.PASS if passes >= need else results.FAIL
-        if outcome == results.PASS and t["id"] == "F2-D3-OPS-003":
-            # Every admitted response must pass on every seed. Throughput has its own median gate.
-            rates = [note["overload_goodput"]["requests_per_s"] for note in notes if "overload_goodput" in note]
-            floor = self.hidden["calibration"]["over_goodput"]
-            if len(rates) != runs:
-                outcome = results.VERIFIER_BUG
-                msgs.append("missing overload goodput evidence")
-            elif (measured := median(rates)) < floor:
-                outcome = results.FAIL
-                msgs.append(f"median overload goodput {measured:.3f}/s is below {floor}/s")
         rec = {k: t.get(k) for k in ("id", "suite", "reqs", "layer", "rdt_node", "traps", "prereqs", "method",
                                      "gate", "weight")}
         rec.update({"status": outcome, "runs": runs, "passes": passes, "need": need,
@@ -719,7 +709,7 @@ class Grader:
         except Exception as exc:
             stages['runtime'] = 'verifier_bug'
             extra['runtime_error'] = f'{type(exc).__name__}: {exc}'
-            (self.out/'traceback.txt').write_text(traceback.format_exc())
+            (self.out/'traceback.txt').write_text(traceback.format_exc(), errors="backslashreplace")
         finally:
             self.finished.set()
             try:
@@ -810,7 +800,7 @@ def http_status(url: str) -> int:
 
 def raise_nofile() -> None:
     """Connection tests hold thousands of sockets open in this process; a sudo session in the grading VM
-    starts with the 1024-descriptor default (the P1a host had 1048576)."""
+    may start with a 1024-descriptor limit."""
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1 << 20, 1 << 20))

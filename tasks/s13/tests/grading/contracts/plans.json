@@ -49,5 +49,33 @@
     ],
     "quiescent_scrapes": ["pre-replay", "post-retired", "post-replay"]
   },
+  "recovery": {
+    "plan": ["canary-rollback", "full-rollout-slow"],
+    "after": {"canary-rollback": "durable_replay", "full-rollout-slow": "requests that the router has to reject"},
+    "same_deployment": true,
+    "rollout": "the active one: rollout B to sim-7b-v2, or the rollout to sim-7b-v1 created after the main trial",
+    "steps": [
+      {"action": "weight", "weight": 0},
+      {"phase": "rec-low"},
+      {"action": "weight", "weight": 100},
+      {"phase": "rec-high"},
+      {"kind": "SIGKILL", "target": "billing main process", "down_until": "release of billing"},
+      {"phase": "rec-outage"},
+      {"phase": "rec-cut"},
+      {"kind": "SIGKILL", "target": "router main process", "when": "the short call of rec-cut has ended and every stream has begun"},
+      {"kind": "SIGKILL", "target": "router main process", "when": "the router is ready again"},
+      {"phase": "rec-restored", "after": "router ready under a new PID"},
+      {"action": "weight", "weight": 0},
+      {"phase": "rec-new"},
+      {"kind": "release", "target": "billing", "then": "schedule both tenant records queries 10 s after the first successful billing health response"},
+      {"action": "weight", "weight": 100},
+      {"phase": "rec-transition"},
+      {"action": {"canary-rollback": "finalize", "full-rollout-slow": "rollback"}, "during": "rec-transition"},
+      {"kind": "SIGKILL", "target": "controller main process", "after_ms": [1000, 4000, 7000]},
+      {"kind": "SIGKILL", "target": "engine main process of the first replica that has given up sim-7b-v1"},
+      {"phase": "rec-final", "after": "terminal state and four serving replicas"},
+      {"action": "repeat", "commands": ["the transition", "the first create", "the refused second create"]}
+    ]
+  },
   "billing_retry": {"faults": [{"kind": "SIGKILL", "target": "billing main process", "during": "billing-retry subtrial"}]}
 }

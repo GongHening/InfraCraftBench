@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,23 @@ import (
 
 	"tidewater/meta/internal/config"
 )
+
+// Kinds of a container (container-format.md section 2).
+const (
+	KindReplica  = 1
+	KindFragment = 2
+)
+
+// deleteTimeout covers a request that the network delays for several seconds.
+const deleteTimeout = 30 * time.Second
+
+// refusal is an error reply of a chunk server.
+type refusal struct {
+	code string
+	text string
+}
+
+func (e *refusal) Error() string { return e.text }
 
 // Client issues commands to chunk servers by inventory id.
 type Client struct {
@@ -90,11 +108,11 @@ func (c *Client) URL(node string) (string, error) {
 	return n.URL, nil
 }
 
-func (c *Client) do(method, url string, body any, epoch uint64) error {
-	return c.doWithCycle(method, url, body, epoch, nil)
+func (c *Client) do(ctx context.Context, method, url string, body any, epoch uint64) error {
+	return c.doWithCycle(ctx, method, url, body, epoch, nil)
 }
 
-func (c *Client) doWithCycle(method, url string, body any, epoch uint64, replicaCycle *uint32) error {
+func (c *Client) doWithCycle(ctx context.Context, method, url string, body any, epoch uint64, replicaCycle *uint32) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -103,7 +121,7 @@ func (c *Client) doWithCycle(method, url string, body any, epoch uint64, replica
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return err
 	}
@@ -130,18 +148,30 @@ func (c *Client) doWithCycle(method, url string, body any, epoch uint64, replica
 		return nil
 	}
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %d %s", method, url, resp.StatusCode, bytes.TrimSpace(msg))
+		var reply struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(msg, &reply)
+		return &refusal{reply.Code, fmt.Sprintf("%s %s: %d %s", method, url, resp.StatusCode, bytes.TrimSpace(msg))}
 	}
 	return nil
 }
 
-// DeleteReplica removes one replica file.
+// DeleteReplica removes the replica of one cycle. It also succeeds when the node holds a
+// replica of another cycle there: the one to delete is gone, and the other one must stay.
 func (c *Client) DeleteReplica(node string, objectID uint64, index uint32, epoch uint64, cycle uint32) error {
 	base, err := c.URL(node)
 	if err != nil {
 		return err
 	}
-	return c.doWithCycle(http.MethodDelete, fmt.Sprintf("%s/v1/chunks/%d/%d", base, objectID, index), nil, epoch, &cycle)
+	ctx, cancel := context.WithTimeout(context.Background(), deleteTimeout)
+	defer cancel()
+	err = c.doWithCycle(ctx, http.MethodDelete, fmt.Sprintf("%s/v1/chunks/%d/%d", base, objectID, index), nil, epoch, &cycle)
+	var refused *refusal
+	if errors.As(err, &refused) && refused.code == "STALE_REPLICA" {
+		return nil
+	}
+	return err
 }
 
 // DeleteFragment removes the fragment stored at a stripe position.
@@ -150,16 +180,18 @@ func (c *Client) DeleteFragment(node string, objectID uint64, stripe uint32, fra
 	if err != nil {
 		return err
 	}
-	return c.do(http.MethodDelete, fmt.Sprintf("%s/v1/fragments/%d/%d/%d?generation=%d", base, objectID, stripe, frag, generation), nil, epoch)
+	ctx, cancel := context.WithTimeout(context.Background(), deleteTimeout)
+	defer cancel()
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf("%s/v1/fragments/%d/%d/%d?generation=%d", base, objectID, stripe, frag, generation), nil, epoch)
 }
 
 // Encode sends a stripe plan to its coordinator and waits for the fragments to be written.
-func (c *Client) Encode(node string, req EncodeRequest, epoch uint64) error {
+func (c *Client) Encode(ctx context.Context, node string, req EncodeRequest, epoch uint64) error {
 	base, err := c.URL(node)
 	if err != nil {
 		return err
 	}
-	return c.do(http.MethodPost, base+"/internal/v1/encode", req, epoch)
+	return c.do(ctx, http.MethodPost, base+"/internal/v1/encode", req, epoch)
 }
 
 // Repair asks a replica holder to copy a chunk to another node.
@@ -168,19 +200,20 @@ func (c *Client) Repair(node string, req RepairRequest, epoch uint64) error {
 	if err != nil {
 		return err
 	}
-	return c.do(http.MethodPost, base+"/internal/v1/repair", req, epoch)
+	return c.do(context.Background(), http.MethodPost, base+"/internal/v1/repair", req, epoch)
 }
 
 // StoredContainer is an observed payload and, if verified, its TDWC identity.
 type StoredContainer struct {
-	Bytes       uint64 `json:"bytes"`
-	CRC32C      string `json:"crc32c"`
-	Kind        uint8  `json:"kind"`
-	ObjectID    uint64 `json:"object_id"`
-	ChunkIndex  uint32 `json:"chunk_index"`
-	StripeIndex uint32 `json:"stripe_index"`
-	Generation  uint32 `json:"generation"`
-	FragIndex   uint32 `json:"frag_index"`
+	Bytes        uint64 `json:"bytes"`
+	CRC32C       string `json:"crc32c"`
+	Kind         uint8  `json:"kind"` // 0 for a file that failed verification
+	ObjectID     uint64 `json:"object_id"`
+	ChunkIndex   uint32 `json:"chunk_index"`
+	ReplicaCycle uint32 `json:"replica_cycle"`
+	StripeIndex  uint32 `json:"stripe_index"`
+	Generation   uint32 `json:"generation"`
+	FragIndex    uint32 `json:"frag_index"`
 }
 
 type StorageInventory struct {
@@ -242,9 +275,21 @@ func (c *Client) Restore(node string, req RestoreRequest, epoch uint64) error {
 	if err != nil {
 		return err
 	}
-	return c.do(http.MethodPost, base+"/internal/v1/restore", req, epoch)
+	return c.do(context.Background(), http.MethodPost, base+"/internal/v1/restore", req, epoch)
 }
 
+// Discard removes a damaged container that no layout names.
+func (c *Client) Discard(node string, damage Corruption, epoch uint64) error {
+	base, err := c.URL(node)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deleteTimeout)
+	defer cancel()
+	return c.do(ctx, http.MethodPost, base+"/internal/v1/discard", damage, epoch)
+}
+
+// Corruption is a container that failed verification, identified by its location.
 type Corruption struct {
 	ObjectID   uint64 `json:"object_id,string"`
 	Kind       string `json:"kind"`

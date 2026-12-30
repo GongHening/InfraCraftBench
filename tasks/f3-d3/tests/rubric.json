@@ -25,6 +25,8 @@
       "points": 15,
       "checks": [
         "F3D3-KILLS",
+        "F3D3-COMMIT-WINDOWS",
+        "F3D3-POWER-LOSS",
         "F3D3-CORRUPTION",
         "F3D3-ENOSPC-RETRY",
         "F3D3-ENOSPC-FAIL"
@@ -58,7 +60,9 @@
       "points": 20,
       "checks": [
         "F3D3-CROSSRANK-CHECKPOINT",
-        "F3D3-WORKER-RESTART"
+        "F3D3-TAKEOVER",
+        "F3D3-WORKER-RESTART",
+        "F3D3-STALL"
       ]
     },
     {

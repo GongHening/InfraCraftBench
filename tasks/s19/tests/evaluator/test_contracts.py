@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import checks_core
-from checks_core import HERE, NODES, _command_line, _queued_job, deployment, regression, status_claims
+from checks_core import (HERE, NODES, WORKLOAD_MOUNT, _command_line, _queued_job, deployment, immutability,
+                         oracle_hashes, regression, status_claims)
 from checks_ft import controller_restart, hang_detection, no_false_positive, restore_source
-from checks_obs import _final_metrics, audit_completeness
+from checks_obs import audit_completeness, event_log, final_metrics
 from evidence import Evidence, Failure, Missing, NS
 
 JOB, OTHER, SEED = "j-000000000001", "j-000000000002", 1907
@@ -103,6 +104,31 @@ class Deployment(Contract):
         case["deployment"]["start"][0]["exit_code"] = 1
         with self.assertRaises(Failure):
             deployment(e, SEED)
+
+
+class LoadedLibrary(Contract):
+    def check(self, data):
+        e = Mock()
+        e.cached.side_effect = lambda name, compute: [] if name == "static_problems" else compute()
+        e.runtime.return_value = {"tamper_events": []}
+        e.cases.return_value = []
+        e.compound.return_value = [{"id": "x", "kind": data["kind"], "groups": [{"pid": pid} for pid in data["joined"]]}]
+        e.stage_processes.return_value = [{"pid": 7, "imports": data["imports"]}]
+        e.events_of.return_value = []
+        return immutability(e, SEED)
+
+    def test_imports(self):
+        name = "heron_workload/audit.py"
+        self.data = {"kind": "recancel", "joined": [7], "imports": [
+            {"module": "heron_workload.audit", "path": WORKLOAD_MOUNT + name, "sha256": oracle_hashes()[name]}]}
+        self.violates(self.check, "imports", 0, "path", value="/app/" + name, message="imported from")
+        self.violates(self.check, "imports", 0, "sha256", value="0" * 64, message="loaded bytes differ")
+        self.violates(self.check, "imports", value=[], message="never imported")
+
+    def test_process_that_ends_before_it_joins(self):
+        self.data = {"kind": "recancel", "joined": [], "imports": []}
+        self.violates(self.check, "joined", value=[7], message="never imported")
+        self.violates(self.check, "kind", value="kill", message="never imported")
 
 
 class PublicInterface(Contract):
@@ -201,6 +227,8 @@ class PublicInterface(Contract):
 
 
 class Recovery(Contract):
+    reports = 1
+
     def hangs(self, data):
         def event(attempt, **details):
             return {"first_seen_ns": 5 * NS, "event": {"attempt_id": attempt, "details": details}}
@@ -209,8 +237,9 @@ class Recovery(Contract):
         e.case = lambda name: {"id": name}
         e.faults = lambda case, kind: [{"attempt_id": "a", "stage": 2, "at_ns": NS, "link": [1, 2], "release_ns": 9 * NS}]
         e.attempts = Mock(return_value=[{"attempt_id": "a", "start_ns": 0, "end_ns": None}])
-        e.observed_events = lambda case, kind: [] if kind == "worker_failed" else [
-            event("a", reason="process_frozen", stages=[2], link=None) if "stop" in case["id"] else event("a", **data)]
+        e.observed_events = lambda case, kind: [] if kind == "worker_failed" else (
+            [event("a", reason="process_frozen", stages=[2], link=None)] * self.reports if "stop" in case["id"]
+            else [event("a", **data)])
         return hang_detection(e, 0)
 
     def test_link_stall_attribution(self):
@@ -218,6 +247,9 @@ class Recovery(Contract):
         self.violates(self.hangs, "stages", value=[1])
         self.violates(self.hangs, "stages", value=[0, 1, 2, 3])
         self.violates(self.hangs, "link", value=[2, 3])
+        for self.reports in (0, 2):
+            with self.assertRaisesRegex(Failure, f"{self.reports} hang_detected events"):
+                self.hangs(self.data)
 
     def controller(self, data):
         case = {"id": "controller", "operations": [{"op": "controller_start", "ready": True, "settled_ns": 10 * NS}],
@@ -253,22 +285,55 @@ class Recovery(Contract):
 
 class Observability(Contract):
     def test_final_metrics(self):
-        kinds = ["checkpoint_committed"] * 3 + ["hang_detected"]
+        kinds = ["attempt_started"] * 2 + ["checkpoint_committed"] * 3 + ["hang_detected"]
         self.data = {"heron_job_state": [({"job_id": JOB, "state": "SUCCEEDED"}, 1.0), ({"job_id": JOB, "state": "RUNNING"}, 0.0)],
                      "heron_attempt": [({"job_id": JOB}, 2.0)], "heron_checkpoint_commits_total": [({"job_id": JOB}, 3.0)],
+                     "heron_restarts_total": [({"job_id": JOB, "reason": "hang_detected"}, 1.0),
+                                              ({"job_id": JOB, "reason": "worker_failed"}, 0.0)],
                      "heron_hang_detections_total": [({"job_id": JOB, "reason": "link_stall"}, 1.0)]}
 
         def check(data):
             e = Mock()
-            e.terminal.return_value, e.attempts.return_value = ("SUCCEEDED", 1), [1, 2]
+            e.terminal.return_value = ("SUCCEEDED", 1)
             e.final_events.return_value = [{"type": kind, "details": {"reason": "link_stall"}} for kind in kinds]
-            _final_metrics(e, {"id": "partition", "job_id": JOB}, {
-                name: {"type": "gauge", "samples": [(name, *row) for row in rows]} for name, rows in data.items()})
+            families = {name: {"type": "gauge", "samples": [(name, *row) for row in rows]} for name, rows in data.items()}
+            with patch("checks_obs.scrapes", return_value=[(1, families)]):
+                final_metrics(e, {"id": "partition", "job_id": JOB}, "hang_detected")
 
         for name in self.data:
             self.violates(check, name, value=[])
             self.violates(check, name, 0, value=({**self.data[name][0][0]}, 7.0))
         self.violates(check, "heron_job_state", 1, value=({"job_id": JOB, "state": "RUNNING"}, 1.0))
+        self.violates(check, "heron_restarts_total", 1, value=({"job_id": JOB, "reason": "worker_failed"}, 1.0))
+        kinds.append("stage_replaced")
+        with self.assertRaisesRegex(Failure, "heron_restarts_total"):
+            check(self.data)
+
+    def test_event_log(self):
+        """An attempt that the cancel request overtook may be announced without processes, and only that one."""
+        def check(data):
+            case = {"id": "recancel", "job_id": JOB, "commits": []}
+            final = [{"seq": n, "job_id": JOB, "type": kind, "attempt_id": attempt, "details": {}}
+                     for n, (kind, attempt) in enumerate(data["events"], 1)]
+            e = Mock()
+            e.final_events.return_value, e.commits.return_value, e.spec.return_value = final, {}, {}
+            e.terminal.return_value = (data["state"], 9)
+            e.attempts.return_value = [{"attempt_id": name} for name in data["observed"]]
+            e.stage_processes.return_value = [{"end_ns": 7}]
+            e.observed_events.side_effect = lambda _, kind: [
+                {"first_seen_ns": data["seen"], "event": row} for row in final if row["type"] == kind]
+            event_log(e, case)
+
+        self.data = {"state": "CANCELLED", "observed": ["a1"], "seen": 8, "events": [
+            ("attempt_started", "a1"), ("worker_failed", "a1"), ("attempt_started", "a2"), ("job_cancelled", "a2")]}
+        self.violates(check, "observed", value=["a2"], message="attempt_started events")
+        self.violates(check, "observed", value=["a1", "a2", "a3"], message="attempt_started events")
+        self.violates(check, "events", 1, value=("peer_aborted", "a1"), message="attempt_started events")
+        self.violates(check, "events", 1, value=("stage_replaced", "a1"), message="outside local_stage mode")
+        self.violates(check, "events", value=[*self.data["events"], ("job_cancelled", "a2")], message="terminal events")
+        self.violates(check, "events", 3, value=("job_failed", "a2"), message="terminal events")
+        self.violates(check, "seen", value=6, message="before every stage process exited")
+        self.violates(check, "state", value="SUCCEEDED", message="attempt_started events")
 
     def test_process_end(self):
         def check(data):
@@ -276,6 +341,7 @@ class Observability(Contract):
             e.cases.return_value = [{"id": "pp", "kind": "pipeline", "groups": []}]
             e.spec.return_value = {"micro_batches": 1, "max_steps": 1, "checkpoint": {"interval_steps": 5}}
             e.terminal.return_value, e.attempts.return_value = ("SUCCEEDED", 1), [{"attempt_id": "a"}]
+            e.split_step.return_value = None
             e.stage_processes.return_value = [{"node": "n", "pid": 1, "stage": 0, "attempt_id": "a", "end_ns": 9}]
             e.audit.return_value = [{"node": "n", "pid": 1, "event": event, "step": 0, "next_step": 1}
                                     for event in data["events"]]

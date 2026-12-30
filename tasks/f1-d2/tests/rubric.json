@@ -28,7 +28,7 @@
     },
     {
       "name": "Key-value semantics and resources",
-      "points": 25,
+      "points": 15,
       "checks": [
         "F1-D2-B-COMP-001",
         "F1-D2-B-COMP-002",
@@ -61,7 +61,7 @@
     },
     {
       "name": "Concurrency and linearizability",
-      "points": 25,
+      "points": 20,
       "checks": [
         "F1-D2-B-E2E-001",
         "F1-D2-B-E2E-002",
@@ -73,7 +73,7 @@
     },
     {
       "name": "Faults and isolation",
-      "points": 15,
+      "points": 10,
       "checks": [
         "F1-D2-B-FLT-001",
         "F1-D2-B-FLT-002",
@@ -88,6 +88,17 @@
       ]
     },
     {
+      "name": "Expiry, capacity and shutdown under load",
+      "points": 25,
+      "checks": [
+        "F1-D2-E2E-004",
+        "F1-D2-E2E-005",
+        "F1-D2-FLT-006",
+        "F1-D2-FLT-007",
+        "F1-D2-OPS-004"
+      ]
+    },
+    {
       "name": "Original performance thresholds",
       "points": 10,
       "checks": [
@@ -97,7 +108,7 @@
     },
     {
       "name": "Deployment and draining",
-      "points": 10,
+      "points": 5,
       "checks": [
         "F1-D2-B-OPS-001",
         "F1-D2-B-OPS-002",

@@ -1,8 +1,8 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-//! HTTP surface of the engine: the private generate API used by the router, health, state, usage
-//! and metrics.
+//! HTTP surface of the engine: the private generate API for the router, and state, usage, health and metrics.
 
-use crate::adapters::release_name;
+use crate::adapters::AdapterRef;
+use crate::admission::Reservation;
 use crate::http::{self, Request};
 use crate::json::{self, Value};
 use crate::metrics;
@@ -10,122 +10,75 @@ use crate::scheduler::{Event, Job, Shared};
 use std::io::{self, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn error_body(code: &str, message: &str) -> String {
-    json::obj(vec![("error", json::obj(vec![("code", json::s(code)), ("message", json::s(message))]))]).to_json()
-}
+/// A streaming request up to this length counts as interactive.
+const INTERACTIVE_TOKENS: usize = 8;
 
-fn reject(stream: &mut TcpStream, status: u16, code: &str, message: &str, definite: bool) -> io::Result<()> {
-    let body = error_body(code, message);
-    let mut extra: Vec<(&str, String)> = Vec::new();
-    if definite {
-        extra.push(("X-Juniper-Definite", "true".to_string()));
-    }
-    http::respond(stream, status, "application/json", &extra, body.as_bytes())
-}
-
-fn tag_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"._:/@=+-".contains(&byte)
-}
-
-fn write_line(stream: &mut TcpStream, line: &str) -> io::Result<()> {
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()
-}
-
-fn optional_text(value: &Option<String>) -> Value {
-    match value {
-        Some(text) => json::s(text),
-        None => Value::Null,
-    }
+fn reject(stream: &mut TcpStream, status: u16, code: &str, message: &str) -> io::Result<()> {
+    let error = json::obj(vec![("code", json::s(code)), ("message", json::s(message))]);
+    http::respond(stream, status, "application/json", &json::obj(vec![("error", error)]).to_json())
 }
 
 pub fn serve(mut stream: TcpStream, jobs: Sender<Job>, shared: Arc<Shared>) -> io::Result<()> {
     let arrived = Instant::now();
+    stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let request = match http::read_request(&stream) {
         Ok(request) => request,
-        Err(error) => return reject(&mut stream, 400, "invalid_request", &error.to_string(), true),
+        Err(error) => return reject(&mut stream, 400, "invalid_request", &error.to_string()),
     };
-    let route = (request.method.clone(), request.path.clone());
-    match (route.0.as_str(), route.1.as_str()) {
-        ("GET", "/healthz") => http::respond(&mut stream, 200, "text/plain", &[], b"ok"),
+    let (kind, body) = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/healthz") => ("text/plain", "ok".to_string()),
         ("GET", "/readyz") => {
-            if shared.ready.load(Ordering::SeqCst) {
-                http::respond(&mut stream, 200, "application/json", &[], b"{\"ready\":true}")
-            } else {
-                http::respond(&mut stream, 503, "application/json", &[], b"{\"ready\":false}")
-            }
+            let ready = shared.ready.load(Ordering::SeqCst);
+            let body = json::obj(vec![("ready", Value::Bool(ready))]).to_json();
+            return http::respond(&mut stream, if ready { 200 } else { 503 }, "application/json", &body);
         }
-        ("GET", "/metrics") => {
-            let body = metrics::render(&shared);
-            http::respond(&mut stream, 200, "text/plain; version=0.0.4", &[], body.as_bytes())
+        ("GET", "/metrics") => ("text/plain; version=0.0.4", metrics::render(&shared)),
+        ("GET", "/v1/state") => ("application/json", state(&shared)),
+        ("GET", "/v1/usage") => ("application/json", shared.usage.lock().unwrap().to_json()),
+        ("GET", "/internal/device-usage") if authorized(&request, &shared) => {
+            ("application/json", shared.device_usage.lock().unwrap().to_json())
         }
-        ("GET", "/v1/state") => {
-            let body = state(&shared);
-            http::respond(&mut stream, 200, "application/json", &[], body.as_bytes())
-        }
-        ("GET", "/internal/device-usage") => {
-            let expected = std::env::var("JUNIPER_USAGE_TOKEN").ok().map(|value| format!("Bearer {value}"));
-            if expected.is_none() || request.header("authorization") != expected.as_deref() {
-                return reject(&mut stream, 404, "not_found", "no such route", false);
-            }
-            let body = {
-                let usage = shared.device_usage.lock().unwrap();
-                let Some(usage) = usage.as_ref() else {
-                    return reject(&mut stream, 503, "overloaded", "usage is starting", true);
-                };
-                usage.to_json()
-            };
-            http::respond(&mut stream, 200, "application/json", &[], body.as_bytes())
-        }
-        ("GET", "/v1/usage") => {
-            let body = shared.usage.lock().unwrap().to_json();
-            http::respond(&mut stream, 200, "application/json", &[], body.as_bytes())
-        }
-        ("POST", "/v1/generate") => generate(stream, request, jobs, shared, arrived),
-        _ => reject(&mut stream, 404, "not_found", "no such route", false),
-    }
+        ("POST", "/v1/generate") => return generate(stream, request, jobs, shared, arrived),
+        _ => return reject(&mut stream, 404, "not_found", "no such route"),
+    };
+    http::respond(&mut stream, 200, kind, &body)
 }
 
-/// Engine view for operators and the router: adapters and slot capacity.
+fn authorized(request: &Request, shared: &Shared) -> bool {
+    request.header("authorization") == Some(format!("Bearer {}", shared.usage_token).as_str())
+}
+
+/// Engine view for operators and the router: adapters, slots and load.
 fn state(shared: &Shared) -> String {
-    let limits = *shared.limits.lock().unwrap();
     let table = shared.adapters.lock().unwrap();
-    let adapters: Vec<Value> = table
+    let slots = shared.limits.lock().unwrap().max_loras as usize;
+    let adapters = table
         .adapters
         .iter()
         .map(|adapter| {
-            json::obj(vec![
-                ("name", json::s(&adapter.name)),
-                ("release", json::s(&adapter.release)),
-                ("loaded", Value::Bool(adapter.handle != 0)),
-            ])
+            json::obj(vec![("name", json::s(&adapter.id.name)), ("release", json::s(&adapter.id.release))])
         })
         .collect();
-    let cached = std::env::var_os("IDD_DATA_DIR")
-        .and_then(|path| std::fs::read_dir(std::path::Path::new(&path).join("juniper/adapters")).ok())
-        .into_iter().flatten().filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| json::s(&entry.file_name().to_string_lossy())).collect();
+    let cached = std::fs::read_dir(&shared.weights_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| json::s(&entry.file_name().to_string_lossy()))
+        .collect();
+    let free = slots.saturating_sub(table.adapters.len());
     json::obj(vec![
         ("node", json::s(&shared.node)),
         ("ready", Value::Bool(shared.ready.load(Ordering::SeqCst))),
-        ("slots_total", json::n(limits.max_loras)),
-        (
-            "slots_free",
-            json::n(metrics::adapter_capacity(limits.hbm_bytes, limits.kv_blocks_total, limits.kv_block_bytes)),
-        ),
-        ("adapter_bytes", json::n(16u64 * 1024 * 1024)),
+        ("slots_total", json::n(slots)),
+        ("slots_free", json::n(free)),
         ("adapters", Value::Arr(adapters)),
         ("cached", Value::Arr(cached)),
-        ("cold_blocked", Value::Bool(
-            shared.protects_residency() && table.resident() >= limits.max_loras as usize
-        )),
+        ("slots_frozen", Value::Bool(free == 0 && shared.slots_frozen())),
         ("queued", json::n(shared.queued.load(Ordering::SeqCst))),
         ("running", json::n(shared.running.load(Ordering::SeqCst))),
         ("step_ratio_percent", json::n(shared.step_slow.load(Ordering::Relaxed))),
@@ -133,158 +86,166 @@ fn state(shared: &Shared) -> String {
     .to_json()
 }
 
+fn tag_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"._:/@=+-".contains(&byte)
+}
+
+/// A generate request, as router/generation.go sends it.
+struct Order {
+    job: Job,
+    /// When the client's request reached the router. Absent if a sequence for it has been open on some engine.
+    unopened_since: Option<Instant>,
+    events: Receiver<Event>,
+    cancelled: Arc<AtomicBool>,
+}
+
+fn parse_order(request: &Request, arrived: Instant) -> Result<Order, String> {
+    let tag = request.header("x-juniper-request-id").unwrap_or("");
+    if tag.is_empty() || tag.len() > 64 || !tag.bytes().all(tag_byte) {
+        return Err("missing or invalid request id".to_string());
+    }
+    let body = json::parse(&request.body)?;
+    let integer = |name: &str| body.get(name).as_u64().ok_or_else(|| format!("{} must be an integer", name));
+    let mut messages = Vec::new();
+    for message in body.get("messages").as_array() {
+        match (message.get("role").as_str(), message.get("content").as_str()) {
+            (Some(role), Some(content)) if !content.contains('\0') => {
+                messages.push((role.to_string(), content.to_string()));
+            }
+            _ => return Err("a message needs a role and a content without NUL".to_string()),
+        }
+    }
+    let max_tokens = integer("max_tokens")? as usize;
+    let generated: Option<Vec<u32>> = body
+        .get("generated")
+        .as_array()
+        .iter()
+        .map(|token| u32::try_from(token.as_u64()?).ok())
+        .collect();
+    let generated = generated
+        .filter(|tokens| tokens.len() < max_tokens)
+        .ok_or_else(|| "generated must hold fewer than max_tokens tokens".to_string())?;
+    let adapter = match body.get("adapter") {
+        Value::Null => None,
+        adapter => Some(AdapterRef::from_json(adapter).ok_or_else(|| "malformed adapter".to_string())?),
+    };
+    let resumed = body.get("resumed").as_bool() == Some(true);
+    let unopened_since = arrived.checked_sub(Duration::from_millis(integer("age_ms")?)).filter(|_| !resumed);
+    let (reply, events) = mpsc::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = Job {
+        tag: tag.to_string(),
+        usage_id: body.get("usage_id").as_str().map(str::to_owned),
+        adapter,
+        messages,
+        max_tokens,
+        temperature: body.get("temperature").as_f64().unwrap_or(0.0) as f32,
+        top_p: body.get("top_p").as_f64().unwrap_or(1.0) as f32,
+        seed: body.get("seed").as_i64().unwrap_or(0) as u64,
+        generated,
+        interactive: body.get("stream").as_bool() == Some(true) && max_tokens <= INTERACTIVE_TOKENS,
+        cold: false,
+        wait_until: arrived + Duration::from_millis(integer("wait_ms")?),
+        reply,
+        cancelled: cancelled.clone(),
+        reservation: None,
+    };
+    Ok(Order { job, unopened_since, events, cancelled })
+}
+
 fn generate(
     mut stream: TcpStream, request: Request, jobs: Sender<Job>, shared: Arc<Shared>, arrived: Instant,
 ) -> io::Result<()> {
-    if !shared.ready.load(Ordering::SeqCst) {
-        return reject(&mut stream, 503, "overloaded", "engine is starting", true);
-    }
-    let tag = request.header("x-juniper-request-id").unwrap_or("").to_string();
-    if tag.is_empty() || tag.len() > 64 || !tag.bytes().all(tag_byte) {
-        return reject(&mut stream, 400, "invalid_request", "missing or invalid request id", true);
-    }
-    let body = match json::parse(&request.body) {
-        Ok(value) => value,
-        Err(error) => return reject(&mut stream, 400, "invalid_request", &error, true),
+    let Order { mut job, unopened_since, events, cancelled } = match parse_order(&request, arrived) {
+        Ok(order) => order,
+        Err(error) => return reject(&mut stream, 400, "invalid_request", &error),
     };
-    let mut messages: Vec<(String, String)> = Vec::new();
-    for message in body.get("messages").as_array() {
-        let role = message.get("role").as_str().unwrap_or("").to_string();
-        let content = message.get("content").as_str().unwrap_or("").to_string();
-        if content.contains('\0') {
-            return reject(&mut stream, 400, "invalid_request", "NUL in message content", true);
+    if let Some(id) = &job.adapter {
+        job.reservation = Reservation::acquire(&shared.admissions, &id.release, unopened_since);
+        if job.reservation.is_none() {
+            return reject(&mut stream, 503, "no_slot", "the adapter has just been unloaded here");
         }
-        messages.push((role, content));
     }
-    if messages.is_empty() {
-        return reject(&mut stream, 400, "invalid_request", "no messages", true);
-    }
-    let max_tokens = body.get("max_tokens").as_u64().unwrap_or(128).clamp(1, 4096) as u32;
-    let temperature = body.get("temperature").as_f64().unwrap_or(0.0) as f32;
-    let top_p = body.get("top_p").as_f64().unwrap_or(1.0) as f32;
-    let seed = body.get("seed").as_i64().unwrap_or(0) as u64;
-    let tenant = body.get("tenant").as_str().unwrap_or("").to_string();
-
-    // The router forwards the adapter name the client used; the engine binds it to one of its
-    // resident releases. Without an explicit version the registry's `latest` decides.
-    let mut adapter_name: Option<String> = None;
-    let mut version: Option<u32> = None;
-    let mut release: Option<String> = None;
-    if let Some(name) = body.get("adapter").as_str() {
-        let resolved = match body.get("adapter_version").as_u64() {
-            Some(explicit) => u32::try_from(explicit).ok(),
-            None => shared.resolver.lock().unwrap().latest(name),
-        };
-        let chosen = match resolved {
-            Some(chosen) => chosen,
-            None => return reject(&mut stream, 404, "adapter_not_found", "unknown adapter", true),
-        };
-        release = Some(body.get("adapter_release").as_str()
-            .map(str::to_owned).unwrap_or_else(|| release_name(name, chosen)));
-        adapter_name = Some(name.to_string());
-        version = Some(chosen);
-    }
-
-    let reservation = match release.as_deref().map(|release| shared.reserve(release, arrived)).transpose() {
-        Ok(reservation) => reservation,
-        Err(()) => return reject(&mut stream, 503, "overloaded", "adapter no longer resident on this engine", true),
-    };
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let (reply, events) = mpsc::channel::<Event>();
-    let job = Job {
-        tag,
-        tenant,
-        usage_id: body.get("usage_id").as_str().map(str::to_owned),
-        adapter: adapter_name.clone(),
-        version,
-        release: release.clone(),
-        lora: 0,
-        messages,
-        max_tokens,
-        temperature,
-        top_p,
-        seed,
-        reply,
-        cancelled: cancelled.clone(),
-        admitted: arrived,
-        pin_only: false,
-        interactive: body.get("stream").as_bool() == Some(true) && max_tokens <= 8,
-        _reservation: reservation,
-    };
-    shared.queued.fetch_add(1, Ordering::SeqCst);
     if jobs.send(job).is_err() {
-        shared.queued.fetch_sub(1, Ordering::SeqCst);
-        return reject(&mut stream, 503, "overloaded", "scheduler stopped", true);
+        return reject(&mut stream, 503, "overloaded", "the scheduler has stopped");
     }
-    let first = match events.recv() {
-        Ok(event) => event,
-        Err(_) => return reject(&mut stream, 500, "internal", "scheduler dropped the request", false),
-    };
-    match first {
-        Event::Start { prompt_tokens, cold } => {
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\nX-Juniper-Adapter-Cold: {cold}\r\n\r\n")?;
-            let line = json::obj(vec![
-                ("kind", json::s("start")),
-                ("prompt_tokens", json::n(prompt_tokens)),
-                ("adapter", optional_text(&adapter_name)),
-                ("version", match version {
-                    Some(number) => json::n(number),
-                    None => Value::Null,
-                }),
-                ("release", optional_text(&release)),
-            ])
-            .to_json();
-            if write_line(&mut stream, &line).is_err() {
-                cancelled.store(true, Ordering::SeqCst);
-                return Ok(());
+    let mut started = false;
+    for event in events {
+        let mut line = match event {
+            Event::Start { .. } if started => continue,
+            Event::Error { status, code } if !started => {
+                return reject(&mut stream, status, code, "the request was not started");
             }
-        }
-        Event::Error { status, code, definite } => {
-            return reject(&mut stream, status, &code, "request failed before it started", definite);
-        }
-        _ => return reject(&mut stream, 500, "internal", "unexpected scheduler event", false),
-    }
-    for event in events.iter() {
-        let (line, last) = match event {
-            Event::Token { index, token, text } => (
-                json::obj(vec![
-                    ("kind", json::s("token")),
-                    ("index", json::n(index)),
-                    ("token_id", json::n(token)),
-                    ("content", json::s(&text)),
-                ])
-                .to_json(),
-                false,
-            ),
-            Event::Done { finish, prompt_tokens, completion_tokens } => (
-                json::obj(vec![
-                    ("kind", json::s("done")),
-                    ("finish_reason", json::s(finish)),
-                    ("prompt_tokens", json::n(prompt_tokens)),
-                    ("completion_tokens", json::n(completion_tokens)),
-                ])
-                .to_json(),
-                true,
-            ),
-            Event::Error { status, code, definite } => (
-                json::obj(vec![
-                    ("kind", json::s("error")),
-                    ("status", json::n(status)),
-                    ("code", json::s(&code)),
-                    ("definite", Value::Bool(definite)),
-                ])
-                .to_json(),
-                true,
-            ),
-            Event::Start { .. } => continue,
+            event => describe(event),
         };
-        if write_line(&mut stream, &line).is_err() {
-            cancelled.store(true, Ordering::SeqCst);
-            return Ok(());
+        line.push('\n');
+        if !started {
+            started = true;
+            line.insert_str(0, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n");
         }
-        if last {
+        if stream.write_all(line.as_bytes()).is_err() {
+            cancelled.store(true, Ordering::SeqCst);
             break;
         }
     }
     Ok(())
+}
+
+/// One line of the response.
+fn describe(event: Event) -> String {
+    let members = match event {
+        Event::Start { prompt_tokens, cold } => vec![
+            ("kind", json::s("start")),
+            ("prompt_tokens", json::n(prompt_tokens)),
+            ("cold", Value::Bool(cold)),
+        ],
+        Event::Token { index, token, text, finish } => vec![
+            ("kind", json::s("token")),
+            ("index", json::n(index)),
+            ("token_id", json::n(token)),
+            ("content", json::s(&text)),
+            ("finish_reason", finish.map_or(Value::Null, json::s)),
+        ],
+        Event::Error { status, code } => vec![
+            ("kind", json::s("error")),
+            ("status", json::n(status)),
+            ("code", json::s(code)),
+        ],
+    };
+    json::obj(members).to_json()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn order(body: &str) -> Result<Order, String> {
+        let headers = HashMap::from([("x-juniper-request-id".to_string(), "jr-1".to_string())]);
+        let request = Request { method: "POST".into(), path: "/v1/generate".into(), headers, body: body.into() };
+        parse_order(&request, Instant::now())
+    }
+
+    #[test]
+    fn a_continued_request_brings_its_tokens() {
+        let text = r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"seed":"-9223372036854775808",
+            "stream":true,"adapter":{"tenant":"acme","name":"guide","version":2,"release":"guide-r2"},
+            "generated":[7,8,9],"resumed":true,"age_ms":0,"wait_ms":1000}"#;
+        let order = order(text).unwrap();
+        assert_eq!(order.job.generated, [7, 8, 9]);
+        assert_eq!(order.job.seed, i64::MIN as u64);
+        assert_eq!(order.job.adapter.unwrap().version, 2);
+        assert!(order.job.interactive && order.unopened_since.is_none());
+    }
+
+    #[test]
+    fn refuses_a_request_without_a_token_left() {
+        let body = |generated: &str| {
+            let messages = r#"[{"role":"user","content":"hi"}]"#;
+            format!(r#"{{"messages":{messages},"max_tokens":2,"generated":[{generated}],"age_ms":0,"wait_ms":0}}"#)
+        };
+        assert!(order(&body("7")).is_ok_and(|order| order.unopened_since.is_some()));
+        assert!(order(&body("7,8")).is_err());
+        assert!(order(&body("-1")).is_err());
+    }
 }

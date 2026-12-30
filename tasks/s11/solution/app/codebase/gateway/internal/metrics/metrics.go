@@ -1,7 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package metrics renders the gateway's metrics and, for dashboards that scrape only the
-// gateway, re-exports the engines' series.
+// Package metrics renders the gateway's own metrics. Engines are scraped at their own addresses:
+// a sum over all targets would count a series twice if the gateway repeated it.
 package metrics
 
 import (
@@ -61,7 +61,7 @@ func (m *Metrics) ObserveTTFT(d time.Duration) {
 	m.mu.Unlock()
 }
 
-// Render writes the gateway's series and the federated engine series.
+// Render writes the gateway's series.
 func (m *Metrics) Render(w io.Writer) {
 	m.mu.Lock()
 	keys := make([]string, 0, len(m.requests))
@@ -87,5 +87,4 @@ func (m *Metrics) Render(w io.Writer) {
 	fmt.Fprintf(w, "fennel_ttft_seconds_sum %g\n", m.ttftSum)
 	fmt.Fprintf(w, "fennel_ttft_seconds_count %d\n", m.ttftCount)
 	m.mu.Unlock()
-
 }

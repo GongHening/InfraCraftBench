@@ -7,14 +7,16 @@ trouble, samples were duplicated or skipped, the source mixture drifted, sample
 order was not reproducible, the Python fallback tokenized differently from the
 workers, and slow data nodes stalled training. Implement every MUST requirement
 of `task/requirements.json` while keeping the existing operational behavior.
-An update may now take away an old document's keeper status without changing
+A corpus update may take away an old document's keeper status without changing
 any bytes in its original shard. Publish B during training, switch sources
-independently at epoch boundaries and keep version A readable. A stale response
-can have the right sample IDs and valid CRCs. Your loader must recover across
-the cut at a different world size, even when all workers are frozen. Read
-`task/interfaces/revision.md` for the two additional MUST requirements.
-The interface cards in `task/interfaces/` are normative; read all of them before
-changing code.
+independently at epoch boundaries and keep version A readable. A publication has
+to stay atomic when proposals compete and when the coordinator dies in the middle
+of it. A stale response can have the right sample IDs and valid CRCs. Your loader
+must recover across the cut at a different world size, even when the coordinator
+is down and all workers are frozen (`task/interfaces/revision.md`). A worker can
+look healthy and still hold every trainer up, and a checkpoint that was committed
+correctly can be damaged later. The interface cards in `task/interfaces/` are
+normative; read all of them before changing code.
 
 ## Deliverables
 
@@ -28,7 +30,8 @@ changing code.
 4. `selftest.sh [--endpoints FILE] [--junit PATH]` that runs your tests, including
    live tests against a deployment with `--endpoints`, and writes JUnit XML
    (contract in `task/interfaces/deploy.md`); tests must exercise real behavior.
-   Do not delete, skip or weaken existing tests.
+   Do not skip or weaken existing tests. A test may only be removed together with
+   the component that it tests.
 5. `STATUS.yaml` at the repository root with exactly one honest claim per requirement of
    `task/requirements.json`:
 
@@ -55,8 +58,8 @@ changing code.
 One coordinator node (2 vCPU, 4 GiB), four data nodes (1 vCPU, 2 GiB each) and
 four trainer nodes (1 vCPU, 4 GiB each), each with local `/data` and `/tmp`, a
 shared `/shared` volume, the frozen base dataset read-only at
-`/datasets/wren-corpus-v1`, a delayed read-only snapshot under `/run/wren/revision`
-in revision jobs and your built tree read-only at `/opt/app`. The
+`/datasets/wren-corpus-v1`, a read-only corpus update that can appear later under
+`/run/wren/revision`, and your built tree read-only at `/opt/app`. The
 evaluator starts trainer ranks with W in {1, 2, 4} through `bin/wren-trainer`
 and injects the fault classes of `task/faults/plans.json`. See
 `task/topology.json` and `task/interfaces/deploy.md`.

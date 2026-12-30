@@ -3,9 +3,9 @@
 //go:build f2ref_vendor
 
 // This file is never part of a build (the tag f2ref_vendor is never set). `go mod vendor` reads the files of every build tag, so the
-// packages named here are copied into vendor/ although no package of the module imports them yet: a package that is missing from
-// vendor/ makes `go build -mod=vendor` fail ("cannot find package ... in vendor"), and vendor/ changes only through the integrator.
-// The list is what the device client, the tests of the engine and the API may reasonably need from the vendored modules.
+// packages named here are part of vendor/ although not every one of them is imported by a package of the module: a package that is
+// missing from vendor/ makes `go build -mod=vendor` fail ("cannot find package ... in vendor"), and vendor/ is a fixed tree that the
+// task provides. The list is what the device client, the tests of the engine and the API may reasonably need from the vendored modules.
 //
 // Check:  go build -mod=vendor -tags f2ref_vendor .
 package f2ref

@@ -1,6 +1,6 @@
 {
   "task": "S14",
-  "profile": "single-host-v1.3",
+  "profile": "single-host-v1.4",
   "seeds": [
     140011,
     140023,
@@ -21,6 +21,7 @@
     "c3",
     "evaluator",
     "control-relay",
+    "billing-relay",
     "sdk",
     "ledger-export",
     "dispatch-d1",
@@ -43,6 +44,10 @@
     },
     {
       "id": "S14-OUT-001",
+      "gate": true
+    },
+    {
+      "id": "S14-OUT-002",
       "gate": true
     },
     {
@@ -98,6 +103,14 @@
       "gate": true
     },
     {
+      "id": "S14-EVC-004",
+      "gate": true
+    },
+    {
+      "id": "S14-EVC-005",
+      "gate": true
+    },
+    {
       "id": "S14-REV-001",
       "gate": true
     },
@@ -122,12 +135,16 @@
       "gate": true
     },
     {
+      "id": "S14-BIL-004",
+      "gate": true
+    },
+    {
       "id": "S14-AUD-001",
       "gate": true
     },
     {
       "id": "S14-AUD-002",
-      "gate": false
+      "gate": true
     },
     {
       "id": "S14-OBS-001",
@@ -194,12 +211,18 @@
       "cold",
       "content-changed",
       "content-original",
+      "crowd",
+      "crowd-prime",
+      "crowd-probe",
       "definite-429",
       "definite-503",
+      "dispatch-cut",
+      "dispatch-refused",
       "forbidden",
       "forbidden-usage",
       "headers-pair",
       "inline",
+      "new-tenant",
       "partition-cold",
       "partition-warm",
       "pressure",
@@ -207,6 +230,9 @@
       "pressure-protect",
       "prompt-ref",
       "quota-first",
+      "quota-long",
+      "quota-lowered",
+      "quota-neighbor",
       "quota-second",
       "refused",
       "regression",
@@ -226,7 +252,11 @@
       "twice-503",
       "unauthorized",
       "unpublished",
+      "usage-crash",
       "usage-int64",
+      "usage-lost-reply",
+      "usage-outage",
+      "usage-repeated-id",
       "valid-after",
       "valid-during",
       "warm",

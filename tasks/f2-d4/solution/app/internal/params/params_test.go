@@ -56,7 +56,7 @@ func set(t *testing.T, m map[string]any, path string, v any) {
 	m[keys[len(keys)-1]] = v
 }
 
-// Check the embedded params.json against this task's single-host settings.
+// The embedded params.json has the constants of this task.
 func TestGolden(t *testing.T) {
 	got, err := Load(f2ref.ParamsJSON)
 	if err != nil {
@@ -74,7 +74,7 @@ func TestGolden(t *testing.T) {
 		Errors:  Errors{Overloaded: "overloaded", Internal: "internal_error"},
 		Observability: Observability{
 			MetricPrefix:      "llm_",
-			Labels:            map[string]string{"model": "model", "code": "code", "tenant": "tenant", "state": "state"},
+			Labels:            map[string]string{"model": "model", "code": "code"},
 			UnknownModelLabel: "unknown",
 		},
 		Admin:    Admin{Prefix: "/admin/v1"},
@@ -162,13 +162,13 @@ func TestUnknownKeysIgnored(t *testing.T) {
 		m["something_new"] = map[string]any{"a": 1}
 		set(t, m, "limits.something_new", "x")
 		set(t, m, "observability.labels.extra", "extra")
-		if !del(m, "platform") || !del(m, "device") {
-			t.Fatal("params.json has no platform or device")
+		if !del(m, "device") {
+			t.Fatal("params.json has no device")
 		}
 	})
 	got, err := Load(raw)
 	if err != nil {
-		t.Fatalf("Load with unknown keys and without platform and device: %v", err)
+		t.Fatalf("Load with unknown keys and without device: %v", err)
 	}
 	want.Observability.Labels["extra"] = "extra"
 	if !reflect.DeepEqual(got, want) {

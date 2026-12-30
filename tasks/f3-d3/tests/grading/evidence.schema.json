@@ -96,12 +96,12 @@
             "enum": [
               "single",
               "kill",
+              "power",
               "corruption",
               "enospc_retry",
               "enospc_fail",
               "operations",
               "rank_kill",
-              "partition",
               "gang_late",
               "gang_fail"
             ]

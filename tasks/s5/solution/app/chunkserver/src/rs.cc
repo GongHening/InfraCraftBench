@@ -11,7 +11,7 @@ namespace tw {
 namespace rs {
 
 uint8_t coefficient(int row, int col) {
-  return gf::rs_field::inv(static_cast<uint8_t>(row ^ (3 + col)));
+  return gf::inv(static_cast<uint8_t>(row ^ (3 + col)));
 }
 
 void encode(const std::vector<std::string>& data, std::vector<std::string>* parity) {
@@ -20,7 +20,7 @@ void encode(const std::vector<std::string>& data, std::vector<std::string>* pari
   for (int row = 0; row < kParity; ++row) {
     uint8_t* dst = reinterpret_cast<uint8_t*>((*parity)[row].data());
     for (int col = 0; col < kData && col < static_cast<int>(data.size()); ++col) {
-      gf::rs_field::mul_add(coefficient(row, col), reinterpret_cast<const uint8_t*>(data[col].data()), dst, std::min(len, data[col].size()));
+      gf::mul_add(coefficient(row, col), reinterpret_cast<const uint8_t*>(data[col].data()), dst, std::min(len, data[col].size()));
     }
   }
 }
@@ -39,17 +39,17 @@ bool invert(Matrix m, Matrix* out) {
     if (pivot == n) return false;
     std::swap(m[pivot], m[col]);
     std::swap(id[pivot], id[col]);
-    uint8_t scale = gf::rs_field::inv(m[col][col]);
+    uint8_t scale = gf::inv(m[col][col]);
     for (size_t j = 0; j < n; ++j) {
-      m[col][j] = gf::rs_field::mul(m[col][j], scale);
-      id[col][j] = gf::rs_field::mul(id[col][j], scale);
+      m[col][j] = gf::mul(m[col][j], scale);
+      id[col][j] = gf::mul(id[col][j], scale);
     }
     for (size_t r = 0; r < n; ++r) {
       if (r == col || m[r][col] == 0) continue;
       uint8_t f = m[r][col];
       for (size_t j = 0; j < n; ++j) {
-        m[r][j] ^= gf::rs_field::mul(f, m[col][j]);
-        id[r][j] ^= gf::rs_field::mul(f, id[col][j]);
+        m[r][j] ^= gf::mul(f, m[col][j]);
+        id[r][j] ^= gf::mul(f, id[col][j]);
       }
     }
   }
@@ -90,7 +90,7 @@ bool reconstruct(std::vector<std::string>* frags, const std::vector<bool>& prese
     }
     uint8_t* dst = reinterpret_cast<uint8_t*>(&data[c][0]);
     for (int r = 0; r < kData && len > 0; ++r) {
-      gf::rs_field::mul_add(ainv[c][r], reinterpret_cast<const uint8_t*>((*frags)[rows[r]].data()), dst, len);
+      gf::mul_add(ainv[c][r], reinterpret_cast<const uint8_t*>((*frags)[rows[r]].data()), dst, len);
     }
   }
   std::vector<std::string> parity;

@@ -13,11 +13,11 @@ CODES = {400: "invalid_request", 401: "authentication", 403: "permission", 404: 
          409: "conflict", 429: "overloaded", 500: "internal", 502: "upstream", 503: "overloaded"}
 
 
-
 class HalyardError(Exception):
-    def __init__(self, code, status=None, retryable=False, attempts=1, message=""):
+    def __init__(self, code, status=None, retryable=False, attempts=1, message="", retry_after=0):
         super().__init__("%s (%s): %s" % (code, status, message))
         self.code, self.status, self.retryable, self.attempts = code, status, retryable, attempts
+        self.retry_after = retry_after  # seconds that the server asks to wait
 
 
 class ChatResult:
@@ -26,10 +26,6 @@ class ChatResult:
         self.text, self.finish_reason, self.usage = text, finish_reason, usage
         self.token_events, self.served, self.response_id = token_events, served, response_id
         self.idempotency_key, self.request_id, self.attempts = idempotency_key, request_id, attempts
-
-
-class _Stop(Exception):
-    pass
 
 
 class Client:
@@ -53,7 +49,8 @@ class Client:
             response = conn.getresponse()
             data = response.read()
             if response.status != 200:
-                raise HalyardError(CODES.get(response.status, "internal"), response.status, message=data[:200].decode("utf-8", "replace"))
+                raise HalyardError(CODES.get(response.status, "internal"), response.status,
+                                   message=data[:200].decode("utf-8", "replace"))
             return json.loads(data)
         except (OSError, http.client.HTTPException) as error:
             raise HalyardError("connection", message=str(error)) from error
@@ -78,10 +75,8 @@ class Client:
         while True:
             attempts += 1
             headers = {"Authorization": "Bearer " + self.api_key, "Content-Type": "application/json",
-                       "Idempotency-Key": idempotency_key,
+                       "Idempotency-Key": idempotency_key, "X-IDD-Request-Id": request_id,
                        "X-Halyard-Retry": "1" if attempts > 1 else "0"}
-            if request_id:
-                headers["X-IDD-Request-Id"] = request_id
             if session:
                 headers["X-Halyard-Session"] = session
             try:
@@ -109,12 +104,12 @@ class Client:
                     code = "release_unavailable"
                 retryable = response.getheader("X-Halyard-Definite") == "true" and (
                     response.status in (429, 503) or code == "release_unavailable")
-                failure = HalyardError(code, response.status, retryable, attempts, detail.get("message", ""))
                 seconds = response.getheader("Retry-After") or ""
-                failure.retry_after = int(seconds) if seconds.isascii() and seconds.isdigit() else 0
-                raise failure
+                raise HalyardError(code, response.status, retryable, attempts, detail.get("message", ""),
+                                   int(seconds) if seconds.isascii() and seconds.isdigit() else 0)
             adapter = response.getheader("X-Halyard-Adapter")
-            served = {"release": response.getheader("X-Halyard-Release"), "adapter": None if adapter == "-" else adapter,
+            served = {"release": response.getheader("X-Halyard-Release"),
+                      "adapter": None if adapter == "-" else adapter,
                       "template": response.getheader("X-Halyard-Template")}
             request_id = response.getheader("X-IDD-Request-Id")
             if not stream:
@@ -129,45 +124,44 @@ class Client:
         finally:
             conn.close()
 
-    def _read_stream(self, response, served, headers, request_id, attempts, on_event):
-        text, events, finish, usage, response_id = [], [], None, None, None
+    @staticmethod
+    def _events(response):
+        """Yield the JSON value of each server-sent event up to [DONE]."""
         pending = b""
+        while True:
+            chunk = response.read1(65536)
+            if not chunk:
+                raise HalyardError("stream_error", 200, message="stream ended before [DONE]")
+            pending += chunk
+            while b"\n\n" in pending:
+                block, pending = pending.split(b"\n\n", 1)
+                data = b"\n".join(line[5:].lstrip() for line in block.split(b"\n") if line.startswith(b"data:"))
+                if data == b"[DONE]":
+                    return
+                if data:
+                    yield json.loads(data)
+
+    def _read_stream(self, response, served, headers, request_id, attempts, on_event):
+        contents, finish, usage, response_id = [], None, None, None
         try:
-            while True:
-                chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
-                if not chunk:
-                    raise HalyardError("stream_error", 200, message="stream ended before [DONE]")
-                pending += chunk
-                while b"\n\n" in pending:
-                    block, pending = pending.split(b"\n\n", 1)
-                    data = b"\n".join(line[5:].lstrip() for line in block.split(b"\n") if line.startswith(b"data:"))
-                    if not data:
-                        continue
-                    if data == b"[DONE]":
-                        raise _Stop()
-                    obj = json.loads(data)
-                    if "error" in obj:
-                        raise HalyardError("stream_error", 200, message=json.dumps(obj["error"]))
-                    response_id = obj.get("id", response_id)
-                    if obj.get("usage"):
-                        usage = obj["usage"]
-                    for choice in obj.get("choices", []):
-                        delta = choice.get("delta", {})
-                        if "content" in delta:
-                            events.append(delta["content"])
-                            text.append(delta["content"])
-                            if on_event is not None and on_event(delta["content"]) is False:
-                                raise HalyardError("cancelled", 200, message="closed by caller")
-                        if choice.get("finish_reason"):
-                            finish = choice["finish_reason"]
+            for event in self._events(response):
+                if "error" in event:
+                    raise HalyardError("stream_error", 200, message=json.dumps(event["error"]))
+                response_id = event.get("id", response_id)
+                usage = event.get("usage") or usage
+                for choice in event.get("choices", []):
+                    delta = choice.get("delta", {})
+                    if "content" in delta:
+                        contents.append(delta["content"])
+                        if on_event is not None and on_event(delta["content"]) is False:
+                            raise HalyardError("cancelled", 200, message="closed by caller")
+                    finish = choice.get("finish_reason") or finish
         except (OSError, http.client.HTTPException) as error:
             raise HalyardError("timeout" if isinstance(error, TimeoutError) else "stream_error",
                               200, message=str(error)) from error
-        except _Stop:
-            pass
         if finish is None:
             raise HalyardError("stream_error", 200, message="stream ended without finish_reason")
-        return ChatResult("".join(text), finish, usage, events, served, response_id, headers["Idempotency-Key"],
+        return ChatResult("".join(contents), finish, usage, contents, served, response_id, headers["Idempotency-Key"],
                           request_id, attempts)
 
     def count_prompt_tokens(self, messages, release):

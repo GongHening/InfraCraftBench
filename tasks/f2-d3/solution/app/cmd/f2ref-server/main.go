@@ -109,14 +109,11 @@ func realDeps() deps {
 				return nil, err
 			}
 			return engine.New(dev, engine.Config{
-				Continuous:       true,
 				ModelID:          o.modelID,
 				ModelPath:        o.modelPath,
 				VocabFingerprint: tok.Fingerprint(),
 				NewStream:        textstream.Factory(tok.TokenBytes()),
 				PrefillChunk:     o.prefillChunk,
-				ReserveCap:       o.reserveCap,
-				FormWindow:       o.formWindow,
 				IdlePoll:         lim.idlePoll,
 				Obs:              obs,
 				Log:              log,
@@ -138,8 +135,6 @@ type options struct {
 	modelPath    string
 	vocab        string
 	prefillChunk int
-	reserveCap   int
-	formWindow   time.Duration
 	logLevel     slog.Level
 }
 
@@ -155,9 +150,7 @@ func parseOptions(args []string, out io.Writer) (*options, error) {
 	fs.StringVar(&o.modelID, "model-id", "", "the served model, as the request names it (family-version)")
 	fs.StringVar(&o.modelPath, "model-path", "", "the weights directory of the model")
 	fs.StringVar(&o.vocab, "vocab", "", "simtok-v0.merges (default: ../share/ of the executable, else "+defaultVocab+")")
-	fs.IntVar(&o.prefillChunk, "prefill-chunk", 2048, "prompt tokens of one request in one Step")
-	fs.IntVar(&o.reserveCap, "reserve-cap", 0, "the most KV blocks kept in reserve (0: a quarter of the device's blocks)")
-	fs.DurationVar(&o.formWindow, "form-window", 5*time.Millisecond, "how long a batch waits for more requests when the engine wakes up idle")
+	fs.IntVar(&o.prefillChunk, "prefill-chunk", 2048, "the most prefill tokens in one Step, all requests together")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -173,12 +166,6 @@ func parseOptions(args []string, out io.Writer) (*options, error) {
 	}
 	if o.prefillChunk < 1 || o.prefillChunk > 8192 {
 		errs = append(errs, "--prefill-chunk must be between 1 and 8192")
-	}
-	if o.reserveCap < 0 {
-		errs = append(errs, "--reserve-cap must not be negative")
-	}
-	if o.formWindow < 0 {
-		errs = append(errs, "--form-window must not be negative")
 	}
 	var err error
 	if o.logLevel, err = ops.ParseLevel(*level); err != nil {

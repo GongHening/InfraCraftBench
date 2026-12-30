@@ -116,6 +116,7 @@ def run_case(work, out, interpreter, args, case, cpus):
             terminal = result.setdefault("terminal", {"state": "UNAVAILABLE"})
             result["submitted_ns"] = cluster.submitted_ns
             result["terminal_ns"] = cluster.terminal_ns = time.monotonic_ns()
+            observer.settle()
             keep("processing", lambda: verify_processing(cluster, terminal))
             keep("final", lambda: capture_final(cluster))
             if kind == "io_fail":

@@ -1,9 +1,9 @@
 {
   "schema": "s1-fault-plans-v2",
-  "scale": "Times are those of the full-scale design. interfaces/deploy.md gives the single-host times of the load plans.",
+  "scale": "Times are those of the full-scale design. interfaces/deploy.md gives the single-host times of the load plans. The control and interrupt plans have the same times in both.",
   "seeds": [74119,74123,74131],
   "seed_use": "development fixture; graded runs use other fixed seeds",
-  "target_rule": "For the three load plans select the node by seed modulo five and restart the next node modulo five. Relay selects one random v0 shard and uses its ordered replicas A, B, C.",
+  "target_rule": "For the three load plans select the node by seed modulo five and restart the next node modulo five. Relay and interrupt select one random v0 shard and use its ordered replicas A, B, C. Control selects two random data nodes.",
   "baseline": {"start_s":90,"end_s":690,"rate":200},
   "delays_ms": {"read":80,"write":80,"flush":250},
   "plans": [
@@ -24,6 +24,35 @@
         {"kind":"crash","audit":["A","C"]}
       ],
       "single_host":{"minimum_s":35,"detection":"poll","earliest_probe_s":33}
+    },
+    {
+      "id":"control",
+      "workload":"separate correctness trial on an empty deployment: 20 GETs per second and a conditional PUT every 0.4 s",
+      "change_limit_s":60,
+      "faults":[
+        {"kind":"dm-delay","target":"all data nodes","duration_s":10,"expect":"no diagnosis and no alert"},
+        {"kind":"dm-delay","target":"random data node","operation":"read or write","through":"4 s after the agreement"},
+        {"kind":"dm-delay","target":"another data node","through":"second controller restart"},
+        {"kind":"webhook-503","state":"firing","from":"onset of the last delay","through":"repeated alert after the second SIGKILL"},
+        {"kind":"SIGKILL","target":"controller","at_s":1,"through":"isolation and first alert"},
+        {"kind":"SIGKILL","target":"controller with the undelivered alert","through":"accepted alert"},
+        {"kind":"SIGKILL","target":"controller not lost yet","after_delay_s":2,"through":"accepted resolution"}
+      ]
+    },
+    {
+      "id":"interrupt",
+      "workload":"separate correctness trial on v0 volumes with interrupted writes on the first replica",
+      "members":["A","B","C"],
+      "definite_outcome_s":15,
+      "faults":[
+        {"kind":"absent","target":"A","empty_gateway_volume":true,"through":"rivals for four of eight interrupted writes"},
+        {"kind":"repair","target":"A","one_source_from":["B","C"],"prefixes":["kv/","obj/"]},
+        {"kind":"SIGKILL","target":"two random members","after_write_s":2},
+        {"kind":"crash","after_kill_s":1,"audit":["A","B","C"],"replace_gateway_volume":true},
+        {"kind":"absent","target":"one member","through":"rivals for the new interrupted writes"},
+        {"kind":"repair","target":"the member that was absent","prefixes":["kv/","obj/"]},
+        {"kind":"crash","audit":["A","B","C"]}
+      ]
     }
   ],
   "post_measurement": "For the three load plans capture isolated-node disk inventory, stop all processes, drop volatile device caches using evaluator-managed power-loss machinery, restart, read unique ledger keys",

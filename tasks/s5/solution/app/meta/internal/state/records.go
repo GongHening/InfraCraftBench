@@ -2,18 +2,27 @@
 
 package state
 
-// WAL record types written by Tidewater 1.4. Numbers are part of the replication
+// WAL record types. Tidewater 1.4 knows types 1 to 6. Numbers are part of the replication
 // protocol and must never be reused.
 const (
-	RecUploadBegin uint32 = 1
-	RecCommit      uint32 = 2
-	RecDelete      uint32 = 3
-	RecNodeState   uint32 = 4
-	RecLayoutSet   uint32 = 5 // ec-migrate prototype only
-	RecEpoch       uint32 = 6
-	RecMigration   uint32 = 7
-	RecAccessBatch uint32 = 8
+	RecUploadBegin  uint32 = 1
+	RecCommit       uint32 = 2
+	RecDelete       uint32 = 3
+	RecNodeState    uint32 = 4
+	RecLayoutSet    uint32 = 5
+	RecEpoch        uint32 = 6
+	RecMigration    uint32 = 7
+	RecAccessBatch  uint32 = 8
+	RecUploadExpire uint32 = 9
 )
+
+// Known reports whether this version can apply a record type. An unknown type stops a
+// standby: skipping it would leave a member that looks complete and is not.
+func Known(typ uint32) bool { return typ >= RecUploadBegin && typ <= RecUploadExpire }
+
+// KnownTo14 reports whether a 1.4 member may receive a record type. It would apply a
+// LAYOUT_SET with the semantics of the prototype and skip every later type.
+func KnownTo14(typ uint32) bool { return typ <= RecNodeState || typ == RecEpoch }
 
 // ChunkPlan is the replica placement chosen when an upload begins.
 type ChunkPlan struct {
@@ -49,6 +58,11 @@ type Commit struct {
 	AtMS     int64      `json:"at_ms"`
 }
 
+// UploadExpire ends an upload that was never committed. Its object id is not reused.
+type UploadExpire struct {
+	UploadID uint64 `json:"upload_id,string"`
+}
+
 // Delete writes a tombstone version for a key.
 type Delete struct {
 	Key     string `json:"key"`
@@ -64,7 +78,7 @@ type NodeState struct {
 	AtMS  int64  `json:"at_ms"`
 }
 
-// StripeSet is the prototype's stripe plan: position i of Nodes holds fragment i.
+// StripeSet is one stripe plan: position i of Nodes holds fragment i.
 type StripeSet struct {
 	Index      uint32   `json:"index"`
 	Generation uint32   `json:"generation"`
@@ -80,7 +94,8 @@ type ReplicaMove struct {
 }
 
 // LayoutSet changes an object's state and, when the fields are non-null, its stripe
-// list or per-chunk replica lists. State "GONE" drops the object after garbage collection.
+// list or per-chunk replica lists. State "GONE" drops the object after its containers
+// are deleted.
 type LayoutSet struct {
 	ObjectID           uint64       `json:"object_id,string"`
 	State              string       `json:"state"`

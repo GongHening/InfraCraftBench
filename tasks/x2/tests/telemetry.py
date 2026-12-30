@@ -2,7 +2,7 @@
 import base64
 import collections
 import gzip
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import secrets
@@ -11,9 +11,10 @@ import struct
 import threading
 import time
 
-from common import MS, NS, need, require
+from common import need, require
+from isolation import disconnected
 import predicates as pred
-from recording import Journal, ref
+from recording import EvaluatorHTTPServer, Journal, ref
 
 
 def protobuf_fields(data):
@@ -150,7 +151,7 @@ class Collector:
                 self.send_header("Content-Length","0")
                 self.end_headers()
 
-        self.http = ThreadingHTTPServer((address,0),Handler)
+        self.http = EvaluatorHTTPServer((address,0),Handler)
         self.thread = threading.Thread(target=self.http.serve_forever,daemon=True)
         self.thread.start()
         self.address = f"http://{address}:{self.http.server_port}"
@@ -224,7 +225,6 @@ def observability(grade,work):
 
     def leak():
         result = pred.telemetry_leakage(grade.runtime(data),data)
-        from world import workload
         secret_values = [value.encode() for value in cluster.credentials.values() if isinstance(value,str)]
         secret_values += [x.encode() for x in cluster.credentials["tenants"].values()]
         for row in data.evidence.jsonl(ref(raw_exports,cluster.path)):
@@ -243,7 +243,6 @@ def alerting(grade,work):
 
 def alerts(work):
     cluster = work.cluster
-    from faults import disconnected
     initial = work.admin("alerts","alerts:pre")
     first = work.ok(initial,"alert endpoint").get("alerts",[])
     types = {"QuarryShardDegraded","QuarryFreshnessLagHigh"}

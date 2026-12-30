@@ -36,7 +36,7 @@ class Context:
 
 def sample(**kw):
     # At 1000 observations the last passing count is 2. The histogram
-    # deliberately rounds both sides of the old limit to the same value.
+    # deliberately rounds both sides of the threshold to the same value.
     return dict({"count": 1000, "timeouts": 0, "wrong": 0, "statuses": {"OK": 1000},
                  "exceed": 2, "corrected_us": {"p99": 4700}, "p99_max_bad": 2,
                  "p99_bound_ns": 4700000}, **kw)
@@ -130,7 +130,7 @@ class WorkloadTest(unittest.TestCase):
                 self.assertEqual(notes["performance_metrics"]["a_get_p99_ns"], int(limit * 1e6) + 1)
                 self.assertEqual(notes["performance_workload"]["window_s"], window)
 
-    def test_inconsistent_exact_bound_and_old_exceed_count_fail(self):
+    def test_exact_bound_that_disagrees_with_the_exceed_count_fails(self):
         data = load()
         data["classes"]["GET"]["p99_bound_ns"] -= 1
         with self.assertRaisesRegex(TestFailure, "disagrees"):

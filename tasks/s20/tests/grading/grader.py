@@ -1,40 +1,26 @@
-#!/usr/bin/env python3
-"""S20 (Wren) standalone grader: static checks, reference oracle, trusted driver evidence, Gloo replay.
+"""S20 (Wren): source digest, reference plan, Gloo replay and the result row of every check.
 
-  grader.py --submission DIR --out DIR [--driver EXE --runtime-lock FILE --dataset DIR] [--python EXE]
-
-Never imports or executes submission code in this process. Submitted programs run
-only inside the external driver's isolated topology. Missing facilities, evidence
-or toolchains yield INCONCLUSIVE; evaluator faults yield ERROR_INFRA rows.
+Never imports or executes submission code. Missing evidence yields INCONCLUSIVE,
+evaluator faults yield ERROR_INFRA or VERIFIER_BUG rows.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
-import secrets
 import signal
 import subprocess
-import sys
 import time
 
+from common import Blocked, Failure, InfraError, Missing, verdict
+from context import Context
+
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
-
-from common import Blocked, Failure, InfraError, Missing, verdict  # noqa: E402
-from context import Context  # noqa: E402
-
-TASK, VERSION, SCHEMA = "S20", "1.0.0-dev", "infracraftbench-standalone-result-v1"
 IGNORED = {".git", "build", "target", "__pycache__", ".pytest_cache"}
-STATIC_MODULES = {"static_checks"}
 REPLAY_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MKL_CBWR": "AVX2", "ATEN_CPU_CAPABILITY": "avx2",
               "ONEDNN_MAX_CPU_ISA": "AVX2", "PYTHONHASHSEED": "0"}
-_children: list[subprocess.Popen] = []
-_interrupted = False
 
 
 class InvalidSubmission(ValueError):
@@ -72,31 +58,12 @@ def run_child(argv: list[str], log: Path, env: dict, timeout: float, cwd: Path) 
     with log.open("wb") as stream:
         child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
                                  stderr=subprocess.STDOUT, start_new_session=True)
-        _children.append(child)
         try:
             return child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
             return 124
-        finally:
-            _children.remove(child)
-
-
-def on_signal(signum, frame):
-    global _interrupted
-    _interrupted = True
-    for child in list(_children):
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    raise KeyboardInterrupt
-
-
-def outside(path: Path, root: Path) -> bool:
-    path, root = path.resolve(), root.resolve()
-    return not path.is_relative_to(root) and not root.is_relative_to(path)
 
 
 class Rows:
@@ -178,44 +145,6 @@ def load_oracle(ctx: Context, dataset: Path, lock: dict | None, stage: dict, inf
         infrastructure.append(str(ctx.plan_problem))
 
 
-def collect_evidence(ctx: Context, args, source_hash: str, lock: dict, stage: dict, infrastructure: list) -> None:
-    import plan as suite
-    from evidence import Bundle
-    request = suite.request(ctx.plan, ctx.reference, ctx.revised_plan)
-    request.update(nonce=secrets.token_hex(32), submission_sha256=source_hash)
-    request_path = args.out / "request.json"
-    request_bytes = (json.dumps(request, indent=1, sort_keys=True) + "\n").encode()
-    request_path.write_bytes(request_bytes)
-    ctx.request = request
-    capture = args.out / "capture"
-    capture.mkdir(mode=0o700)
-    argv = [str(args.driver), "--request", str(request_path), "--submission", str(args.submission),
-            "--out", str(capture), "--canonical-workload", str(HERE / "oracle_workload"),
-            "--contracts", str(HERE / "contracts"), "--runtime-lock", str(args.runtime_lock),
-            "--dataset", str(args.dataset)]
-    stage["driver"] = "running"
-    code = run_child(argv, args.out / "driver.log", scrubbed_env(args.out), request["suite_timeout_seconds"], args.out)
-    if code != 0:
-        stage["driver"] = f"failed (exit {code})"
-        ctx.bundle_problem = InfraError(f"trusted driver failed with exit {code}; see driver.log")
-        infrastructure.append(str(ctx.bundle_problem))
-        return
-    stage["driver"] = "ok"
-    try:
-        raw = json.loads((capture / "capture.json").read_text())
-        ctx.bundle = Bundle(capture, raw, request, request["nonce"], source_hash,
-                            hashlib.sha256(request_bytes).hexdigest(), lock)
-        stage["evidence"] = f"ok ({len(raw['cases'])} cases, {len(raw['files'])} files)"
-    except (Missing, InfraError) as error:
-        ctx.bundle_problem = error
-        stage["evidence"] = "rejected: " + str(error)
-        infrastructure.append("evidence rejected: " + str(error))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        ctx.bundle_problem = InfraError(f"capture unreadable: {type(error).__name__}: {error}")
-        stage["evidence"] = "unreadable"
-        infrastructure.append(str(ctx.bundle_problem))
-
-
 def run_replays(ctx: Context, args, lock: dict, stage: dict, infrastructure: list) -> None:
     import plan as suite
     from verify_train import replay_segments, revision_segments
@@ -268,131 +197,3 @@ def run_replays(ctx: Context, args, lock: dict, stage: dict, infrastructure: lis
             ctx.replays[(seed, label)] = json.loads(output.read_text())
             done += 1
     stage["replay"] = f"{done} replays"
-
-
-def main() -> int:
-    if not __debug__:
-        raise SystemExit("python -O is unsupported")
-    parser = argparse.ArgumentParser(description="S20 Wren grader")
-    parser.add_argument("--submission", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--driver", type=Path, default=os.environ.get("INFRACRAFTBENCH_S20_DRIVER"))
-    parser.add_argument("--runtime-lock", type=Path, default=os.environ.get("INFRACRAFTBENCH_S20_RUNTIME_LOCK"))
-    parser.add_argument("--dataset", type=Path, default=os.environ.get("INFRACRAFTBENCH_S20_DATASET"))
-    parser.add_argument("--python", type=Path, default=Path(sys.executable),
-                        help="frozen interpreter used for the numerical replay (kept unresolved)")
-    args = parser.parse_args()
-    args.submission = args.submission.resolve()
-    args.out = Path(os.path.abspath(args.out))
-    args.python = Path(os.path.abspath(args.python))
-    if not args.submission.is_dir():
-        parser.error("--submission must be a directory")
-    if not outside(args.out, args.submission):
-        parser.error("--out must be outside and disjoint from the submission")
-    if args.out.exists() and any(args.out.iterdir()):
-        parser.error("--out must be absent or empty")
-    for name in ("driver", "runtime_lock", "dataset", "python"):
-        value = getattr(args, name)
-        if value is not None and not outside(value, args.submission):
-            parser.error(f"--{name.replace('_', '-')} must be evaluator-owned, outside the submission")
-    args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
-    signal.signal(signal.SIGTERM, on_signal)
-    checks = json.loads((HERE / "checks.json").read_text())
-    requirements = json.loads((HERE / "requirements.json").read_text())
-    rows = Rows(checks, args.out)
-    rows.flush()
-    stage = {"source": "not_run", "static": "not_run", "oracle": "not_run", "driver": "not_run",
-             "evidence": "not_run", "replay": "not_run"}
-    infrastructure: list[str] = []
-    started = time.monotonic()
-    ctx = Context(args.submission, args.out)
-    source_hash = None
-    try:
-        try:
-            source_hash = source_digest(args.submission)
-            stage["source"] = "ok"
-        except InvalidSubmission as error:
-            stage["source"] = "rejected"
-            for check in checks:
-                if check["id"] == "S20-IMM-001":
-                    rows.set(check["id"], "FAIL", str(error))
-                else:
-                    rows.set(check["id"], "BLOCKED", "invalid submission tree: " + str(error))
-            raise StopIteration
-        static = [c for c in checks if c["entrypoint"].split(":")[0] in STATIC_MODULES]
-        for check in static:
-            run_check(rows, check, ctx)
-        stage["static"] = "ok"
-        lock = None
-        if args.runtime_lock is not None:
-            try:
-                lock = json.loads(args.runtime_lock.read_text())
-                from jsonschema import Draft202012Validator
-                schema = json.loads((HERE / "contracts/task/interfaces/runtime-lock.schema.json").read_text())
-                Draft202012Validator(schema).validate(lock)
-            except ImportError:
-                lock = None
-                infrastructure.append("jsonschema unavailable; runtime lock and evidence cannot be validated")
-            except Exception as error:
-                lock = None
-                infrastructure.append(f"runtime lock unusable: {type(error).__name__}: {error}")
-        if args.dataset is not None:
-            load_oracle(ctx, args.dataset, lock, stage, infrastructure)
-        missing = [flag for flag, value in (("--driver", args.driver), ("--runtime-lock", lock),
-                                            ("--dataset", args.dataset)) if value is None]
-        if missing:
-            note = "supply " + ", ".join(missing)
-            ctx.bundle_problem = Missing(note)
-            infrastructure.append(note)
-        elif ctx.plan is None:
-            ctx.bundle_problem = ctx.plan_problem
-        elif not (args.driver.is_file() and os.access(args.driver, os.X_OK)):
-            ctx.bundle_problem = InfraError("driver is not an executable file")
-            infrastructure.append(str(ctx.bundle_problem))
-        else:
-            collect_evidence(ctx, args, source_hash, lock, stage, infrastructure)
-        build = next(c for c in checks if c["id"] == "S20-BLD-001")
-        if ctx.bundle is not None:
-            run_check(rows, build, ctx)
-            build_failed = rows.rows["S20-BLD-001"]["status"] == "FAIL"
-            if not build_failed:
-                run_replays(ctx, args, lock, stage, infrastructure)
-        else:
-            build_failed = False
-        for check in checks:
-            if check in static or check is build and ctx.bundle is not None:
-                continue
-            if ctx.bundle is None:
-                problem = ctx.bundle_problem
-                status = "ERROR_INFRA" if isinstance(problem, InfraError) else "INCONCLUSIVE"
-                rows.set(check["id"], status, str(problem))
-            elif build_failed:
-                rows.set(check["id"], "BLOCKED", "offline build failed (S20-BLD-001)")
-            else:
-                run_check(rows, check, ctx)
-    except StopIteration:
-        pass
-    except KeyboardInterrupt:
-        infrastructure.append("grader interrupted; unfinished checks are INCONCLUSIVE")
-    gates = [row["status"] for row in rows.ordered() if row["gate"]]
-    status = verdict(gates)
-    requirement_rows = []
-    for requirement in requirements:
-        states = [rows.rows[c]["status"] for c in requirement["checks"]]
-        requirement_rows.append({"id": requirement["id"], "level": requirement["level"],
-                                 "checks": list(requirement["checks"]), "status": verdict(states)})
-    result = {"schema": SCHEMA, "task": TASK, "version": VERSION, "status": status, "success": status == "PASS",
-              "release_eligible": False, "source_sha256": source_hash, "stage": stage,
-              "elapsed_s": round(time.monotonic() - started, 3),
-              "performance_metrics": ctx.performance_metrics,
-              "gate_summary": {s: gates.count(s) for s in sorted(set(gates))},
-              "checks": rows.ordered(), "requirements": requirement_rows, "infrastructure": infrastructure,
-              "evidence_origin": "fresh evaluator driver capture, reference oracle and Gloo replay; submission "
-                                 "STATUS, logs and self-reported metrics are never evidence"}
-    (args.out / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
-    print(json.dumps({"task": TASK, "status": status, "result": str(args.out / "result.json")}))
-    return {"PASS": 0, "FAIL": 1}.get(status, 2)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

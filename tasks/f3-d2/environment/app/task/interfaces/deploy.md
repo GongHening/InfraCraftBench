@@ -6,7 +6,8 @@
 carry over to deployment, where that tree is read-only. The submission and the build
 output contain only regular files and directories; symbolic links and special files
 are not accepted. `deploy.sh start` starts the runner and optional supervisor
-without removing persistent data. `status` writes one JSON object:
+without removing persistent data, also after a loss of power that nothing on the
+node had time to react to. `status` writes one JSON object:
 `{"ready":true,"api_url":"http://127.0.0.1:8080","runner_pid":123,"supervisor_pid":124}`.
 The supervisor field may be null. `runner_pid` is the actual authoritative daemon,
 not a dummy process. `api_url` is exactly `http://127.0.0.1:<port>`, without a path

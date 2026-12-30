@@ -136,7 +136,7 @@ class SimAccel:
             sink.append("devices.jsonl", {"uid": device["container"], "region": region, "rotation": reply})
             root = device["paths"]["device-events"]
             if (root / "tags.log").is_file():
-                for row in sequences(root, sink, device["container"], region, 0, releases):
+                for row in sequences(root, sink, device["container"], region, releases):
                     sink.append("device_sequences.jsonl", row)
 
     def oracle(self, label, request):
@@ -151,7 +151,7 @@ class SimAccel:
     def bootstrap(self, client, primary):
         if self.driver.bootstrap:
             return self.registry(client, primary)
-        return Seed(client, primary, self.weights).bootstrap(["alpha"], alias_tenant="alpha")
+        return Seed(client, primary, self.weights).bootstrap("alpha")
 
     def registry(self, client, primary, tenant="alpha", label="sim-1b-v1", first=True):
         seed = Seed(client, primary, self.weights)
@@ -163,5 +163,5 @@ class SimAccel:
         seed.push(tenant, "PUT", alias,
                   {"ref": version["ref"], "expected_ref": None if first else "chat-small@1"},
                   200, "device-alias-" + label)
-        seed.visible(tenant, alias, expected=version["ref"], timeout_s=150)
+        seed.visible(tenant, alias, version["ref"], timeout_s=150)
         return version["ref"]

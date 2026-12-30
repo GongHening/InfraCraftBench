@@ -5,78 +5,94 @@ variant: p000
 claims:
 - req: REQ-S1-DET-001
   status: done
-  p_pass: 0.85
+  p_pass: 0.9
   evidence:
-  - "native/disk_io.c records device calls. internal/service/health.go exports histogram buckets and backend reads."
+  - "native/disk_io.c records the duration of every read, write and flush on the data volume. internal/service/replica.go exports the histograms and the counter of backend reads."
 - req: REQ-S1-DET-002
   status: done
-  p_pass: 0.85
+  p_pass: 0.9
   evidence:
-  - "internal/service/health.go compares interval p99 to the peer median and counts consecutive slow windows."
+  - "internal/device/device.go writes, flushes and reads the data volume every 0.4 s, also on an isolated node. internal/service/detector.go isolates a disk after three slow windows in a row."
 - req: REQ-S1-DET-003
   status: done
-  p_pass: 0.8
+  p_pass: 0.85
   evidence:
-  - "internal/service/health.go keeps the isolated member until its slow observations have stopped for thirteen windows."
+  - "internal/service/detector.go ends an isolation only after thirteen windows in a row without an outlier, which is longer than two pauses of the jitter."
+- req: REQ-S1-DET-004
+  status: done
+  p_pass: 0.85
+  evidence:
+  - "outliers in internal/service/detector.go compares each kind of call with the median of the other disks, so a slowdown of all disks has no outlier."
 - req: REQ-S1-ISO-001
   status: done
   p_pass: 0.85
   evidence:
-  - "internal/service/health.go assigns leaders from a shared view. internal/service/operations.go filters isolated members from GETs."
+  - "internal/service/view.go moves leaders away from isolated and unreachable nodes. internal/service/quorum.go sends no client read to an isolated node, neither as a first request nor as a hedge."
+- req: REQ-S1-CTL-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "internal/service/controller.go stores the diagnosis, the epochs and the undelivered alerts on a second controller before anybody sees them. A new leader goes on from the newest copy."
 - req: REQ-S1-SLO-001
-  status: partial
-  p_pass: 0.65
+  status: done
+  p_pass: 0.8
   evidence:
-  - "internal/service/operations.go reads a single matching replica for indexed keys. The source alone does not establish healthy tail latency."
+  - "internal/service/gateway.go serves a known key without a lock and with one read from one replica."
 - req: REQ-S1-HDG-001
-  status: partial
-  p_pass: 0.6
+  status: done
+  p_pass: 0.8
   evidence:
-  - "internal/service/operations.go prefers healthy replicas and verifies the committed version. Recovery time, goodput and amplification remain unmeasured."
+  - "fetch in internal/service/quorum.go asks a second replica after 25 ms, for at most a tenth of the reads, and puts a late node last for a second."
 - req: REQ-S1-RPR-001
   status: done
-  p_pass: 0.8
+  p_pass: 0.85
   evidence:
-  - "internal/service/repair.go shares the node's 12 MB/s pacing across both directions of automatic and manual repair, including history pages."
-  - "internal/service/operations.go prevents stale installs from rolling back newer records. The wire-rate ceiling and repair duration still need measurement."
+  - "internal/service/repair.go sends all repair traffic of a node, in both directions, through one lane of 20 MB per second."
+  - "install in internal/service/replica.go never replaces a record with an older one."
 - req: REQ-S1-ALR-001
   status: done
-  p_pass: 0.8
+  p_pass: 0.85
   evidence:
-  - "internal/service/health.go sends firing and resolved events and retries failed deliveries with the same event ID."
+  - "internal/service/controller.go keeps the bytes of an alert until the webhook accepts them and sends the next alert only after that."
 - req: REQ-S1-SDK-001
   status: done
   p_pass: 0.85
   evidence:
-  - "sdk/python/s1sdk.py and sdk/java/S1Client.java enforce a shared deadline and at most two attempts, retrying only definite retryable failures."
+  - "sdk/python/s1sdk.py and sdk/java/S1Client.java share one deadline between at most two attempts, up to the last byte of the answer, and retry only definite retryable errors."
 - req: REQ-S1-SAF-001
   status: done
   p_pass: 0.8
   evidence:
-  - "internal/service/operations.go journals intents and waits for a replica quorum. engine/src/lib.rs writes value and receipt together in a synchronous RocksDB batch."
+  - "commit in internal/service/quorum.go answers after two replicas have flushed the record together with its receipt, and after the gateway has flushed its index."
+- req: REQ-S1-ORD-001
+  status: done
+  p_pass: 0.8
+  evidence:
+  - "Each gateway process has a fence of its own (claim in internal/service/gateway.go), and data nodes refuse older ones (enter in internal/service/replica.go)."
+  - "adopt in internal/service/quorum.go settles a key before the first answer about it. includes in internal/service/record.go tells the receipt of a mutation that lost its version from the others."
 - req: REQ-S1-RLY-001
   status: done
   p_pass: 0.8
   evidence:
-  - "internal/service/repair.go pages through assigned records and keyed session receipts independently, including overwritten values and tombstones."
-  - "internal/service/operations.go resolves retries by digest and original response from data replicas after gateway replacement. This evidence covers the retry logic only."
+  - "internal/service/repair.go copies records and receipts in separate passes, so a target with the newest record still gets the receipts of the earlier mutations."
+  - "recall in internal/service/quorum.go finds the original response on the data nodes when the gateway volume is new."
 - req: REQ-S1-REG-001
   status: done
   p_pass: 0.85
   evidence:
-  - "internal/service/operations.go validates requests, maintains separate namespaces and conditional versions, and accepts legacy receipts without a placement key."
+  - "validate in internal/service/record.go checks sizes, encodings and numbers. cmd/s1/main.go finishes the requests in progress before it closes the storage."
 - req: REQ-S1-OPS-001
   status: done
   p_pass: 0.85
   evidence:
-  - "build.sh uses offline dependencies. deploy.sh, scripts/local_cluster.py and selftest.sh provide inventory, local launch and JUnit entry points."
+  - "build.sh needs no network. deploy.sh, stop.sh, scripts/local_cluster.py and selftest.sh cover the inventory launch, the local cluster and the JUnit report."
 - req: REQ-S1-ALR-002
   status: done
   p_pass: 0.8
   evidence:
-  - "internal/service/health.go emits an event on a state transition and stops retrying on the first successful delivery."
+  - "An alert is sent again after an accepted delivery only if its controller is lost before a second one knows about the delivery (internal/service/controller.go)."
 - req: REQ-S1-RPR-002
   status: done
   p_pass: 0.8
   evidence:
-  - "internal/service/repair.go counts bytes read and sent. internal/service/health.go exports both directions. Agreement with independent capture remains unmeasured."
+  - "The lane in internal/service/repair.go counts the body bytes that it lets pass, separately for each direction."

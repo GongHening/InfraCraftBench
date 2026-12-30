@@ -36,7 +36,8 @@ Terms (the same definitions as in Section 3 of `task/spec.md`):
   vectors of these cards use the public dev salt; in graded runs every deployment has its own secret
   salt, so those outputs do not predict graded outputs.
 - A request is **in flight** from the moment the server has received it completely until the server
-  has sent the last byte of its response or has noticed that the client closed the connection.
+  has sent the last byte of its response or has noticed that the client closed the connection, which
+  takes at most 1000 ms (REQ-F2-CAN-001).
 - The **generation** of a request is the sequence of tokens that the device samples for it, in sampling
   order, up to and including the token that ends it (Section 6). Its tokens are the **generated tokens**.
 - The **text** of a response is the `content` of its message (non-streaming) or the concatenation of the
@@ -613,12 +614,14 @@ sampling on the device: no token is produced under its tag.
 | prompt_tokens + max_tokens over the context limit | 400 | `invalid_request_error` | `context_length_exceeded` | no | yes | shorten the prompt or lower max_tokens |
 | in-flight limit reached | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
 | model not loaded yet, or shutting down | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
-| device recovering from a DEVICE_ERROR (Section 12) | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
+| device recovering from a DEVICE_ERROR, for a request that was sent after the failure (Section 12) | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
 | device or internal failure before the status line has been sent | 500 | `internal_error` | null | yes | yes | retry (the same X-IDD-Request-Id may be reused) |
 | failure after the status line of a stream has been sent | error event in the stream | `internal_error` | null | yes | yes if no token event was sent, otherwise no | discard the partial text and retry the whole request |
 
 The server never returns a definite error when the request may have produced output for the client.
-"Definite" means that the client has received no token event for the request.
+"Definite" means that the client has received no token event for the request. The rows for a failing device
+say how an error looks, not when it is allowed: a DEVICE_ERROR is no reason to fail a request that was in
+flight (Section 12).
 
 The OpenAI strings `invalid_request_error`, `model_not_found` and `context_length_exceeded` are the same
 in every variant; the types `overloaded` and `internal_error` are the
@@ -629,7 +632,9 @@ strings of this variant.
 
 - A request is in flight from the moment the server has received it completely until the server has sent
   the last byte of its response or has noticed that the client closed the connection (Section 1). A
-  request answered with 503 stops being in flight when that answer has been sent.
+  request answered with 503 stops being in flight when that answer has been sent. A request whose client
+  has closed the connection stops being in flight at most 1000 ms after the close, whether it waits to be
+  scheduled or runs, streaming or not (REQ-F2-CAN-001).
 - The in-flight limit is 256 chat completion requests.
 - While fewer than 256 chat completion requests are in flight and the
   server is ready and not shutting down, the server MUST NOT answer a valid request with HTTP status 503
@@ -639,27 +644,25 @@ strings of this variant.
   `overloaded` and a Retry-After header within 100 ms, measured client-side by the
   grader from the moment the request was completely sent (REQ-F2-ERR-001).
 - The grader opens at most 512 concurrent chat completion requests
-  (`task/spec.md` Section 5). The requests of an overload burst are streaming requests with
-  prompt_tokens of at most 256 and max_tokens of at most 256.
+  (`task/spec.md` Section 5). The requests of an overload burst, streaming or not, have prompt_tokens of
+  at most 256 and max_tokens of at most 256.
 - While the model is not loaded, every valid request is answered within 1000 ms with HTTP status 503,
   type `overloaded` and a Retry-After header (REQ-F2-DEP-001); from 500 ms after
   SIGTERM no new request is answered with 200 (REQ-F2-OPS-001). Readiness is defined in `admin.yaml`.
 
 **How the grader judges REQ-F2-ERR-001.** The grader cannot see the server's count of requests in
 flight, so it uses its own. A chat completion request is **open at the grader** from the moment the
-grader has completely sent it until the grader has received the end of its response or has closed its
-connection. Because a request in transit is open at the grader before it is in flight at the server,
-the grader's count is never smaller than the server's, except for connections that the grader closed
-and the server has not noticed yet. The grader therefore applies the two sentences of REQ-F2-ERR-001
-only to these requests:
+grader has completely sent it until the grader has received the end of its response or, when the grader
+closes the connection before that, until 1000 ms after the close. Because a request in transit is open at
+the grader before it is in flight at the server, the grader's count is never smaller than that of a server
+that meets REQ-F2-CAN-001. The grader applies the two sentences of REQ-F2-ERR-001 only to these requests:
 
 - Sentence 1 (no 503 below the limit): a request whose sending completes while at most
-  255 other requests are open at the grader, in a test in which the
-  grader closed no connection of an unfinished non-streaming request and closed no connection of an
-  unfinished stream in the preceding 1000 ms.
+  255 other requests are open at the grader.
 - Sentence 2 (503 within 100 ms at the limit): a request whose sending completes at least 1000 ms after
-  the grader has completely sent 256 other requests that are all still open
-  at the grader 100 ms after the sending of this request has completed.
+  the grader has completely sent 256 other requests, if 100 ms after the sending of
+  this request the grader has neither received the end of the response to any of them nor closed the
+  connection of any of them.
 
 Other requests are judged by the other requirements only.
 
@@ -667,56 +670,72 @@ Other requests are judged by the other requirements only.
 <a id="device-faults"></a>
 
 The device can fail with `DEVICE_ERROR` (`simaccel.md` Section 7) at any time after the deployment has
-passed the readiness gate, also while the server is idle. All KV, blocks and sequences on the device are
-lost, and the device stays faulted until the server calls `Reset`. `HANG` and `SLOW` faults are not
-injected in this task. The outcomes the requirements accept:
+passed the readiness gate: while the server is idle, during a prefill, in the middle of long generations.
+All KV, blocks and sequences on the device are lost, and the device stays faulted until the server calls
+`Reset`. The model stays loaded through a `Reset` in this version of the device, so the times below
+contain no load time. `HANG` and `SLOW` faults are not injected in this task. The requirements ask for this:
 
-- If the device fails with DEVICE_ERROR before the server has sent the first token event of a request,
-  then the request either succeeds with a response that matches the oracle, or is answered with HTTP
-  status 500 and type `internal_error` when the status line has not been sent yet, or ends
-  with an error event as Section 8.3 specifies when it has (REQ-F2-ERR-002).
-- If the device fails with DEVICE_ERROR after the server has sent a token event of a streaming request,
-  then the stream either succeeds with a response that matches the oracle or ends with an error event as
-  Section 8.3 specifies (REQ-F2-ERR-002).
-- Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected, measured by the
-  grader from the time of the injection, and that is not in flight when a later DEVICE_ERROR is
-  injected, MUST succeed with a response that matches the oracle (REQ-F2-ERR-002).
+- Every request that is in flight at the failure and whose client keeps the connection open MUST succeed
+  with a response that matches the oracle, streaming or not, whether it waits to be scheduled, is in its
+  prefill or has generated tokens already (REQ-F2-ERR-002). To fail these requests, as step 1 of
+  `simaccel.md` Section 7.1 allows in general, is not enough in this task.
+- A stream that has carried token events before the failure goes on where it was: the token event of the
+  next token arrives at most 5000 ms after the failure, and no token event is sent twice or left out
+  (REQ-F2-ERR-002).
+- Every valid request that is sent from 30000 ms after the latest injection of a DEVICE_ERROR, measured
+  by the grader from the time of the injection, MUST succeed with a response that matches the oracle
+  (REQ-F2-ERR-002).
 - Every request sent between the injection and 30000 ms after it MUST either succeed with a response
   that matches the oracle or end before its first token event, with HTTP status 500 or 503, or with an
   error event after a status line with status 200 (REQ-F2-ERR-002).
-- Within 15000 ms after the requests that the fault interrupted or delayed have ended, the server
-  completes a short streaming request successfully again (`task/spec.md` Section 6.6).
+- Within 15000 ms after the last request that the fault interrupted or delayed has ended, the server MUST
+  again complete a streaming request with max_tokens 8 successfully (REQ-F2-ERR-003).
 - No server process exits or is restarted because of a device fault (REQ-F2-ERR-003); restarting a
   process does not clear a DEVICE_ERROR.
 
-A request that a DEVICE_ERROR interrupted MAY be retried transparently. A retry uses the same request tag
-(REQ-F2-API-004), sends the device the same seed as the interrupted attempt, and starts with a new
-prefill, because no KV survives the fault (`simaccel.md` Section 7.1). For a request with temperature
-greater than 0 and no seed, the grader takes at each position the token of the earliest production
-under the request's tag (Section 14); with the same seed and the same tokens before it, the device
-produces the same token again. A stream that has already sent token events MAY be continued after a retry: the text of the
-whole stream must then match the oracle, no token event may be sent twice or skipped, and a recomputation
-of positions whose tokens are already known samples nothing (`STEP_FLAG_NO_SAMPLE`, `simaccel.md`
-Section 3.3). Whether interrupted requests are retried is up to you; both outcomes above are compliant.
+Work that the server repeats after a failure runs under the same request tag (REQ-F2-API-004). The device
+MAY then produce a token again at a position at which it produced one before the failure. The server MUST
+NOT let it produce one after the end of the generation. Whatever is repeated, the response has one token
+event for each token of the generation, and usage counts each of them once.
+
+**How the grader judges requests that a DEVICE_ERROR interrupts.** The time of the failure is the time at
+which the device reports the fault as applied, on the clock of its log of produced tokens (`simaccel.md`
+Section 6.3).
+
+- A request counts as in flight at the failure when the grader had completely sent it at least 100 ms
+  before and had not received the end of its response. A request whose sending completed less than 100 ms
+  before the failure is judged like one that was sent after it.
+- A request with temperature greater than 0 and no seed is judged by REQ-F2-SEM-001 in place of the
+  oracle: at each position, the token of the earliest production under the request's tag counts
+  (Section 14).
+- The 5000 ms hold for every stream in flight whose first token event had arrived at the failure and
+  whose generation had not ended. If the device had produced k tokens of the generation by then, they end
+  with the arrival of the token event of token k + 1; the events of the tokens before it do not count, not
+  even those that arrive after the failure.
+- The 5000 ms are judged only when the KV cache holds all requests in flight at the failure together, that
+  is, when the sum of ⌈(prompt_tokens + max_tokens) / 16⌉ over these requests is at most
+  1344 blocks.
 
 ## 13. Cancellation
 <a id="cancellation"></a>
 
-- A client cancels a request by closing its TCP connection (FIN or RST). The grader does this at any point
-  of a request: while the request waits to be scheduled, during the prefill, in the middle of a stream,
-  and for every streaming request in flight at once. The time of the close is taken on the grading VM's
-  clock, the clock of the device's log of produced tokens (`simaccel.md` Section 6.3).
-- When the client of a streaming request closes its connection before the stream has ended, including
-  while the request still waits to be scheduled, the server MUST stop the request's generation so that no
-  token is produced under the request's tag later than 1000 ms after the close (REQ-F2-CAN-001).
-- From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag
-  (REQ-F2-CAN-001).
+- A client cancels a request, streaming or not, by closing its TCP connection (FIN or RST). The grader
+  does this at any point of a request: while the request waits to be scheduled, during the prefill, in the
+  middle of the generation, at the moment at which the device fails, and for every request in flight at
+  once. The time of the close is taken on the grading VM's clock, the clock of the device's log of produced
+  tokens (`simaccel.md` Section 6.3).
+- When the client of a request closes its connection before the response has ended, including while the
+  request still waits to be scheduled, the server MUST stop the request's generation so that no token is
+  produced under the request's tag later than 1000 ms after the close (REQ-F2-CAN-001).
+- From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag, and
+  the request MUST NOT count as in flight: another request can take its place under the in-flight limit
+  (REQ-F2-CAN-001, Section 11).
 - The blocks of a cancelled request are covered by REQ-F2-KV-003: after a flush while no request is in
   flight, the device holds no block and no sequence (`admin.yaml`).
 - A cancelled request has no response, so it has no usage and is not counted as a failure of the server.
-
-**Design freedom.** Whether the server stops the generation of a non-streaming request whose client
-closed the connection is up to you; it SHOULD do so in the same way. The grader does not test it.
+- A client that keeps its connection open and stops reading has not cancelled its request. What becomes of
+  its own response is up to you, and the server MAY close the connection; every other request is served as
+  if that client were not there (REQ-F2-ERR-003).
 
 ## 14. The oracle
 <a id="oracle"></a>
@@ -772,7 +791,7 @@ the request's tag. In graded runs the grader runs the oracle with the deployment
   `chatcmpl-` and differs between responses (Section 7); the value `1` in `Retry-After` (Section 2.2); unpaired
   surrogates in message content replaced by U+FFFD (REQ-F2-SEM-005, Section 3.1); a bounded set of tags
   for requests without `X-IDD-Request-Id` (Section 2.2); token events written without
-  waiting for later tokens (Section 8.2); cancellation of non-streaming requests (Section 13).
+  waiting for later tokens (Section 8.2).
 - The public test in `task/public_tests/` exercises a small subset of these cases.
 
 ## 17. Reserved

@@ -148,19 +148,6 @@ class Case:
             self._cache["_audit"] = records
         return self._cache["_audit"]
 
-    def events(self, role=None, event=None, job_id=None):
-        result = []
-        for row in self.audit():
-            record = row["record"]
-            if role and record.get("role") != role:
-                continue
-            if event and record.get("event") != event:
-                continue
-            if job_id and record.get("job_id") != job_id:
-                continue
-            result.append(row)
-        return result
-
     def http_records(self):
         return self.jsonl("http")
 
@@ -190,18 +177,12 @@ class Case:
     def jobs(self):
         return self.captured("jobs")
 
-    def job(self, index=0, tenant=None):
-        matches = [j for j in self.jobs() if j.get("plan_index") == index and (tenant is None or j.get("tenant") == tenant)]
-        if not matches:
-            raise Incomplete("%s: job %d not submitted/recorded" % (self.key, index))
-        return matches[0]
-
-    def faults(self, kind=None):
-        return [f for f in self.captured("faults") if kind is None or f.get("kind") == kind]
+    def faults(self):
+        return self.captured("faults")
 
 
 class Exchange:
-    """One raw HTTP exchange recorded by the evaluator's client or recording proxy."""
+    """One raw HTTP exchange recorded by the evaluator's client."""
 
     def __init__(self, record):
         self.record = record

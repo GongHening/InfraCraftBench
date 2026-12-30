@@ -180,6 +180,25 @@ type Outcome struct {
 	Result  engine.Result
 	Version uint64
 	Hint    string
+	View    ReadView
+}
+
+// ReadView carries a lower bound on the expiry clock for a confirmed
+// leader read. The zero value uses only the engine clock.
+type ReadView struct {
+	At   int64
+	node *Node
+	term uint64
+}
+
+// Valid guards a deferred lookup against a change of leadership, in
+// particular an installation that resets and reloads a follower's engine.
+func (v ReadView) Valid() bool {
+	if v.node == nil {
+		return true
+	}
+	s := v.node.status.Load()
+	return s.Role == raft.RoleLeader && s.Term == v.term
 }
 
 // ---------------------------------------------------------------- sessions

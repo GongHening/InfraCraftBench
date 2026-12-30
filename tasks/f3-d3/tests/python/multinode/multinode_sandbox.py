@@ -1,7 +1,7 @@
 """Docker service isolation and owned Linux network fault injection."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import csv
 import io
 import ipaddress
@@ -91,14 +91,26 @@ class Network:
         self.names[node] = self.tag + str(i)
         self.addresses[node] = str(self.network[2 + i])
 
+    def _inside(self, node):
+        return ["ip", "netns", "exec", self.names[node]]
+
+    def _counters(self, node):
+        """The rules of a node as the kernel dumps them, and what each commented one has matched."""
+        raw = run([*self._inside(node), "iptables-save", "-c", "-t", "filter"]).stdout
+        counters = {}
+        for line in raw.splitlines():
+            if "--comment" in line:
+                args = shlex.split(line)
+                packets, size = (int(value) for value in args[0].strip("[]").split(":"))
+                counters[args[args.index("--comment") + 1]] = {"packets": packets, "bytes": size}
+        return raw, counters
+
     def partition(self, node, install):
         """Apply a worker-only TCP partition and publish its owned rule counters."""
         if node == "controller" or node not in self.names:
             raise ValueError("the partition target must be an existing worker")
         if install == (node in self.partitions):
             raise ValueError("invalid partition transition for " + node)
-        ns = self.names[node]
-        prefix = ["ip", "netns", "exec", ns]
         tag = self.tag + "-" + node
         rules = {}
         for peer, addr in self.addresses.items():
@@ -112,29 +124,22 @@ class Network:
         counters = {}
         raw = None
         if not install:
-            raw = run([*prefix, "iptables-save", "-c", "-t", "filter"]).stdout
-            for line in raw.splitlines():
-                if "--comment" not in line:
-                    continue
-                args = shlex.split(line)
-                comment = args[args.index("--comment") + 1]
-                if comment in rules:
-                    packets, size = (int(value) for value in args[0].strip("[]").split(":"))
-                    counters[comment] = {"packets": packets, "bytes": size}
+            raw, counted = self._counters(node)
+            counters = {comment: count for comment, count in counted.items() if comment in rules}
             if counters.keys() != rules.keys():
                 raise RuntimeError("kernel counter dump omitted partition rules for " + node)
         # iptables-restore applies both directions for every peer in one filter
         # transaction, so the recorded timestamps bound a single kernel action.
         action = "-I" if install else "-D"
         transaction = "*filter\n" + "".join(f"{action} {rule}\n" for rule in rules.values()) + "COMMIT\n"
-        run([*prefix, "iptables-restore", "-w", "--noflush"], input=transaction)
+        run([*self._inside(node), "iptables-restore", "-w", "--noflush"], input=transaction)
         at_ns = time.monotonic_ns()
         if install:
             self.partitions[node] = at_ns
             installed_ns = at_ns
         else:
             installed_ns = self.partitions.pop(node)
-        return {"at_ns": at_ns, "installed_ns": installed_ns, "node": node, "netns": ns,
+        return {"at_ns": at_ns, "installed_ns": installed_ns, "node": node, "netns": self.names[node],
                 "transaction": transaction, "raw_rule_counters": raw, "counters": counters,
                 "dropped_packets": sum(counter["packets"] for counter in counters.values())}
 
@@ -142,27 +147,41 @@ class Network:
         """Hold the documented launch endpoint independently of the HTTP verb."""
         if node == "controller" or node not in self.names:
             raise ValueError("the hold target must be an existing worker")
-        prefix = ["ip", "netns", "exec", self.names[node]]
         tag = self.tag + "-hold-" + node
         rule = ["INPUT", "-s", self.addresses["controller"], "-p", "tcp", "--dport", str(port),
                 "-m", "string", "--algo", "kmp", "--string", " /launch",
                 "-m", "comment", "--comment", tag, "-j", "DROP"]
-        counters = None
-        if not install:
-            counters = run([*prefix, "iptables-save", "-c", "-t", "filter"]).stdout
-        action = "-I" if install else "-D"
-        run([*prefix, "iptables", "-w", action, *rule])
-        at_ns = time.monotonic_ns()
-        dropped = 0
-        if counters:
-            for line in counters.splitlines():
-                if "--comment" not in line:
-                    continue
-                args = shlex.split(line)
-                if args[args.index("--comment") + 1] == tag:
-                    dropped = int(args[0].strip("[]").split(":")[0])
-        return {"at_ns": at_ns, "node": node, "netns": self.names[node],
-                "rule": rule, "raw_rule_counters": counters, "dropped_packets": dropped}
+        raw, counters = (None, {}) if install else self._counters(node)
+        run([*self._inside(node), "iptables", "-w", "-I" if install else "-D", *rule])
+        return {"at_ns": time.monotonic_ns(), "node": node, "netns": self.names[node], "rule": rule,
+                "raw_rule_counters": raw, "dropped_packets": counters.get(tag, {"packets": 0})["packets"]}
+
+    @contextmanager
+    def redirect_launches(self, source, endpoints, port):
+        """Route this node's participant connections to the evaluator's loopback listener.
+
+        Only the advertised worker endpoints of this network are eligible. The relay
+        runs as the evaluator, so its own onward connections bypass the UID match.
+        """
+        if source not in ("controller", "preflight") or not endpoints:
+            raise ValueError("expected a controller and local worker endpoints")
+        rules = []
+        for name, (address, service) in endpoints.items():
+            if (self.addresses[name] != address or not 0 < service <= 65535
+                    or name not in (NODE_IDS[1:] if source == "controller" else ("preflight",))):
+                raise ValueError("launch destination outside this deployment")
+            rules.append(f"OUTPUT -p tcp -d {address} --dport {service} -m owner --uid-owner {UID_BASE + APP_UID} "
+                         f"-m comment --comment {self.tag}-launch-{name} -j REDIRECT --to-ports {port}")
+
+        def apply(action):
+            table = "*nat\n" + "".join(f"{action} {rule}\n" for rule in rules) + "COMMIT\n"
+            run([*self._inside(source), "iptables-restore", "-w", "--noflush"], input=table)
+
+        apply("-I")
+        try:
+            yield
+        finally:
+            apply("-D")
 
     def __exit__(self, *exc):
         self.clean.close()

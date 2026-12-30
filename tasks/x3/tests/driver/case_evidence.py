@@ -42,17 +42,6 @@ def candidate_job(plan, exchanges):
     return {'job_id': live['job_id'], 'tenant': live['tenant'], 'spec': spec, 'plan_index': expected['plan_index']}
 
 
-def commands(capture, root):
-    receipt = json.loads((capture / 'sdk-live-runs.json').read_text())
-    for row in receipt['sdk_runs']:
-        for field in ('frames_sent', 'frames_received'):
-            row[field] = artifact(root, capture / row[field])
-    for row in receipt['cli_runs']:
-        for field in ('stdout', 'stderr'):
-            row[field] = artifact(root, capture / row[field])
-    return receipt
-
-
 def processes(path):
     for row in jsonl(path):
         record = {key: row[key] for key in ('at_ns', 'node', 'pod', 'pid')}
@@ -81,22 +70,12 @@ def logs(path):
                    'line_b64': base64.b64encode(line[match.end():].rstrip(b'\n')).decode()}
 
 
-def faults(capture, plan, exchanges):
-    family = plan['family']
+def faults(capture, plan):
     authored = plan['faults']
     if not authored:
         return []
-    if family == 'tenancy':
-        actions = [json.loads((capture / 'tenant-fault.json').read_text())]
-    else:
-        actions = list(jsonl(capture / f'{family.split("_")[0]}-fault-actions.jsonl'))
-    if family == 'reward_faults':
-        by_name = {name: row['end_ns'] for row in actions for name in row['action']}
-        resumed, = [row['start_ns'] for row in exchanges if row['id'] == 'op.resume.reward']
-        return [{'id': row['id'], 'kind': row['kind'], 'applied_ns': by_name.get(row['id']),
-                 'cleared_ns': by_name.get('clear-' + row['id']),
-                 **({'resumed_ns': resumed} if row['id'] == 'rw-fatal' else {})} for row in authored]
-    by_name = {row['id']: row for row in actions}
+    actions = complete_lines(capture / f'{plan["family"].split("_")[0]}-fault-actions.jsonl')
+    by_name = {row['id']: row for row in jsonl(actions)}
     result = []
     for expected in authored:
         name = expected['id']
@@ -175,26 +154,17 @@ def collect_case(root, case_dir, plan):
             raise ValueError(f'{len(paths)} of {AUDITED_WORKERS} audit captures')
         return sorted((row for path in paths for row in jsonl(complete_lines(path))), key=lambda row: row['at_ns'])
 
-    if family == 'sdk_live':
-        result.update(commands(capture, root))
-    elif family in ('api', 'tenancy'):
+    if family == 'tenancy':
         keep('jobs', lambda: valid_jobs(json.loads((capture / 'jobs.json').read_text())))
     else:
         keep('jobs', lambda: valid_jobs([candidate_job(plan, exchanges)]))
-    keep('faults', lambda: faults(capture, plan, exchanges))
+    keep('faults', lambda: faults(capture, plan))
     if plan.get('baseline'):
         keep('baseline', lambda: json.loads((capture / 'baseline.json').read_text()))
     keep('audit', lambda: lines('audit', audit('*.audit.jsonl')))
     keep('audit_rejections', lambda: lines('audit_rejections', audit('*.audit.rejected.jsonl')))
 
-    def pods():
-        rows = jsonl(capture / 'pods.observed.jsonl')
-        if family == 'deploy':
-            up = timing['up_ended_ns']
-            rows = (row for row in rows if up <= row['at_ns'] <= up + 60_000_000_000)
-        return lines('pods', rows)
-
-    keep('pods', pods)
+    keep('pods', lambda: lines('pods', jsonl(capture / 'pods.observed.jsonl')))
     observed = {'resources': 'resources.observed.jsonl', 'file_access': 'file-access.observed.jsonl',
                 'reward_log': 'eval-artifacts/reward.jsonl', 'ostore_log': 'eval-artifacts/ostore.jsonl',
                 'otlp': 'eval-artifacts/otlp.jsonl'}

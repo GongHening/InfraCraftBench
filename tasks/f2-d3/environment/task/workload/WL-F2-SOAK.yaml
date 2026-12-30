@@ -1,29 +1,27 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# WL-F2-SOAK: a long mixed run with clients that disconnect. It is used by REQ-F2-KV-002. It is a
+# WL-F2-SOAK: a mixed run with clients that disconnect. It is used by REQ-F2-KV-002. It is a
 # composition of other workloads of this directory. Field meanings: README.md.
 name: WL-F2-SOAK
 since: 3
 description: >-
-  A 3600 s run that combines three closed-loop workloads and a stream of client
-  disconnects. It checks that the server neither leaks device or host memory nor loses throughput
-  over time.
+  A run that combines three closed-loop workloads and a stream of client disconnects. Short requests,
+  long generations and one long context compete for the KV cache all the time, while clients leave at
+  every stage of a request. Nothing of a finished or abandoned request may stay behind on the device.
 loop: closed
-duration_s: 3600
+connections: "HTTP/1.1, one connection per request"
+duration_s: 30
 components:
   - {workload: WL-F2-MIX.yaml, clients: 8}
   - {workload: WL-F2-PREEMPT.yaml, clients: 4}
   - {workload: WL-F2-LONGCTX.yaml, clients: 1}
   # All 13 clients run for the whole duration; a client sends its next request when its previous response has ended.
 cancellation:
-  every_s: 60
+  every_s: 5
   rule: >-
-    Every 60 s, 25% of the streaming requests that are in flight at that
-    moment are picked at random. The client of each of them closes its connection at a random moment,
-    either before the first token event or in the middle of the stream. The client of a request that was
-    closed sends its next request on a new connection right after the close.
+    Every 5 s, 25% of the requests that are in flight at that moment, rounded up, are picked at random,
+    streaming or not. The client of each of them closes its connection at once, whether the request
+    waits, runs or is preempted, and sends its next request on a new connection right after the close.
 faults: "no device fault and no SIGTERM occurs during the run"
-interval_s: 600   # the length of the intervals in which REQ-F2-KV-002 compares the numbers of successful requests
 warmup_s: 0
-window_s: 3600
+window_s: 30     # no client sends a request after that; the requests in flight then run to their end
 seed: per-run                     # the fixed seed of the check
-

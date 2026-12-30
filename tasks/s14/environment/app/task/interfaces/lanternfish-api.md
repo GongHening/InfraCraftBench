@@ -11,10 +11,11 @@ listed in §7. Every address of `llm` serves the whole deployment.
   401 `invalid_api_key`; a revoked key is 401 `key_revoked`.
 - `X-LF-Request-Id` (optional request header): 1 to 64 characters of `[A-Za-z0-9._:-]`. When it is
   absent the gateway generates `lf-` followed by 32 lowercase hex digits. The value is echoed in
-  the response header `X-LF-Request-Id`, keys the ledger row and the audit record, and is forwarded
-  unchanged to the engine (`engine-transport.md`).
+  the response header `X-LF-Request-Id`, recorded in the ledger row and the audit record, and
+  forwarded unchanged to the engine (`engine-transport.md`). Clients choose it, so it need not be
+  unique: a request with an ID that was used before is a new completion with its own ledger row.
 - `X-LF-Definite: true` on an error response states that the request had no effect: no engine
-  accepted it, it produced no device work and will never be billed. Only such responses
+  executed it, it produced no device work and will never be billed. Only such responses
   may be retried by a client (`sdk.md`).
 - `Retry-After` (integer seconds, 1 to 60) accompanies every 429 and 503.
 - Tenant identifiers are signed 64-bit integers. In JSON bodies they are JSON integers with the

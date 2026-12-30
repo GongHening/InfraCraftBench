@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from urllib.parse import urlsplit
 import http.client
-import uuid
 
+from jobs import cancelled, require_dataset
 from journal import change, encoded
 from lease import APIError
 from store import mutation, object_name
@@ -48,7 +48,13 @@ class Conflicts:
         self.lease = lease
         self.replica = replica
         self.store = store
-        self.journal.db.execute("CREATE TABLE IF NOT EXISTS conflicts (id TEXT PRIMARY KEY, source BLOB NOT NULL)")
+        # An id begins with the id of the event. If the region that had acknowledged a change takes over again
+        # before it was resynchronised, the event is part of the lineage after all and the change no conflict.
+        self.journal.db.executescript("""
+            CREATE TABLE IF NOT EXISTS conflicts (id TEXT PRIMARY KEY, source BLOB NOT NULL);
+            CREATE VIEW IF NOT EXISTS lost AS SELECT id, source FROM conflicts
+                WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id=substr(conflicts.id, 1, 64));
+        """)
 
     def record(self, events):
         with self.journal.transaction():
@@ -62,16 +68,19 @@ class Conflicts:
                 self.journal.db.execute("INSERT OR IGNORE INTO conflicts VALUES (?,?)",
                                         (record["id"], encoded({"record": record, "update": update})))
 
+    def sources(self):
+        return [json.loads(row) for row, in self.journal.db.execute("SELECT source FROM lost ORDER BY id")]
+
     def documents(self):
-        result = []
         with self.journal.lock:
-            for row, in self.journal.db.execute("SELECT source FROM conflicts ORDER BY id"):
-                original = json.loads(row)["record"]
-                result.append(self.lookup(original["id"], original))
-        return result
+            return [self.lookup(source["record"]["id"], source["record"]) for source in self.sources()]
 
     def open_count(self):
-        return sum(row["state"] == "open" for row in self.documents())
+        with self.journal.lock:
+            return self.journal.db.execute("""
+                SELECT COUNT(*) FROM lost WHERE NOT EXISTS (
+                    SELECT 1 FROM changes WHERE tenant=? AND space='resolutions' AND key=lost.id)
+            """, (SCOPE,)).fetchone()[0]
 
     def lookup(self, identity, default):
         try:
@@ -101,7 +110,7 @@ class Conflicts:
             raise APIError("BAD_REQUEST")
         with self.journal.lock:
             epoch = self.lease.guard()
-            source = self.journal.db.execute("SELECT source FROM conflicts WHERE id=?", (identity,)).fetchone()
+            source = self.journal.db.execute("SELECT source FROM lost WHERE id=?", (identity,)).fetchone()
             if source is None:
                 raise APIError("NOT_FOUND")
             source = json.loads(source[0])
@@ -113,21 +122,51 @@ class Conflicts:
         if action == "reapply" and entry["kind"] == "object":
             self.download(value["sha256"])
 
-        with self.journal.transaction():
-            self.lease.guard(epoch)
+        with self.journal.mutation(self.lease, epoch):
             current = self.lookup(identity, entry)
             if current["state"] != "open":
                 return current
+            changes = []
             if action == "reapply":
                 status, body, updates, blobs = self.reapply(entry, update, epoch)
                 event = self.journal.make_event(epoch, entry["tenant"], None, None, status, body, updates, blobs, None)
                 self.journal.append(event)
+                changes.append(change("replacements", identity, body))
             resolved = {**entry, "state": "reapplied" if action == "reapply" else "discarded"}
-            event = self.journal.make_event(epoch, SCOPE, None, None, 200, resolved,
-                                            [change("resolutions", identity, resolved)], [], None)
-            self.journal.append(event)
-            self.lease.guard(epoch)
+            changes.append(change("resolutions", identity, resolved))
+            self.journal.append(self.journal.make_event(epoch, SCOPE, None, None, 200, resolved, changes, [], None))
             return resolved
+
+    def replacement(self, tenant, kind, **identity):
+        """What an item of the lost lineage became when it was reapplied, or None if it is not in conflict.
+
+        An entry may refer to an item that only the lost lineage acknowledged. That item exists here once its
+        own entry has been reapplied. Objects and versions then have a new identity.
+        """
+        for source in self.sources():
+            record, value = source["record"], source["update"]["value"]
+            if (record["tenant"], record["kind"]) != (tenant, kind) or not identity.items() <= record.items():
+                continue
+            if kind == "job" and value["state"] != "PENDING":
+                continue    # a cancellation, which created nothing
+            try:
+                return self.journal.get(SCOPE, "replacements", record["id"])
+            except APIError as error:
+                if error.code != "NOT_FOUND":
+                    raise
+                raise APIError("CONFLICT", depends_on=record["id"]) from error
+        return None
+
+    def current_object(self, tenant, reference):
+        replaced = self.replacement(tenant, "object", version_id=reference["version_id"])
+        if replaced is not None:
+            return replaced
+        try:
+            return self.store.file(tenant, reference)
+        except APIError as error:
+            if error.code != "NOT_FOUND":
+                raise
+            raise APIError("BLOB_MISSING", missing=[reference["key"]]) from error
 
     def reapply(self, entry, update, epoch):
         kind, tenant, value = entry["kind"], entry["tenant"], update["value"]
@@ -136,9 +175,10 @@ class Conflicts:
             space, key = object_name(entry["namespace"], entry["key"])
             return mutation(200, row, [change(space, key, row)], [row["sha256"]])
         if kind == "delete":
-            space, key = object_name(entry["namespace"], entry["key"])
-            return mutation(200, entry, [change(space, key, None)])
+            return self.store.deletion(entry["namespace"], entry["key"], entry["version_id"], epoch)
         if kind == "alias":
+            model, _, number = value["ref"].rpartition("@")
+            replaced = self.replacement(tenant, "version", model=model, version=int(number))
             try:
                 current = self.journal.get(tenant, "aliases", value["alias"])
                 previous = current["ref"]
@@ -147,15 +187,19 @@ class Conflicts:
                     raise
                 previous = None
             return self.store.prepare(tenant, "PUT", "/api/v1/registry/aliases/" + value["alias"],
-                                      encoded({"ref": value["ref"], "expected_ref": previous}), {}, epoch)
+                                      encoded({"ref": replaced["ref"] if replaced else value["ref"],
+                                               "expected_ref": previous}), {}, epoch)
         if kind == "version":
-            manifest = next((obj for obj in value["objects"] if obj["sha256"] == value["manifest_sha256"]), None)
-            if manifest is None:
-                raise APIError("BLOB_MISSING", missing=[value["manifest_sha256"]])
-            return self.store.create_version(tenant, value["model"], {
-                "native_release": value["native_release"], "adapter": value["adapter"], "manifest": manifest}, epoch)
-        if kind == "job":
-            row = {**value, "id": uuid.uuid4().hex, "epoch": str(epoch), "state": "PENDING",
-                   "region": self.lease.region}
+            # The release was verified when the version was created, and its objects keep their content.
+            objects = [self.current_object(tenant, reference) for reference in value["objects"]]
+            return self.store.new_version(tenant, value["model"], value["native_release"], value["adapter"],
+                                          value["manifest_sha256"], objects, epoch)
+        if kind == "job" and value["state"] == "PENDING":    # its submission
+            require_dataset(self.store, tenant, value["dataset"])
+            row = {**value, "epoch": str(epoch), "region": self.lease.region}
             return mutation(201, row, [change("jobs", row["id"], row)])
+        if kind == "job":    # its cancellation
+            self.replacement(tenant, "job", job_id=value["id"])
+            row = cancelled(self.journal.get(tenant, "jobs", value["id"]), epoch)
+            return mutation(200, row, [change("jobs", row["id"], row)])
         raise APIError("BAD_REQUEST")

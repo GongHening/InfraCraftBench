@@ -1,13 +1,14 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 //! lf-engine: one process per device node. Serves the private dispatch protocol of the gateways
-//! (`POST /v1/generate`), health, metrics and an operator view of the prefix cache.
+//! (`POST /v1/generate`), health and metrics.
 
 mod cache;
-mod catalog;
 mod device;
 mod http;
 mod json;
 mod metrics;
+mod policy;
+mod queue;
 mod sched;
 
 use std::io::{BufReader, Write};
@@ -52,6 +53,9 @@ fn main() {
         cfg.node, summary.kv_blocks_total, summary.block_tokens, summary.max_context
     );
     metrics.set_device(summary.kv_blocks_total, summary.block_tokens);
+    if !cfg.control_url.is_empty() {
+        policy::watch(&cfg.control_url, &cfg.internal_token, tx.clone());
+    }
     let listener = match TcpListener::bind(&cfg.listen) {
         Ok(listener) => listener,
         Err(error) => {
@@ -74,21 +78,27 @@ fn main() {
     }
 }
 
-fn error_body(code: &str, message: &str) -> String {
-    format!("{{\"error\":{{\"code\":{},\"message\":{}}}}}", json::quote(code), json::quote(message))
+/// Answer with an error. Every status but 500 vouches that the request had no effect on the device.
+fn fail(writer: &mut TcpStream, status: u16, code: &str, message: &str) -> std::io::Result<()> {
+    let body = format!(
+        "{{\"error\":{{\"code\":{},\"message\":{},\"definite\":{}}}}}",
+        json::quote(code),
+        json::quote(message),
+        status != 500
+    );
+    http::respond(writer, status, "application/json", body.as_bytes())
 }
 
 fn serve(stream: TcpStream, ctx: Context) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    // Every line of a stream is a message of its own.
+    stream.set_nodelay(true)?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let request = match http::read_request(&mut reader) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(()),
-        Err(error) => {
-            let body = error_body("invalid_request", &error.to_string());
-            return http::respond(&mut writer, 400, "application/json", body.as_bytes());
-        }
+        Err(error) => return fail(&mut writer, 400, "invalid_request", &error.to_string()),
     };
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/healthz") => http::respond(&mut writer, 200, "text/plain", b"ok"),
@@ -98,7 +108,7 @@ fn serve(stream: TcpStream, ctx: Context) -> std::io::Result<()> {
             http::respond(&mut writer, 200, "text/plain; version=0.0.4", body.as_bytes())
         }
         ("POST", "/v1/generate") => generate(&mut writer, &request, &ctx),
-        _ => http::respond(&mut writer, 404, "application/json", error_body("not_found", "no such route").as_bytes()),
+        _ => fail(&mut writer, 404, "not_found", "no such route"),
     }
 }
 
@@ -106,10 +116,6 @@ fn valid_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 64
         && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@=+-".contains(&b))
-}
-
-fn bad_request(writer: &mut TcpStream, message: &str) -> std::io::Result<()> {
-    http::respond(writer, 400, "application/json", error_body("invalid_request", message).as_bytes())
 }
 
 fn parse_request(request: &http::HttpRequest) -> Result<Request, String> {
@@ -131,68 +137,52 @@ fn parse_request(request: &http::HttpRequest) -> Result<Request, String> {
         return Err("messages must not be empty".to_string());
     }
     let lf = body.get("lf");
-    let prompt_ref = match lf.get("prompt_ref").text() {
-        "" => None,
-        value => Some(value.to_string()),
-    };
     let tenant = match lf.get("tenant_id") {
         json::Value::Num(s) => s.parse::<i64>().ok().filter(|id| *id > 0),
         _ => None,
     }.ok_or_else(|| "tenant_id must be a positive signed 64-bit integer".to_string())?;
+    let version = lf.get("prompt_version").text().parse::<u64>().unwrap_or(0);
+    let shared = if version > 0 && lf.get("shared_opt_in").as_bool(false) {
+        Some((lf.get("prompt_ref").text().to_string(), version))
+    } else {
+        None
+    };
     Ok(Request {
         tag,
-        request_id: lf.get("request_id").text().to_string(),
         tenant: tenant as u64,
         messages,
         max_tokens: body.get("max_tokens").number(64.0) as u32,
         temperature: body.get("temperature").number(1.0) as f32,
         top_p: body.get("top_p").number(1.0) as f32,
         seed: body.get("seed").text().parse::<i64>().unwrap_or(0) as u64,
-        shared: prompt_ref.zip(lf.get("prompt_version").text().parse::<u64>().ok())
-            .filter(|(_, version)| *version > 0 && lf.get("shared_opt_in").as_bool(false)),
+        shared,
     })
-}
-
-fn reject_overload(writer: &mut TcpStream, message: &str) -> std::io::Result<()> {
-    let body = format!(
-        "{{\"error\":{{\"code\":\"overloaded\",\"message\":{},\"definite\":true}}}}",
-        json::quote(message)
-    );
-    http::respond(writer, 503, "application/json", body.as_bytes())
 }
 
 fn generate(writer: &mut TcpStream, request: &http::HttpRequest, ctx: &Context) -> std::io::Result<()> {
     if !ctx.internal_token.is_empty() && request.header("x-lf-internal-token") != Some(ctx.internal_token.as_str()) {
-        return http::respond(writer, 401, "application/json",
-                             error_body("invalid_api_key", "invalid internal token").as_bytes());
+        return fail(writer, 401, "invalid_api_key", "invalid internal token");
     }
     let req = match parse_request(request) {
         Ok(req) => req,
-        Err(message) => return bad_request(writer, &message),
+        Err(message) => return fail(writer, 400, "invalid_request", &message),
     };
     let (reply_tx, reply_rx) = mpsc::channel::<Event>();
     if ctx.tx.send(Command::Generate(req, reply_tx)).is_err() {
-        return reject_overload(writer, "scheduler stopped");
+        return fail(writer, 503, "overloaded", "scheduler stopped");
     }
     match reply_rx.recv() {
-        Ok(Event::Start { prompt_tokens, cached_blocks, shared_cached_blocks, cache_owner }) => {
+        Ok(Event::Started { prompt_tokens, cached_blocks, shared_cached_blocks }) => {
             http::start_stream(writer, "application/x-ndjson")?;
             let line = format!(
-                "{{\"kind\":\"start\",\"prompt_tokens\":{},\"cached_blocks\":{},\"shared_cached_blocks\":{},\"cache_owner\":{},\"block_tokens\":{}}}\n",
-                prompt_tokens, cached_blocks, shared_cached_blocks, cache_owner, ctx.block_tokens
+                "{{\"kind\":\"start\",\"prompt_tokens\":{},\"cached_blocks\":{},\"shared_cached_blocks\":{},\"block_tokens\":{}}}\n",
+                prompt_tokens, cached_blocks, shared_cached_blocks, ctx.block_tokens
             );
             writer.write_all(line.as_bytes())?;
-            writer.flush()?;
         }
-        Ok(Event::Error { status: 503, code: "overloaded", message }) => {
-            return reject_overload(writer, &message);
-        }
-        Ok(Event::Error { status, code, message }) => {
-            return http::respond(writer, status, "application/json", error_body(code, &message).as_bytes());
-        }
-        Ok(_) | Err(_) => {
-            return http::respond(writer, 500, "application/json", error_body("internal", "scheduler protocol").as_bytes());
-        }
+        Ok(Event::Refused { status, code, message }) => return fail(writer, status, code, &message),
+        Ok(Event::Failed { message }) => return fail(writer, 500, "internal", &message),
+        Ok(_) | Err(_) => return fail(writer, 500, "internal", "scheduler protocol"),
     }
     for event in reply_rx.iter() {
         let (line, last) = match event {
@@ -200,25 +190,19 @@ fn generate(writer: &mut TcpStream, request: &http::HttpRequest, ctx: &Context) 
                 format!("{{\"kind\":\"token\",\"index\":{},\"token_id\":{},\"text\":{}}}\n", index, token_id, json::quote(&text)),
                 false,
             ),
-            Event::Done { prompt_tokens, completion_tokens, finish_reason, hit_blocks, cache_owner } => (
+            Event::Done { prompt_tokens, completion_tokens, finish_reason } => (
                 format!(
-                    "{{\"kind\":\"done\",\"prompt_tokens\":{},\"completion_tokens\":{},\"finish_reason\":{},\"cache\":{{\"hit_blocks\":{},\"owner_tenant\":{}}}}}\n",
+                    "{{\"kind\":\"done\",\"prompt_tokens\":{},\"completion_tokens\":{},\"finish_reason\":{}}}\n",
                     prompt_tokens,
                     completion_tokens,
-                    json::quote(finish_reason),
-                    hit_blocks,
-                    cache_owner
+                    json::quote(finish_reason)
                 ),
                 true,
             ),
-            Event::Error { status, code, message } => (
-                format!("{{\"kind\":\"error\",\"status\":{},\"code\":{},\"message\":{}}}\n", status, json::quote(code), json::quote(&message)),
-                true,
-            ),
-            Event::Start { .. } => continue,
+            Event::Failed { message } => (format!("{{\"kind\":\"error\",\"message\":{}}}\n", json::quote(&message)), true),
+            Event::Started { .. } | Event::Refused { .. } => continue,
         };
         writer.write_all(line.as_bytes())?;
-        writer.flush()?;
         if last {
             break;
         }

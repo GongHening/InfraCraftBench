@@ -44,7 +44,7 @@ REGION_NOT_PRIMARY even for a known key.
 
 Every error response has the body
 `{"error":{"code":C,"message":M,"definite":B,"retryable":B,"region":R,"epoch":E}}` and, where stated, extra
-members. `definite: true` means the request had no effect and never will. `retryable` says whether the same
+members in `error`. `definite: true` means the request had no effect and never will. `retryable` says whether the same
 request may succeed later (possibly in another region). Messages contain no credential and no tenant data.
 
 | Status | `code` | definite | retryable | Extra members and meaning |
@@ -54,9 +54,9 @@ request may succeed later (possibly in another region). Messages contain no cred
 | 403 | PERMISSION_DENIED | true | false | wrong principal class or foreign explicit scope |
 | 404 | NOT_FOUND | true | false | unknown or foreign implicit resource (identical body for both) |
 | 404 | VERSION_NOT_IN_REGION | true | true | pinned model version not visible in this region; `ref` |
-| 409 | CONFLICT | true | false | compare-and-swap or idempotency mismatch; `current` where applicable |
+| 409 | CONFLICT | true | false | compare-and-swap or idempotency mismatch, `current` where applicable; a `reapply` that depends on another conflict (section 9), `depends_on` |
 | 409 | EPOCH_MISMATCH | true | false | `expected_epoch` differs; `epoch` is the current one |
-| 409 | SWITCHOVER_PRECONDITION | true | true | target unhealthy or lag above `max_lag_ms`; `reason` |
+| 409 | SWITCHOVER_PRECONDITION | true | true | target unhealthy or lag above `max_lag_ms`; `reason`, a nonempty text |
 | 409 | RESYNC_INCOMPLETE | true | true | failback before conflicts are resolved and the region caught up |
 | 409 | PRIMARY_ALIVE | true | false | manual failover while the current lease is valid |
 | 413 | PAYLOAD_TOO_LARGE | true | false | body above the limit of the endpoint |
@@ -121,13 +121,17 @@ reads from its replica. Checkpoint members are objects of the job's tenant in na
 | `GET /api/v1/registry/models/{model}/versions/{n}` | none | 200 version record |
 | `GET /api/v1/registry/models/{model}/versions` | none | 200 `{"versions":[records]}` |
 
-Model names: `[a-z0-9-]{1,32}`. Version record: `{"model","version":n,"ref":"<model>@<n>","native_release",
+Model names: `[a-z0-9-]{1,32}`, not only the `registry_models` of `models.json`; a model can have versions of any
+listed release. Version record: `{"model","version":n,"ref":"<model>@<n>","native_release",
 "adapter","manifest_sha256","objects":[{"namespace","key","version_id","sha256","bytes"}],"epoch"}`. The manifest
 object is a SimAccel `MANIFEST.json` (`simaccel.md` section 3.8); its files are the objects `<dir>/<name>` where
 `<dir>` is the manifest key's directory; the manifest object itself may have any name. `native_release` and
-`adapter` must belong to `models.json` and match the manifest's `release`/`base`. Version numbers start at 1 per model and increase by one per
-creation in the lineage of the current epoch. A creation with a new `Idempotency-Key` always makes a new version, also
-for a manifest that an earlier version already references.
+`adapter` must belong to `models.json` and match the manifest's `release`/`base`. A creation with a new
+`Idempotency-Key` always makes a new version, also for a manifest that an earlier version already references.
+
+Version numbers are per tenant and model, start at 1 and stay below 10^9. In epoch 1 they increase by one per
+creation. In a later epoch a creation gets a higher number than every version it can see, and the numbers may skip:
+a reference that any region acknowledged in an earlier epoch never denotes other content (REQ-X5-REG-003).
 
 ## 6. Registry: aliases
 
@@ -157,6 +161,9 @@ work of the request uses the request tag `<tenant>/<X-IDD-Request-Id>`, includin
 
 This task differs from the generic cards `simaccel.md` and `tokenizer.md` in these points:
 
+- An injected device fault stands for broken hardware and lasts until the evaluator ends it. `Reset` belongs to the
+  start-up of a platform (`simaccel.md` section 7.2); a platform never calls it because of a fault, so step 3 of
+  section 7.1 and the `Reset` of section 7.3 do not apply. After a DEVICE_ERROR the evaluator itself resets the device.
 - The request tag is `<tenant>/<X-IDD-Request-Id>`, not the bare header value of `simaccel.md` section 6.1. The other
   tag rules of that section hold, including the prefix `sys:` for warm-up and health probes.
 - There is no `openai-subset.md`. This section is the HTTP API, and its limits on `stop` are the ones those cards
@@ -221,9 +228,17 @@ Switchover states: PENDING, DRAINING, TRANSFERRING, COMPLETED, ABORTED. They onl
 COMPLETED and ABORTED are final. The switchover and failback calls may be sent to either region, and
 `GET /geo/v1/switchovers/{id}` answers for the same id in either region. The 202 body repeats `to` and
 `expected_epoch` of the request, names the current primary as `from`, and has the state `DRAINING`: the source refuses
-new mutations by the time the response is sent, and the response is sent before the witness transfer. A refused call leaves the epoch, the primary, the applied position and
-the negotiated format unchanged. `rpo_bound_ms` in the status document equals the policy's value. `POST /geo/v1/failover` promotes `to` only if the current holder's lease has ended
-(otherwise 409 PRIMARY_ALIVE); if `to` already is primary in a newer epoch it returns 200 with that epoch.
+new mutations by the time the response is sent, and the response is sent before the witness transfer. A refused call
+leaves the epoch, the primary, the applied position and the negotiated format unchanged. An ABORTED switchover has a
+nonempty `reason` and `new_epoch` null.
+
+`POST /geo/v1/failover` promotes `to` only if the current holder's lease has ended (otherwise 409 PRIMARY_ALIVE); if
+`to` already is primary in a newer epoch it returns 200 with that epoch. `rpo_bound_ms` in the status document equals
+the policy's value.
+
+The current primary resolves conflicts. A `reapply` whose mutation refers to something that another conflict of the
+list created is 409 CONFLICT while that conflict is open and after it was discarded; `depends_on` is its `id`. The
+refused call changes nothing (`dr-semantics.md` section 5).
 
 ## 10. Health
 

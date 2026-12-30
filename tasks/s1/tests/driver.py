@@ -35,24 +35,33 @@ import generate
 from history import SearchTimeout, check_history
 from runtime import (CONTROLS, DATA, DOCKER, LABELS, QUIET, RUN_LABEL, SANDBOX, SOCKET_ROOT, STATE_ROOT,
                      Cluster, NotReady, Turn, VirtualDisk, docker, json_out, start, write)
+import control
+import interrupt
+import relay
 import scenario
 import score
-import relay
 from traffic import sha256
 
 PROFILE = json.loads((TESTS/"profile.json").read_text())
 PERFORMANCE = json.loads((TESTS/"performance.json").read_text())
-PLANS = (*scenario.FAULT_LENGTH, "relay")
 TOOLCHAIN = "cb-s1-rocks:dev"
 SUITE = ("BLD-001", "REG-001", "SDK-001")
 CODES = [code for row in PROFILE["checks"] if (code := row["id"].removeprefix("S1-")) not in SUITE]
+# The plans with the scheduled load, and those that a module of their own drives and judges.
+LOADED = tuple(scenario.FAULT_LENGTH)
+SCRIPTED = {"relay":relay, "control":control, "interrupt":interrupt}
+PLANS = (*LOADED, *SCRIPTED)
+# The checks that each plan decides.
+DECIDES = {plan:module.CODES for plan, module in SCRIPTED.items()}
+LOAD_CODES = tuple(code for code in CODES if code not in sum(DECIDES.values(),()))
+DECIDES.update(dict.fromkeys(LOADED,LOAD_CODES))
 WORKERS = 3                 # trials that run at the same time
 NETWORKS_PER_TRIAL = 6
 # Which checks rest on the actions of a load trial. A failed action costs these and no others.
 RELIES = {
     "load": ("ISO-001", "SLO-001", "HDG-001", "SAF-001"),
     "health": ("OBS-001", "DET-001", "DET-002", "ISO-001", "HDG-001", "RPR-001", "ALR-001"),
-    "fault": tuple(code for code in CODES if code != "SLO-001"),
+    "fault": tuple(code for code in LOAD_CODES if code != "SLO-001"),
     "repair": ("RPR-001",),
     "races": ("SAF-001",),
 }
@@ -244,9 +253,27 @@ def failure(exc):
     return {"pass":False, "exception":repr(exc)}
 
 
-def every(exc):
-    """The outcome of a trial that never came to its load."""
-    return {code:failure(exc) for code in CODES}
+def every(plan, exc):
+    """The outcome of a trial that made no observation."""
+    return {code:failure(exc) for code in DECIDES[plan]}
+
+
+def shutdown(cluster, nodes):
+    """SIGTERM for every node while writes are in progress. The slow disks keep some of them inside the storage calls."""
+    for role in DATA:
+        cluster.record_fault(role,True)
+    try:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            jobs = [pool.submit(behavior.write_until_gone,cluster.url("g1"),worker) for worker in range(16)]
+            time.sleep(2)
+            cluster.terminate(nodes,30)
+            written = [row for job in jobs for row in job.result()]
+    finally:
+        for role in DATA:
+            cluster.record_fault(role,False)
+    status = {role:cluster.info[role]["exit"] for role in nodes if cluster.info[role]["exit"]}
+    assert not status, f"exit status after SIGTERM, 137 when still running after 30 s: {status}"
+    return written
 
 
 def run_regression(work, raw, tag, image, evaluator):
@@ -272,11 +299,10 @@ def run_regression(work, raw, tag, image, evaluator):
         assert count>=1 and all(suite.attrib.get("failures","0")=="0" and suite.attrib.get("errors","0")=="0"
                                 for suite in suites)
         nodes = (*DATA,*CONTROLS,"g1")
-        cluster.terminate(nodes,30)
-        running = [role for role in nodes if cluster.info[role]["exit"] == 137]
-        assert not running, f"still running 30 s after SIGTERM: {running}"
+        written = shutdown(cluster,nodes)
         with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
             list(pool.map(cluster.restart,nodes))
+        behavior.kept(cluster.url("g1"),written)
         for seed in PROFILE["seeds"]:
             behavior.persisted(cluster.url("g1"),seed)
         local = cluster.utility("python3","-c",(TESTS/"evaluator"/"local_mode.py").read_text(),
@@ -317,7 +343,7 @@ def run_sdk(work, raw, tag, image):
             scratch = sdk_input/str(seed)
             scratch.mkdir()
             rows = behavior.sdk_matrix(Path("/candidate"),scratch,os.environ,seed,bind=bind,launcher=launcher)
-            assert len(rows)==20 and len({(row["lang"],row["case"]) for row in rows})==20
+            assert len(rows)==22 and len({(row["lang"],row["case"]) for row in rows})==22
             assert {row["seed"] for row in rows}=={seed}
             observations.extend(rows)
         write(folder/"sdk.json",observations)
@@ -393,18 +419,18 @@ def verify_schedule(events, origin_ns, end):
         assert row.get("code") != "PROTOCOL", ("invalid scheduled response", index)
 
 
-def run_trial(work, raw, tag, image, evaluator, plan, seed, cores, launch_lock, relay_nonce=None):
+def run_trial(work, raw, tag, image, evaluator, plan, seed, cores, launch_lock, nonce=None):
     name = f"{plan}-{seed}"
     folder = raw/(tag+"-"+name)
     try:
         cluster = new_cluster(work,raw,folder.name,image,evaluator)
-        if plan == "relay":
-            return relay.run(cluster, seed, launch_lock, relay_nonce)
+        if plan in SCRIPTED:
+            return SCRIPTED[plan].run(cluster, seed, launch_lock, nonce)
         evidence = load_trial(cluster, plan, seed, cores, launch_lock)
     except Exception as exc:
         folder.mkdir(exist_ok=True)
         note(folder/"scenario-error.txt",exc)
-        evidence = every(exc)
+        evidence = every(plan,exc)
     write(folder/"observations.json",dict(seed=seed,case=name,checks=evidence))
     return evidence
 
@@ -486,7 +512,7 @@ def load_trial(cluster, plan, seed, cores, launch_lock):
                               events,samples,cluster.events)
     except Exception as exc:
         note(cluster.raw/"measurement-error.txt",exc)
-        evidence = every(exc)
+        evidence = every(plan,exc)
     evidence["SAF-001"] = safety
     for code, exc in problems.items():
         # A check that failed on its own keeps that finding.
@@ -495,17 +521,17 @@ def load_trial(cluster, plan, seed, cores, launch_lock):
     return evidence
 
 
-def trial_process(sender, candidate_cpus, *arguments):
+def trial_process(sender, candidate_cpus, work, raw, tag, image, evaluator, plan, *arguments):
     os.environ["CB_S1_CANDIDATE_CPUS"] = ",".join(map(str,sorted(candidate_cpus)))
     os.sched_setaffinity(0,candidate_cpus)
     try:
-        result = run_trial(*arguments)
+        result = run_trial(work,raw,tag,image,evaluator,plan,*arguments)
     except Exception as exc:
-        result = every(exc)
+        result = every(plan,exc)
     sender.send(result)
 
 
-def run_trials(names, cores, candidate_cpus, trials, work, raw, tag, candidate, evaluator, relay_nonces=None):
+def run_trials(names, cores, candidate_cpus, trials, work, raw, tag, candidate, evaluator, nonces=None):
     """One process per trial, as many at once as there are core sets. A process that dies costs its own trial."""
     waiting, free, running = list(names), list(cores), {}
     lock = Turn(work/"launch.lock")
@@ -514,7 +540,7 @@ def run_trials(names, cores, candidate_cpus, trials, work, raw, tag, candidate, 
             while waiting and free:
                 name, own = waiting.pop(0), free.pop()
                 plan, seed = name.rsplit("-",1)
-                nonce = relay_nonces[int(seed)] if plan == "relay" and relay_nonces is not None else None
+                nonce = (nonces or {}).get(name)
                 receiver, sender = multiprocessing.Pipe(duplex=False)
                 process = multiprocessing.Process(target=trial_process,args=(
                     sender,candidate_cpus,work,raw,tag,candidate,evaluator,plan,int(seed),own,lock,nonce))
@@ -526,7 +552,7 @@ def run_trials(names, cores, candidate_cpus, trials, work, raw, tag, candidate, 
                 try:
                     trials[name] = receiver.recv()
                 except (EOFError,OSError):
-                    trials[name] = every(score.InfrastructureInvalid("the trial process died"))
+                    trials[name] = every(name.rsplit("-",1)[0],score.InfrastructureInvalid("the trial process died"))
                     discard(f"{tag}-{name}-")
                 process.join()
                 free.append(own)
@@ -574,8 +600,7 @@ def verdict(basic, trials, error):
             detail = basic.get(code,{"error":error or "observation did not run"})
             stat = "INCONCLUSIVE" if "pass" not in detail else "PASS" if detail["pass"] else "FAIL"
         else:
-            plans = (("relay",) if code == relay.CODE else ("jitter",) if code == "DET-002"
-                     else tuple(scenario.FAULT_LENGTH))
+            plans = ("jitter",) if code == "DET-002" else [plan for plan in PLANS if code in DECIDES[plan]]
             required = {f"{plan}-{seed}" for plan in plans for seed in PROFILE["seeds"]}
             detail = {name:observations.get(code,{"error":observations.get("error","missing observation")})
                       for name,observations in trials.items() if name in required}
@@ -620,7 +645,7 @@ def main():
         os.environ.pop("ICB_PAIR_DIR", None)
         if paired and pair_seed is None:
             raise Unfit("missing ICB_PAIR_SEED")
-        relay_nonces = relay.paired_nonces(pair_seed, PROFILE["seeds"]) if pair_seed is not None else None
+        nonces = relay.paired_nonces(pair_seed, SCRIPTED, PROFILE["seeds"]) if pair_seed is not None else None
         del pair_seed
         root.mkdir(parents=True,exist_ok=True)
         work = Path(tempfile.mkdtemp(dir=root,prefix=f"{tag}-"))
@@ -650,7 +675,7 @@ def main():
                 note(raw/"status-error.txt",exc)
                 basic["BLD-001"] = {"pass":False,"exception":f"STATUS.yaml: {exc!r}"}
             names = [args.trial] if args.trial else [f"{plan}-{seed}" for plan in PLANS for seed in PROFILE["seeds"]]
-            run_trials(names,cores,candidate_cpus,trials,work,raw,tag,candidate_id,evaluator_id,relay_nonces)
+            run_trials(names,cores,candidate_cpus,trials,work,raw,tag,candidate_id,evaluator_id,nonces)
             if args.trial is None:
                 basic["REG-001"] = run_regression(work,raw,tag,candidate_id,evaluator_id)
                 basic["SDK-001"] = run_sdk(work,raw,tag,candidate_id)

@@ -2,6 +2,17 @@
 import math
 from statistics import median
 
+# Values below these are equal: what remains is the scheduling of the host and the resolution of the capture.
+# A reference value of zero would otherwise demand an exact zero.
+FLOORS = {
+    "sdk_deadline_reply_ms": 50, "overload_max_ms": 100, "rejected_p99_ms": 50, "retry_overshoot_ms": 50,
+    "close_lag_ms": 100, "fence_ms": 100, "recovery_observed_ms": 1000,
+    "late_fraction": .001, "other_late_fraction": .001,
+    # An engine that runs more calls at once is slower for each of them. A platform that serves more of the burst than
+    # the reference must not lose by that.
+    "ttft_p99_ms": 500, "token_gap_p99_ms": 100,
+}
+
 
 def number(value):
     return type(value) in (int, float) and value >= 0 and math.isfinite(value)
@@ -58,5 +69,5 @@ def collect(checks, declarations, seeds, plans, *, exemptions=None):
         if not values or not all(number(v) for v in values.values()):
             continue
         by_plan = [[values[p, seed] for seed in seeds if (p, seed) in values] for p in groups]
-        output[name] = worst(reduce_plan(group) for group in by_plan if group)
+        output[name] = max(FLOORS.get(name, 0), worst(reduce_plan(group) for group in by_plan if group))
     return output

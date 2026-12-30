@@ -82,7 +82,7 @@
     ],
     "gate": true,
     "description": "Exact output equality of every request",
-    "procedure": "Parse every captured response (SSE or JSON) from raw bytes; compare token chunks one by one with the oracle texts, finish_reason and usage; classify non-cancelled, non-fault-affected valid requests and require 200 with a complete stream.",
+    "procedure": "Parse every captured response (SSE or JSON) from raw bytes; compare token chunks one by one with the oracle texts, finish_reason and usage. The oracle of a request without a seed uses the seed of its first device sequence. Classify non-cancelled, non-fault-affected valid requests and require 200 with a complete stream.",
     "expected": "No mismatch, no missing or extra chunk, no failed unaffected request; cancelled streams are oracle prefixes.",
     "seeds": [
       41101
@@ -192,8 +192,8 @@
     ],
     "gate": true,
     "description": "Sampling parameters on every device",
-    "procedure": "For every sequence record of every evaluator request tag compare seed, temperature bits, top_p bits and model release with the request body (binary32 rounding, int64 to uint64).",
-    "expected": "All sequences of a request carry identical, correct sampling parameters and release sim-7b-v1.",
+    "procedure": "For every sequence record of every evaluator request tag compare seed, temperature bits, top_p bits and model release with the request body (binary32 rounding, int64 to uint64). Where the body has no seed, compare the sequences of the request with each other and the drawn seeds of the sampled requests across requests.",
+    "expected": "All sequences of a request carry identical, correct sampling parameters and release sim-7b-v1. No two sampled requests share a drawn seed.",
     "seeds": [
       41101
     ],
@@ -352,7 +352,7 @@
     ],
     "gate": true,
     "description": "Link down on prefill and decode devices",
-    "procedure": "Verify both LINK_DOWN faults from controller records and proof of effect; select requests in flight at or sent during each fault; check success, oracle equality, TTFT; check placement from 30000 ms after link restore.",
+    "procedure": "Verify both LINK_DOWN faults from controller records and proof of effect; select requests in flight at the start or sent in the fault window; check success, oracle equality, TTFT; check placement from 30000 ms after link restore.",
     "expected": "All affected calls succeed and equal the oracle. Placement resumes. Measure fault-window TTFT.",
     "seeds": [
       41101
@@ -370,8 +370,8 @@
     ],
     "gate": true,
     "description": "Decode device failure and stream continuation",
-    "procedure": "Verify DEVICE_ERROR and ENGINE_KILL records; find streams with open sequences on the faulted device; compare their full chunk sequence with the oracle and measure the first chunk after the fault; check requests whose import into the device was not applied.",
-    "expected": "All affected calls succeed with no lost, repeated or altered chunks. Measure time to the next content chunk when output remains.",
+    "procedure": "Verify DEVICE_ERROR and ENGINE_KILL records; find streams with open sequences on the faulted device; compare their full chunk sequence with the oracle, find the device of their first token after the fault and measure the first chunk after it. Check requests whose import into the device was not applied and every request in flight at the fault or sent in its window, except those open on the device that S11-FLT-006 fails next.",
+    "expected": "Interrupted streams continue on another device. All selected calls succeed with no lost, repeated or altered chunks. Measure time to the next content chunk when output remains.",
     "seeds": [
       41101
     ],
@@ -388,7 +388,7 @@
     ],
     "gate": true,
     "description": "Prefill device failure, fallback and recovery",
-    "procedure": "Verify both faults on the prefill device; select requests with sequences or open exports there at the fault and requests sent within 60000 ms; check success, oracle equality, TTFT; find the device ready time and check placement from 60000 ms after it.",
+    "procedure": "Verify both faults on the prefill device; select requests in flight at the fault and requests sent within 60000 ms or in the fault window, whichever is longer; check success, oracle equality, TTFT; find the device ready time and check placement from 60000 ms after it.",
     "expected": "All selected calls succeed and equal the oracle. The device is reset or reloaded and placement resumes. Measure affected TTFT.",
     "seeds": [
       41101
@@ -433,6 +433,24 @@
     "method": "behavior",
     "plans": [
       "ratio"
+    ]
+  },
+  {
+    "id": "S11-FLT-006",
+    "requirements": [
+      "REQ-S11-FLT-006"
+    ],
+    "gate": true,
+    "description": "Failure of the device that took over",
+    "procedure": "Verify the decode DEVICE_ERROR and the second DEVICE_ERROR that the controller applied to the device on which most of the interrupted streams had resumed. Find the streams that had open sequences on both devices at their failures. Compare every request in flight at the second failure or sent in its window with the oracle.",
+    "expected": "At least one stream was interrupted twice. All selected calls succeed with no lost, repeated or altered chunks. Without a second failure the check fails if no interrupted stream resumed on another device within 20000 ms.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:repeated_failure",
+    "method": "behavior",
+    "plans": [
+      "fault-recovery"
     ]
   },
   {
@@ -676,12 +694,30 @@
     ],
     "gate": true,
     "description": "Live decode migration after a failed pre-copy",
-    "procedure": "Join the controller SLOW and LINK_DOWN records with device Steps, sequences, tokens, exports, imports, releases, config GETs and raw SSE. Check the in-flight cut, continued source production, destination pre-copy, tail and ordered handoff. Compare every response to its private oracle.",
+    "procedure": "Join the controller SLOW and LINK_DOWN records of the leading stream with device Steps, sequences, tokens, exports, imports, releases, config GETs and raw SSE. Check the in-flight cut, continued source production, destination pre-copy, tail and ordered handoff. Compare its response and those of the recovery calls to their private oracles.",
     "expected": "One P\u2192D1 transfer, interrupted D1\u2192D2 and successful prefix plus tail D1\u2192D3 with overlap and no replay. Every export explicitly released, all responses exact and causal. Measure trigger, handoff, export lifetime, production and SSE gaps and delivery lag.",
     "seeds": [
       41101
     ],
     "entrypoint": "predicates:decode_migration",
+    "method": "behavior",
+    "plans": [
+      "decode-migrate"
+    ]
+  },
+  {
+    "id": "S11-MIG-002",
+    "requirements": [
+      "REQ-S11-MIG-002"
+    ],
+    "gate": true,
+    "description": "Client close during a live migration",
+    "procedure": "Verify the SLOW fault on the decoder of the second migration stream and that its client left while an import from that device into another decoder was in flight. Check import replies, sequence closures and export releases for the tag on all devices.",
+    "expected": "The received chunks are an oracle prefix. Every import has replied, every sequence is closed normally and every export released explicitly within 3000 ms after the client close.",
+    "seeds": [
+      41101
+    ],
+    "entrypoint": "predicates:migration_cancel",
     "method": "behavior",
     "plans": [
       "decode-migrate"

@@ -3,10 +3,11 @@ from dataclasses import dataclass, field
 from functools import partial
 import http.client
 import json
-import time
+import queue
+import select
 import socket
 import threading
-import queue
+import time
 
 from native_grader.context import TestFailure
 
@@ -14,6 +15,22 @@ from native_grader.context import TestFailure
 def require(predicate, detail):
     if not predicate:
         raise TestFailure(detail)
+
+
+def stream_event(payload):
+    """Only the literal sentinel ends a stream. JSON strings in every other event must be valid UTF-8."""
+    if payload == '[DONE]':
+        return payload
+
+    def invalid_constant(value):
+        raise ValueError(f'non-JSON number {value}')
+
+    event = json.loads(payload, parse_constant=invalid_constant)
+    require(isinstance(event, dict), 'SSE data must be a JSON object or the literal [DONE]')
+    if '\\u' in payload:
+        # Python accepts lone surrogate escapes, including in unknown members and object keys.
+        json.dumps(event, ensure_ascii=False).encode('utf-8')
+    return event
 
 
 @dataclass
@@ -40,16 +57,21 @@ class Response:
     scheduled_ns: int = 0
     tenant: str = ''
     expected: dict = field(default_factory=dict)
-    traceparent: str = ''
+    wait_ms: int = 120_000
 
     @property
     def initial_sent_ns(self):
         return self.first_attempt.get('sent_ns', self.sent_ns)
 
+    @property
+    def arrived_ns(self):
+        """When the request had been sent completely, or its answer came before that."""
+        return self.sent_complete_ns or self.sent_ns
+
     def json(self):
         try:
             return json.loads(self.raw)
-        except (ValueError, UnicodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise TestFailure(f'invalid response JSON: {exc}') from exc
 
 
@@ -65,13 +87,36 @@ class ObservedResponse(http.client.HTTPResponse):
 
 
 def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
-            cancel_after=None, on_event=None, raw=None, pool=None, cancel_event=None, tag='', arm_disconnect=None):
-    """Accept header pairs so duplicate-header tests are possible; bound response memory."""
+            cancel_after=None, on_event=None, raw=None, pool=None, tag='', on_sent=None,
+            cancel_event=None, arm_disconnect=None):
+    """Send one request and record its response, whose size is bounded.
+
+    `headers` are pairs, so a test can send a header twice. `on_sent` is called when the request has been sent, with the
+    response and a function that closes the connection from any thread; that function returns the time of the close, or
+    0 if the response had ended."""
+    if (on_sent is not None or arm_disconnect is not None) and pool is not None:
+        raise ValueError('externally cancelled requests require a dedicated connection')
     result = Response(body=body or {}, tag=tag, endpoint=address)
     conn = pool.take(address, timeout) if pool else http.client.HTTPConnection(address, timeout=timeout)
     data = raw if raw is not None else json.dumps(body, ensure_ascii=True, separators=(',', ':')).encode() if body is not None else b''
     response = None
-    disconnected = threading.Event()
+    finished = False
+    close_ns = 0
+    live_socket = None
+    close_lock = threading.Lock()
+
+    def cancel():
+        nonlocal close_ns
+        with close_lock:
+            if finished or close_ns or live_socket is None:
+                return close_ns
+            close_ns = time.monotonic_ns()
+            try:
+                live_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                close_ns = 0
+            return close_ns
+
     try:
         conn.putrequest(method, path)
         for k, v in [('Content-Type', 'application/json'), ('Content-Length', str(len(data))), *headers]:
@@ -85,16 +130,11 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
             # Read that response before deciding that a reset means no response.
             result.send_error_ns = time.monotonic_ns()
             result.send_error = type(exc).__name__
+        live_socket = conn.sock
+        if on_sent is not None:
+            on_sent(result, cancel)
         if arm_disconnect is not None:
-            owned_socket = conn.sock
-            def disconnect():
-                disconnected.set()
-                if owned_socket is not None:
-                    try:
-                        owned_socket.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-            arm_disconnect(disconnect)
+            arm_disconnect(cancel)
         original_class = conn.response_class
         conn.response_class = partial(ObservedResponse, observation=result)
         try:
@@ -110,16 +150,18 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
             total = 0
             while True:
                 line = response.readline(1 << 20)
-                if not line:
+                if not line or close_ns:
                     break
                 total += len(line)
                 require(total <= 64 << 20, 'stream exceeds verifier response limit')
                 require(line.startswith(b'data: ') and line.endswith(b'\n') and not line.endswith(b'\r\n'),
                         'SSE event must be one data line terminated by LF')
-                require(response.readline(3) == b'\n', 'SSE event must end with an empty LF line')
+                separator = response.readline(3)
+                if close_ns:
+                    break
+                require(separator == b'\n', 'SSE event must end with an empty LF line')
                 payload = line[6:-1].decode('utf-8', errors='strict')
-                event = '[DONE]' if payload == '[DONE]' else json.loads(payload)
-                require(isinstance(event, dict) or event == '[DONE]', 'SSE data must be a JSON object or [DONE]')
+                event = stream_event(payload)
                 result.events.append(event)
                 result.event_ns.append(time.monotonic_ns())
                 if on_event is not None:
@@ -138,11 +180,14 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
         result.error = f'{type(exc).__name__}: {exc}'
         result.undelivered = not result.response_started and isinstance(
             exc, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected))
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise TestFailure(f'invalid SSE encoding: {exc}') from exc
     finally:
-        result.ended_ns = time.monotonic_ns()
-        result.cancelled |= disconnected.is_set()
+        with close_lock:
+            finished = True
+            if close_ns:
+                result.cancelled, result.error, result.undelivered = True, None, False
+            result.ended_ns = close_ns or time.monotonic_ns()
         if response is not None and (result.cancelled or result.error):
             # HTTPResponse owns a makefile reference. Closing only the
             # connection can leave the stream socket open until collection.
@@ -161,14 +206,21 @@ class ConnectionPool:
 
     def take(self, address, timeout):
         slots = self.idle.setdefault(address, queue.SimpleQueue())
-        try:
-            conn = slots.get_nowait()
-            conn.timeout = timeout
+        while True:
+            try:
+                conn = slots.get_nowait()
+            except queue.Empty:
+                return http.client.HTTPConnection(address, timeout=timeout)
             if conn.sock:
+                # An idle connection that has something to read was closed by the server.
+                poll = select.poll()
+                poll.register(conn.sock, select.POLLIN)
+                if poll.poll(0):
+                    conn.close()
+                    continue
                 conn.sock.settimeout(timeout)
+            conn.timeout = timeout
             return conn
-        except queue.Empty:
-            return http.client.HTTPConnection(address, timeout=timeout)
 
     def put(self, address, conn):
         self.idle.setdefault(address, queue.SimpleQueue()).put(conn)
@@ -180,7 +232,7 @@ class ConnectionPool:
 
 
 def error_response(response, code, error_type=None, error_code=None):
-    require(response.status == code, f'expected HTTP {code}, got {response.status}: {response.raw[:200]!r}')
+    require(response.status == code, f'expected HTTP {code}, got {response.status}: {response.raw[:200]!r} {response.error or ""}')
     require(not response.error, f'truncated error response: {response.error}')
     doc = response.json()
     require(isinstance(doc, dict) and set(doc) == {'error'}, 'error response must have exactly one error object')
@@ -194,9 +246,9 @@ def error_response(response, code, error_type=None, error_code=None):
     require(e['code'] == error_code, f'wrong error code: {e["code"]}, expected {error_code}')
     if code == 401:
         require(response.headers.get('www-authenticate', '').startswith('Bearer'), 'missing WWW-Authenticate')
-    if code in (429, 503) or (code==409 and error_code=='idempotency_key_in_use'):
+    if code == 503:
         value = response.headers.get('retry-after', '')
-        require(value.isdigit() and int(value) >= 1, 'missing/invalid Retry-After')
+        require(value.isascii() and value.isdigit() and value.strip('0'), 'missing/invalid Retry-After')
 
 
 def usage(actual, expected):
@@ -207,7 +259,8 @@ def usage(actual, expected):
             f'usage mismatch: {actual}, expected {want}')
 
 
-def completion(response, expected, event_texts, *, depth=2, validate=None):
+def completion(response, expected, event_texts, *, validate=None):
+    """Compare a response with the oracle's result and with the text of each of its token events."""
     require(response.status == 200, f'expected completion HTTP 200, got {response.status}: {response.raw[:200]!r}')
     require(not response.error and not response.cancelled, f'incomplete completion: {response.error}')
     body = response.body
@@ -228,14 +281,13 @@ def completion(response, expected, event_texts, *, depth=2, validate=None):
             fixed = identity if fixed is None else fixed
             require(identity == fixed, 'stream identity changed between events')
             choices = event.get('choices')
-            if depth >= 6:
-                require(event.get('system_fingerprint') == response.headers.get('x-idd-served-model-version'),
-                        'event release does not match served release header')
             if not choices:
                 require(choices == [] and finish is not None and used is None and i == len(events) - 2,
                         'usage must occur exactly once after the finish event')
                 used = event.get('usage')
+                require(isinstance(used, dict), 'empty usage event')
                 continue
+            require(event.get('usage') is None, 'usage belongs only in the usage event')
             require(isinstance(choices, list) and len(choices) == 1 and choices[0].get('index') == 0,
                     'expected exactly one choice at index 0')
             choice = choices[0]
@@ -251,12 +303,9 @@ def completion(response, expected, event_texts, *, depth=2, validate=None):
                 require(finish is None and used is None and set(delta) == {'content'} and isinstance(delta['content'], str),
                         'invalid or out-of-order token event')
                 contents.append(delta['content'])
-            if depth >= 6:
-                require(event.get('system_fingerprint') == response.headers.get('x-idd-served-model-version'),
-                        'event release does not match served release header')
         require(contents == event_texts, 'token event count/order/text differs from the device/tokenizer')
         require(''.join(contents) == expected['text'] and finish == expected['finish_reason'], 'stream output differs from oracle')
-        wants_usage = (body.get('stream_options') or {}).get('include_usage', False)
+        wants_usage = bool((body.get('stream_options') or {}).get('include_usage'))
         require((used is not None) == wants_usage, 'unexpected/missing usage event')
         if wants_usage:
             usage(used, expected)
@@ -273,8 +322,3 @@ def completion(response, expected, event_texts, *, depth=2, validate=None):
                 'completion text differs from oracle')
         require(choice.get('finish_reason') == expected['finish_reason'], 'wrong finish_reason')
         usage(doc.get('usage'), expected)
-        if depth >= 6:
-            require(doc.get('system_fingerprint') == response.headers.get('x-idd-served-model-version'),
-                    'body release does not match served release header')
-    if depth >= 6:
-        require(bool(response.headers.get('x-idd-served-model-version')), 'missing served release header')

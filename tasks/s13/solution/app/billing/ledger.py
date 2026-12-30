@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Durable, idempotent usage-event/2 storage and its logical charging view."""
 import json
 import sqlite3
@@ -94,7 +95,7 @@ class Ledger:
         return "accepted"
 
     def append(self, tenant, unit_key, model, admitted_ms, requests, prompt_tokens, completion_tokens):
-        """Compatibility with the pre-upgrade in-process interface."""
+        """Store a completed request for which only the totals are known."""
         event = dict(tenant=tenant, unit_key=unit_key, release=model, adapter=None, template=None,
                      admitted_ms=admitted_ms, outcome="completed", attempt=1, prompt_tokens=prompt_tokens,
                      completion_tokens=completion_tokens, delivered_tokens=completion_tokens,

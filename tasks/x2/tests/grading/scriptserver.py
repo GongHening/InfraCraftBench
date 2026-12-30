@@ -30,6 +30,17 @@ def reset():
     return {"kind": "reset"}
 
 
+def silence(seconds):
+    """No answer until the client gives up, or for the given time."""
+    return {"kind": "silence", "seconds": seconds}
+
+
+def trickle(status, body, seconds):
+    """A complete head at once, then the body byte by byte over the given time."""
+    action = reply(status, body)
+    return dict(action, kind="trickle", pause=seconds / len(action["body"]))
+
+
 def stream(fragments, headers=None, pause_s=0.002):
     head = {"Content-Type": "text/event-stream", "X-Quarry-Version": "1"}
     head.update(headers or {})
@@ -89,6 +100,21 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if action["kind"] == "silence":
+            self.close_connection = True
+            self.connection.settimeout(action["seconds"])
+            try:
+                self.connection.recv(1)
+            except OSError:
+                pass
+            return
+        try:
+            self._respond(action, record)
+        except OSError:
+            # A client whose deadline has passed closes the connection.
+            self.close_connection = True
+
+    def _respond(self, action, record):
         self.send_response(action["status"])
         for name, value in action["headers"].items():
             self.send_header(name, value)
@@ -103,9 +129,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         else:
-            self.send_header("Content-Length", str(len(action["body"])))
+            body = action["body"]
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(action["body"])
-            self.wfile.flush()
+            if action["kind"] == "trickle":
+                for value in body:
+                    self.wfile.write(bytes([value]))
+                    self.wfile.flush()
+                    time.sleep(action["pause"])
+            else:
+                self.wfile.write(body)
+                self.wfile.flush()
 
     do_GET = do_PUT = do_POST = do_DELETE = _handle

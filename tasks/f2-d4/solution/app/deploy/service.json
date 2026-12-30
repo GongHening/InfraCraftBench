@@ -1,4 +1,0 @@
-{"name": "f2ref", "restart": "never", "env": {},
- "argv": [".idd-build/bin/f2ref-server", "--listen", "{addr}:{llm_port}", "--admin-listen", "{addr}:{admin_port}",
-          "--device-socket", "{socket}", "--model-id", "{model_id}", "--model-path", "{model_path}",
-          "--vocab", ".idd-build/share/simtok-v0.merges"]}

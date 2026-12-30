@@ -4,7 +4,7 @@ package io.juniper.client;
 import java.util.List;
 import java.util.Map;
 
-/** Result of a chat completion. */
+/** Result of a chat completion. The token counts of a stream are 0 unless the request asked for them. */
 public final class ChatResult {
     public final Map<String, Object> adapter;
     public final String text;
@@ -17,8 +17,9 @@ public final class ChatResult {
     public final String idempotencyKey;
     public final int attempts;
 
-    public ChatResult(Map<String, Object> adapter, String text, String finishReason, long promptTokens, long completionTokens, long totalTokens,
-                      List<String> tokenEvents, String requestId, String idempotencyKey, int attempts) {
+    ChatResult(Map<String, Object> adapter, String text, String finishReason, long promptTokens,
+               long completionTokens, long totalTokens, List<String> tokenEvents, String requestId,
+               String idempotencyKey, int attempts) {
         this.adapter = adapter;
         this.text = text;
         this.finishReason = finishReason;

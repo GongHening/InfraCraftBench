@@ -13,13 +13,14 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 TASK = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TASK / path) for path in ("tests/grading", "tests/driver", "solution/app/codebase/platform",
                                               "solution/app/codebase")]
 import checks_platform
 import checks_rl
+import checks_tenancy
 from context import Context
 from coordinator import Coordinator
 from evidence import Case
@@ -44,9 +45,17 @@ class Platform:
             tokens[tenant["name"]] = "token-" + tenant["name"]
             tenant.update(api_tokens=[tokens[tenant["name"]]], ostore_credential="o", reward_credential="r")
         schema = json.loads((TASK / "environment/app/task/interfaces/job.schema.json").read_text())
-        self.model = Coordinator(inventory, directory.name + "/db", schema, 8192)
-        cleanup(self.model.db.close)
-        http = server.Server(("127.0.0.1", 0), server.Handler)
+        self.open = lambda: Coordinator(inventory, directory.name + "/db", schema, 8192)
+        self.model = self.open()
+        cleanup(lambda: self.model.db.close())
+        # LATEST names what the test has published, and the reward service has billed nothing.
+        self.latest = {}
+        for name, options in (("ObjectStore", {"return_value": Mock(latest=self.latest.get)}),
+                              ("request", {"return_value": (200, {}, b'{"billed":0}')})):
+            patcher = patch.object(server, name, **options)
+            patcher.start()
+            cleanup(patcher.stop)
+        http = self.server = server.Server(("127.0.0.1", 0), server.Handler)
         http.channel, http.model, http.key = "api", self.model, b"key"
         http.tokens = {"admin": ("admin", None), "metrics": ("metrics", None)} | {
             token: ("tenant", name) for name, token in tokens.items()}
@@ -56,25 +65,20 @@ class Platform:
         cleanup(http.shutdown)
         self.family, self.log = family, Path(directory.name) / "http.jsonl"
         self.http = Recorder(self.log, "127.0.0.1", http.server_address[1], tokens | {"admin": "admin", "metrics": "metrics"})
-        self.probes = Probes(self.http, time.monotonic() + 60)
+        self.probes = Probes(self.http, time.monotonic() + 60, held=lambda *_: True)
 
-    def update(self, job, change):
-        def apply():
-            row = self.model.get(job)
-            change(row)
-            self.model.save(row)
-        self.model.call(apply)
+    def restart(self):
+        """Replace the coordinator, as after a kill of the control Pod."""
+        self.model.db.close()
+        self.model = self.server.model = self.open()
 
     def publish(self, job, version):
-        def change(row):
-            item = json.dumps({"version": version, "manifest_sha256": "a", "retained": True})
-            self.model.db.execute("INSERT INTO versions VALUES (?,?,?,?)", (job, version, item, "[]"))
-            row["latest_published_version"] = version
-            self.model.event(row, "version_published", version=version, manifest_sha256="a")
-        self.update(job, change)
+        self.latest[job] = {"version": version, "manifest_sha256": "a", "retained": True}, "etag", []
+        self.model.call(lambda: self.model.published(self.model.get(job), *self.latest[job]))
 
-    def end(self, job):
-        self.model.call(lambda: (self.model.transition(self.model.get(job), "SUCCEEDED"), self.model.schedule()))
+    def end(self, job, state="SUCCEEDED", error=None):
+        """Decide how a job ends. No process works for it, so it ends at once."""
+        self.model.call(lambda: self.model.stop(self.model.get(job), state, error=error))
 
     def case(self, jobs):
         case = Case(None, self.family + ":29", {"family": self.family, "seed": 29, "status": "completed", "jobs": jobs})
@@ -109,14 +113,13 @@ class CleanJob(unittest.TestCase):
         for version in range(1, 9):
             platform.publish(name, initial + version)
 
-        def commit(row):
-            row["updates_applied"] = 8
-            platform.model.prune(row)
-        platform.update(name, commit)
+        def commit(updates):
+            row = platform.model.get(name)
+            row["updates_applied"] = updates
+            platform.model.checkpointed(row, {"version": initial + updates, "updates_applied": updates, "manifest_sha256": "b"}, [])
+        for updates in (4, 8):
+            platform.model.call(commit, updates)
         platform.probes.run(stages["late"])
-        for version in (4, 8):
-            platform.model.call(platform.model.db.execute, "INSERT INTO checkpoints VALUES (?,?,?,?)",
-                                (name, initial + version, json.dumps({"version": initial + version}), "[]"))
         platform.end(name)
         platform.probes.run(stages["closing"])
         final_reads(platform.http, name, job["tenant"])
@@ -193,21 +196,33 @@ class CleanJob(unittest.TestCase):
 
 
 class Tenancy(unittest.TestCase):
+    """Cancel, failure, restarts and resumes in the planned order. The jobs have no processes that could delay an end."""
+
     @classmethod
     def setUpClass(cls):
         platform = cls.platform = Platform(cls.addClassCleanup, "tenancy")
         jobs = platform.probes.jobs
 
-        def progress(identifier, _):
-            if identifier == "ten.submit.B":
+        def progress(probe, probes):
+            step = probe["id"]
+            if step == "ten.submit.B":
                 for symbol in "AB":
                     platform.publish(jobs[symbol]["job_id"], jobs[symbol]["spec"]["initial_version"])
-            if identifier == "ten.life.resume":
-                for symbol in plan.TENANCY_JOBS:
+            for fault in plan.faults("tenancy", 29):
+                if fault["kind"] == "kill_pods" and fault["after"] == step:
+                    platform.restart()
+                    probes.faults[fault["id"]] = time.monotonic()
+            if step == "ten.stop.resume":
+                for symbol in "BC":
                     platform.end(jobs[symbol]["job_id"])
-        # The burst needs workers, and the control Pod is not killed here.
-        planned = [probe | {"when": None if "after_probe" in (probe["when"] or {}) else probe["when"]}
-                   for probe in plan.tenancy_probes(29) if probe["id"] not in ("ten.ratelimit", "ten.quota.get")]
+                platform.end(jobs["CO1"]["job_id"], "FAILED", {"code": "REWARD_FAILED", "message": "m"})
+            if step == "ten.fail.resume":
+                for symbol in ("A", "CO2", "CO1"):
+                    platform.end(jobs[symbol]["job_id"])
+        # Nothing needs time to happen here, and the burst needs workers.
+        pauses = ("delay_s", "settle_s")
+        planned = [probe | {"when": {key: value for key, value in (probe["when"] or {}).items() if key not in pauses}}
+                   for probe in plan.tenancy_probes(29) if probe["id"] != "ten.ratelimit"]
         platform.probes.run(planned, on_probe=progress)
         for job in jobs.values():
             final_reads(platform.http, job["job_id"], job["tenant"])
@@ -215,50 +230,69 @@ class Tenancy(unittest.TestCase):
     def setUp(self):
         self.assertEqual(self.platform.probes.skipped, {})
         self.context, self.case = self.platform.case(list(self.platform.probes.jobs.values()))
-        self.resumed = self.case.http("ten.life.resume").start_ns
 
-    def operations(self, begin_ns=None):
-        view = SimpleNamespace(generations=[SimpleNamespace(begin_ns=begin_ns or self.resumed)])
-        with patch.object(Context, "view", return_value=view):
-            checks_platform._pending_job_operations(self.context, 29)
+    def job(self, symbol):
+        return next(job for job in self.case.jobs() if job["symbol"] == symbol)
 
-    def test_cancel_and_resume_of_a_queued_job(self):
-        self.context.require_ended(self.case)
-        self.operations()
-        with self.assertRaisesRegex(Violation, "group of the cancelled job"):
-            self.operations(self.resumed - 1)
-        for name, status in (("resume.pending", 200), ("cancel.again", 409), ("resume", 409)):
+    def rejected(self, check, changes):
+        """`check` accepts the recorded answers and none of these changes to one of them."""
+        check()
+        for name, status, fields in changes:
             with self.subTest(name):
                 self.setUp()
-                answer(self.case, "ten.life." + name, status)
+                answer(self.case, name, status, **fields)
                 with self.assertRaises(Violation):
-                    self.operations()
+                    check()
 
-    def test_every_planned_job_has_to_succeed(self):
-        job, = [job for job in self.case.jobs() if job["symbol"] == "CO1"]
-        answer(self.case, "final.job." + job["job_id"], state="FAILED")
-        self.context.require_ended(self.case, ("A", "B"))
-        with self.assertRaises(Violation):
-            self.context.require_ended(self.case)
-        self.case.jobs().remove(job)
-        with self.assertRaises(Incomplete):
-            self.context.require_ended(self.case)
+    def test_cancel_and_resume_of_a_queued_job(self):
+        def check(started_ns=None):
+            resumed = self.case.http("ten.life.resume").start_ns
+            self.case._cache["_audit"] = [{"at_ns": started_ns or resumed, "record": {"job_id": self.job("CO2")["job_id"]}}]
+            checks_platform._pending_job_operations(self.context, 29)
+        self.rejected(check, [("ten.life." + name, status, {}) for name, status in (
+            ("resume.pending", 200), ("cancel.again", 409), ("resume", 409))])
+        self.setUp()
+        with self.assertRaisesRegex(Violation, "started before its resume"):
+            check(self.case.http("ten.life.resume").start_ns - 1)
+
+    def test_stopped_jobs_stay_stopped_until_their_resume(self):
+        def check():
+            for symbol, state in (("A", "CANCELLED"), ("CO1", "FAILED")):
+                resume = checks_tenancy._answer(self.context, self.case, 29, checks_tenancy.RESUMES[symbol])
+                _, body = checks_tenancy._stopped(self.case, self.job(symbol), state, resume.start_ns)
+                self.assertEqual((body["error"] or {}).get("code"), "REWARD_FAILED" if state == "FAILED" else None)
+                checks_tenancy._transitions(self.context, self.case, self.job(symbol), [
+                    (None, "PENDING"), ("PENDING", "RUNNING"), ("RUNNING", state), (state, "PENDING"), ("PENDING", "RUNNING"),
+                    ("RUNNING", "SUCCEEDED")])
+            for name in ("ten.stop.again", "ten.crash.job", "ten.crash.cancelled"):
+                checks_tenancy._answer(self.context, self.case, 29, name)
+            for symbol, name in (("A", "ten.stop.events"), ("B", "ten.crash.events")):
+                checks_tenancy._keeps_events(self.context, self.case, self.job(symbol), name)
+        self.rejected(check, [("ten.stop.again", None, {"state": "RUNNING"}), ("ten.crash.cancelled", None, {"state": "PENDING"}),
+                              ("ten.crash.job", None, {"state": "PENDING"}), ("ten.stop.resume", 409, {}),
+                              ("ten.fail.resume", 409, {}), ("ten.crash.events", None, {"items": []})])
+
+    def test_quota_survives_the_control_pod(self):
+        def check():
+            killed = {"id": "kill-control", "kind": "kill_pods", "role": "control", "applied_ns": self.case.http("ten.stop.cancel").end_ns}
+            self.case.data["faults"] = [killed]
+            with patch.object(checks_platform, "_quota_burst", return_value={}):
+                self.assertGreater(checks_platform.quotas(self.context, 29)["quota_read_s"], 0)
+        self.rejected(check, [("ten.quota.get", None, {"max_active_jobs": 1}), ("ten.quota.second", 429, {}),
+                              ("ten.quota.oversize", None, {"code": "RATE_LIMITED"})])
 
     def test_tenant_listing(self):
-        self.case._cache.update(ostore_log=[], pods=[], audit=[])
-        with patch.object(Context, "inventory", return_value={"tenants": []}):
-            checks_platform.tenant_isolation(self.context, 29)
-            page = self.case.http("ten.page.orchid#0").json()
-            answer(self.case, "ten.page.orchid#1", items=page["items"])
-            with self.assertRaisesRegex(Violation, "one job per page"):
+        def check():
+            self.case._cache.update(ostore_log=[], pods=[], audit=[])
+            with patch.object(Context, "inventory", return_value={"tenants": []}), patch.object(Context, "require_workload"):
                 checks_platform.tenant_isolation(self.context, 29)
+        first = self.case.http("ten.page.orchid#0").json()
+        self.rejected(check, [("ten.page.orchid#1", None, {"items": first["items"]})])
 
     def test_skipped_version(self):
         expect = next(p["expect"] for p in plan.tenancy_probes(29) if p["id"] == "ten.gen.skipped")
-        checks_platform._probe_ok(self.case, "ten.gen.skipped", expect)
-        answer(self.case, "ten.gen.skipped", 409, code="VERSION_NOT_PUBLISHED", retryable=True)
-        with self.assertRaises(Violation):
-            checks_platform._probe_ok(self.case, "ten.gen.skipped", expect)
+        self.rejected(lambda: checks_platform._probe_ok(self.case, "ten.gen.skipped", expect),
+                      [("ten.gen.skipped", 409, {"code": "VERSION_NOT_PUBLISHED", "retryable": True})])
 
 
 class CommandLine(unittest.TestCase):

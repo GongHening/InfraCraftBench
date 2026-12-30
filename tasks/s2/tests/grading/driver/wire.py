@@ -1,4 +1,4 @@
-"""Capture the two HTTP boundaries, preserving raw frames and dispatch identities."""
+"""Capture the three HTTP hops of the platform, preserving raw frames and dispatch identities."""
 import base64
 import http.client
 import json
@@ -133,6 +133,8 @@ class Capture:
                 'settlement': (self.out / 'settlement-wire.jsonl').open('x'),
             }
         self.unacknowledged_tenants = set()
+        # Billing requests refused since hold_settlement(), None while billing is reachable.
+        self.refused_charges = None
 
     def elapsed(self):return (time.monotonic_ns()-self.origin_ns)/1e6
 
@@ -184,6 +186,24 @@ class Capture:
         readable.poll()
         with self.idle:
             self.active_connections += 1
+
+    def hold_settlement(self):
+        """Make billing unreachable for the gateway. The service itself stays up and other clients still reach it."""
+        with self.lock:
+            self.refused_charges = 0
+
+    def release_settlement(self):
+        """End the outage. Returns the number of requests that it refused."""
+        with self.lock:
+            refused, self.refused_charges = self.refused_charges, None
+        return refused
+
+    def refuses_settlement(self):
+        with self.lock:
+            if self.refused_charges is None:
+                return False
+            self.refused_charges += 1
+            return True
 
     def interrupt(self):
         """Cut the open connections. Their handlers record what was exchanged up to this moment."""
@@ -251,6 +271,12 @@ class Capture:
                 record=dict(id=ident,logical_id=logical_id,parent=parent,layer=layer,node=node,tag=tag,
                             method=self.command,path=self.path,sent_ms=before,headers=fields.copy(),
                             request_body=req.decode(errors='replace'),status=0,response_headers={},chunks=[])
+                if layer=='settlement' and owner.refuses_settlement():
+                    # The connection closes without a response and billing never sees the request.
+                    self.close_connection=True
+                    record.update(refused=True,ended_ms=owner.elapsed(),body_b64='')
+                    owner.record(record,raw_headers,[],self.first_byte_realtime_ns,self.handler_ns)
+                    return
                 if owner.observer is not None:
                     owner.observer.opened(record)
                 if layer=='backend':

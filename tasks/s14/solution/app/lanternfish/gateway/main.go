@@ -20,21 +20,28 @@ func main() {
 	if err != nil {
 		log.Fatalf("gateway: %v", err)
 	}
-	g := NewGateway(cfg)
-	go g.router.HealthLoop(2 * time.Second)
+	g, err := NewGateway(cfg)
+	if err != nil {
+		log.Fatalf("gateway: %v", err)
+	}
+	g.router.Watch()
+	go g.outbox.Deliver()
 	server := &http.Server{Addr: cfg.Listen, Handler: g.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-stop
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
 	}()
 	log.Printf("gateway %s listening on %s with %d engines", cfg.Replica, cfg.Listen, len(cfg.Engines))
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("gateway: %v", err)
 	}
+	<-drained
 }
 
 // Routes is the public mux of a replica.
@@ -57,16 +64,14 @@ func (g *Gateway) handleReady(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ready": false, "reason": "no healthy engine"})
 		return
 	}
-	response, err := g.keys.client.Get(g.keys.control + "/healthz")
-	if err != nil {
+	if !g.control.reachable() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ready": false, "reason": "control unreachable"})
 		return
 	}
-	response.Body.Close()
 	writeJSON(w, http.StatusOK, map[string]any{"ready": true})
 }
 
 func (g *Gateway) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	g.metrics.Render(w, g.keys.Size(), g.router.Healthy())
+	g.metrics.Render(w, g.keys.Size(), g.router.Healthy(), g.outbox.Pending())
 }

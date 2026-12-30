@@ -1,6 +1,6 @@
 {
   "task": "F3-D3",
-  "profile": "single-host-v3.2",
+  "profile": "single-host-v4",
   "seeds": [
     17
   ],
@@ -42,6 +42,18 @@
     },
     {
       "id": "F3D3-KILLS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-TAKEOVER",
+      "gate": true
+    },
+    {
+      "id": "F3D3-COMMIT-WINDOWS",
+      "gate": true
+    },
+    {
+      "id": "F3D3-POWER-LOSS",
       "gate": true
     },
     {
@@ -89,6 +101,10 @@
       "gate": true
     },
     {
+      "id": "F3D3-STALL",
+      "gate": true
+    },
+    {
       "id": "F3D3-DISTRIBUTED-METRICS",
       "gate": true
     }
@@ -121,6 +137,7 @@
       "single-17-w4",
       "kill-17-1",
       "kill-17-6",
+      "power-17",
       "corrupt-17-2",
       "enospc-retry-17",
       "enospc-fail-17",

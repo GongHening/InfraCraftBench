@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run the pinned Twinlake platform on an isolated Docker network for each draw."""
+"""Grade a Twinlake submission: build it once, run it as two regions in every case and judge the observations.
+
+Every case has its own Docker networks, WAN proxy, witness, devices and collectors. native/DRIVER.md describes what a
+case does and records, native_reducer.py turns the records into verdicts.
+"""
 from __future__ import annotations
 
 import argparse
@@ -27,23 +31,24 @@ TASK_DIR = HERE.parent
 REGIONS = ("east", "west")
 PORTS = {"api": 30080, "admin": 30081, "metrics": 30082, "replication": 30083}
 PEER_LINKS = tuple(f"{region}-{kind}" for region in REGIONS for kind in ("replication", "admin", "api"))
-FAMILIES = ("steady", "switchover", "regionloss", "partition", "upgrade")
+FAMILIES = ("steady", "switchover", "regionloss", "partition", "upgrade", "recovery")
 PRICES = {"prompt_token_nanos": "1001", "completion_token_nanos": "2003"}
 BALANCE = "9007199259999999"
 DEFAULT_BASE = "infracraftbench-toolchain:dev"
 
 import sys
 sys.path.insert(0, str(HERE / "toolkit"))
-from case_clients import Client, ObservationUnavailable
-from dr_controls import Geo, WanControl
+from case_clients import Client, ObservationUnavailable, Refused
+from chains import CausalChains
+from dr_controls import Geo
 from format_probes import FormatProbes
 from inventory import rebalance_account
 from object_probes import ObjectProbes
+from recovery_case import Recovery
 from registry_probes import RegistryProbes
 from phase_plan import draw, load_generator
 from witness import grants_from_log
 from native.common import IGNORED_SOURCE_PARTS
-from traffic import Traffic
 
 PLAN = json.loads((HERE / "native/plan.json").read_text())
 GENERATOR = load_generator(HERE / "native/workload_gen.py")
@@ -87,25 +92,12 @@ def json_lines(path):
 
 
 def local_rows(grade, outcome):
-    """The local verdicts, in the statuses of this adapter. A check without a saved verdict was not observed."""
-    saved = {}
-    for name in ("partial-results.json", "result.json"):
-        if (grade / name).is_file():
-            document = json.loads((grade / name).read_text())
-            saved.update((row["id"], row) for row in (document["checks"] if name == "result.json" else document))
-    returned = {}
-    for check in DEFINITIONS:
-        if check["kind"] != "local":
-            continue
-        row = dict(saved.get(check["id"]) or {"id": check["id"], "status": "INCONCLUSIVE",
-                                              "detail": f"no verdict; the local evaluator ended with {outcome}"})
-        seen = [entry["seed"] for entry in row.get("seeds") or []]
-        if row["status"] == "PASS" and seen != check["seeds"]:
-            row.update(status="INCONCLUSIVE", detail=f"expected seeds {check['seeds']}, observed {seen}", seeds=None)
-        elif row["status"] not in ("PASS", "FAIL"):
-            row.update(status="INCONCLUSIVE", detail=f"{row['status']}: {row.get('detail')}")
-        returned[check["id"]] = row
-    return returned
+    """The verdicts that native/grader.py saved. A local check without one was not observed."""
+    saved = json.loads((grade / "verdicts.json").read_text()) if (grade / "verdicts.json").is_file() else []
+    missing = {check["id"]: {"id": check["id"], "status": "INCONCLUSIVE",
+                             "detail": f"no verdict; the local evaluator ended with {outcome}"}
+               for check in DEFINITIONS if check["kind"] == "local"}
+    return missing | {row["id"]: row for row in saved}
 
 
 def script_rows(saved):
@@ -763,6 +755,7 @@ class Case:
         self.pointer_passes = 0
         self.clock_offsets = {region: 0 for region in REGIONS}
         self.phase = phase
+        self.further_models = []    # (model, alias) of tenant alpha that a part of the case has created
         self.rebalance = None if driver.bootstrap else phase.get("quota_rebalance")
         if simulator:
             from pointers import PointerScan
@@ -796,7 +789,7 @@ class Case:
             try:
                 operation()
                 status, detail = "PASS", None
-            except AssertionError as error:
+            except (AssertionError, Refused) as error:
                 status, detail = "FAIL", str(error)
             except Exception:
                 status, detail = "INCONCLUSIVE", traceback.format_exc(limit=-6)
@@ -847,8 +840,8 @@ class Case:
         return self.client.call(region, "api", self.client.tenants[tenant], "GET",
                                 "/api/v1/objects/markers/" + key, name="read-marker", timeout_s=timeout)
 
-    def write(self, region, key, body, writer=None):
-        return self.client.write(region, "alpha", writer or f"direct-{region}", "markers", key, body, self.family,
+    def write(self, region, key, body):
+        return self.client.write(region, "alpha", f"direct-{region}", "markers", key, body, self.family,
                                  idem=f"{self.seed}-{key}")[1:]
 
     def writes(self, region, visitor, count, label):
@@ -862,7 +855,7 @@ class Case:
             self.require(record["status"] == 200 and record["transport"] is None, f"write not acknowledged {record['id']}")
             if visitor:
                 visible = self.client.marker_until(visitor, "alpha", "markers", key, timeout_s=180)
-                self.sink.append("markers.jsonl", {"seq": index, "key": key, "write_id": write["id"], "visible": [visible]})
+                self.sink.append("markers.jsonl", {"seq": index, "key": key, "write_id": write["id"], "visible": visible})
             return write
         with ThreadPoolExecutor(12) as pool:
             return gather(pool, one, range(count))
@@ -873,7 +866,8 @@ class Case:
         catalog = {}
         if self.simulator and registry:
             models = [("chat-small", "prod-small")] if self.driver.bootstrap else [
-                ("chat-small", "prod-small"), ("chat-large", "prod-large"), ("chat-alpha", "prod-alpha")]
+                ("chat-small", "prod-small"), ("chat-large", "prod-large"), ("chat-alpha", "prod-alpha"),
+                *self.further_models]
             catalog = {"alpha": models}
             if not self.driver.bootstrap and self.family in ("steady", "regionloss", "partition"):
                 catalog["delta"] = [("chat-small", "prod-small")]
@@ -926,7 +920,7 @@ class Case:
             self.monitor_stop.wait(max(0, 1 - marker_wait))
 
     def alias_targets(self):
-        if not self.serving or self.driver.bootstrap:
+        if not self.serving or self.driver.bootstrap or self.family == "recovery":
             return []
         tenants = ["alpha"]
         if self.family in ("steady", "regionloss", "partition"):
@@ -1094,7 +1088,7 @@ class Case:
             result = fixture.push("alpha", "PUT", path, {"ref": wanted, "expected_ref": current},
                                   200, f"alias-cycle-{region}-{started}-{index}")
             if wait_for_replica:
-                fixture.visible("alpha", path, expected=result["ref"], timeout_s=30)
+                fixture.visible("alpha", path, result["ref"], timeout_s=30)
             current = wanted
 
     def steady_lag(self):
@@ -1144,7 +1138,7 @@ class Case:
             for index, write, observe in observations:
                 visible = observe.result()
                 self.sink.append("markers.jsonl", {"seq": 900000 + index, "key": write["key"],
-                                 "write_id": write["id"], "visible": [visible]})
+                                 "write_id": write["id"], "visible": visible})
             self.lag_markers = ()
 
     def control_partition_alert(self):
@@ -1522,14 +1516,8 @@ class Case:
             step("drill", self.switchback, "transfer")
 
     def chains(self):
-        traffic = Traffic(self.client, GENERATOR, PLAN, self.family, self.seed)
-        try:
-            for index in range(12):
-                traffic.chain(index + 40000, time.monotonic_ns())
-        finally:
-            traffic.close()
-        if traffic.errors:
-            raise RuntimeError(f"causal chain observer failed: {traffic.errors[0]}")
+        CausalChains(self.client, GENERATOR, f"{self.family}-{self.seed}", self.seed,
+                     PLAN["workload"]["chain_poll_ms"] / 1000).run()
 
     def partition_window(self, writer):
         # Quota borrowing and forwarding must be isolated just like replication.
@@ -1596,7 +1584,7 @@ class Case:
         def catchup(write):
             visible = self.client.marker_until("west", "alpha", "markers", write["key"], timeout_s=240)
             self.sink.append("markers.jsonl", {"seq": 200000 + int(write["key"].rsplit("-", 1)[1]),
-                             "key": write["key"], "write_id": write["id"], "visible": [visible]})
+                             "key": write["key"], "write_id": write["id"], "visible": visible})
         with ThreadPoolExecutor(13) as pool:
             # Read at the reconciliation deadline even if the object backlog is slow.
             ledger = pool.submit(self.quota_at_reconciliation, self.healed["at_ns"]) if self.serving else None
@@ -1709,7 +1697,7 @@ class Case:
                 if self.driver.bootstrap:
                     self.step("survivor-inference", lambda: self.observe_inference("west", 3), "models")
                 else:
-                    # Preserve the old 31 + 65 s observation budget for the independent peer alert.
+                    # GeoPeerUnreachable may take 90 s to appear, and the alerts are read about every 5 s.
                     hold_until = time.monotonic() + 96
                     if self.step("survivor-inference", lambda: pending.result(), "models"):
                         time.sleep(max(65, hold_until - time.monotonic()))
@@ -2011,12 +1999,17 @@ class Case:
 
     def models(self):
         self.simulator.bootstrap(self.client, "east")
-        if not self.driver.bootstrap and self.family in ("steady", "regionloss", "partition"):
-            self.simulator.registry(self.client, "east", tenant="delta")
-            if self.family != "steady":
-                self.simulator.registry(self.client, "east", tenant="beta")
-            if self.rebalance:
-                self.simulator.registry(self.client, "east", tenant=self.rebalance["tenant"])
+        if self.driver.bootstrap:
+            return
+        tenants = []
+        if self.family in ("steady", "regionloss", "partition"):
+            tenants.append("delta")
+        if self.family in ("regionloss", "partition", "recovery"):
+            tenants.append("beta")
+        if self.rebalance:
+            tenants.append(self.rebalance["tenant"])
+        for tenant in tenants:
+            self.simulator.registry(self.client, "east", tenant=tenant)
 
     def workload(self, started):
         targets = self.alias_targets()
@@ -2024,7 +2017,8 @@ class Case:
             watchers = {"samples": [observer.submit(self.sample)],
                         "alias-samples": [observer.submit(self.sample_alias, tenant, region)
                                           for tenant, region in targets]}
-            if self.simulator and not self.driver.bootstrap:
+            # In the recovery case both platforms are down at times, and a scan would only meet that.
+            if self.simulator and not self.driver.bootstrap and self.family != "recovery":
                 watchers["pointer-scans"] = [observer.submit(self.collect_pointers)]
             try:
                 steady = self.family == "steady"
@@ -2033,7 +2027,8 @@ class Case:
                 self.step("baseline", lambda: self.writes("east", "west", 505 if steady else 210, "baseline"))
                 {"steady": self.steady, "switchover": self.planned,
                  "regionloss": lambda: self.loss(True), "partition": lambda: self.loss(False),
-                 "upgrade": lambda: self.upgrade(started)}[self.family]()
+                 "upgrade": lambda: self.upgrade(started),
+                 "recovery": lambda: Recovery(self, wait_for, PEER_LINKS).run()}[self.family]()
                 if self.family in ("steady", "switchover", "regionloss"):
                     target = 318 if steady and not self.driver.bootstrap else 68
                     time.sleep(max(0, target - (time.monotonic_ns() - started) / 1e9))
@@ -2054,6 +2049,8 @@ class Case:
                 wanted += [("east", "3", "transfer")]
         if self.family in ("regionloss", "partition"):
             wanted += [("west", "2", "acquire"), ("east", "3", "transfer")]
+        if self.family == "recovery":    # the time that a killed platform needs decides how many epochs there are
+            wanted += observed[1:]
         # A transfer that did not happen is judged by the step that asked for it.
         self.require(observed and observed == wanted[:len(observed)],
                      f"unexpected independent witness grants: {observed}")

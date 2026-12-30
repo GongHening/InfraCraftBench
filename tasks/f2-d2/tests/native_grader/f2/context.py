@@ -27,6 +27,7 @@ class InferenceContext:
         self.tools_bin, self.grader_cpus = tools_bin, grader_cpus
         self.out.mkdir(parents=True, exist_ok=True)
         self.notes, self.records = {}, []
+        self.faults = []   # when the DEVICE_ERRORs of the check were applied, on the clock of the device log
         self.rng = random.Random(seed)
         self._lock = threading.RLock()
         self.documents = {}
@@ -143,7 +144,8 @@ class InferenceContext:
             self.check(len(ordered) == n, f'device/HTTP token count differs for {response.tag}')
             self.check([e['position'] for e in ordered] == list(range(m-1, m-1+n)), 'device token positions have gaps')
             self.check([e['token'] for e in ordered] == expected['tokens'], 'device tokens differ from the oracle')
-            if self.depth < 6:
+            # A DEVICE_ERROR allows the server to sample again what it had, for the requests of the next 30 s too.
+            if self.depth < 6 and not any(response.sent_ns-30e9 <= at <= response.ended_ns for at in self.faults):
                 self.check(len(evidence) == n, 'extra sampled tokens or untagged recomputation')
             self.check(all(e['produced_ns'] >= response.sent_ns for e in ordered), 'device production predates the request')
             arrivals = response.event_ns[1:1+n] if body.get('stream') else [response.ended_ns] * n

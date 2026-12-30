@@ -1,8 +1,4 @@
-"""D4 checks for the explicit convergence and membership obligations.
-
-Copied into each applicable verifier package as cb_f1_additions.py. The private
-suite's helpers provide wire handling; deadlines are measured by this verifier.
-"""
+"""Check explicit convergence, membership and leader-transfer obligations."""
 import time
 
 from native_grader.context import Inconclusive

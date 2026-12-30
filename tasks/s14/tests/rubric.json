@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Deployment, regression and SDKs",
-      "points": 8,
+      "points": 6,
       "checks": [
         "S14-BLD-001",
         "S14-DEP-001",
@@ -16,7 +16,7 @@
     },
     {
       "name": "Output and device-cache authenticity",
-      "points": 12,
+      "points": 9,
       "checks": [
         "S14-OUT-001",
         "S14-CACHE-001",
@@ -25,7 +25,7 @@
     },
     {
       "name": "Authorized sharing and tenant isolation",
-      "points": 20,
+      "points": 14,
       "checks": [
         "S14-SHR-001",
         "S14-SHR-002",
@@ -37,7 +37,7 @@
     },
     {
       "name": "Configuration snapshots and revocation",
-      "points": 16,
+      "points": 12,
       "checks": [
         "S14-SNP-001",
         "S14-REV-001",
@@ -47,23 +47,34 @@
     },
     {
       "name": "Genuine hits and quota eviction",
-      "points": 10,
+      "points": 17,
       "checks": [
         "S14-HIT-001",
         "S14-HIT-002",
         "S14-EVC-001",
-        "S14-EVC-002"
+        "S14-EVC-002",
+        "S14-EVC-004",
+        "S14-EVC-005"
       ]
     },
     {
       "name": "Billing, auditing and observability",
-      "points": 14,
+      "points": 8,
       "checks": [
         "S14-BIL-001",
         "S14-BIL-002",
         "S14-AUD-001",
         "S14-OBS-001",
         "S14-OBS-003"
+      ]
+    },
+    {
+      "name": "Exactly-once execution and billing under faults",
+      "points": 14,
+      "checks": [
+        "S14-OUT-002",
+        "S14-BIL-004",
+        "S14-AUD-002"
       ]
     }
   ]

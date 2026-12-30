@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Append-oriented usage accounting retained from Cinder's first release."""
+"""Usage ledger and usage reports."""
 import argparse
 import json
 import os
@@ -29,7 +29,7 @@ class Ledger:
         values = tuple(row[k] for k in ("tenant", "key", "request_id", "model", "admitted_ms", "prompt_tokens", "completion_tokens"))
         if any(type(row[k]) is not int or row[k] < 0 for k in ("admitted_ms", "prompt_tokens", "completion_tokens")):
             raise ValueError("negative or noninteger usage")
-        # A key is metadata in the old ledger. Delivery retries insert another row.
+        # One row for each delivered charge.
         with self.connect() as db:
             db.execute("INSERT INTO charges (tenant,key,request_id,model,admitted_ms,prompt_tokens,completion_tokens) VALUES (?,?,?,?,?,?,?)", values)
 

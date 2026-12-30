@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
-from ack_check import check_epochs, check_transfer, one
+from ack_check import check_epochs, check_transfer, fence_failures, one
+from ack_window import ManifestWindow
 from blobstore import BlobStore
 from compact_plan import case_matrix
 from plan import request
@@ -27,6 +30,9 @@ class Pause:
             return False
         self.transfer = transfer
         return True
+
+    def before_grant(self, job, attempt):
+        pass
 
     def cut(self, path, epoch):
         self.bytes, self.epoch = path.read_bytes(), epoch
@@ -114,6 +120,35 @@ class EpochTest(unittest.TestCase):
         self.assertTrue(window.finished.wait(3))
         self.assertEqual(self.send("GET", self.key), (status, value, version))
 
+    def test_held_upload_of_a_cancelled_job_meets_the_end_epoch(self):
+        fault, = one((c for c in case_matrix() if c["id"] == "sut-ack_cancel-31"), "case")["faults"]
+        directory = self.store.root / "local"
+        directory.mkdir()
+        (directory / "manifest.json").write_bytes(b"writer-a")
+        cluster = Mock(job="job", blob=self.store)
+        cluster.call.return_value = 200, {"accepted": True}
+        observer = Mock(cluster=cluster, cv=threading.Condition(), fired=[])
+        observer.local.return_value = directory
+        window = self.store.manifest_window = ManifestWindow(observer, fault)
+        window.writer = 1, dict(job="job", attempt="a", path="generation")
+        self.assertEqual(self.grant("a"), (200, 1))
+        self.send("PUT", self.key, b"writer-a", 1, detach=True)
+        with observer.cv:
+            self.assertTrue(observer.cv.wait_for(lambda: window.deaths, timeout=3))
+        with patch("ack_window.time.sleep") as pause:
+            self.assertEqual(self.grant("a"), (200, 1))
+            pause.assert_not_called()
+            self.assertEqual(self.grant("job-end"), (200, 2))
+            pause.assert_called_once_with(1)
+        self.assertFalse(window.finished.is_set())
+        window.settle()
+        self.assertTrue(window.finished.is_set())
+        cluster.call.assert_called_once_with("/api/v1/jobs/job/cancel", {})
+        self.assertEqual(self.send("GET", self.key)[0], 404)
+        records = [json.loads(line) for line in (self.store.root / "blob.jsonl").read_text().splitlines()]
+        held = [(e["op"], e.get("status")) for e in records if e.get("transfer") == window.transfer]
+        self.assertEqual(held[-3:], [("manifest_release", None), ("put_complete", 409), ("upload_closed", None)])
+
 
 class ReductionTest(unittest.TestCase):
     def setUp(self):
@@ -165,6 +200,15 @@ class ReductionTest(unittest.TestCase):
             stale = dict(op=op, status=201, key=self.key, epoch=1)
             with self.assertRaises(ValueError):
                 check_epochs(events[:-1] + [stale] + events[-1:], "job", ["a", "b"])
+        # Another epoch may end the job. Nothing with an older one takes effect after it.
+        end = dict(op="epoch_grant", job="job", epoch=3, attempt="job-end")
+        cleanup = dict(op="delete", key=self.key, epoch=3)
+        self.assertEqual(list(check_epochs(events + [end, cleanup], "job", ["a", "b"])), ["a", "b", "job-end"])
+        with self.assertRaises(ValueError):
+            check_epochs(events + [end, {**cleanup, "epoch": 2}], "job", ["a", "b"])
+        # An epoch between the cohorts belongs to an extra attempt.
+        with self.assertRaises(ValueError):
+            check_epochs(events + [end], "job", ["a", "job-end"])
 
     def test_public_and_compact_cases(self):
         root = Path(__file__).resolve().parent
@@ -173,7 +217,7 @@ class ReductionTest(unittest.TestCase):
         cases = case_matrix()
         profile = json.loads((root / "profile.json").read_text())
         self.assertEqual([c["id"] for c in cases], profile["coverage"]["case_ids"])
-        self.assertEqual(len(cases), 54)
+        self.assertEqual(len(cases), 63)
         for seed in (31, 73, 127):
             for kind in ("ack_before", "ack_after"):
                 case = one((c for c in cases if c["kind"] == kind and c["job"]["seed"] == seed), kind)
@@ -181,6 +225,43 @@ class ReductionTest(unittest.TestCase):
                 self.assertEqual((case["job"]["max_steps"], case["job"]["checkpoint"]["interval_steps"],
                                   fault["trigger_step"]), (44, 8, 15))
                 self.assertNotIn("replacement_deadline_seconds", fault)
+            readers = one((c for c in cases if c["id"] == f"sut-reader-{seed}"), "readers")["faults"]
+            self.assertEqual([(f["trigger_step"], f["release"], f["release_step"]) for f in readers],
+                             [(7, "step_end", 33), (15, "commit", 31), (31, "terminal", None)])
+
+
+class FenceTest(unittest.TestCase):
+    def setUp(self):
+        self.record = SimpleNamespace(
+            case={"kind": "ack_cancel", "expected_terminal": "CANCELLED"},
+            observed={"terminal": {"state": "CANCELLED"}}, end=30, attempts=lambda: {"a": 5},
+            host=[dict(op="ack_cut", at_ns=10, attempt="a", transfer="held", epoch=1, received_sha256="x")],
+            blob=[dict(op="epoch_grant", at_ns=1, attempt="a", epoch=1),
+                  dict(op="put_start", at_ns=8, transfer="held", epoch=1),
+                  dict(op="epoch_grant", at_ns=20, attempt="job-end", epoch=2),
+                  dict(op="manifest_release", at_ns=31, transfer="held"),
+                  dict(op="put_complete", at_ns=32, transfer="held", status=409, sha256="x")])
+
+    def test_a_new_epoch_precedes_the_terminal_state_and_rejects_the_held_upload(self):
+        self.assertEqual(fence_failures(self.record), [])
+        for index, change in ((1, {"epoch": 2}), (2, {"at_ns": 31}), (2, {"epoch": 1}), (3, {"at_ns": 29}),
+                              (4, {"status": 201}), (4, {"version": "installed"}), (4, {"sha256": "other"})):
+            original = dict(self.record.blob[index])
+            self.record.blob[index].update(change)
+            with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                fence_failures(self.record)
+            self.record.blob[index] = original
+
+    def test_every_ended_job_needs_the_epoch_and_its_terminal_state(self):
+        self.record.case["kind"], self.record.host = "cancel", []
+        self.assertEqual(fence_failures(self.record), [])
+        self.record.observed["terminal"]["state"] = "RUNNING"
+        with self.assertRaises(ValueError):
+            fence_failures(self.record)
+        self.record.observed["terminal"]["state"] = "CANCELLED"
+        del self.record.blob[2]
+        with self.assertRaises(ValueError):
+            fence_failures(self.record)
 
 
 if __name__ == "__main__":

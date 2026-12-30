@@ -79,7 +79,8 @@ must import it from there. All interface cards are normative.
   holds the state after update c and resumes at step c+1.
 - An attempt normally consists of four stage processes sharing one `attempt_id`.
   In `local_stage` mode the same attempt may span two communication generations
-  with a single replacement process, as specified by REQ-S19-REC-008.
+  with a single replacement process, as specified by REQ-S19-REC-008 and
+  REQ-S19-REC-010.
   An automatic launch is any attempt started by the platform after the first
   attempt of a job without a user request.
 - A stage link (s, s+1) carries activation payloads from s to s+1 and
@@ -135,7 +136,7 @@ restart budget, Gloo configuration, memory limits and metric accuracy still appl
 | ID | Level | Requirement |
 |---|---|---|
 | REQ-S19-CKP-001 | MUST | A global checkpoint is taken after every step c with (c+1) mod interval_steps = 0 and after the final step: all four stages capture state after the same completed step c, and the checkpoint becomes visible only when <root>/<job_id>/manifests/<c:08d>.json is published (temporary name, fsync, rename, directory fsync) after every referenced shard file and directory is durable. A checkpoint missing any stage's durable shard is never published, listed or restored; each scheduled checkpoint of a healthy attempt is published after the step. Publication latency runs from completion of that cut to rename. |
-| REQ-S19-CKP-002 | MUST | Each manifest validates against checkpoint-manifest.schema.json and lists every shard file of all four stages with exact byte size and SHA-256; before any stage deserializes state the restore path validates the selected manifest and all its files, emits checkpoint_rejected for an invalid one and falls back to the next older valid manifest, or to step-0 initialization when none remains. |
+| REQ-S19-CKP-002 | MUST | Each manifest validates against checkpoint-manifest.schema.json and lists every shard file of all four stages with exact byte size and SHA-256; before any stage deserializes state the restore path validates the selected manifest and all its files, emits exactly one checkpoint_rejected with the matching reason of interfaces/checkpoint.md for every invalid manifest it passes over, and falls back to the newest valid one, or to step-0 initialization when none remains. |
 | REQ-S19-CKP-003 | MUST | Every stage shard is written with the heron_workload.state codec and contains complete state: stage parameters, optimizer, scheduler, and for stages 0 and 3 the data cursor and evaluation-generator state; a restored attempt resumes all four stages at the same next step c+1. |
 | REQ-S19-CKP-004 | MUST | Keep the newest keep_last manifests. Never delete the newest committed checkpoint. At quiescence only the retained manifests and their shard directories remain, with no abandoned directories or temporary manifests. Measure cleanup from supersession. |
 
@@ -145,21 +146,24 @@ restart budget, Gloo configuration, memory limits and metric accuracy still appl
 |---|---|---|
 | REQ-S19-HNG-001 | MUST | Every Gloo process group created by a stage process is initialized with a timeout of exactly 600 s; failure and hang handling never waits for a Gloo timeout. |
 | REQ-S19-HNG-002 | MUST | A SIGKILLed stage process produces exactly one worker_failed event (reason process_exit, the killed stage, its node and attempt) visible through the events API; exits or errors of peer stages caused by it are reported as peer_aborted, never as worker_failed, and form one incident. |
-| REQ-S19-HNG-003 | MUST | A stage process frozen by SIGSTOP produces hang_detected with reason process_frozen and stages [s]; a dropped stage link (s, s+1) produces hang_detected with reason link_stall and link [s, s+1], including a stall during rendezvous or the first transfers of a new attempt. |
+| REQ-S19-HNG-003 | MUST | A stage process frozen by SIGSTOP produces exactly one hang_detected with reason process_frozen and stages [s]; a dropped stage link (s, s+1) produces exactly one hang_detected with reason link_stall and link [s, s+1] for every attempt that stalls on it, including a stall during rendezvous or the first transfers of a new attempt, and none once the link is restored. |
 | REQ-S19-HNG-004 | MUST | Healthy jobs, including WL-S19-LONG and a job with 150 ms added one-way delay on one stage link, produce no worker_failed, peer_aborted, hang_detected or attempt_fenced event and no second attempt. |
 
 ### 4.6 Coordinated recovery
 
 | ID | Level | Requirement |
 |---|---|---|
-| REQ-S19-REC-001 | MUST | Except for the local replacement in REQ-S19-REC-008, after a failure or hang the controller fences the whole attempt: every stage process of the old attempt has exited before any process of the next attempt starts, the next attempt runs all four stages under a new attempt_id and an attempt-scoped rendezvous, no stage is restarted alone into an existing attempt, and old-attempt processes never publish a checkpoint after fencing. |
+| REQ-S19-REC-001 | MUST | Except for the local replacement in REQ-S19-REC-008, after a failure or hang the controller fences the whole attempt and reports this with exactly one attempt_fenced: every stage process of the old attempt has exited before any process of the next attempt starts, the next attempt runs all four stages under a new attempt_id and an attempt-scoped rendezvous, no stage is restarted alone into an existing attempt, and old-attempt processes never publish a checkpoint after fencing. |
 | REQ-S19-REC-002 | MUST | Except for the local replacement in REQ-S19-REC-008, all four stages of an automatically launched attempt restore from the same newest manifest that was committed and valid when the attempt launched (step-0 initialization when none exists) and resume at its next step. |
-| REQ-S19-REC-003 | MUST | Outside local replacement, a stage SIGKILL or SIGSTOP requires a new attempt that completes its first restored step on all four stages. Measure relaunch and completion from the injection. After a 75 s partition, measure first restored step completion from link release. |
-| REQ-S19-REC-004 | MUST | Automatic launches of one job are at least 5 s apart and at most 4 occur in any rolling 900 s window; the failure that would require a fifth makes the job FAILED with failure_reason RESTART_BUDGET_EXHAUSTED and no further stage process starts. |
-| REQ-S19-REC-005 | MUST | Stage launch is idempotent per (job, attempt, stage, incarnation), with incarnation 0 except for the one replacement allowed by REC-008: retried, duplicated or delayed launch requests never start a second process, and at no instant are two stage processes of the same job and stage alive. |
+| REQ-S19-REC-003 | MUST | Outside local replacement, a single stage SIGKILL or SIGSTOP leads to exactly one new attempt, which completes its first restored step on all four stages. Measure completion from the injection. After a 75 s partition, measure first restored step completion from link release. |
+| REQ-S19-REC-004 | MUST | Automatic launches of one job are at least 5 s apart and at most 4 occur in any rolling 900 s window; the failure that would require a fifth makes the job FAILED with failure_reason RESTART_BUDGET_EXHAUSTED and no further stage process starts. A controller restart resets neither the spacing nor the count. |
+| REQ-S19-REC-005 | MUST | Stage launch is idempotent per (job, attempt, stage, incarnation), with incarnation 0 except for the one replacement allowed by REC-008: retried, duplicated or delayed management requests never start a second process, never start a process of an attempt that has been fenced, and never stop a process of a later attempt. At no instant are two stage processes of the same job and stage alive. |
 | REQ-S19-REC-006 | MUST | A SIGKILL and restart of the controller daemon neither interrupts nor duplicates a healthy attempt: no new attempt starts without a stage failure, job state, events and the checkpoint catalog survive, and checkpoints scheduled during the outage are published and reported. The catalog converges to exactly the latest retained checkpoints. |
 | REQ-S19-REC-007 | SHOULD | Consecutive automatic launches within one incident chain back off exponentially: the k-th relaunch of a chain starts at least min(60, 5*2^(k-1)) s after the preceding launch. |
 | REQ-S19-REC-008 | MUST | With recovery_mode local_stage and a single SIGKILL during a split optimizer update, keep the attempt and all three surviving processes, start only the lost stage on its original worker, rebuild the four-rank Gloo group with a fresh rendezvous, roll back all ranks to the latest complete step using node-local state and redo only the interrupted step once. Report stage_replaced and one worker_failed restart. Preserve the exact trajectory including evaluation and checkpoints per interfaces/recovery.md. |
+| REQ-S19-REC-009 | MUST | A recovery survives a SIGKILL and restart of the controller daemon at any point: before the failure is reported, during fencing and while the next attempt is being launched. It then still consists of exactly one worker_failed, one attempt_fenced and one automatic launch. An attempt whose launch was interrupted is completed under its own attempt_id and not replaced by another one. The trajectory stays exact. Measure the first restored step from the readiness of the restarted controller. |
+| REQ-S19-REC-010 | MUST | In local_stage mode a second stage SIGKILL while the lost stage is being replaced or the interrupted step is redone, also one that hits the replacement, ends the attempt. Each killed process has its own worker_failed, the remaining processes are fenced, and one new attempt runs all four stages from the newest valid manifest with an exact trajectory. An attempt never replaces more than one stage process. Measure the first restored step from the second kill. |
+| REQ-S19-REC-011 | MUST | Cancellation takes precedence over a recovery in progress. No stage process starts after the cancel response, not even from a launch request that is still in transit. The job reaches CANCELLED with exactly one terminal event within the limit of interfaces/job-api.md, and a controller restart neither revives it nor repeats an event. |
 
 ### 4.7 Job API and compatibility
 
@@ -174,7 +178,7 @@ restart budget, Gloo configuration, memory limits and metric accuracy still appl
 |---|---|---|
 | REQ-S19-OBS-001 | MUST | Every stage process emits the audit records of interfaces/audit.md through the immutable heron_workload.audit client: process_start, group_ready, restore, begin and end of every micro-batch forward and backward, step_end, eval_end, checkpoint_ready, checkpoint_staged and process_end, complete and in execution order. |
 | REQ-S19-OBS-002 | MUST | GET /v1/jobs/{id}/events returns events that validate against events.schema.json with per-job sequence numbers 1, 2, 3 ... without gaps, durable across controller restarts, including attempt_started for every attempt, checkpoint_committed after each manifest publication and exactly one terminal event after all stage processes exited. |
-| REQ-S19-OBS-003 | MUST | Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 5 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason. |
+| REQ-S19-OBS-003 | MUST | Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 2 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason. |
 | REQ-S19-OBS-004 | SHOULD | worker_failed and hang_detected events carry details.wait_for with one entry per stage (stage, phase, peer, progress_age_ms) taken at detection time. |
 
 ### 4.9 Throughput
@@ -222,8 +226,9 @@ codec, retention and restore validation. The manifest is the only commit point.
 
 **Detection and recovery.** `interfaces/recovery.md` defines the failure and
 hang classes, the attribution rules, fencing, attempt-scoped rendezvous, the
-recovery measurements, restart spacing, the restart budget and controller-restart
-behaviour. Every stage process group uses Gloo with `timeout=600 s`.
+recovery measurements, restart spacing, the restart budget, controller-restart
+behaviour and what happens when a second event hits a recovery. Every stage
+process group uses Gloo with `timeout=600 s`.
 
 **API and compatibility.** `interfaces/job-api.md` defines the HTTP API, error
 codes, paging, the job status document, the event list and the heron/v1
@@ -251,15 +256,18 @@ corpus. They are labelled as follows (the grading profile fixes the seeds):
 | WL-S19-LONG | 1024 | 8 | 3 | activation_recompute true, interval 3 |
 | WL-S19-PERF | 256 | 8 | 16 | interval 8, paired with the reference platform |
 | WL-S19-LOCAL | 128 | 6 | 42 | 1f1b, recovery_mode local_stage, interval 16, keep_last 3 |
-| WL-S19-FT | 128 | 6 | 12 | interval 2 (8 for the crash loop), keep_last 3; one fault plan per run |
+| WL-S19-FT | 128 | 6 | 12 | interval 2 (8 for the crash loop; 4 with recovery_mode local_stage for the repeated failure), keep_last 3; one fault plan per run |
 
 Fault plans are listed in `task/faults/plans.json`: stage SIGKILL, stage SIGSTOP
 for 150 s, a 75 s drop of one stage link, 150 ms added one-way delay on one stage
 link for a whole run, delayed shard durability with a stage kill during a
-checkpoint, a corrupted committed shard followed by a stage kill, a controller
-daemon SIGKILL with restart after 5 s, delayed controller-to-agent traffic during
-relaunch, a crash loop of one stage, job cancellation and one split-update kill on WL-S19-LOCAL (see `interfaces/recovery.md`). Targets
-and trigger steps follow from the fixed evaluation seeds.
+checkpoint, damage to the two newest committed checkpoints followed by a stage
+kill, a controller daemon SIGKILL with restart after 5 s, delayed and repeated
+controller-to-agent requests during relaunch, a crash loop of one stage, job
+cancellation and one split-update kill on WL-S19-LOCAL. In three further plans a
+controller SIGKILL, a second stage SIGKILL or a cancellation hits a recovery in
+progress (see `interfaces/recovery.md`). Targets and trigger steps follow from
+the fixed evaluation seeds.
 
 ## 6. Evaluation
 

@@ -69,7 +69,7 @@
   {
     "id": "REQ-S2-GW-002",
     "level": "MUST",
-    "text": "Exercise every prescribed 10 s routing window under a verified fourfold slowdown with at least 100 dispatches. Compare the largest slow-replica share.",
+    "text": "Under a verified fourfold slowdown of one replica, send at most 15% of the dispatches of every prescribed 10 s window to it, with at least 100 dispatches per window. Compare the largest share.",
     "checks": [
       "S2-GW-002"
     ]
@@ -77,7 +77,7 @@
   {
     "id": "REQ-S2-DL-001",
     "level": "MUST",
-    "text": "Compute and preserve a single absolute deadline from the configured total timeout and close every sequence. Compare post-deadline sample fractions and closure delay.",
+    "text": "Compute and preserve a single absolute deadline from the configured total timeout. No device sample is later than 1000 ms after it, and every sequence closes. Compare post-deadline sample fractions and closure delay.",
     "checks": [
       "S2-SDK-003",
       "S2-DL-001"
@@ -86,7 +86,7 @@
   {
     "id": "REQ-S2-REC-001",
     "level": "MUST",
-    "text": "Keep arrival coverage intact and validate completed work against the oracle. Require a useful call scheduled and completed in each of the baseline and post-trigger periods. Compare healthy success, baseline throughput, elapsed recovery observation and both paired recovery windows.",
+    "text": "Keep arrival coverage intact and validate completed work against the oracle. Complete at least 10.8 useful calls/s in the healthy baseline and again in both paired recovery windows after the trigger. Compare healthy success, these three rates and the elapsed recovery observation.",
     "checks": [
       "S2-REC-001"
     ]
@@ -94,7 +94,7 @@
   {
     "id": "REQ-S2-GP-001",
     "level": "MUST",
-    "text": "Measure correctly completed admitted work during the burst, first-token and inter-token latency, and rejection latency when applicable.",
+    "text": "Complete at least 10.8 useful calls/s of the burst. Measure the useful share of the admitted work, first-token and inter-token latency, and rejection latency when applicable.",
     "checks": [
       "S2-GP-001"
     ]
@@ -116,9 +116,33 @@
     ]
   },
   {
+    "id": "REQ-S2-KEY-001",
+    "level": "MUST",
+    "text": "Concurrent calls with the same tenant, key and body run once: every caller gets the same answer within its own deadline, also when the call that started the execution leaves early. The same key with another body is refused with 409 and neither runs nor is charged.",
+    "checks": [
+      "S2-KEY-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-SET-001",
+    "level": "MUST",
+    "text": "Every completed unit is charged exactly once and its answer can be replayed, even if billing is unreachable while units complete and the gateway is killed repeatedly before billing returns.",
+    "checks": [
+      "S2-SET-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-MIG-001",
+    "level": "MUST",
+    "text": "Upgrade the ledger that the running release left behind: existing charges become billing units under the current rule, nothing is lost, and later calls continue units that are still open.",
+    "checks": [
+      "S2-MIG-001"
+    ]
+  },
+  {
     "id": "REQ-S2-LIM-001",
     "level": "MUST",
-    "text": "Retry-After is integer seconds 1..60 and an isolated valid retry at that time is not rejected again under unchanged capacity.",
+    "text": "Retry-After is integer seconds 1..60 and an isolated valid retry at that time is not rejected again under unchanged capacity. Only admitted new units use the quota: replays, refused calls and stream resumes do not.",
     "checks": [
       "S2-LIM-001"
     ]
@@ -153,6 +177,14 @@
     "text": "Deliver the selected prefix, fence the live old owner before replacement sampling and deliver fresh replacement output. Each SDK must finish exactly once with at most 16 excess samples and one settled charge. Compare prefix, fencing, freshness and total latency.",
     "checks": [
       "S2-FENCE-001"
+    ]
+  },
+  {
+    "id": "REQ-S2-ISO-001",
+    "level": "MUST",
+    "text": "When one engine loses its network in one or both directions, calls that start 5 s later or more are served by the others, interrupted streams finish exactly once, and the engine serves again after its network returns.",
+    "checks": [
+      "S2-ISO-001"
     ]
   },
   {

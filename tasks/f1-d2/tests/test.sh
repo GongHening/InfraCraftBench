@@ -4,6 +4,7 @@
 # Exit status 3, with the reason on the last line, means that this host cannot grade the task; nothing of the
 # submission has been used by then. Once the evaluator runs, every way out writes result.json from the verdicts
 # it has saved so far (result.py), and the exit status is 0 for PASS, 1 for FAIL and 2 for INCONCLUSIVE.
+# With --bootstrap only build and deploy the submission, without checks or a result.
 set -euo pipefail
 
 adapter=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)

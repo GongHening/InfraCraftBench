@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 import content
-from common import MiB, Violation, require
+from common import MiB, require
 
 REPLICA = re.compile(r"chunks/([0-9a-f]{2})/([0-9a-f]{32})")
 
@@ -147,8 +147,3 @@ def require_live_durable(attribution):
     require(not missing, f"live chunks without a valid replica: {missing[:8]}")
     require(not under, f"live chunks with fewer than two valid replicas: {under[:8]}")
     return {"live_files": len(attribution.live)}
-
-
-def assert_no_violation(condition, message):
-    if not condition:
-        raise Violation(message)

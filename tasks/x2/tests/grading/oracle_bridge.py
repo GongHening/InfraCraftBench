@@ -1,9 +1,8 @@
 """SimAccel oracle access (simaccel.md section 15) for answer verification.
 
-The oracle package is evaluator-provisioned (facility --oracle-dir: a copy of the F2 SimAccel tree
-with oracle/simaccel_oracle, simtok/python/simtok.py and simtok/vocab/simtok-v0.merges), pinned by
-the runtime lock together with the core library (--simaccel-lib) and the tokenizer library
-(--simtok-lib). The run salt (--salt-file) is private to the evaluator.
+`oracle_dir` is a SimAccel tree of the evaluator with oracle/simaccel_oracle, simtok/python/simtok.py
+and simtok/vocab/simtok-v0.merges. The core and tokenizer libraries come from the same tree. The run
+salt is private to the evaluator.
 """
 from __future__ import annotations
 

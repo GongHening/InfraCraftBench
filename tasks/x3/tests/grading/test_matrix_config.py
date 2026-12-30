@@ -5,9 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-from unittest.mock import Mock, patch
 
 import matrix_config as matrix
 import plan
@@ -36,10 +34,11 @@ class ProfileTest(unittest.TestCase):
     def test_measurement_coverage_and_worst_seed(self):
         sys.path.insert(0, str(TESTS))
         try:
-            from grading.performance import performance_metrics
+            from grading.performance import FLOORS, performance_metrics
         finally:
             sys.path.pop(0)
         definitions = json.loads((TESTS / "performance.json").read_text())
+        self.assertTrue(all(definitions[name]["direction"] == "lower" for name in FLOORS))
         profile, _ = config(TESTS)
         for name, seeds in matrix.MODES.items():
             profile.update(profile=name, seeds=list(seeds), coverage={"case_ids": matrix.case_ids(seeds)})
@@ -60,6 +59,9 @@ class ProfileTest(unittest.TestCase):
                     for s in real_seeds]))
             self.assertEqual(set(expected), set(definitions))
             self.assertEqual(performance_metrics(profile, rows), expected)
+            short = [dict(row, seeds=[dict(run, observation=dict.fromkeys(run["observation"], 0.001)) for run in row["seeds"]])
+                     for row in rows]
+            self.assertEqual(performance_metrics(profile, short), dict.fromkeys(definitions, 0.001) | FLOORS)
             item = next(r for r in rows if r["id"] == "X3-PRF-001")["seeds"]
             for bad in (False, -1, None, float("nan"), float("inf")):
                 item[0]["observation"]["rollout_efficiency"] = bad
@@ -94,7 +96,7 @@ class ProfileTest(unittest.TestCase):
             matrix.install_full(tests)
             full, expanded = config(tests)
             self.assertEqual(full["seeds"], [13, 29, 71])
-            self.assertIn('profile = "single-host-v7-full"', (tests.parent / "task.toml").read_text())
+            self.assertIn('profile = "single-host-v8-full"', (tests.parent / "task.toml").read_text())
             self.assertEqual(profile["checks"], full["checks"])
             for a, b in zip(checks, expanded):
                 self.assertEqual(a | {"seeds": b["seeds"]}, b)
@@ -106,46 +108,40 @@ class ProfileTest(unittest.TestCase):
             self.assertEqual([c for c in cases if c["seed"] == 29], current["cases"])
             self.assertEqual(config(TESTS)[0], profile)
 
-    def test_hotswap_issues_short_plan_with_training_headroom(self):
-        sys.path.insert(0, str(TESTS))
-        try:
-            from driver import probes
-        finally:
-            sys.path.pop(0)
+    def test_tenancy_faults_fit_the_order_of_the_probes(self):
         for seed in matrix.ALL_SEEDS:
-            case = plan.case_plan("hotswap", seed)
-            observed = []
-
-            def collect_script(client, script):
-                observed.extend(script)
-
-            with patch.object(probes.Probes, "run", collect_script):
-                probes.hotswap(None, case, {"job_id": "job", "tenant": "orchid"}, 0)
-
-            self.assertCountEqual([probe["id"] for probe in observed],
-                                  [probe["id"] for probe in case["probes"]])
-            self.assertEqual(len(observed), 56)
-            first = case["jobs"][0]["spec"]["initial_version"]
-            versions = [probe["when"]["published_at_least"]["H"] - first for probe in observed]
-            self.assertEqual((min(versions), max(versions)), (0, 11))
-            self.assertEqual(sum(probe["expect"]["generate"] == "latest" for probe in observed), 28)
-
-    def test_hotswap_stops_after_success_without_sending_skipped_probes(self):
-        sys.path.insert(0, str(TESTS))
-        try:
-            from driver import probes
-        finally:
-            sys.path.pop(0)
-        case = plan.case_plan("hotswap", 29)
-        http = Mock()
-        http.request.return_value = (200, {"state": "SUCCEEDED"})
-        probes.hotswap(http, case, {"job_id": "job", "tenant": "orchid"}, time.monotonic() + 1)
-        self.assertEqual(http.request.call_count, 4)
-        self.assertTrue(all(call.args[1] == "GET" for call in http.request.call_args_list))
-
-        http.request.return_value = (200, {"state": "FAILED"})
-        with self.assertRaisesRegex(RuntimeError, "job exited"):
-            probes.hotswap(http, case, {"job_id": "job", "tenant": "orchid"}, time.monotonic() + 1)
+            case, specs = plan.case_plan("tenancy", seed), plan.tenancy_specs(seed)
+            order = {probe["id"]: index for index, probe in enumerate(case["probes"])}
+            faults = {fault["id"]: fault for fault in case["faults"]}
+            bound = {probe["bind"]: order[probe["id"]] for probe in case["probes"] if probe["bind"]}
+            self.assertEqual((len(order), len(faults)), (len(case["probes"]), len(case["faults"])))
+            self.assertEqual((tuple(specs), tuple(bound)), (plan.TENANCY_JOBS, plan.TENANCY_JOBS))
+            self.assertEqual(len({spec["seed"] for spec in specs.values()}), len(specs))
+            for fault in case["faults"]:
+                self.assertIn(fault["after"], order)
+                if "until" in fault:
+                    self.assertLess(order[fault["after"]], order[fault["until"]])
+                    # A stop or kill in this update discards at least one update since the last checkpoint.
+                    spec = specs[fault["job"]]
+                    self.assertEqual(fault["position"] // 4, fault["update"])
+                    self.assertIn(fault["update"], range(1, spec["total_updates"]))
+                    self.assertNotEqual(fault["update"] % spec["checkpoint"]["interval_updates"], 0)
+            # A condition can only wait for what has happened by then.
+            for probe in case["probes"]:
+                when = probe["when"] or {}
+                for symbol in {*when.get("running", []), *when.get("terminal", []), *when.get("published_at_least", {})}:
+                    self.assertLess(bound[symbol], order[probe["id"]])
+                if "after_probe" in when:
+                    self.assertLess(order[when["after_probe"]], order[probe["id"]])
+                if "held" in when:
+                    self.assertEqual(when["running"], [faults[when["held"]]["job"]])
+                for name in {when.get("after_fault"), when.get("held")} - {None}:
+                    self.assertLess(order[faults[name]["after"]], order[probe["id"]])
+                    self.assertLessEqual(order[probe["id"]], order[faults[name].get("until", probe["id"])])
+            self.assertGreaterEqual(faults["hold-crash"]["sample_index"], 4)
+            same = ("job", "update", "position", "sample_index")
+            self.assertEqual([faults["hold-failure"][name] for name in same], [faults["reward-fatal"][name] for name in same])
+            self.assertLess(list(faults).index("hold-failure"), list(faults).index("reward-fatal"))
 
     def test_active_checks_have_planned_evidence(self):
         profile, checks = config(TESTS)

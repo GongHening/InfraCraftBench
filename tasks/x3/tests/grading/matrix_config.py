@@ -5,8 +5,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-DEFAULT = "single-host-v7"
-FULL = "single-host-v7-full"
+DEFAULT = "single-host-v8"
+FULL = "single-host-v8-full"
 ALL_SEEDS = (13, 29, 71)
 MODES = {DEFAULT: (29,), FULL: ALL_SEEDS}
 STATIC = {"X3-BLD-001", "X3-DEL-001"}
@@ -29,8 +29,8 @@ def seeds_for(profile):
 def validate(profile, checks):
     seeds = seeds_for(profile)
     gates = {c["id"]: c["gate"] for c in checks}
-    if (len(gates) != 36 or len(checks) != 36 or len(profile["checks"]) != 36
-            or sum(gates.values()) != 33 or gates != {c["id"]: c["gate"] for c in profile["checks"]}):
+    if (len(gates) != 41 or len(checks) != 41 or len(profile["checks"]) != 41
+            or sum(gates.values()) != 38 or gates != {c["id"]: c["gate"] for c in profile["checks"]}):
         raise ValueError("X3 check identities or gates differ")
     for check in checks:
         if not check["families"] or not set(check["families"]) <= {*FAMILIES, "build", "local", "static"}:

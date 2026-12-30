@@ -1,6 +1,6 @@
 {
   "task": "S2",
-  "profile": "single-host-v5",
+  "profile": "single-host-v6",
   "seeds": [
     82021
   ],
@@ -70,6 +70,18 @@
       "gate": true
     },
     {
+      "id": "S2-KEY-001",
+      "gate": true
+    },
+    {
+      "id": "S2-SET-001",
+      "gate": true
+    },
+    {
+      "id": "S2-MIG-001",
+      "gate": true
+    },
+    {
       "id": "S2-LIM-001",
       "gate": true
     },
@@ -79,6 +91,10 @@
     },
     {
       "id": "S2-FENCE-001",
+      "gate": true
+    },
+    {
+      "id": "S2-ISO-001",
       "gate": true
     },
     {

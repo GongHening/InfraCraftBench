@@ -66,20 +66,22 @@ func main() {
 		fail(log, "loading params.json", err)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		// Keep the heap well inside REQ-F1-RES-002's bound.
-		debug.SetMemoryLimit(*capacity + 1<<30)
+		debug.SetMemoryLimit(*capacity + memoryHeadroom(vp.Depth))
 	}
 
 	eng := engine.New(*capacity)
+	if vp.Depth < 4 {
+		eng.OwnValues() // the snapshots of a replicated task read values after the engine's lock is released
+	}
 	metrics := server.NewMetrics(vp.Params.Observability.MetricPrefix, vp.Params.Observability.LabelOp,
 		vp.Params.Observability.LabelCode, vp.Depth)
 	cfg := server.Config{Schema: schema, Engine: eng, Metrics: metrics, ServerName: "kvref", Log: log}
-	var store *persist.Store
+	var recovered atomic.Pointer[persist.Store] // nil until recovery has finished
 	if vp.Depth == 3 {
-		// Assigned before the KVP port opens, so every response sees it.
-		cfg.Durable = func(lsn uint64) { store.WAL.WaitDurable(lsn) }
-		cfg.DurableLSN = func() uint64 { return store.WAL.DurableLSN() }
-		cfg.LastLSN = func() uint64 { return store.WAL.LastLSN() }
+		// Set before the KVP port opens, so every response sees it.
+		cfg.Durable = func(lsn uint64) { recovered.Load().WAL.WaitDurable(lsn) }
+		cfg.DurableLSN = func() uint64 { return recovered.Load().WAL.DurableLSN() }
+		cfg.LastLSN = func() uint64 { return recovered.Load().WAL.LastLSN() }
 	}
 	var node *replica.Node
 	if vp.Depth >= 4 {
@@ -146,6 +148,7 @@ func main() {
 	if vp.Depth == 3 {
 		admin.Extra = func(mux *http.ServeMux) {
 			mux.HandleFunc("POST "+vp.Params.Admin.Prefix+"/snapshot", func(w http.ResponseWriter, r *http.Request) {
+				store := recovered.Load()
 				if store == nil {
 					http.Error(w, "recovering", http.StatusServiceUnavailable)
 					return
@@ -164,7 +167,7 @@ func main() {
 			})
 		}
 		admin.StatsExtra = func(m map[string]any) {
-			if store != nil {
+			if store := recovered.Load(); store != nil {
 				m["wal_bytes"] = store.WAL.WALBytes()
 				m["snapshot_index"] = store.SnapshotIndex()
 			} else {
@@ -172,6 +175,20 @@ func main() {
 			}
 		}
 	}
+
+	// SIGTERM ends the process with exit code 0 at any time (REQ-F1-OPS-001). During the recovery nobody has been served
+	// yet, and what is on disk is good at every moment (REQ-F1-REC-005), so there is nothing to finish.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	recoveryOver := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			log.Info("SIGTERM received during the recovery, exiting")
+			os.Exit(0)
+		case <-recoveryOver:
+		}
+	}()
 
 	// Admin first: readiness answers 503 until recovery has finished and the
 	// KVP port accepts connections (REQ-F1-REC-003).
@@ -187,9 +204,10 @@ func main() {
 
 	if vp.Depth == 3 {
 		t0 := time.Now()
-		store, err = persist.Open(*dataDir, *syncMode != "batch", eng, persist.Hooks{
-			ObserveFsync: metrics.ObserveFsync,
-			SnapshotDone: metrics.SnapshotDone,
+		store, err := persist.Open(*dataDir, *syncMode != "batch", eng, persist.Hooks{
+			ObserveFsync:   metrics.ObserveFsync,
+			SnapshotDone:   metrics.SnapshotDone,
+			SnapshotFailed: func(err error) { log.Event("warn", "snapshot_failed", err.Error()) },
 			Fatal: func(event string, err error) {
 				log.Event("error", event, err.Error())
 				os.Exit(4)
@@ -204,6 +222,7 @@ func main() {
 			fail(log, "recovery", err)
 		}
 		eng.SetLog(store.Append)
+		recovered.Store(store)
 		log.Info("recovered", "seconds", time.Since(t0).Seconds(), "snapshot_index", store.SnapshotIndex(),
 			"last_lsn", store.WAL.LastLSN())
 	}
@@ -231,21 +250,20 @@ func main() {
 		eng.Start() // replicated tasks expire keys at the times the log assigns, not in the background
 	}
 
+	recoveryOver <- struct{}{} // not closed: once this returns, only the main goroutine takes the signal
 	if err := srv.Listen(*kvAddr); err != nil {
 		fail(log, "kv listen", err)
 	}
 	go srv.Serve()
 	log.Info("serving", "kv", *kvAddr, "admin", *adminAddr, "capacity_bytes", *capacity, "sync", *syncMode)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
 	log.Info("SIGTERM received, draining")
 	if node != nil {
 		node.Handoff(500 * time.Millisecond)
 	}
 	srv.Shutdown(4 * time.Second)
-	if store != nil {
+	if store := recovered.Load(); store != nil {
 		store.Close()
 	}
 	if node != nil {
@@ -253,6 +271,18 @@ func main() {
 	}
 	log.Info("exiting")
 	os.Exit(0)
+}
+
+// memoryHeadroom is what the Go runtime may use on top of the capacity. REQ-F1-RES-002 allows the process 512 MiB
+// and 16 MiB per open connection. The data stays when connections close, so the limit does not count on the second
+// part, and it leaves 64 MiB of the first for memory outside the runtime and for a collector that is a little late.
+// A replicated task also holds log entries that the other members do not have yet, and values that a snapshot still
+// reads.
+func memoryHeadroom(depth int) int64 {
+	if depth < 4 {
+		return 448 << 20
+	}
+	return 1 << 30
 }
 
 // cluster gives the server the replica once recovery has created it, before

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Transactional, tenant-scoped settlement of delivered completion events."""
+"""Usage ledger with one row for each billing unit: the calls of a tenant with one key within an hour
+of the first one. The gateway can deliver a charge repeatedly, late and in any order."""
 import argparse
 import json
 import os
@@ -8,6 +9,8 @@ from pathlib import Path
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+UNIT_MS = 3600 * 1000
 
 
 class Ledger:
@@ -19,17 +22,19 @@ class Ledger:
                 id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, key TEXT NOT NULL,
                 request_id TEXT NOT NULL, model TEXT NOT NULL, admitted_ms INTEGER NOT NULL,
                 prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL)""")
-
             db.execute("CREATE INDEX IF NOT EXISTS charges_unit ON charges(tenant,key,admitted_ms)")
             if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                self._migrate(db)
+                self._merge_charges(db)
 
     @staticmethod
-    def _migrate(db):
+    def _merge_charges(db):
+        """Version 0 has one row for each delivered charge, in the order of delivery. Merge the rows of a
+        unit into the row of its first admission. The transaction also covers the new version, so a
+        process that is killed here starts over."""
         rows = db.execute("SELECT id,tenant,key,admitted_ms,completion_tokens FROM charges ORDER BY tenant,key,admitted_ms,id")
         unit = None
         for ident, tenant, key, admitted, completion in rows.fetchall():
-            if not key or unit is None or unit[:2] != (tenant, key) or admitted >= unit[2] + 3600000:
+            if unit is None or unit[:2] != (tenant, key) or admitted >= unit[2] + UNIT_MS:
                 unit = (tenant, key, admitted, ident)
                 continue
             db.execute("UPDATE charges SET completion_tokens=MAX(completion_tokens,?) WHERE id=?", (completion, unit[3]))
@@ -51,7 +56,7 @@ class Ledger:
             db.execute("BEGIN IMMEDIATE")
             found = db.execute("""SELECT id FROM charges WHERE tenant=? AND key=?
                 AND admitted_ms>? AND admitted_ms<? ORDER BY admitted_ms LIMIT 1""",
-                (row["tenant"], row["key"], row["admitted_ms"]-3600000, row["admitted_ms"]+3600000)).fetchone()
+                (row["tenant"], row["key"], row["admitted_ms"]-UNIT_MS, row["admitted_ms"]+UNIT_MS)).fetchone()
             if found is None:
                 db.execute("INSERT INTO charges (tenant,key,request_id,model,admitted_ms,prompt_tokens,completion_tokens) VALUES (?,?,?,?,?,?,?)", values)
             else:

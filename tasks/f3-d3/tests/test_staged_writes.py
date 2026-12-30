@@ -44,9 +44,9 @@ class StagingTest(unittest.TestCase):
 
     def verify(self, path, phase, /, **override):
         request = dict(kind="SIGKILL", phase=phase, trigger_step=74)
-        spec = proxy_gates(dict(kind="rank_kill", faults=[request]))["worker-0"]
+        gate, = proxy_gates(dict(faults=[request]))
         paused = dict(path=str(path.relative_to(self.root.parent.parent)), op="fsync", inode=path.stat().st_ino)
-        self.assertRegex(paused["path"], spec["path"])
+        self.assertRegex(paused["path"], gate["path"])
         paused.update(override)
         verify_staging(paused, self.root, "j1", "a", request, self.ready)
         return paused
@@ -54,11 +54,6 @@ class StagingTest(unittest.TestCase):
     def test_partial_model_and_completed_flush(self):
         for name in (".tmpxbYDUK", "model.safetensors"):
             path = self.stage / name
-            path.touch()
-            first = self.model[:128080]
-            event = self.verify(path, "before_checkpoint", op="write", payload=base64.b64encode(first),
-                                offset=0, request_bytes=len(first))
-            self.assertEqual(event["model_bytes"], len(self.model))
             path.write_bytes(self.model[:-832])
             if name.startswith(".tmp"):
                 with path.open("ab") as f:
@@ -66,15 +61,14 @@ class StagingTest(unittest.TestCase):
             args = dict(op="write", payload=base64.b64encode(self.model[-832:]),
                         offset=len(self.model)-832, request_bytes=832)
             event = self.verify(path, "shard_write", **args)
-            self.assertEqual(event["model_digest"], self.ready["state_digest"]["model"])
+            self.assertEqual((event["model_bytes"], event["model_digest"]),
+                             (len(self.model), self.ready["state_digest"]["model"]))
             with self.assertRaises(ValueError):
                 self.verify(path, "shard_write", **dict(args, payload=base64.b64encode(b"x"*832)))
-            for override in (dict(inode=0), dict(path=event["path"].replace("/job-j1/", "/job-z/")),
+            for override in (dict(inode=0), dict(offset=0), dict(path=event["path"].replace("/job-j1/", "/job-z/")),
                              dict(path=event["path"].replace("74-a", "74-other"))):
                 with self.assertRaises(RuntimeError):
-                    self.verify(path, "shard_write", **args, **override)
-        path.write_bytes(self.model)
-        self.verify(path, "shard_fsync")
+                    self.verify(path, "shard_write", **{**args, **override})
 
     def test_manifest_binds_verified_shards(self):
         files = []
@@ -84,18 +78,22 @@ class StagingTest(unittest.TestCase):
         manifest = self.stage / "manifest.json"
         manifest.write_text(json.dumps(dict(job_id="j1", attempt_id="a", step=74, world_size=4,
                                             format="f3-checkpoint-v2", files=files)))
-        for phase in ("manifest_publish", "before_publish"):
-            self.verify(manifest, phase)
+        self.verify(manifest, "before_publish")
         (self.stage / "extra.json").write_bytes(b"corrupt")
         with self.assertRaises(RuntimeError):
             self.verify(manifest, "before_publish")
 
-    def test_supported_job_directory_variants(self):
+    def test_each_fault_has_its_own_gate_in_every_job_directory(self):
+        faults = [dict(kind="SIGKILL", phase="step_compute"), dict(kind="SIGKILL", phase="published"),
+                  dict(kind="SIGKILL", phase="completion"), dict(kind="ENOSPC")]
+        compute, *gates = proxy_gates(dict(faults=[dict(fault, trigger_step=74) for fault in faults]))
+        self.assertIsNone(compute)
         for job in ("j1", "job-j1"):
-            for kind, fault, tail in (("kill", dict(kind="SIGKILL", phase="retention"), ""),
-                                      ("enospc_fail", dict(kind="ENOSPC"), "/.staging-74-a/extra.json")):
-                spec = proxy_gates(dict(kind=kind, faults=[dict(fault, trigger_step=74)]))["worker-0"]
-                self.assertTrue(re.fullmatch(spec["path"], f"ckpt/{job}{tail}"))
+            for gate, tail, other in zip(gates, ("74", ".trash-3", ".staging-74-a/extra.json"),
+                                         ("7", "", ".staging-7-a/extra.json")):
+                with self.subTest(job=job, tail=tail):
+                    self.assertTrue(re.fullmatch(gate["path"], f"ckpt/{job}/{tail}"))
+                    self.assertFalse(re.fullmatch(gate["path"], f"ckpt/{job}/{other}"))
 
 
 if __name__ == "__main__":

@@ -55,7 +55,3 @@ def chunk(data: bytes, max_bytes: int, overlap: int):
             following += 1
         start = following
     return spans
-
-
-def chunk_ids(doc_id, version, spans):
-    return ["%s~%s~%d" % (doc_id, version, ordinal) for ordinal in range(len(spans))]

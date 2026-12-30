@@ -12,9 +12,11 @@ import zlib
 
 from common import Failure, Missing
 from oracle.order import Reference
+from oracle.revision import RevisionOrder
 import plan as suite
 from verify_data import error_contract, lineage, loader_probes, packing_invariance
 from verify_ops import _worker_metrics, deploy, events, regression, status_claims
+from verify_revision import publication_crashes
 from verify_train import _retained
 
 HERE = Path(__file__).resolve().parent
@@ -42,24 +44,31 @@ def known(sid):
     return source < len(SIZES) and shard < len(SIZES[source]) and index < SIZES[source][shard]
 
 
-def reference_plan():
+def reference_plan(plan_id="a" * 64, manifest="b" * 64, tokens=tokens):
     names = ["web", "books", "code", "forum"]
     return SimpleNamespace(
-        plan_id="a" * 64, summary={"sources": []}, tokens=tokens, has=known, source_sizes=[sum(s) for s in SIZES],
-        dataset=SimpleNamespace(manifest_sha256="b" * 64, sources=[dict(name=n) for n in names]),
+        plan_id=plan_id, summary=dict(sources=[], dataset_manifest_sha256=manifest), tokens=tokens, has=known,
+        source_sizes=[sum(s) for s in SIZES], keepers=lambda: [[[int(manifest[0], 16)]]],
+        dataset=SimpleNamespace(manifest_sha256=manifest, sources=[dict(name=n) for n in names]),
         documents=lambda sid: dict(spans=[], padding=sid % 129), vocab=SimpleNamespace(encode=list),
         shards=[[SimpleNamespace(samples=range(n), doc_starts=[0]) for n in s] for s in SIZES])
+
+
+def revised_plan():
+    """The same sample IDs with other bytes."""
+    return reference_plan("d" * 64, "e" * 64, lambda sid: tokens(sid + 1))
 
 
 class Deployment:
     """Answers the actions of the conformance case as the contract requires."""
 
-    def __init__(self, plan, reference):
-        self.plan, self.reference = plan, reference
+    def __init__(self, plan, reference, revised):
+        self.plan, self.reference, self.revised = plan, reference, revised
         self.files, self.lifecycle, self.scrapes, self.records = {}, [], [], {}
         pids = {n: i + 10 for i, n in enumerate(["coord", *suite.DATA_NODES])}
         self.clock = 0
-        for action in suite.conformance_case(SEED, plan, reference)["actions"]:
+        self.actions = suite.conformance_case(SEED, plan, reference, revised)["actions"]
+        for action in self.actions:
             self.clock += NS
             do = action["do"]
             if do == "http":
@@ -94,6 +103,60 @@ class Deployment:
                 self.answer(action["probe"], 503, dict(error="NOT_READY"), {"retry-after": "1"})
             elif do == "without_workers":
                 self.event("coordinator_without_workers", exit_code=0, plan=[0, 503, 200], ready=[0, 503, 503])
+            elif do == "publication":
+                self.publication(action)
+
+    def publication(self, action):
+        """The killed publications end in every permitted way: absent, complete without an answer, and answered."""
+        receipts = [dict(revision=proposal, plan_id=self.revised.plan_id) for proposal in action["proposals"]]
+        for copy in range(action["copies"]):
+            self.post(f"rival-0-{copy}", 409, dict(error="REVISION_CONFLICT"))
+            self.post(f"rival-1-{copy}", 200, receipts[1])
+        self.restarted("rival", receipts[1])
+        for label, answered, receipt in (
+                ("gate", False, None), ("change-1", False, None), ("change-2", False, receipts[0]),
+                ("change-3", True, receipts[0]), ("answer", True, receipts[0])):
+            self.post(label + "-publish", *((200, receipts[0]) if answered else (0, b"")))
+            self.restarted(label, receipt)
+            final = receipts[0 if receipt or label == "gate" else 1]
+            self.post(label + "-retry", 200, final)
+            self.published(label + "-after", final)
+        gate = action["gate"]
+        self.event("loader_gate", batches=gate["batches"], states=gate["states"])
+        self.gate_spec = json.loads(next(iter(gate["loader"]["files"].values())))
+        self.record(gate["loader"], "exec", exit_code=0,
+                    stdout_file=self.store("gate-loader.out", self.deliver(self.revised)))
+
+    def deliver(self, revised):
+        """The output of the waiting loader when it uses this plan after the boundary."""
+        data = self.gate_spec["job"]["data"]
+        order = RevisionOrder(self.plan, revised, SEED, data["mixture"], data["revision"])
+        rows = [dict(event="opened")]
+        for step in range(self.gate_spec["steps"]):
+            for accumulation in range(8):
+                start = 32 * step + 4 * accumulation
+                rows.append(dict(event="batch", step=step, accumulation=accumulation, sids=order.window(start, 4),
+                                 tokens_sha256=order.digest(start)))
+            rows.append(dict(event="state", step=step, state=order.state(32 * (step + 1), 0, 1)))
+        return "\n".join(map(json.dumps, [*rows, dict(event="done")])).encode()
+
+    def post(self, name, status, body):
+        self.answer(dict(id=name, target="coord", method="POST", path="/v1/revision"), status, body)
+
+    def restarted(self, label, receipt):
+        self.event("publication_round", ["coord"], id=label, deployed=True, killed=True, recovered=True)
+        self.published(label, receipt)
+
+    def published(self, label, receipt):
+        """The coordinator's answers about a publication with this receipt, or about none."""
+        def complete(plan):
+            return 200, dict(plan_id=plan.plan_id, plan=plan.summary, keepers=plan.keepers())
+
+        answers = dict(A=complete(self.plan), B=complete(self.revised), receipt=(200, receipt))
+        if not receipt:
+            answers.update(B=(404, dict(error="UNKNOWN_PLAN")), receipt=(404, dict(error="UNKNOWN_REVISION")))
+        for name, (status, body) in answers.items():
+            self.answer(dict(id=f"{label}-{name}", target="coord", method="GET", path="/v1/" + name), status, body)
 
     def event(self, kind, nodes=(), **detail):
         self.lifecycle.append(dict(kind=kind, nodes=list(nodes), at_ns=self.clock, detail=detail))
@@ -178,12 +241,19 @@ class ConformanceTests(unittest.TestCase):
     def setUp(self):
         plan = reference_plan()
         reference = Reference(plan, SEED, suite.mixture([s["name"] for s in plan.dataset.sources]))
-        self.system = Deployment(plan, reference)
+        revised = revised_plan()
+        self.system = Deployment(plan, reference, revised)
         streams = dict(lifecycle=self.system.lifecycle, scrapes=self.system.scrapes)
         case = SimpleNamespace(id="conformance", stream=streams.__getitem__, probes=lambda: self.system.records)
         bundle = SimpleNamespace(bytes=self.system.files.__getitem__, text=lambda name: self.system.files[name].decode())
-        self.ctx = SimpleNamespace(case=lambda *_: case, need_plan=lambda: plan, need_bundle=lambda: bundle,
-                                   reference=lambda *_: reference, record_metric=Mock())
+
+        def revision_order(job):
+            return RevisionOrder(plan, revised, SEED, job["data"]["mixture"], job["data"]["revision"])
+
+        self.ctx = SimpleNamespace(
+            case=lambda *_: case, spec=lambda _: dict(actions=self.system.actions), need_plan=lambda: plan,
+            need_bundle=lambda: bundle, reference=lambda *_: reference, revised_plan=lambda _: revised,
+            revision_order=revision_order, record_metric=Mock())
 
     def fails(self, check, target, error=Failure, **change):
         with patch.dict(target, change), self.assertRaises(error):
@@ -251,13 +321,65 @@ class ConformanceTests(unittest.TestCase):
         self.fails(deploy, idle, ready=[503, 200, 503])
         self.fails(deploy, idle, ready=[0])
         self.fails(deploy, next(row["detail"] for row in self.system.lifecycle if row["kind"] == "worker_start"), exit_code=1)
-        self.system.lifecycle.pop()
+        self.system.lifecycle.remove(next(row for row in self.system.lifecycle if row["kind"] == "deploy_down"))
         with self.assertRaises(Missing):
             deploy(self.ctx, SEED)
 
     def test_plan_that_needs_workers(self):
         with patch.dict(self.detail("coordinator_without_workers"), plan=[0, 503, 503]):
             deploy(self.ctx, SEED)
+
+    def test_competing_publications(self):
+        records = self.system.records
+        publication_crashes(self.ctx, SEED)
+        self.fails(publication_crashes, records["rival-0-2"], status=200)
+        self.fails(publication_crashes, records, **{f"rival-1-{n}": records[f"rival-0-{n}"] for n in range(4)})
+        self.fails(publication_crashes, records, **{"rival-1-3": records["rival-0-3"]})
+        self.body(publication_crashes, "rival-0-1", dict(error="INVALID_REQUEST"))
+        self.fails(publication_crashes, records, **{"rival-receipt": records["answer-receipt"]})
+
+    def test_killed_publications(self):
+        records = self.system.records
+
+        def absent(label):
+            return {f"{label}-{name}": records[f"gate-{name}"] for name in ("receipt", "B")}
+
+        # An unanswered publication may be complete or absent. An answered one is complete.
+        with patch.dict(records, {name.replace("change-1", "change-2"): row for name, row in records.items()
+                                  if name.startswith("change-1") and name != "change-1-publish"}):
+            publication_crashes(self.ctx, SEED)
+        for label in ("rival", "change-3", "answer", "gate-after"):
+            self.fails(publication_crashes, records, **absent(label))
+        # Nothing in between: a receipt without plan B, plan B without a receipt, or a part of plan B.
+        self.fails(publication_crashes, records, **{"gate-receipt": records["answer-receipt"]})
+        self.fails(publication_crashes, records, **{"gate-B": records["answer-B"]})
+        self.body(publication_crashes, "change-2-B", dict(json.loads(self.system.files["change-2-B"]), keepers=[]))
+        self.body(publication_crashes, "change-1-A", dict(error="PLAN_BUILDING"))
+        for name in ("gate-retry", "change-2-retry", "answer-publish"):
+            self.fails(publication_crashes, records[name], status=500)
+        # An absent publication neither refuses another proposal nor appears later in its place.
+        self.fails(publication_crashes, records, **{"change-1-retry": records["rival-0-0"]})
+        self.fails(publication_crashes, records, **{"change-1-after-receipt": records["answer-receipt"]})
+        # The kill can cut an answer. A complete one was an acknowledgement.
+        with patch.dict(records["gate-publish"], status=200, headers={"content-length": "9"}):
+            publication_crashes(self.ctx, SEED)
+        self.fails(publication_crashes, records, **{"gate-publish": records["answer-publish"]})
+        for field in ("deployed", "killed", "recovered"):
+            self.fails(publication_crashes, self.detail("publication_round", "change-1"), **{field: False})
+        with patch.dict(records):
+            del records["change-1-A"]
+            with self.assertRaises(Missing):
+                publication_crashes(self.ctx, SEED)
+        self.fails(publication_crashes, self.detail("publication_round", "answer"), Missing, id="other")
+
+    def test_loader_waits_for_the_publication(self):
+        for change in (dict(batches=17), dict(batches=8), dict(states=2)):
+            self.fails(publication_crashes, self.detail("loader_gate"), **change)
+        self.fails(publication_crashes, self.system.records["gate-loader"], exit_code=1)
+        # It must not go on with the bytes of A under the same sample IDs.
+        stale = revised_plan()
+        stale.tokens = tokens
+        self.fails(publication_crashes, self.system.files, **{"gate-loader.out": self.system.deliver(stale)})
 
     def test_wrenctl(self):
         regression(self.ctx, SEED)

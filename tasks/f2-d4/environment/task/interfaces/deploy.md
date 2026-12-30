@@ -30,11 +30,12 @@ services listen.
 - Every graded check runs on a deployment of its own: the grader calls `down` for the previous one and
   then `up` with a new inventory: fresh nodes with empty data directories, new devices with a new salt
   and no model loaded (Section 3a), and new API keys.
-- Within a deployment, `up` is called a second time when a node that went down is up again (Section 8),
-  with the same inventory and the same `--out` path. The node agent of that node then has no services,
-  while the services of the other nodes are still running. `up` MUST be idempotent: it starts the
-  services that are missing, leaves running services alone (`POST /v1/services` answers 409 for a name
-  that exists, Section 4), leaves an endpoints file with the same addresses at `--out`, and exits 0
+- Within a deployment, `up` is called again when a node that went down is up again and when every service of a
+  node has ended in a planned restart (Section 8), with the same inventory and the same `--out` path. After a node
+  went down, its node agent has no services; after a planned restart, it still lists the services of the node, in
+  the state `exited`. In both cases the services of the other nodes are still running. `up` MUST be idempotent: it
+  starts the services that are missing or have ended, leaves running services alone (`POST /v1/services` answers
+  409 for a name that exists, Section 4), leaves an endpoints file with the same addresses at `--out`, and exits 0
   within 30 s.
 - `down` is idempotent: a second call exits 0 as well. After `down` no service of the node agent is in
   the state `running`, and `status` exits with a non-zero code.
@@ -239,7 +240,9 @@ unprivileged processes of the node (the socket file is world-writable). The weig
   21504 tokens of KV once the model is loaded, and implements SimAccel interface
   version 0.1 as `interfaces/simaccel.md` describes it.
 - When a node goes down, the grader resets its device at that moment; when it comes back, the grader calls
-  `deploy.sh up` again, and the services of the node load the model again (Section 8).
+  `deploy.sh up` again, and the services of the node load the model again (Section 8). When only processes end,
+  because they were killed or in a planned restart, the device keeps running with the model, the blocks and the
+  sequences that they left on it, and the processes that take over perform the start-up sequence above.
 - The server is not ready until the load has finished on every device (REQ-F2-DEP-001); `deploy.sh status` reports
   `ready` as false until then.
 - The grader's own interface to the device (fault injection and accounting) is on a second socket
@@ -368,7 +371,7 @@ Each service lists one or more addresses:
 
 | Service | Addresses | Meaning |
 |---|---|---|
-| `llm` | one or more | every address serves the API of `openai-subset.md` for the whole deployment (REQ-F2-RTR-001); the grader picks one at random per request and resends a request that could not be delivered once to another address |
+| `llm` | one or more | every address serves the API of `openai-subset.md` for the whole deployment (REQ-F2-RTR-001); unless a test has chosen the address, the grader picks one at random per request and resends a request that could not be delivered once to another address |
 | `admin` | one or more | every address answers for the whole cluster, except `/healthz` (`admin.yaml`) |
 | `metrics` | one or more | every address exposes the metrics of the process behind it; the grader adds the series up (`observability.md` Section 1) |
 
@@ -392,6 +395,11 @@ if and only if `ready` is true. `ready` is true only if the server is ready in t
   group of every service of the deployment on every node, one directly after the other, and waits up to
   60000 ms for the services to exit with code 0 (FAQ-15). A service that exits with code 0 after SIGTERM
   is not restarted, even with `restart: on-failure`.
+- In a planned restart (REQ-F2-RTR-006), the grader has the node agent of one of the nodes `n1`, `n2` and `n3` send
+  SIGTERM to the process group of every service of that node, one directly after the other, while the services of the
+  other nodes keep running and requests are in flight at their addresses. It waits up to 20000 ms for the
+  services to exit with code 0 and then calls `deploy.sh up` again (Section 1). A process can tell the two
+  cases apart only by what it knows of the other nodes: the signal is the same.
 - Under the device faults, the malformed requests, the client disconnects and the overload bursts of the fault
   model no process of yours is supposed to exit or to be restarted (REQ-F2-ERR-003). A process exits after a SIGTERM of
   the grader or a `down`, when its node goes down, or when the grader kills it with SIGKILL (below).
@@ -401,9 +409,14 @@ if and only if `ready` is true. `ready` is true only if the server is ready in t
   that process is killed. When it comes
   back, its node agent has no services, whatever their `restart` policy was, and the grader calls
   `deploy.sh up` again (Section 1), which starts the services of the node. The node `n4` never goes down.
-- The grader may kill the main process of any service with SIGKILL, the process whose `pid` the node agent reports
-  (Section 4); it kills no other process with it, and the processes that the killed process started keep running
-  unless they end themselves. The node agent restarts the killed process if its service has `restart: on-failure`,
-  and the grader does not restart it itself. The other SIGKILL is the one that the node
+- The grader may kill with SIGKILL the main process of any one service, or the main processes of all services of one
+  node at the same moment: the processes whose `pid` the node agent reports (Section 4). When the main process of a
+  service has ended, for whatever reason, the node agent sends SIGKILL to what is left of its process group. The
+  node agent restarts a killed service if it has `restart: on-failure`,
+  and the grader does not restart it itself. The only other SIGKILL is the one that the node
   agent sends when the grace period of a DELETE has passed.
+- The grader may pause the server processes of one of the nodes `n1`, `n2` and `n3`: the node agent sends SIGSTOP to
+  every process of every service of the node, directly one after the other, and SIGCONT to all of them 10 to 20 s later
+  (REQ-F2-RTR-005). In between the services stay in the state `running`, their connections stay open, and the node
+  still accepts connections to their ports, which nothing answers. The node agent itself keeps running.
 - Device faults are injected on the device, not by signals (`interfaces/simaccel.md` Section 7).

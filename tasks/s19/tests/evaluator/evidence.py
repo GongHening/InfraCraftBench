@@ -7,6 +7,7 @@ Failure (FAIL). Values produced by the SUT are always validated before use.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -23,6 +24,12 @@ STAGES = 4
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED")
 INCIDENT_EVENTS = ("worker_failed", "peer_aborted", "hang_detected", "attempt_fenced")
 PAYLOAD_MIN_BYTES = 4096  # pipeline.md exempts only smaller metadata messages
+# Events and states are polled every 0.1 to 0.25 s, files, catalogs and metrics every second. Reactions that
+# are faster than the polling can tell apart count as equally fast: no result is below these seconds.
+RESOLUTION_S = {**dict.fromkeys(("cancel_s", "crash_detection_s", "budget_exhausted_s", "replacement_s",
+                                 "replacement_event_s", "outage_event_s", "commit_event_s"), 0.5),
+                **dict.fromkeys(("checkpoint_cleanup_s", "catalog_publish_s", "catalog_cleanup_s",
+                                 "commit_gauge_s"), 1.0)}
 
 
 class Failure(Exception):
@@ -128,20 +135,20 @@ class Schemas:
 
 class Evidence:
     def __init__(self, request, capture_root=None, capture=None, references=None, reference_errors=None,
-                 local_build=None):
+                 submission=None):
         self.request = request
         self.root = capture_root
         self.capture = capture
         self.references = references or {}
         self.reference_errors = reference_errors or {}
-        self.local_build = local_build
-        self.submission = None
+        self.submission = submission
         self.schemas = Schemas(HERE / "contracts/task/interfaces")
         self.planned = {row["id"]: row for row in request["cases"]}
         self._actual = None
         self._cache = {}
         self._durations = defaultdict(list)
         self._invalid_metrics = set()
+        self._measuring = True
         self.performance_diagnostics = {}
 
     def diagnostic(self, check, seed):
@@ -162,20 +169,31 @@ class Evidence:
 
     def measure(self, name, elapsed_ns):
         """Keep evaluator-clock samples separate from functional verdicts."""
+        if not self._measuring:
+            return
         if type(elapsed_ns) not in (int, float) or elapsed_ns < 0 or not math.isfinite(elapsed_ns):
             self._invalid_metrics.add(name)
             return
         self._durations[name].append(elapsed_ns / NS)
 
+    @contextmanager
+    def unmeasured(self):
+        """Judge a case whose latencies come from its fault plan without adding them to the metrics."""
+        self._measuring = False
+        try:
+            yield
+        finally:
+            self._measuring = True
+
     @property
     def performance_metrics(self):
-        return {key: median(samples) for key, samples in self._durations.items()
-                if samples and key not in self._invalid_metrics}
+        return {key: max(median(samples), RESOLUTION_S.get(key, 0)) for key, samples in self._durations.items()
+                if key not in self._invalid_metrics}
 
     # capture access -------------------------------------------------------
     def runtime(self):
         if self.capture is None:
-            raise Missing("no trusted s19-driver-v1 capture; see DRIVER.md")
+            raise Missing("nothing was captured")
         return self.capture
 
     def actual_cases(self):
@@ -223,7 +241,9 @@ class Evidence:
         return actual
 
     def cases(self, seed, *kinds):
-        ids = [cid for cid, row in self.planned.items() if row["seed"] == seed and (not kinds or row["kind"] in kinds)]
+        """The cases of these kinds. Without a kind all but the compound ones, which have a check of their own."""
+        kinds = kinds or plan_module.SIMPLE_KINDS
+        ids = [cid for cid, row in self.planned.items() if row["seed"] == seed and row["kind"] in kinds]
         if not ids:
             raise RuntimeError(f"no planned case for seed {seed} kinds {kinds}")
         # A partial development run may omit any case. Examine the observations
@@ -239,6 +259,16 @@ class Evidence:
             yield case
         if first_missing is not None:
             raise first_missing
+
+    def compound(self, seed):
+        """The compound cases that were collected. Their own checks report the others."""
+        for cid, row in self.planned.items():
+            if row["seed"] == seed and row["kind"] in plan_module.COMPOUND_KINDS:
+                try:
+                    case = self.case(cid)
+                except (Failure, Missing):
+                    continue
+                yield case
 
     def deployments(self, seed):
         """Every planned case of the seed with a deployment record, also when its job could not be observed."""
@@ -307,6 +337,11 @@ class Evidence:
         return self._cache[key]
 
     # audit ------------------------------------------------------------------
+    def split_step(self, case):
+        """The step whose optimizer update the evaluator splits in the first attempt, or None."""
+        return next((fault["trigger_step"] for fault in self.plan(case)["faults"]
+                     if fault.get("phase") == "split_update"), None)
+
     def audit(self, case):
         key = (case["id"], "audit")
         if key in self._cache:
@@ -315,6 +350,7 @@ class Evidence:
         sequences = {}
         previous = -1
         out = []
+        split = self.split_step(case)
         generations = defaultdict(int)
         for row in self.jsonl(case, "audit_path"):
             at_ns, record = need(row, "at_ns"), need(row, "record")
@@ -333,14 +369,15 @@ class Evidence:
                     f"{case['id']}: audit records of pid {row['pid']} lost or reordered")
             sequences[ident] = record["seq"]
             item = {**record, "at_ns": at_ns, "node": row["node"], "pid": row["pid"]}
-            if case["kind"] == "local":
+            if split is not None:
                 # Keep physical attempt IDs intact. Only the pre-replacement copy
                 # of the split step needs a separate numerical/schedule key.
-                stage = item["stage"]
+                owner = item["attempt_id"], item["stage"]
                 if item["event"] == "group_ready":
-                    generations[stage] += 1
-                item["generation"] = generations[stage]
-                if generations[stage] == 1 and item.get("step") == self.plan(case)["faults"][0]["trigger_step"]:
+                    generations[owner] += 1
+                item["generation"] = generations[owner]
+                first = self.attempts(case)[0]["attempt_id"]
+                if item.get("step") == split and generations[owner] == 1 and item["attempt_id"] == first:
                     item["discarded"] = True
             out.append(item)
         self._cache[key] = out
@@ -474,9 +511,10 @@ class Evidence:
     def faults(self, case, kind=None):
         planned = self.plan(case)["faults"]
         delivered = need(case, "faults")
-        # The crash-loop stops after an early terminal state. Its receipts must
-        # still describe the requested prefix in delivery order.
-        if len(delivered) > len(planned) or (case["kind"] != "crashloop" and len(delivered) != len(planned)):
+        # The faults of a compound case wait for reactions of the system, which can stay away. Its check
+        # judges that. The receipts must still describe the planned prefix in delivery order.
+        partial = case["kind"] in plan_module.COMPOUND_KINDS
+        if len(delivered) > len(planned) or len(delivered) < len(planned) and not partial:
             raise Missing(f"{case['id']}: fault plan not fully delivered ({len(delivered)}/{len(planned)})")
         rows = []
         for target, fault in zip(planned, delivered):
@@ -506,12 +544,8 @@ class Evidence:
         return self._cache[key]
 
     # numerical reference ---------------------------------------------------
-    def reference_key(self, case):
-        spec = self.spec(case)
-        return (spec["seed"], spec["micro_batches"], spec["seq_len"], spec["max_steps"])
-
     def reference(self, case):
-        key = self.reference_key(case)
+        key = plan_module.reference_key(self.plan(case)["spec"])
         if key not in self.references:
             raise Missing("single-process reference unavailable for %r: %s"
                           % (key, self.reference_errors.get(key, "not computed")))

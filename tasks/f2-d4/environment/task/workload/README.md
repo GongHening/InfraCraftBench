@@ -12,9 +12,9 @@ does not include. This release has ten workloads.
 | `WL-F2-CODE.yaml` | A code-completion trace replayed open-loop at a stated rate and in one of two arrival forms (trace or Poisson): the load of REQ-F2-BAT-001 (Poisson) and of REQ-F2-SLO-002 (trace) |
 | `WL-F2-OVER.yaml` | The requests of WL-F2-CODE offered open-loop in two phases, the first of which is an overload: the load of REQ-F2-PRE-002 |
 | `WL-F2-EARLYSTOP.yaml` | Closed-loop requests that ask for far more tokens than they generate: the load of REQ-F2-KV-001 |
-| `WL-F2-PREEMPT.yaml` | Closed-loop long generations that together need more than 1.3 times the KV capacity of the devices together: the load of the tests of REQ-F2-PRE-001 and of fault and accounting tests; no latency objective |
+| `WL-F2-PREEMPT.yaml` | Closed-loop long generations that together need more than 1.3 times the KV capacity of the devices together: the load of the tests of REQ-F2-PRE-001 and of fault, disconnect and accounting tests; no latency objective |
 | `WL-F2-LONGCTX.yaml` | Closed-loop requests whose context ends at 75% to 100% of the context limit: the load of tests of REQ-F2-PRE-001 and REQ-F2-RES-001; no latency objective |
-| `WL-F2-SOAK.yaml` | A long composition of WL-F2-MIX, WL-F2-PREEMPT and WL-F2-LONGCTX with client disconnects; REQ-F2-KV-002 covers it and its components |
+| `WL-F2-SOAK.yaml` | A composition of WL-F2-MIX, WL-F2-PREEMPT and WL-F2-LONGCTX with client disconnects: the load of REQ-F2-KV-002 |
 | `WL-F2-PREFIX.yaml` | A tool-and-agent trace replayed open-loop at a stated rate, whose requests share long leading segments of their prompts and belong to three tenants: the load of REQ-F2-PFX-002, REQ-F2-PFX-003 and REQ-F2-SLO-003 and a background load of the memory test |
 | `WL-F2-LONGMIX.yaml` | The conversation trace of WL-F2-CONV replayed open-loop at a stated rate, in which 5% of the requests have a prompt of 7680 tokens: the load of REQ-F2-CHK-001 |
 
@@ -27,8 +27,8 @@ does not include. This release has ten workloads.
 | `phases` | a workload with more than one phase: the rate, the length and the arrival form of each phase, in order; a phase starts when every request of the previous one has ended |
 | `window` | where in the trace a run starts, who picks it, and what to use for local runs |
 | `filter` | trace entries that are skipped before the run |
-| `clients` | closed loop only: number of concurrent clients, stated by the requirement or by the test; at most 128 |
-| `connections` | how HTTP connections are used; a request that has to wait for a connection is waiting in the client and its waiting time counts as latency; when the `llm` service lists more than one address, the grader chooses the address of every request at random (`interfaces/openai-subset.md`, Section 20) |
+| `clients` | closed loop only: number of concurrent clients, stated by the requirement or by the test; at most 24 |
+| `connections` | how HTTP connections are used; a request that has to wait for a connection is waiting in the client and its waiting time counts as latency; when the `llm` service lists more than one address, the grader chooses the address of every request at random unless the test states another rule (`interfaces/openai-subset.md`, Section 20) |
 | `request` | the members of every request: model, messages (roles, number, content), `prompt_tokens`, `max_tokens`, `stream`, `stream_options.include_usage`; a number between 0 and 1 is the fraction of requests that have the property |
 | `sampling` | `temperature`, `top_p` and `seed` of the requests; `share` is the fraction of requests; a seed is drawn uniformly over the int64 range |
 | `stop` | the fraction of requests with `stop` and the strings used |
@@ -41,8 +41,8 @@ does not include. This release has ten workloads.
 | `hit_rate` | WL-F2-PREFIX only: where the hit rate of a run is defined |
 | `arrival_spread` | WL-F2-PREFIX only: how the entries of one 3 s bin of the trace are spread over the bin before the time scale applies |
 | `response_wait_ms` | how long the grader waits for the end of a response, from the moment its request was completely sent; a response that has not ended by then is a failed request |
-| `components`, `cancellation`, `interval_s` | a composed workload (WL-F2-SOAK): the workloads that run together and the number of clients of each, the rule by which the grader closes connections, and the length of the intervals in which the numbers of successful requests are compared |
-| `graded_run` | WL-F2-SOAK only: how the grader judges the composition in a run shorter than `duration_s` |
+| `components`, `cancellation` | a composed workload (WL-F2-SOAK): the workloads that run together and the number of clients of each, and the rule by which clients close connections |
+| `duration_s` | WL-F2-SOAK only: the length of the run |
 | `statuses` | which HTTP statuses the workload allows and how the requirement counts them |
 | `seed` | `per-run`: the fixed seed of the check that runs the workload; every check runs once |
 

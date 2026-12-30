@@ -3,7 +3,7 @@
 from base64 import b64decode
 import json
 
-from common import Violation, check, require
+from common import Violation, check, latency, require
 from evidence import gunzip_b64
 from predicates import V1, V2, compare_output, control, reconcile_metrics, retirement
 
@@ -54,7 +54,7 @@ def timeline(v, calls):
 
     fault = one([f for f in v.run["faults"] if f["scope"] == "durable-replay"], "router kill")
     killed = fault["started_ms"]
-    recovered = one(v.run["router_restarts"], "router readiness observation")
+    recovered = one([r for r in v.run["router_restarts"] if r["scope"] == "durable-replay"], "router readiness observation")
     starts = recovered["starts"]
     require(any(s["pid"] == fault["pid"] and s["at_ms"] <= killed for s in starts),
             "agent start history does not contain killed router")
@@ -108,14 +108,18 @@ def timeline(v, calls):
     return pre, mid, post, recovered["at_ms"] - killed, unload_ms
 
 
-def payload(leg):
-    """JSON identity includes response IDs, all SSE fields and event boundaries."""
+def payload(leg, partial=False):
+    """JSON identity includes response IDs, all SSE fields and event boundaries. With partial, the complete
+    events of a stream that was cut."""
     raw = gunzip_b64(leg["body_gzip_b64"])
     try:
         if "text/event-stream" not in leg["response_headers"].get("content-type", ""):
             return json.loads(raw)
         events = []
-        for block in raw.replace(b"\r\n", b"\n").split(b"\n\n"):
+        raw = raw.replace(b"\r\n", b"\n")
+        if partial:
+            raw = raw[:raw.rfind(b"\n\n") + 1]
+        for block in raw.split(b"\n\n"):
             data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
             if data:
                 events.append("[DONE]" if data == b"[DONE]" else json.loads(data))
@@ -227,6 +231,7 @@ def durable_replay(v):
         verify_call(v, case, calls[case], calls)
     records(v, calls, mid, post)
     return dict(fresh=len(FRESH), replayed=len(REPLAY), rejected=len(REJECT),
-                router_ready_ms=ready_ms, replay_unload_ms=unload_ms,
+                router_ready_ms=latency(ready_ms), observed_router_ready_ms=ready_ms,
+                replay_unload_ms=latency(unload_ms), observed_replay_unload_ms=unload_ms,
                 retired_metrics=reconcile_metrics(v, rows, pre, mid),
                 active_metrics=reconcile_metrics(v, rows, mid, post))

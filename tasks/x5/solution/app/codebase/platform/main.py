@@ -12,7 +12,7 @@ import re
 import shutil
 import threading
 import time
-import uuid
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -24,6 +24,7 @@ from journal import HEX, Journal, change, digest, encoded
 from lease import APIError, Lease, exchange
 from replica import CHUNK, PREFIX, Replica
 from store import Store
+from switchover import FINAL, Switchovers
 from telemetry import Telemetry
 
 STATUS = {
@@ -60,12 +61,13 @@ class Platform:
         self.journal = Journal(data)
         self.store = Store(self.journal, config["catalog"])
         self.lease = Lease(self.region, config["initial_primary"], config["witness_url"],
-                           keys["witness"][self.region], self.journal.lock, self.journal.remember_epoch)
+                           keys["witness"][self.region], self.journal.lock, self.journal.last_epoch(),
+                           lambda epoch, holder: self.replica.epoch_began(epoch, holder))
         self.replica = Replica(self.journal, self.lease, config["peer_replication"],
                                keys["replication"][self.region + "_to_" + self.peer], config["geo_format_max"])
+        self.lease.may_succeed = self.replica.may_succeed
         self.conflicts = self.replica.conflicts = Conflicts(self.journal, self.lease, self.replica, self.store)
         self.replica.local_open_conflicts = self.conflicts.open_count
-        self.switchovers = {}
         self.inference = None
         self.ledger = Ledger(self.journal, config, self.replica) if "quotas" in config else None
         if config.get("simaccel_socket"):
@@ -76,6 +78,7 @@ class Platform:
         if config.get("training_image"):
             from kube_runner import KubeRunner
             self.jobs.runner = KubeRunner(self.jobs, config)
+        self.switchovers = Switchovers(self.journal, self.lease, self.replica, self.conflicts, self.jobs)
         self.telemetry = Telemetry(self, config.get("otlp_endpoint"))
         self.replica.applied = self.telemetry.replication_applied
         self.forwarding_key = hmac.new(keys["operator"].encode(), b"twinlake forwarding", "sha256").hexdigest()
@@ -122,7 +125,7 @@ class Platform:
         with self.journal.lock:
             lease = self.lease
             pos, _ = self.journal.head()
-            ago = int((time.monotonic() - lease.last_contact) * 1000)
+            ago = int((time.monotonic() - self.replica.last_contact) * 1000)
             local_primary = lease.holder == self.region
             role, remaining_ms = lease.snapshot()
             return {"format": "twl-status-v1", "region": self.region, "role": role,
@@ -170,83 +173,43 @@ class Platform:
             return {"format": "twl-routes-v1", "epoch": str(lease.epoch), "primary": lease.holder,
                     "issued_by": self.region, "ttl_ms": self.route_ttl_ms, "regions": regions, "aliases": visible}
 
-    def switch(self, kind, args):
-        lease = self.lease
+    def switch(self, kind, args, after_reply):
         expected, target = args["expected_epoch"], args["to"]
-        if not isinstance(expected, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", expected):
+        limit = args["max_lag_ms"] if kind == "switchover" else None
+        if (target not in (self.region, self.peer)
+                or not isinstance(expected, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", expected)
+                or kind == "switchover" and (type(limit) is not int or limit < 0)):
             raise APIError("BAD_REQUEST")
-        if target != self.peer:
-            if target != self.region or lease.holder == self.region:
-                raise APIError("BAD_REQUEST")
-            url = self.config["peer_admin"].rstrip("/") + "/geo/v1/" + kind
-            status, response = exchange(url, self.config["credentials"]["operator"], args, timeout=1.5)
-            if status == 202:
-                return response
-            error = response["error"]
-            raise APIError(error["code"], **{k: v for k, v in error.items()
-                                            if k not in ("code", "message", "definite", "retryable", "region", "epoch")})
-        with self.journal.lock:
-            if str(lease.epoch) != expected:
-                raise APIError("EPOCH_MISMATCH")
-            lease.guard()
-            if kind == "failback":
-                if self.status()["conflicts_open"] or self.journal.head()[0] != self.replica.confirmed:
-                    raise APIError("RESYNC_INCOMPLETE")
-            else:
-                limit = args["max_lag_ms"]
-                if type(limit) is not int or limit < 0:
-                    raise APIError("BAD_REQUEST")
-                if not self.replica.connected or self.replica.lag_ms() > limit:
-                    raise APIError("SWITCHOVER_PRECONDITION", reason="peer is unreachable or exceeds lag bound")
-            identity = uuid.uuid4().hex
-            row = {"id": identity, "kind": kind, "state": "DRAINING", "from": self.region, "to": target,
-                   "old_epoch": expected, "new_epoch": None, "reason": None}
-            self.switchovers[identity] = row
-            lease.draining = True
-        threading.Thread(target=self.complete_switch, args=(row,), daemon=True).start()
-        return {key: row[key] for key in ("id", "from", "to")} | {"state": "DRAINING", "expected_epoch": expected}
+        if target == self.peer or self.lease.holder == self.region:
+            row = self.switchovers.request(kind, target, expected, limit)
+            after_reply.callback(self.switchovers.responded, row["id"])
+            return {key: row[key] for key in ("id", "state", "from", "to")} | {"expected_epoch": expected}
+        # The owner must replicate the drain record here before handing over the lease. Delay
+        # applying that batch until the operator has received our forwarded acceptance. The
+        # owner responds immediately without waiting for replication or holding this lock.
+        after_reply.enter_context(self.replica.batch_lock)
+        url = self.config["peer_admin"].rstrip("/") + "/geo/v1/" + kind
+        status, response = exchange(url, self.config["credentials"]["operator"], args, timeout=1.5)
+        if status == 202:
+            self.switchovers.observe_acceptance(kind, response)
+            return response
+        error = response["error"]
+        raise APIError(error["code"], **{k: v for k, v in error.items()
+                                        if k not in ("code", "message", "definite", "retryable", "region", "epoch")})
 
-    def complete_switch(self, row):
-        limit = time.monotonic() + 30
+    def switchover_state(self, identity, regional):
+        row = self.switchovers.find(identity)
+        if regional or row is not None and (row["state"] in FINAL or self.lease.holder == self.region):
+            return self.switchovers.furthest(identity, row)
+        # The owner of the lease moves a request on, and its journal may be ahead of the copy here.
+        url = self.config["peer_admin"].rstrip("/") + "/geo/v1/switchovers/" + identity + "?regional=1"
         try:
-            while time.monotonic() < limit:
-                with self.journal.lock:
-                    if self.lease.role != "draining":
-                        raise APIError("REGION_FENCED")
-                    if self.jobs.drained() and self.journal.head()[0] == self.replica.confirmed:
-                        row["state"] = "TRANSFERRING"
-                        break
-                time.sleep(0.1)
-            else:
-                raise APIError("TIMEOUT")
-            epoch = self.lease.transfer(row["to"])
-            with self.journal.lock:
-                row.update(state="COMPLETED", new_epoch=str(epoch))
-        except (OSError, ValueError, http.client.HTTPException, APIError) as error:
-            if row["state"] == "TRANSFERRING":
-                self.confirm_transfer(row, error)
-            else:
-                with self.journal.lock:
-                    row.update(state="ABORTED", reason=str(error))
-                    self.lease.draining = False
-
-    def confirm_transfer(self, row, error):
-        while not self.lease.stop.wait(0.25):
-            try:
-                _, status, report = self.lease.call()
-            except (OSError, ValueError, http.client.HTTPException):
-                continue
-            if status != 200:
-                continue
-            holder, epoch = report["holder"], report["epoch"]
-            with self.journal.lock:
-                if holder == row["to"] and int(epoch) == int(row["old_epoch"]) + 1:
-                    self.lease.observe(epoch, holder)
-                    row.update(state="COMPLETED", new_epoch=epoch)
-                else:
-                    row.update(state="ABORTED", reason=str(error))
-                    self.lease.draining = False
-            return
+            status, response = exchange(url, self.config["credentials"]["operator"], timeout=1.5)
+        except (OSError, ValueError, http.client.HTTPException):
+            if row is None:
+                raise
+            status = 503
+        return self.switchovers.furthest(identity, row, response if status == 200 else None)
 
     def update_device_health(self):
         while not self.lease.stop.wait(0.35):
@@ -361,7 +324,7 @@ class Platform:
             if not HEX.fullmatch(sha):
                 raise APIError("BAD_BATCH")
             if method == "PUT":
-                _, size = self.journal.publish_blob(request.blocks(2 * 1024 * CHUNK), sha)
+                _, size = self.journal.publish_blob(self.replica.received(request.blocks(2 * 1024 * CHUNK)), sha)
                 return 200, {"bytes": str(size)}, {}
             if method == "GET":
                 blob = self.journal.blob(sha)
@@ -405,20 +368,10 @@ class Platform:
             return 200, {"rpo_bound_ms": self.rpo_bound_ms, "lease_ttl_ms": self.lease.ttl_ms,
                          "route_ttl_ms": self.route_ttl_ms, "detection_ms": self.lease.detection_ms}, {}
         if path in ("/geo/v1/switchover", "/geo/v1/failback") and method == "POST":
-            return 202, self.switch(path.rsplit("/", 1)[1], json.loads(request.body(CHUNK))), {}
+            args = json.loads(request.body(CHUNK))
+            return 202, self.switch(path.rsplit("/", 1)[1], args, request.after_reply), {}
         if path.startswith("/geo/v1/switchovers/") and method == "GET":
-            identity = path.rsplit("/", 1)[1]
-            with self.journal.lock:
-                row = self.switchovers.get(identity)
-                if row is not None:
-                    return 200, row.copy(), {}
-            if query.get("regional") == "1":
-                raise APIError("NOT_FOUND")
-            url = self.config["peer_admin"].rstrip("/") + path + "?regional=1"
-            status, response = exchange(url, self.config["credentials"]["operator"], timeout=1.5)
-            if status != 200:
-                raise APIError("NOT_FOUND")
-            return 200, response, {}
+            return 200, self.switchover_state(path.rsplit("/", 1)[1], query.get("regional") == "1"), {}
         if path == "/geo/v1/conflicts" and method == "GET":
             if self.lease.holder == self.peer and query.get("regional") != "1":
                 url = self.config["peer_admin"].rstrip("/") + path + "?regional=1"
@@ -536,15 +489,6 @@ class Platform:
                                             self.telemetry.context(span), prepare, expected_epoch)
         if not replay:
             self.telemetry.close(span)
-        with self.journal.lock:
-            try:
-                self.lease.guard(expected_epoch)
-            except APIError as error:
-                # The mutation is committed. A planned switchover that began draining after the commit
-                # carries it to the new primary, so it is acknowledged. After any other change of the
-                # lease this region cannot tell what became of it.
-                if error.code != "SWITCHOVER_IN_PROGRESS":
-                    raise APIError("UNAVAILABLE") from error
         outgoing = {"X-Geo-Epoch": event["epoch"]}
         if replay:
             outgoing["Idempotent-Replay"] = "true"
@@ -561,7 +505,8 @@ class Request(BaseHTTPRequestHandler):
         if size > max_size:
             raise APIError("PAYLOAD_TOO_LARGE")
         while size:
-            block = self.rfile.read(min(CHUNK, size))
+            # read1 returns what has arrived, so even a slow transfer shows progress.
+            block = self.rfile.read1(min(CHUNK // 4, size))
             if not block:
                 raise APIError("BAD_REQUEST")
             size -= len(block)
@@ -587,8 +532,8 @@ class Request(BaseHTTPRequestHandler):
         result = {"code": error.code, "message": error.code.replace("_", " ").capitalize(),
                   "definite": error.code not in ("TIMEOUT", "UNAVAILABLE"), "retryable": error.code in RETRYABLE,
                   "region": app.region, "epoch": str(app.lease.epoch), **error.detail}
-        extra = {"Retry-After-Ms": "200"} if error.code == "SWITCHOVER_IN_PROGRESS" else {}
-        self.send(STATUS.get(error.code, 503), {"error": result}, extra)
+        delay = result.pop("retry_after_ms", 200 if error.code == "SWITCHOVER_IN_PROGRESS" else None)
+        self.send(STATUS.get(error.code, 503), {"error": result}, {"Retry-After-Ms": str(delay)} if delay else {})
 
     def serve(self):
         self.close_connection = True
@@ -597,8 +542,9 @@ class Request(BaseHTTPRequestHandler):
             uri = urlsplit(self.path)
             headers = {key.lower(): value for key, value in self.headers.items()}
             _, tenant = app.auth(self.server.kind, uri.path, self.command, headers.get("authorization", ""))
-            status, body, extra = app.dispatch(self, uri.path, dict(parse_qsl(uri.query)), headers, tenant)
-            self.send(status, body, extra)
+            with ExitStack() as self.after_reply:
+                status, body, extra = app.dispatch(self, uri.path, dict(parse_qsl(uri.query)), headers, tenant)
+                self.send(status, body, extra)
         except APIError as error:
             self.failure(error)
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -653,7 +599,8 @@ def main():
         server.application = app
         server.kind = kind
         services.append(server)
-    workers = [app.lease.run, app.replica.heartbeat, app.replica.publish, app.replica.publish_aliases, app.telemetry.run,
+    workers = [app.lease.run, app.replica.heartbeat, app.replica.publish, app.replica.publish_aliases,
+               app.switchovers.run, app.telemetry.run,
                lambda: app.follow_format_config(args.config, app.replica.stop),
                *(s.serve_forever for s in services)]
     if app.inference is not None:

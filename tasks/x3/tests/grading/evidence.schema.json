@@ -149,7 +149,7 @@
     "cases": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^(deploy|api|clean|scale1|onpolicy|rollout_faults|trainer_faults|control_faults|reward_faults|restart|memory|hotswap|tenancy|sdk_live|adaptive_a|adaptive_b):(13|29|71)$"
+        "pattern": "^(clean|tenancy|adaptive_a|adaptive_b):(13|29|71)$"
       },
       "additionalProperties": {
         "$ref": "#/$defs/case"
@@ -238,28 +238,11 @@
             "null"
           ]
         },
-        "resumed_ns": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "target": {
           "type": "string"
         },
         "detail": {
           "type": "object"
-        }
-      }
-    },
-    "run": {
-      "type": "object",
-      "required": [
-        "exit_code"
-      ],
-      "properties": {
-        "exit_code": {
-          "type": "integer"
         }
       }
     },
@@ -275,20 +258,8 @@
       "properties": {
         "family": {
           "enum": [
-            "deploy",
-            "api",
             "clean",
-            "scale1",
-            "onpolicy",
-            "rollout_faults",
-            "trainer_faults",
-            "control_faults",
-            "reward_faults",
-            "restart",
-            "memory",
-            "hotswap",
             "tenancy",
-            "sdk_live",
             "adaptive_a",
             "adaptive_b"
           ]
@@ -412,58 +383,6 @@
                   "positions",
                   "elapsed_ns"
                 ]
-              }
-            }
-          }
-        },
-        "sdk_runs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "language",
-              "exit_code",
-              "frames_sent",
-              "frames_received",
-              "http_ids"
-            ],
-            "properties": {
-              "frames_sent": {
-                "$ref": "#/$defs/ref"
-              },
-              "frames_received": {
-                "$ref": "#/$defs/ref"
-              },
-              "http_ids": {
-                "type": "array",
-                "items": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "cli_runs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "id",
-              "argv",
-              "exit_code",
-              "stdout",
-              "stderr",
-              "http_ids"
-            ],
-            "properties": {
-              "stdout": {
-                "$ref": "#/$defs/ref"
-              },
-              "stderr": {
-                "$ref": "#/$defs/ref"
               }
             }
           }

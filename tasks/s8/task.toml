@@ -8,7 +8,7 @@ kind = "scenario"
 depth = 6
 
 [verifier]
-profile = "single-host-v1.3"
+profile = "single-host-v1.4"
 performance = "separate"
 
 [environment]

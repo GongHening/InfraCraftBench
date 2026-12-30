@@ -1,8 +1,8 @@
-"""Inject control Pod and object-store faults in the dedicated X3 guest."""
+"""Set the fault rules of the evaluator services and kill participant Pods in the dedicated X3 guest."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -77,108 +77,45 @@ def kill_scope(pod, group):
             'exit_observed_ns': time.monotonic_ns()}
 
 
-def running_pods(k, cgroups, role, pod_name=None):
-    """[(name, cgroup)] of the live participant Pods on these nodes."""
+def running_pods(k, cgroups, role):
+    """[(name, node, cgroup)] of the live participant Pods on these nodes."""
     pods = json.loads(k('-n', 'rlpost-sut', 'get', 'pods', '-o', 'json'))['items']
-    selected = [pod for pod in pods if pod['spec'].get('nodeName') in cgroups and pod['status']['phase'] == 'Running'
-                and (pod_name is None or pod['metadata']['name'] == pod_name)]
+    selected = [pod for pod in pods if pod['spec'].get('nodeName') in cgroups and pod['status']['phase'] == 'Running']
     if not selected:
         raise RuntimeError(f'no live participant Pod found for the X3 {role} fault')
     targets = []
     for pod in selected:
-        cgroup = cgroups[pod['spec']['nodeName']]
+        node = pod['spec']['nodeName']
+        cgroup = cgroups[node]
         uid = pod['metadata']['uid'].replace('-', '_')
         paths = find_pod_slices(cgroup, uid)
         if len(paths) != 1 or not paths[0].resolve().is_relative_to(cgroup.resolve()):
             raise RuntimeError('could not identify the unique participant Pod cgroup')
-        targets.append((pod['metadata']['name'], paths[0]))
+        if not any(read_pids(path) for path in procs_files(paths[0])):
+            raise RuntimeError('a participant Pod has no live process')
+        targets.append((pod['metadata']['name'], node, paths[0]))
     return targets
 
 
-def kill_pods(k, cgroups, kind, role, pod_name=None):
+def find_targets(k, cgroups, role):
     # A Pod between two containers, or one just replaced, has no single live cgroup yet.
     for attempt in range(10):
         try:
-            targets = running_pods(k, cgroups, role, pod_name)
-            break
+            return running_pods(k, cgroups, role)
         except (RuntimeError, subprocess.CalledProcessError):
             if attempt == 9:
                 raise
             time.sleep(1)
-    observations = [kill_scope(name, group) for name, group in targets]
+
+
+def kill_targets(targets, kind, role):
+    """Kill all of these Pods at the same moment and return once their processes are gone."""
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        killed = pool.map(lambda target: kill_scope(target[0], target[2]) | {'node': target[1]}, targets)
+        observations = list(killed)
     return {'kind': kind, 'role': role, 'applied_ns': min(row['applied_ns'] for row in observations),
             'target': observations}
 
 
 def kill_control(k, cgroup, kind):
-    return kill_pods(k, {'x3-control': cgroup}, kind, 'control')
-
-
-def update_markers(path, job):
-    updates = {}
-    for line in path.read_text().splitlines():
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        record = entry['record']
-        if record.get('job_id') == job and record['event'] == 'update_done':
-            updates[record['update']] = entry['at_ns']
-    return updates
-
-
-class ControlFaults:
-    def __init__(self, k, case, out, cgroups):
-        self.k, self.case, self.out, self.cgroups = k, case, out, cgroups
-        self.pending = list(case['faults'])
-        self.rules = {}
-        self.log = out / 'control-fault-actions.jsonl'
-
-    def watch(self, job, stopped, deadline):
-        while not stopped.is_set() and time.monotonic() < deadline:
-            self.tick(job)
-            stopped.wait(0.1)
-
-    def tick(self, job):
-        updates = update_markers(self.out / 'x3-trainer.audit.jsonl', job)
-        now = time.monotonic()
-        expired = [name for name, (_, end) in self.rules.items() if end <= now]
-        for name in expired:
-            del self.rules[name]
-        changing = []
-        for fault in list(self.pending):
-            update = fault['trigger']['update']
-            if update not in updates:
-                continue
-            if fault['kind'] == 'kill_pods':
-                receipt = kill_control(self.k, self.cgroups['x3-control'], fault['kind'])
-                self.write({'id': fault['id'], 'trigger_observed_ns': updates[update], **receipt})
-            else:
-                action = {'objstore_unavailable': 'unavailable', 'objstore_reset_after_commit': 'reset_after_commit',
-                          'objstore_delay': 'delay'}[fault['kind']]
-                seed = int.from_bytes(sha256(f'{self.case["seed"]}:{fault["id"]}'.encode()).digest()[:8], 'little')
-                rule = {'id': fault['id'], 'action': action, 'methods': fault['methods'], 'seed': seed,
-                        'key_prefix': f'jobs/{job}/'}
-                for key in ('probability', 'delay_ms'):
-                    if key in fault:
-                        rule[key] = fault[key]
-                self.rules[fault['id']] = (rule, now + fault['duration_s'])
-                changing.append((fault, updates[update]))
-            self.pending.remove(fault)
-        if changing or expired:
-            rules = [rule | {'until_ms': max(0, round(1000 * (ends - time.monotonic())))}
-                     for rule, ends in self.rules.values()]
-            receipt = configure_service(self.k, 'ostore', rules)
-            for fault, observed in changing:
-                self.write({'id': fault['id'], 'kind': fault['kind'], 'trigger_observed_ns': observed,
-                            'applied_ns': receipt['end_ns'], 'admin': receipt})
-            for name in expired:
-                self.write({'id': 'clear-' + name, 'cleared_ns': receipt['end_ns'], 'admin': receipt})
-    def write(self, entry):
-        with self.log.open('a') as log:
-            log.write(json.dumps(entry) + '\n')
-
-    def completed(self):
-        if self.pending:
-            ids = [row['id'] for row in self.pending]
-            raise RuntimeError(f'control fault triggers not observed: {ids}')
+    return kill_targets(find_targets(k, {'x3-control': cgroup}, 'control'), kind, 'control')

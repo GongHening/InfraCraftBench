@@ -34,7 +34,6 @@ class Client:
             except (ValueError, OSError):
                 result = {"status": "error", "code": "PROTOCOL", "definite": False, "retryable": False}
             result["attempts"] = attempt
-            # v0 checks retryability only; write outcome certainty is ignored.
             if result.get("status") == "ok" or not result.get("retryable", False):
                 return result
         return result

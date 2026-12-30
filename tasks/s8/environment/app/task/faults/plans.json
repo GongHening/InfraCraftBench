@@ -6,8 +6,10 @@
     {"id": "kv-pause", "target": "process reporting shard leadership", "signal": "SIGSTOP", "duration_s": [4, 6], "per_run": 3},
     {"id": "meta-kill", "target": "one meta process", "signal": "SIGKILL", "down_s": 30, "down_s_at_publish": 10, "probe_from_s": 15},
     {"id": "meta-pause", "target": "all meta processes", "signal": "SIGSTOP", "duration_s": [2, 15]},
+    {"id": "meta-stall", "target": "one meta process with calls in flight", "signal": "SIGSTOP", "duration_s": [16, 18], "repeat": "another meta process each time"},
     {"id": "chunk-kill", "target": "one chunk server", "signal": "SIGKILL", "restart": "after the reads and writes of that outage"},
-    {"id": "client-kill", "target": "testee process", "signal": "SIGKILL", "moments": ["during writes", "holding handles", "owning a stage"]},
+    {"id": "replica-damage", "target": "replica files in the volumes", "effect": "bytes changed, file shortened, file extended or file removed", "moments": ["while the chunk servers run", "while they are stopped"]},
+    {"id": "client-kill", "target": "testee process", "signal": "SIGKILL", "moments": ["during writes", "holding handles", "owning stages"]},
     {"id": "client-pause", "target": "testee process", "signal": "SIGSTOP", "duration_s": [8, 25], "idle_duration_s": 11},
     {"id": "clone-lifetime", "target": "two staged clones and a retained public source", "compose": ["gc-pause", "client-kill", "meta-kill"], "gc_stop_s": [10, 45], "client_kill": "owner of unpublished branch after close", "meta_kill": "first configured metadata process at other branch publish dispatch", "meta_down_s": 30, "reclaim_measurements_from": ["owner_kill", "last_source_close", "last_clone_unlink"]},
     {"id": "gc-pause", "target": "gc-1", "signal": "SIGSTOP", "duration_s": [10, 45], "repeat": "until the workload ends"}
@@ -20,6 +22,6 @@
     {"id": "perf-baseline", "effect": "no fault; 2,000 operations/s for 120 s, measured over [30, 120) s"},
     {"id": "perf-failover", "effect": "kv-kill of a shard leader at t=45 s under 2,000 operations/s for 120 s; restart after 3 s"}
   ],
-  "concurrency_rule": "At most one shard leader, one meta process or one chunk server is faulty at a time, except meta-pause and power-loss.",
+  "concurrency_rule": "At most one shard leader, one meta process or one chunk server is faulty at a time, except in meta-pause, replica-damage and power-loss.",
   "application_level_sleep_is_not_a_fault": true
 }

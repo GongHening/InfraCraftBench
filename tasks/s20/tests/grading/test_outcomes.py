@@ -3,6 +3,7 @@
 from argparse import Namespace
 import json
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -106,7 +107,7 @@ class CollectionTests(Temporary):
         for kind in KINDS:
             if kind != "fallback":
                 context.case(kind, SEED)
-        self.assertEqual(len(receipt["checks"]), 37)
+        self.assertEqual(len(receipt["checks"]), 40)
 
     def test_topology_failure_is_retried_and_stays_in_its_case(self):
         topology = Mock(environment={}, inspections={})
@@ -123,7 +124,7 @@ class CollectionTests(Temporary):
         native.mkdir()
         (native / "partial-results.json").write_text(json.dumps([dict(id="S20-BLD-001", gate=True, status="PASS", detail="")]))
         checks = {row["id"]: row["status"] for row in single_host.native_result(self.root, GRADING)["checks"]}
-        self.assertEqual(len(checks), 37)
+        self.assertEqual(len(checks), 40)
         self.assertEqual({name for name, status in checks.items() if status == "PASS"}, {"S20-BLD-001"})
 
     def test_diagnostics_do_not_change_the_status(self):
@@ -172,7 +173,7 @@ class ReceiptTests(Temporary):
         code, out, _ = self.invoke()
         result = json.loads((out / "result.json").read_text())
         self.assertEqual((code, result["status"], result["success"], result["score_valid"]), (2, "INCONCLUSIVE", None, False))
-        self.assertEqual(len({row["id"] for row in result["checks"]}), 37)
+        self.assertEqual(len({row["id"] for row in result["checks"]}), 40)
         self.assertTrue(all(row["detail"] for row in result["checks"]))
         self.assertIn("execution/capture/build.log", result["evidence"])
         self.assertIn("cannot be copied", (out / "execution/capture/build.log").read_text())
@@ -268,9 +269,29 @@ class RunnerTests(Temporary):
             runner.exec_probe(dict(action, id="q"))
             call.assert_called_once()
 
+    def test_another_proposal_follows_a_publication_that_left_nothing(self):
+        runner = self.runner()
+        runner.fresh_deployment = runner.publish_and_kill = Mock(return_value=True)
+        runner.waiting_loader = Mock()
+        action = dict(proposals=["first", "second"], revised="b", timeout_s=1, gate={})
+        # The loader of the gate round waits for the first proposal.
+        rounds = ("change-1", 404, "second"), ("change-2", 200, "first"), ("gate", 404, "first")
+        for label, status, proposal in rounds:
+            with self.subTest(label):
+                runner.start_coordinator = Mock(return_value=True)
+                runner.probe, runner.publish = Mock(return_value=dict(status=status)), Mock()
+                runner.interrupted_publication(label, action, 5, {})
+                runner.publish.assert_called_once_with(label + "-retry", proposal, 5)
+                self.assertEqual([call.args[0]["id"] for call in runner.probe.call_args_list],
+                                 [f"{label}{stage}-{name}" for stage in ("", "-after")
+                                  for name in ("receipt", "A", "B")])
+        runner.start_coordinator, runner.publish = Mock(return_value=False), Mock()
+        runner.interrupted_publication("change-3", action, 5, {})
+        runner.publish.assert_not_called()
+
     def test_incomplete_checkpoint_only_damages_the_commits(self):
         runner = self.runner()
-        runner.copied = set()
+        runner.copied = {}
         manifest = json.dumps(dict(world_size=4))
         for step, content in (("24", manifest), ("49", "not JSON"), ("74", None)):
             directory = self.root / "ckpt/job" / step
@@ -287,7 +308,7 @@ class RunnerTests(Temporary):
 
     def test_checkpoint_removed_by_retention_is_no_damage(self):
         runner = self.runner()
-        runner.copied = set()
+        runner.copied = {}
         directory = self.root / "ckpt/job/24"
         directory.mkdir(parents=True)
 
@@ -298,6 +319,43 @@ class RunnerTests(Temporary):
         runner.copy_checkpoint = vanish
         self.assertEqual(runner.checkpoint_copies("job"), set())
         self.assertEqual(runner.obs.problems, {})
+
+    def test_damage_is_no_commit_and_its_replacement_is_one(self):
+        runner = self.runner()
+        runner.copied = {}
+        job, weights = self.root / "ckpt/job", bytes(1000)
+
+        def commit(step):
+            shutil.rmtree(job / step, ignore_errors=True)
+            (job / step).mkdir(parents=True)
+            for name in ("model.safetensors", "optim.safetensors", "extra.json"):
+                (job / step / name).write_bytes(weights)
+            (job / step / "manifest.json").write_text(json.dumps(dict(world_size=4)))
+
+        for step in ("4", "9", "14"):
+            commit(step)
+        self.assertEqual(runner.checkpoint_copies("job"), {4, 9, 14})
+        runner.damage_checkpoints("job", [dict(file="model.safetensors", effect="flip"),
+                                          dict(file="manifest.json", effect="truncate")])
+        changed = [a ^ b for a, b in zip((job / "14/model.safetensors").read_bytes(), weights, strict=True) if a != b]
+        self.assertEqual(changed, [1])
+        self.assertEqual(json.loads((job / "14/manifest.json").read_text()), dict(world_size=4))
+        for step in ("4", "9"):
+            self.assertEqual((job / step / "manifest.json").read_text(), '{"world_')
+            self.assertEqual((job / step / "model.safetensors").read_bytes(), weights)
+        self.assertEqual(runner.checkpoint_copies("job"), set())
+        commit("9")
+        self.assertEqual(runner.checkpoint_copies("job"), {9})
+        self.assertEqual(sorted(row["artifact"] for row in runner.obs.rows["commits"]),
+                         ["case/checkpoints/14", "case/checkpoints/4", "case/checkpoints/9", "case/checkpoints/9-2"])
+        self.assertEqual([row["detail"]["step"] for row in runner.obs.rows["lifecycle"]], [14, 9, 4])
+        self.assertEqual(runner.obs.problems, {})
+        validator, schema = load_validator()
+        for stream in ("lifecycle", "commits"):
+            for row in runner.obs.rows[stream]:
+                validator({"$ref": "#/$defs/" + stream, "$defs": schema["$defs"]}).validate(row)
+        with self.assertRaises(CandidateFailure):
+            runner.damage_checkpoints("unknown", [])
 
     def test_failed_resource_sample_is_made_up_by_the_next(self):
         runner = self.runner()

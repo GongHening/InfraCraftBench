@@ -1,6 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 /*
- * Lanternfish TypeScript SDK (lf-api-1).
+ * Lanternfish TypeScript SDK (lf-api-2).
  *
  *   const client = new Client({ baseUrls: ["http://10.88.0.11:8080"], apiKey: "lf-..." });
  *   const reply = await client.chat({ messages: [{ role: "user", content: "Hello" }], maxTokens: 16 });
@@ -89,7 +89,7 @@ export function classify(status: number, serverCode?: string): string {
   return codes[status] ?? "internal";
 }
 
-/** FNV-1a 32 of the leading message; keeps a conversation on one replica. */
+/** FNV-1a 32 of a text. No request carries it, because it would tell what the prompt is. */
 export function fingerprint(text: string): string {
   let h = 0x811c9dc5;
   for (const b of new TextEncoder().encode(text)) {
@@ -294,11 +294,11 @@ export class Client {
     const reply = await this.request("GET", "/v1/usage?" + query.toString(), undefined, false);
     return { ...responseJSON(reply.text, reply.attempts), attempts: reply.attempts };
   }
+
   async sharedHits(from: string, to: string, tenantId?: string): Promise<{ attempts: number; data: unknown[] }> {
     const query = new URLSearchParams({ from_ms: from, to_ms: to });
     if (tenantId !== undefined) query.set("tenant_id", tenantId);
     const reply = await this.request("GET", "/v1/audit/shared-hits?" + query.toString());
     return { data: responseJSON(reply.text, reply.attempts).data, attempts: reply.attempts };
   }
-
 }

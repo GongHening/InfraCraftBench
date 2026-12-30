@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import stat
 import subprocess
 import time
 from urllib.request import build_opener, ProxyHandler, Request
@@ -17,6 +18,7 @@ ROLES = ("controller", *(f"worker-{rank}" for rank in range(4)))
 IMAGE = "infracraftbench-s19-runtime:dev"
 PYTHON = "/opt/infracraftbench/torch-venv/bin/python"
 OPENER = build_opener(ProxyHandler({}))
+IGNORED = (".git", "__pycache__", "build")      # left out of a submission wherever it is read
 
 
 def dump(path, value):
@@ -44,6 +46,24 @@ def digest(path):
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             checksum.update(block)
+    return checksum.hexdigest()
+
+
+def source_digest(root):
+    """Digest of the files that are copied for the build. A symbolic link or special file among them is refused."""
+    checksum = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if any(part in IGNORED for part in relative.parts):
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ValueError("submission contains a symlink: " + relative.as_posix())
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError("submission contains a special file: " + relative.as_posix())
+        checksum.update(relative.as_posix().encode() + b"\0" + bytes.fromhex(digest(path)) + b"\n")
     return checksum.hexdigest()
 
 
@@ -105,7 +125,7 @@ def build(docker, source, directory):
     started = time.monotonic_ns()
     name = "s19-build-" + hashlib.sha256(str(directory).encode()).hexdigest()[:16]
     try:
-        shutil.copytree(source, app, ignore=shutil.ignore_patterns("build", ".git", "__pycache__"))
+        shutil.copytree(source, app, ignore=shutil.ignore_patterns(*IGNORED))
     except (OSError, shutil.Error) as error:
         code, output = 1, f"the source tree cannot be copied: {error}\n"
     else:
@@ -119,7 +139,7 @@ def build(docker, source, directory):
 
 
 class Cluster:
-    def __init__(self, docker, runtime, app, directory, *, proxy_kind=None, pinned=False):
+    def __init__(self, docker, runtime, app, directory, *, proxied=False, pinned=False):
         self.docker, self.runtime, self.app, self.directory = docker, runtime, app, directory
         self.network = "s19-" + hashlib.sha256(str(directory).encode()).hexdigest()[:16]
         self.ids = {}
@@ -133,8 +153,7 @@ class Cluster:
         (self.shared / "ckpt").mkdir()
         self.audit_mounts = {}
         self.cores = sorted(os.sched_getaffinity(0))[:6] if pinned else []
-        self.proxy_kind = proxy_kind
-        self.proxy = self.network + "-proxy" if proxy_kind else None
+        self.proxy = self.network + "-proxy" if proxied else None
         self.controls = directory / "controls"
         self.controls.mkdir()
         self.workload = directory / 'workload'
@@ -171,9 +190,8 @@ class Cluster:
             state.mkdir(exist_ok=True)
             sock_dir = self.audit_mounts.get(role)
             socket_mount = ["-v", f"{sock_dir}:/run/heron:ro"] if sock_dir else []
-            use_proxy = self.proxy_kind == "management" and role == "controller"
             proxy_env = ["-e", "HTTP_PROXY=http://management-proxy:7800",
-                         "-e", "NO_PROXY=controller,localhost,127.0.0.1"] if use_proxy else []
+                         "-e", "NO_PROXY=controller,localhost,127.0.0.1"] if self.proxy and role == "controller" else []
             cpuset = []
             if self.cores:
                 cores = self.cores[4:] if role == "controller" else [self.cores[int(role[-1])]]

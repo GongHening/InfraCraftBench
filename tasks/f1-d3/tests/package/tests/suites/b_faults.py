@@ -1,5 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Single-node fault plans. No partitions, clock changes, slow disks or D4 sessions."""
+"""Fault plans for one node: power loss at chosen points, failing fsync, a full volume, changed bits, sync=batch."""
 
 import json
 import random
@@ -8,10 +8,9 @@ from pathlib import Path
 
 from native_grader.context import Inconclusive
 
-from _b_helpers import (Job, Ledger, assert_read, blob, crash, evidence, ok, recover,
-                      save, seeded_ledger, server_kw, service_key, sigterm_stop, snapshot, until)
-
-from _b_helpers import observation_only
+from _b_helpers import (Job, Ledger, assert_read, blob, crash, evidence, observation_only, ok, recover, save,
+                        seeded_ledger, sigterm_stop, snapshot, until)
+from crash import change_a_bit
 
 
 def _attempt(conn, method, key, value=None):
@@ -285,37 +284,28 @@ def _corruption(ctx, with_snapshot):
                 ledger.put(c, ledger.key(i), blob(ctx.seed, f"corruption-tail-{i}", 4096))
     ledger.verify(scan=True, whole=True)
     ledger.dump()
-    # Wait for SIGTERM shutdown before changing any file (deploy.md Section 8).
+    # deploy.md Section 8: the grader stops the processes with SIGTERM before it changes their files. After a
+    # SIGKILL a restart policy of on-failure would start them again.
     sigterm_stop(ctx)
     # The single changed bit is an independent, subsequent fault while stopped.
     services = [v for _, v in ctx.services()]
     if any(v["state"] == "running" for v in services):
         raise Inconclusive("automatic restart prevented a stopped-volume corruption experiment")
     event_count = len(ctx.lifecycle())
-    plan = {"count": 1, "seed": ctx.seed, "nonzero_only": True}
-    if not with_snapshot:
-        plan["recent_bytes"] = 1 << 20
-    flipped = ctx.fs("POST", "/flip", plan)
-    after_pairs = ctx.services()
-    after = [v for _, v in after_pairs]
+    flipped = change_a_bit(ctx, 0 if with_snapshot else 1 << 20)
+    after = [v for _, v in ctx.services()]
     events = ctx.lifecycle()[event_count:]
     if any(v["state"] == "running" for v in after) or any(e.get("kind") == "start" for e in events):
         raise Inconclusive("automatic restart raced bit corruption; no SUT verdict is sound")
     evidence(ctx, "flip", result=flipped)
-    if not flipped.get("flipped"):
-        raise Inconclusive("fault volume could not select a persisted byte to flip")
-    # Every replica uses the same service name. Include the node in the key.
-    before_start = {service_key(n, v): (v["pid"], v["started_at_ms"], v["restarts"]) for n, v in after_pairs}
+    before_start = {v["name"]: (v["pid"], v["started_at_ms"], v["restarts"]) for v in after}
     ctx.restart(wait_ready=False)
     observed = {}
-    current = {}
 
     def outcome():
         observed["ready"] = ctx.http("admin", "/readyz", timeout=0.25)[0] == 200
-        current["pairs"] = [(service_key(n, v), v) for n, v in ctx.services()]
-        observed["services"] = [v for _, v in current["pairs"]]
+        observed["services"] = [v for _, v in ctx.services()]
         observed["code3"] = [v["name"] for v in observed["services"] if v.get("exit_code") == 3]
-        observed["code3_at"] = [list(k) for k, v in current["pairs"] if v.get("exit_code") == 3]
         return observed["ready"] or bool(observed["code3"])
 
     decided = ctx.wait_until(outcome, timeout=120, interval=0.05)
@@ -324,11 +314,11 @@ def _corruption(ctx, with_snapshot):
         ledger.verify(scan=True, whole=True)
         return
     if not decided:
-        started = all(k in before_start and
-                      (v["pid"], v["started_at_ms"], v["restarts"]) != before_start[k]
-                      for k, v in current["pairs"])
-        # An observed restart must reach one of the required outcomes within budget. An unobserved
-        # start leaves this probe inconclusive.
+        started = all(v["name"] in before_start and
+                      (v["pid"], v["started_at_ms"], v["restarts"]) != before_start[v["name"]]
+                      for v in observed["services"])
+        # A server that was started again and did neither within the budget fails; only a
+        # harness that never observably started it is Inconclusive.
         if not started or not observed["services"]:
             raise Inconclusive("neither readiness nor corruption refusal within observation budget, and the "
                                "harness did not observably start every service again")
@@ -337,11 +327,9 @@ def _corruption(ctx, with_snapshot):
         ctx.fail("REQ-F1-REC-004: after the changed byte the server neither became ready nor exited with code 3 "
                  "within 120 s of the restart")
     matched = False
-    for node, name in observed["code3_at"]:
-        # Read the log of the node whose process exited with code 3.
-        logs = ctx.logs(name, tail=10000, node=node)
-        log_name = f"corruption-{node}-{name}.log" if getattr(ctx, "rebind", None) else f"corruption-{name}.log"
-        (Path(ctx.out) / log_name).write_text(logs)
+    for name in observed["code3"]:
+        logs = ctx.logs(name, tail=10000)
+        (Path(ctx.out) / f"corruption-{name}.log").write_text(logs)
         for line in logs.splitlines():
             try:
                 obj = json.loads(line)
@@ -352,8 +340,6 @@ def _corruption(ctx, with_snapshot):
     ctx.check(matched, "REQ-F1-REC-004: exit 3 lacked a JSON corruption_detected event with file and offset")
     # If a multi-process deployment still serves data after one process refuses,
     # it is not allowed to expose damaged state behind a non-ready health flag.
-    # NOT_LEADER and TIMEOUT carry no data on replicated services (kvp.md 1.10).
-    no_data = ("UNAVAILABLE", "NOT_LEADER", "TIMEOUT") if getattr(ctx, "rebind", None) else ("UNAVAILABLE",)
     try:
         c = ctx.connect(timeout=0.25)
     except (OSError, RuntimeError):
@@ -364,7 +350,7 @@ def _corruption(ctx, with_snapshot):
                 r = c.get(key)
             except OSError:
                 break
-            if r.status not in no_data:
+            if r.status != "UNAVAILABLE":
                 assert_read(ctx, r, value, version, key)
 
 
@@ -404,8 +390,7 @@ def _cut_snapshot(ctx, ledger, op, when, acknowledged):
     try:
         ctx.fs("POST", "/arm", {"op": op, "nth": 1, "when": when})
         armed = True
-        # Request the snapshot from the member whose volume is armed.
-        job = Job(ctx.admin, "POST", "/snapshot", timeout=10, **server_kw(ctx))
+        job = Job(ctx.admin, "POST", "/snapshot", timeout=10)
         writers = [Job(_attempt, c, "PUT", key, value)
                    for c, (key, value) in zip(connections, targets)]
         ctx.wait_until(lambda: ctx.fs("GET", "/stats")["armed_hit"] or job.done(),

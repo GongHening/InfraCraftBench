@@ -10,27 +10,34 @@ from arrivals import ClockSample
 import billing
 from capture_process import CaptureProcess
 from continuation import execute_continuation
+import cutoff
 from facility import Facility, write
 from incident import diagnostic_calls, evidence, kill_billing
+import legacy
 import limiter
+import outage
 import partition
 import physical
 from probes import class_rows, expired_rows, isolate_tenants, regression_rows, run_sdk_probes
+import shared_keys
 
 
-# Capture the ledger only after both handoffs, including diagnostic runs.
-PHASES = ('expired-backlog', 'class-admission', 'existing-api', 'quota-retry', 'overload-retry',
-          partition.PHASE, 'engine-continuation', 'gateway-continuation', 'sole-v2-continuation',
-          'billing-replay-and-restart')
+# The ledger snapshots of the last phase cover the units of all others.
+PHASES = ('expired-backlog', 'class-admission', 'existing-api', 'quota-retry', 'overload-retry', shared_keys.PHASE,
+          partition.PHASE, cutoff.PHASE, 'engine-continuation', 'gateway-continuation', outage.PHASE,
+          'sole-v2-continuation', billing.PHASE)
+# Phases with their own tenants, a schedule that depends on the oracle, and possibly faults.
+EXPERIMENTS = {module.PHASE: module for module in (shared_keys, partition, cutoff, outage)}
 
 
 def extra_tenants(phases):
     tenants = limiter.quota_tenants() if 'quota-retry' in phases else []
     if 'overload-retry' in phases:
         tenants.append({'id': 'overload-fill', 'rpm': 0})
-    if partition.PHASE in phases:
-        tenants.extend(partition.tenants())
-    return tenants
+    for phase, module in EXPERIMENTS.items():
+        if phase in phases:
+            tenants.extend(module.tenants())
+    return tenants + legacy.tenants()
 
 
 def run_phases(facility, capture, args, origin_ns, clock):
@@ -46,28 +53,30 @@ def run_phases(facility, capture, args, origin_ns, clock):
         summary[phase] = {'started_ms': (time.monotonic_ns() - origin_ns) / 1e6}
         try:
             first_ms = (time.monotonic_ns() - origin_ns) / 1e6 + 8000
-            if phase == 'billing-replay-and-restart':
+            if phase == billing.PHASE:
                 observations = billing.execute_billing(
-                    facility, capture, stage, args.seed, origin_ns, clock, args.client_cpus, kill_billing, record)
+                    facility, capture, stage, args.seed, origin_ns, clock, args.client_cpus, kill_billing, record,
+                    args.predecessor)
                 write(stage / 'billing-observations.json', observations)
             elif phase == 'quota-retry':
-                quota_rows = limiter.execute_quota(
+                rows = limiter.execute_quota(
                     facility, capture, stage, args.seed, origin_ns, clock, args.client_cpus, record)
-                retry_ids[phase] = [row['id'] for row in quota_rows[-limiter.QUOTA_CLIENTS:]]
+                # The second valid call of every one-slot tenant is refused until the next minute.
+                retry_ids[phase] = [row['id'] for row in rows if row['case'] == 'quota'][-limiter.QUOTA_CLIENTS:]
             elif phase == 'overload-retry':
                 stage.mkdir()
                 rows = list(limiter.overload_rows(args.seed, first_ms))
                 frames = run_sdk_probes(facility, capture, stage, rows, origin_ns, clock, args.client_cpus)
                 record(rows, frames)
                 retry_ids[phase] = [row['id'] for row in rows if row['case'] == 'overload']
-            elif phase == partition.PHASE:
-                partitions = partition.execute(
+            elif phase in EXPERIMENTS:
+                faults = EXPERIMENTS[phase].execute(
                     facility, capture, stage, args.seed, origin_ns, clock, args.client_cpus, record)
-                write(stage / 'partitions.json', partitions)
+                write(stage / 'faults.json', faults)
             elif phase.endswith('continuation'):
                 fault = execute_continuation(
                     facility, capture, stage, args.seed, phase, origin_ns, clock, args.client_cpus, record)
-                write(stage / 'fault.json', fault)
+                write(stage / 'faults.json', [fault])
             else:
                 stage.mkdir()
                 factory = {'expired-backlog': expired_rows, 'class-admission': class_rows, 'existing-api': regression_rows}[phase]
@@ -88,10 +97,12 @@ def run_phases(facility, capture, args, origin_ns, clock):
 
 
 def execute(facility, args):
-    facility.start(run_selftest=False, extra_tenants=extra_tenants(args.phases))
+    args.predecessor = legacy.Predecessor(facility.trial_key, facility.oracle)
+    facility.start(run_selftest=False, extra_tenants=extra_tenants(args.phases),
+                   prepare_volume=args.predecessor.install)
     capture = CaptureProcess(facility, args.out, args.capture_cpus)
     try:
-        if 'billing-replay-and-restart' in args.phases:
+        if {outage.PHASE, billing.PHASE} & set(args.phases):
             capture.start_settlement()
         clock = ClockSample.read()
         origin_ns = time.monotonic_ns()

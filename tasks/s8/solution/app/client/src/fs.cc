@@ -163,14 +163,6 @@ void FileSystem::retry_closes() {
     }
 }
 
-int FileSystem::getattr(uint64_t ino, Attr& out) {
-    Value result;
-    int st = meta_->call(kOpGetAttr, {Value::U(ino)}, result);
-    if (st != kStOK) return fail(st);
-    out = attr_from(result);
-    return 0;
-}
-
 int FileSystem::path_call(uint16_t op, const std::string& path, const std::vector<Value>& extra, Value& result) {
     std::string sess = session();
     std::vector<Value> args{Value::U(op), Value::B(sess), Value::B(path)};
@@ -310,17 +302,20 @@ int FileSystem::validate(OpenFile& f, Attr* out) {
     return 0;
 }
 
+// Reads n bytes of a committed chunk into dst. Bytes beyond the end of the chunk are left as they are.
 int FileSystem::read_chunk(const ChunkRef& ref, uint64_t within, uint64_t n, char* dst) {
-    std::memset(dst, 0, n);
     if (within >= ref.len) return 0;
     uint64_t want = std::min<uint64_t>(n, ref.len - within);
     const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
-    // The chain tail has every acknowledged write; try it first.
-    for (auto it = ref.chain.rbegin(); it != ref.chain.rend(); ++it) {
+    // Every member of the chain holds the sealed chunk, and a server answers only with bytes it has verified. A
+    // server that hangs gets no more than its share of the remaining time, so that the others can still be asked.
+    auto untried = static_cast<int64_t>(ref.chain.size());
+    for (auto it = ref.chain.rbegin(); it != ref.chain.rend(); ++it, --untried) {
         std::string addr = chunk_addr(*it);
         if (addr.empty()) continue;
         std::string data;
-        int st = chunks_.read(addr, ref.id, within, static_cast<uint32_t>(want), data, deadline);
+        const int64_t now = now_ms();
+        int st = chunks_.read(addr, ref.id, within, static_cast<uint32_t>(want), data, now + (deadline - now) / untried);
         if (st == lcp::kOk && data.size() == want) {
             std::memcpy(dst, data.data(), data.size());
             return 0;
@@ -330,58 +325,50 @@ int FileSystem::read_chunk(const ChunkRef& ref, uint64_t within, uint64_t n, cha
     return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
 }
 
-int64_t FileSystem::pread(int fd, void* buf, uint64_t count, uint64_t offset) {
-    auto f = file(fd);
-    if (!f) return -EBADF;
-    std::lock_guard<std::mutex> lock(f->mu);
-    int valid = validate(*f);
-    if (valid < 0) return valid;
-    if ((f->flags & kOWrite) != 0) return -EBADF;
-    if (offset >= f->size || count == 0) return 0;
-    uint64_t end = offset + std::min(count, f->size - offset);
-    char* out = static_cast<char*>(buf);
-    uint64_t pos = offset;
-    while (pos < end) {
+// Fills out with the bytes [offset, end) of the buffered chunks and the committed layout. Holes read as zeros.
+int FileSystem::read_range(const OpenFile& f, uint64_t offset, uint64_t end, char* out) {
+    for (uint64_t pos = offset; pos < end;) {
         uint64_t idx = pos / kChunkSize;
         uint64_t within = pos % kChunkSize;
         uint64_t n = std::min(end - pos, kChunkSize - within);
         char* dst = out + (pos - offset);
-        auto d = f->dirty.find(idx);
-        if (d != f->dirty.end()) {
-            std::memset(dst, 0, n);
-            if (within < d->second.size()) {
-                std::memcpy(dst, d->second.data() + within, std::min<uint64_t>(n, d->second.size() - within));
-            }
-        } else {
-            auto c = f->chunks.find(idx);
-            if (c == f->chunks.end()) {
-                std::memset(dst, 0, n);
-            } else {
-                int rc = read_chunk(c->second, within, n, dst);
-                if (rc < 0) return rc;
-            }
-        }
         pos += n;
-    }
-    return static_cast<int64_t>(end - offset);
-}
-
-int FileSystem::dirty_chunk(OpenFile& f, uint64_t idx, std::string*& out) {
-    auto it = f.dirty.find(idx);
-    if (it != f.dirty.end()) {
-        out = &it->second;
-        return 0;
-    }
-    std::string data;
-    auto c = f.chunks.find(idx);
-    if (c != f.chunks.end() && c->second.len > 0) {
-        data.assign(c->second.len, '\0');
-        int rc = read_chunk(c->second, 0, c->second.len, &data[0]);
+        std::memset(dst, 0, n);
+        auto buffered = f.dirty.find(idx);
+        if (buffered != f.dirty.end()) {
+            const std::string& chunk = buffered->second;
+            if (within < chunk.size()) std::memcpy(dst, chunk.data() + within, std::min<uint64_t>(n, chunk.size() - within));
+            continue;
+        }
+        auto committed = f.chunks.find(idx);
+        if (committed == f.chunks.end()) continue;
+        int rc = read_chunk(committed->second, within, n, dst);
         if (rc < 0) return rc;
     }
-    auto inserted = f.dirty.emplace(idx, std::move(data));
-    out = &inserted.first->second;
     return 0;
+}
+
+int64_t FileSystem::pread(int fd, void* buf, uint64_t count, uint64_t offset) {
+    auto f = file(fd);
+    if (!f) return -EBADF;
+    std::lock_guard<std::mutex> lock(f->mu);
+    Attr seen;
+    int rc = validate(*f, &seen);
+    if (rc < 0) return rc;
+    if ((f->flags & kOWrite) != 0) return -EBADF;
+    for (;;) {
+        if (offset >= f->size || count == 0) return 0;
+        uint64_t end = offset + std::min(count, f->size - offset);
+        int failed = read_range(*f, offset, end, static_cast<char*>(buf));
+        if (failed == 0) return static_cast<int64_t>(end - offset);
+        // Another client may have replaced the chunk after the layout was read, and the collector may have deleted
+        // it since. The data is unreadable only if the layout is still the same.
+        Attr now;
+        rc = validate(*f, &now);
+        if (rc < 0) return rc;
+        if (now.gen == seen.gen) return failed;
+        seen = now;
+    }
 }
 
 int64_t FileSystem::pwrite(int fd, const void* buf, uint64_t count, uint64_t offset) {
@@ -389,30 +376,46 @@ int64_t FileSystem::pwrite(int fd, const void* buf, uint64_t count, uint64_t off
     if (!f) return -EBADF;
     if (!writable(f->flags)) return -EBADF;
     std::lock_guard<std::mutex> lock(f->mu);
-    int valid = validate(*f);
-    if (valid < 0) return valid;
+    int rc = validate(*f);
+    if (rc < 0) return rc;
     if (count > std::numeric_limits<uint64_t>::max() - offset) return -EINVAL;
     if (count == 0) return 0;
-    const char* src = static_cast<const char*>(buf);
-    uint64_t done = 0;
-    while (done < count) {
-        uint64_t pos = offset + done;
+    // Everything that can fail comes before the first change to the buffered chunks: a write that returns an error
+    // must not be committed by a later fsync or close.
+    if (f->dirty_bytes > kDirtyLimit || f->dirty.size() >= kDirtyChunks) {
+        rc = flush_locked(*f);
+        if (rc < 0) return rc;
+    }
+    const uint64_t end = offset + count;
+    std::map<uint64_t, std::string> bases;
+    for (uint64_t pos = offset; pos < end;) {
         uint64_t idx = pos / kChunkSize;
         uint64_t within = pos % kChunkSize;
-        uint64_t n = std::min(count - done, kChunkSize - within);
-        std::string* chunk = nullptr;
-        int rc = dirty_chunk(*f, idx, chunk);
+        uint64_t n = std::min(end - pos, kChunkSize - within);
+        pos += n;
+        if (f->dirty.count(idx) > 0) continue;
+        auto committed = f->chunks.find(idx);
+        if (committed == f->chunks.end()) continue;
+        const ChunkRef& ref = committed->second;
+        // A write over all committed bytes needs none of them, so it also replaces an unreadable chunk.
+        if (within == 0 && n >= ref.len) continue;
+        std::string base(ref.len, '\0');
+        rc = read_chunk(ref, 0, ref.len, base.data());
         if (rc < 0) return rc;
-        if (chunk->size() < within + n) chunk->resize(within + n, '\0');
-        std::memcpy(&(*chunk)[within], src + done, n);
-        done += n;
+        bases.emplace(idx, std::move(base));
     }
-    if (offset + count > f->size) f->size = offset + count;
+    f->dirty.merge(bases);
+    const char* src = static_cast<const char*>(buf);
+    for (uint64_t pos = offset; pos < end;) {
+        uint64_t within = pos % kChunkSize;
+        uint64_t n = std::min(end - pos, kChunkSize - within);
+        std::string& chunk = f->dirty[pos / kChunkSize];
+        if (chunk.size() < within + n) chunk.resize(within + n, '\0');
+        std::memcpy(&chunk[within], src + (pos - offset), n);
+        pos += n;
+    }
+    f->size = std::max(f->size, end);
     f->dirty_bytes += count;
-    if (f->dirty_bytes > kDirtyLimit || f->dirty.size() >= 32) {
-        int rc = flush_locked(*f);
-        if (rc < 0) return rc;
-    }
     return static_cast<int64_t>(count);
 }
 
@@ -464,16 +467,12 @@ int FileSystem::store_chunk(const OpenFile& f, uint64_t idx, const std::string& 
 }
 
 int FileSystem::flush_locked(OpenFile& f) {
-    int valid = validate(f);
-    if (valid < 0) return valid;
-    if (f.dirty.empty()) return 0;
+    if (f.dirty.empty()) return validate(f);  // reports an expired session even when there is nothing to store
     std::vector<Value> indexes;
     std::vector<const std::pair<const uint64_t, std::string>*> uploads;
     for (const auto& entry : f.dirty) {
-        if (!entry.second.empty()) {
-            indexes.push_back(Value::U(entry.first));
-            uploads.push_back(&entry);
-        }
+        indexes.push_back(Value::U(entry.first));
+        uploads.push_back(&entry);
     }
     Value allocated;
     int allocation = allocate_chunks(f, indexes, allocated);
@@ -525,7 +524,7 @@ int FileSystem::close(int fd) {
         files_.erase(it);
     }
     std::lock_guard<std::mutex> lock(f->mu);
-    int rc = flush_locked(*f);
+    int rc = f->dirty.empty() ? 0 : flush_locked(*f);
     Value result;
     int status = meta_->call(kOpClose, {Value::B(f->session), Value::U(f->handle)}, result);
     if (status == kStTransport) {

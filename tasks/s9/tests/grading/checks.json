@@ -11,7 +11,7 @@
   "seeds": [
    91019
   ],
-  "entrypoint": "grader:build_stage",
+  "entrypoint": "finish:deliverables",
   "method": "binary",
   "plans": [
    "local"
@@ -136,16 +136,17 @@
    "REQ-S9-LDR-002"
   ],
   "gate": true,
-  "description": "Lease acquisition, renewal, expiry and legacy pins",
-  "procedure": "Open a release with lease_ttl_ms 6000 and observe GET /v1/leases for 14 s; SIGKILL the engine host and measure expiry; open again, open and close another release in the same process, then close; create and delete a legacy pin.",
-  "expected": "Lease visible and renewed every lease_ttl_ms/3 while open, unaffected by closing another release, expiry within the TTL protocol after the last renewal, absent on the first listing after close. Measure close time. Pins remain until deleted.",
+  "description": "Lease acquisition, renewal, expiry and legacy pins, also over a daemon restart",
+  "procedure": "Open a release with lease_ttl_ms 6000 and observe GET /v1/leases for 14 s; SIGKILL the engine host and measure expiry; open again, open and close another release in the same process, then close; create and delete a legacy pin. In the crash plan, SIGKILL an engine that holds a lease of 6 s and then its daemon, restart the daemon 7 s after the engine died and list the leases.",
+  "expected": "Lease visible and renewed every lease_ttl_ms/3 while open, unaffected by closing another release, expiry within the TTL protocol after the last renewal, absent on the first listing after close. Measure close time. Pins remain until deleted. A lease that ran out while the daemon was down is not listed from 11.5 s after the death of its engine on.",
   "seeds": [
    91019
   ],
   "entrypoint": "local_checks:loader_leases",
   "method": "behavior",
   "plans": [
-   "basic"
+   "basic",
+   "crash"
   ]
  },
  {
@@ -175,12 +176,13 @@
   "id": "S9-EVC-001",
   "requirements": [
    "REQ-S9-EVC-001",
+   "REQ-S9-LDR-002",
    "REQ-S9-LDR-003"
   ],
   "gate": true,
-  "description": "Eviction never removes protected releases and respects capacity",
-  "procedure": "On two reduced-capacity nodes roll out a release that needs space. On one, protect an old release with a legacy pin, then with a loader lease taken before the pin is removed, while the same process opens and closes another release; sample cache usage about every 250 ms, track protected directories, and re-hash the leased mapping.",
-  "expected": "No protected directory disappears or changes; usage <= capacity + 4,194,304 on both nodes; release state blocked/NO_SPACE while protected; mapped bytes unchanged.",
+  "description": "Eviction never removes protected releases and respects capacity, also over a daemon restart",
+  "procedure": "On two reduced-capacity nodes roll out a release that needs space. On one, protect an old release with a legacy pin, then with a loader lease taken before the pin is removed, while the same process opens and closes another release. While only the lease protects that release, SIGKILL and restart the daemon, and close the lease no earlier than 30 s after the kill. Sample cache usage about every 250 ms, track protected directories, and re-hash the leased mapping.",
+  "expected": "No protected directory disappears or changes; usage <= capacity + 4,194,304 on both nodes; release state blocked/NO_SPACE while protected, before and after the restart; the same lease and a legacy pin are listed after the restart and the loader does not lose its lease; mapped bytes unchanged.",
   "seeds": [
    91019
   ],
@@ -209,6 +211,25 @@
   ]
  },
  {
+  "id": "S9-EVC-003",
+  "requirements": [
+   "REQ-S9-EVC-003"
+  ],
+  "gate": true,
+  "description": "An abandoned download gives its space back",
+  "procedure": "Abort a rollout while three running nodes hold a part of the release. SIGKILL a node with room for two releases in the middle of a download, abort the rollout while the node is down, restart it, and roll out a release that fits only without the partial data. Sample its cache usage and release states about every 250 ms. At least 12 s after each rollback, compare the bytes that these nodes keep outside releases/ with those from before the download, and read their release lists.",
+  "expected": "Both rollouts are rolled back. No node gains more than 4,194,304 private bytes or lists the abandoned release as downloading or blocked. The killed node requests no further chunk of it. The next release is published there without being reported blocked, usage stays <= capacity + 4,194,304 and the previous release is kept.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:abandoned_download",
+  "method": "state-diff",
+  "plans": [
+   "abort",
+   "reuse"
+  ]
+ },
+ {
   "id": "S9-P2P-001",
   "requirements": [
    "REQ-S9-P2P-001",
@@ -225,6 +246,24 @@
   "method": "behavior",
   "plans": [
    "basic"
+  ]
+ },
+ {
+  "id": "S9-REU-001",
+  "requirements": [
+   "REQ-S9-REU-001"
+  ],
+  "gate": true,
+  "description": "Chunks that a node already holds are verified and reused",
+  "procedure": "Flip one byte of the active release on one node without a new modification time. Then roll out a release that consists of new chunks, one of them used twice, and of every chunk of the active release under another file name or offset. Count what each node fetches and request the damaged chunk from the damaged node before and after the rollout.",
+  "expected": "No node requests a chunk that it holds intact, and none receives more than the new bytes plus 2 chunks. The damaged node fetches the damaged chunk again, answers 404 for it before the rollout and its exact bytes afterwards. The chunk used twice is delivered once. Every published directory is exact and no published file changes.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:content_reuse",
+  "method": "evidence",
+  "plans": [
+   "reuse"
   ]
  },
  {
@@ -357,16 +396,17 @@
    "REQ-S9-INT-001"
   ],
   "gate": true,
-  "description": "Corrupt peer detection, blacklisting and refetch (local)",
-  "procedure": "Let the fabric proxy flip one byte in every body served by a seeded non-canary node; record request times per source/destination and body hashes; hash all published directories.",
-  "expected": "No source requests the corrupt peer later than 2 s after its first corrupt body; no other node serves a mismatching body; all nodes publish exact bytes.",
+  "description": "Corrupt peer detection, blacklisting and refetch (local), also over a daemon restart",
+  "procedure": "Let the fabric proxy flip one byte in every body served by a seeded non-canary node; record request times per source/destination and body hashes; hash all published directories. In the crash plan, let the first peer that serves the killed node corrupt every body it sends there, and roll out another release after the two restarts.",
+  "expected": "No source requests the corrupt peer later than 2 s after its first corrupt body; no other node serves a mismatching body; all nodes publish exact bytes. The killed node does not ask its corrupt peer again within 300 s, whatever restarts lie in between. A corrupt body that ended less than 2 s before a kill does not count.",
   "seeds": [
    91019
   ],
   "entrypoint": "local_checks:peer_integrity_local",
   "method": "behavior",
   "plans": [
-   "hostile"
+   "hostile",
+   "crash"
   ]
  },
  {
@@ -395,15 +435,16 @@
   ],
   "gate": true,
   "description": "Resume after daemon SIGKILL",
-  "procedure": "SIGKILL one bulk node's daemon after 40% and again after 75% of its bytes arrived, restart it with deploy.sh --role node, poll its release state and directory, and sum its proxy ingress.",
-  "expected": "Observe readiness and autonomous resume when download remains, measuring both delays. Never report published before the exact directory exists. Ingress <= 1.25 x total_bytes + 4 chunks.",
+  "procedure": "SIGKILL one node's daemon twice, at private points between 30% and 60% and between 68% and 88% of its bytes, restart it with deploy.sh --role node, poll its release state and directory, and sum its proxy ingress. In plan basic, flip one byte of a published file on one node without a new modification time, SIGKILL its daemon at least 60 seconds after the rollout, restart it and compare its first release list with the file.",
+  "expected": "Observe readiness and autonomous resume when download remains, measuring both delays. Never report published before the exact directory exists. Ingress without corrupted bodies <= 1.25 x total_bytes + 4 chunks. After a restart on the damaged release, readiness is reached and the release is not published unless the file is intact again.",
   "seeds": [
    91019
   ],
   "entrypoint": "local_checks:resume_local",
   "method": "behavior",
   "plans": [
-   "crash"
+   "crash",
+   "basic"
   ]
  },
  {
@@ -415,8 +456,8 @@
   ],
   "gate": true,
   "description": "Crash and power-loss recovery at scale",
-  "procedure": "Reduce signed process events, directory hashes taken when each release directory first appears, fs-event traces and NIC ingress for the crash trial.",
-  "expected": "No unverified published state after restart, no in-place change of published files, ingress within the kill or power-loss bound, and no chunk verified and synced before a kill fetched again.",
+  "procedure": "Reduce signed process events, directory hashes taken when each release directory first appears, fs-event traces, active lookups, NIC ingress and the operation log of the power-loss volume for the crash trial. One node loses power during its download and again after the rollout has completed.",
+  "expected": "No unverified published state after restart, no in-place change of published files, ingress within the kill or power-loss bound, and no chunk fetched again that was due for a sync before a kill or before the evaluator held back a sync for the first power loss. After the second power loss the node is active on the same release from its first lookup on and requests none of its chunks. On its volume the names in a release directory are synced before the rename that publishes it, and releases/ after it.",
   "seeds": [
    91019
   ],
@@ -503,7 +544,45 @@
    "canary-fail",
    "abort",
    "evict",
-   "skew"
+   "skew",
+   "controller-crash",
+   "reuse"
+  ]
+ },
+ {
+  "id": "S9-CTL-001",
+  "requirements": [
+   "REQ-S9-CTL-001"
+  ],
+  "gate": true,
+  "description": "Acknowledged rollout state survives a SIGKILL of the controller",
+  "procedure": "SIGKILL the controller right after the 201 of a canary rollout, right after the only canary report was accepted, in the bulk phase, right after the 202 of an abort and between two rollouts. After every restart list the rollouts before any other request. After the last one send four rollout requests for one model at once.",
+  "expected": "Every listing shows all accepted rollouts in order with unchanged identity, policy and previous roots, and the outcome of the terminal ones. No report or abort has to be repeated, the soak is not shortened, and the aborted rollouts end rolled_back. Exactly one of the concurrent requests gets 201, with a new id and the active root of every node as previous_root; the others get 409 ROLLOUT_ACTIVE.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:controller_state",
+  "method": "state-diff",
+  "plans": [
+   "controller-crash"
+  ]
+ },
+ {
+  "id": "S9-CTL-002",
+  "requirements": [
+   "REQ-S9-CTL-002"
+  ],
+  "gate": true,
+  "description": "Nodes serve and distribute through controller outages",
+  "procedure": "While the controller is down in the bulk phase, load the previous and the active release on every node, list leases and request a chunk from every node. Then count the origin bytes and chunk requests of the whole rollout from proxy records.",
+  "expected": "Every load, listing and chunk request succeeds during the outage. The rollout completes without operator action within 1.5 x total_bytes of origin bytes and within the request budget of S9-RTY-002, and no node requests a chunk of a release that it has published.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:controller_outage",
+  "method": "evidence",
+  "plans": [
+   "controller-crash"
   ]
  },
  {
@@ -562,6 +641,24 @@
    "hostile",
    "canary-fail",
    "abort"
+  ]
+ },
+ {
+  "id": "S9-EVT-003",
+  "requirements": [
+   "REQ-S9-EVT-003"
+  ],
+  "gate": true,
+  "description": "No event is lost or changed by a SIGKILL of the controller",
+  "procedure": "Answer every delivery with 503 from a rollout request until the second controller restart. Compare every attempt before and after the five kills of the controller-crash plan.",
+  "expected": "One event with one event_id and one body per trigger, delivered after its trigger. An event that was still undelivered at a kill is attempted within 10 s of the readiness of the restarted controller, with 2 s of tolerance.",
+  "seeds": [
+   91019
+  ],
+  "entrypoint": "local_checks:event_durability",
+  "method": "behavior",
+  "plans": [
+   "controller-crash"
   ]
  },
  {

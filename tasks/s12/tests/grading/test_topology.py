@@ -101,12 +101,36 @@ class Topology(unittest.TestCase):
         self.assertEqual([x.args[0] for x in f.restart.call_args_list[-2:]], ["svc-d1", "aux"])
         self.trial.clock.at.assert_called_once_with(20000)
         f.rpc.assert_called_once_with("d1", "Wipe")
+        # Only the service that listens on the llm address holds client connections.
+        self.assertEqual([row["detail"]["disruptions"][0]["front"] for row in self.trial.faults[:3]], [False, True, False])
+
+    def test_busiest_device(self):
+        self.fleet.rpc = Mock(return_value=dict(status={"code": "OK"}, epoch=2))
+        counts = {"d1": 3, "d2": 5, "d3": 5, "d4": 0}
+        with patch("trial.native.active_counts", return_value=counts):
+            self.trial.fault(dict(id="f-reset", kind="RESET", target="busiest", at_ms=970000))
+        self.trial.clock.at.assert_called_once_with(970000)
+        self.fleet.rpc.assert_called_once_with("d2", "Reset", public=True)
+        fault, = self.trial.faults
+        self.assertEqual((fault["target"], fault["detail"]["open_sequences"], fault["detail"]["epoch"]), ("d2", counts, 2))
+
+    def test_disturbed_transfers(self):
+        self.trial.by_release = {"ja-1-r3": {"blob_prefix": "adapters/sim-7b-v1/ja-1/r3/"},
+                                 "ja-2-r3": {"blob_prefix": "adapters/sim-7b-v1/ja-2/r3/"}}
+        path = "/adapters/sim-7b-v1/ja-%d/r3/adapter-0000.bin"
+        self.fleet.blob = Mock(heal=Mock(return_value=[(path % 2, "stalled", 7)]))
+        self.trial.fault(dict(id="f-transfer", kind="TRANSFER", target="blobstore", at_ms=1, until_ms=946000,
+                              transfers=[["ja-1-r3", "cut"], ["ja-2-r3", "stalled"]]))
+        self.fleet.blob.disturb.assert_called_once_with({path % 1: "cut", path % 2: "stalled"})
+        self.trial.clock.at.assert_called_once_with(946000)
+        self.assertEqual(self.trial.faults[0]["detail"], {"transfers": [{"release": "ja-2-r3", "mode": "stalled", "at_ms": 7}]})
 
     def test_reference_and_extended_fault_schedule(self):
         for names, expected in [(["router", "registry"], ["registry", "router", "registry"]),
                                 (["combined"], ["combined"] * 3),
                                 (["one", "two", "three", "four"], ["four", "one", "three", "two"])]:
             self.fleet.services = {"ctl": {name: name for name in names}}
+            self.fleet.owners = {"ctl": names[0]}
             self.fleet.kill.reset_mock()
             for i in range(3):
                 self.trial.fault(dict(id=f"f-service-kill-{i}", kind="SERVICE_KILL", target="ctl"))

@@ -8,20 +8,22 @@ Use the same three seeds in both runs. Each lower-is-better value must satisfy
 `submission * 0.95 <= solution`. Each higher-is-better value must satisfy
 `submission >= 0.95 * solution`. Missing values are never substituted with zeros.
 
-| Metric | Aggregation across SUT cases | Direction |
-| --- | --- | --- |
-| `pause_p95_ns` | Median of three clean-seed p95 pauses | lower |
-| `clean_ettr` | Median clean ETTR | higher |
-| `mixed_ettr` | Median mixed-fault ETTR | higher |
-| `drain_max_ns` | Longest terminal drain in completed jobs | lower |
-| `worker_recovery_max_ns` | Longest worker kill to start of a completed step in a new cohort | lower |
-| `cancel_max_ns` | Longest cancel trigger to observed CANCELLED | lower |
-| `io_failure_max_ns` | Longest first rejected ENOSPC write to observed FAILED in fail-policy cases | lower |
-| `stop_max_ns` | Longest host invocation of deploy.sh stop, including Docker exec | lower |
-| `ack_replacement_max_ns` | Longest pre-install receipt cut to release after verified replacement | lower |
+| Metric | Median across SUT cases | Direction | Floor |
+| --- | --- | --- | --- |
+| `pause_median_ns` | Median pause of each clean seed | lower | 150 ms |
+| `clean_ettr` | Clean ETTR | higher | none |
+| `mixed_ettr` | Mixed-fault ETTR | higher | none |
+| `drain_median_ns` | Terminal drain of each completed job | lower | none |
+| `worker_recovery_median_ns` | Each worker kill to the start of a completed step in a new cohort | lower | none |
+| `cancel_median_ns` | Cancel trigger to observed CANCELLED in the `cancel` cases | lower | 1 s |
+| `io_failure_median_ns` | First rejected ENOSPC write to observed FAILED in the `io_fail` cases | lower | 1 s |
+| `stop_median_ns` | Each host invocation of deploy.sh stop, including Docker exec | lower | 1 s |
+| `ack_replacement_median_ns` | Pre-install receipt cut to release after verified replacement | lower | none |
 
 All times are in nanoseconds on the evaluator's monotonic clock. ETTR is a
-dimensionless fraction. A submission cannot provide its own timestamps.
+dimensionless fraction. A submission cannot provide its own timestamps. A median
+below its floor counts as the floor, for the submission and for the bundled
+solution, because the driver cannot tell such short times apart.
 The internal baseline and synchronous control are distinct from the separately
 graded bundled solution.
 
@@ -47,11 +49,12 @@ tiers in response to the `manifest_durable` report. Take k as the first complete
 same-attempt step after C, with k>=c+1.
 Pause = max(0, sum(d_s-b_s for s=c+1..k)). Do not start at c and do not
 stop at the last pre-commit step. A missing post-commit step is not a zero pause.
-Require all eleven scheduled nonterminal clean checkpoints. p95 is nearest-rank
-ceil(.95*N), separately per seed. Every seed must supply all eleven windows.
+Require all eleven scheduled nonterminal clean checkpoints. Every seed must supply
+all eleven windows, and its value is their median. In at least eight of the eleven
+the latest rank step_begin of step c+1 must precede C.
 Keep slow runs and faulted pairs. Match runs only within a seed.
 
-The terminal checkpoint c=599 has no next step and is absent from pause p95.
+The terminal checkpoint c=599 has no next step and is absent from the pause median.
 Measure drain from earliest terminal checkpoint_ready until the last rank
 process_end. The final model and checkpoint must be durable and all four ranks
 must have ended when the controller reports completion. The evaluator retains
@@ -105,8 +108,11 @@ generation needs, including remnants of an earlier attempt, before reporting its
 reservation. Every shard opened locally must have the length declared for it in
 the reservation of the same attempt and step.
 
-Verify the live catalog and retained local and remote generations. For a
-completed job, retain exactly the newest keep_last valid commits. Failed
+Verify the live catalog and retained local and remote generations. A catalog reply
+may list a generation only after its commit, and not if one of its objects had been
+deleted before the request was sent. Until the manifest of the next commit is
+installed, a completed job must not have deleted any object of the newest valid
+one. For a completed job, retain exactly the newest keep_last valid commits. Failed
 or cancelled runs may keep a matching subset. Pin recovery sources until
 close and remove abandoned artifacts before the last service stops. After that,
 no pending upload and no entry of `/shared/ckpt/<job>/` whose name starts with a
@@ -135,3 +141,29 @@ The driver observes actual kernel process exits. It checks the live catalog,
 pinned manifest inode, bytes and version at recovery against all four new rank
 identities, first steps, completed intervals and independent numerical replay.
 A late successful overwrite fails even if a later repair hides its effects.
+
+## Readers, damaged copies and the end of a job
+
+These three checks use all seeds. `single-host.md` lists the steps of each case.
+
+For S3-READERS the driver itself reads three generations of one job. When it closes
+a reader, all 17 files must still have the local inode, the object version and the
+SHA-256 in both tiers that they had at the commit. The deletions of the objects of
+that generation must all take effect after the reader has closed and within five
+seconds. Generations that fit beside those under readers must commit before the
+first reader closes. The one that does not fit must report its reservation within
+five seconds after that. The job must reach the planned release points of the first
+two readers within 60 seconds after they opened. Seven seconds after the terminal
+state, neither tier may hold a file of the generation that the last reader kept.
+
+For S3-REPAIR the driver changes one byte of a local file and one byte of an object
+with another key, both in the newest generation, and then kills a worker. BlobStore
+keeps reporting the uploaded SHA-256 and version of the changed object. When the
+first rank of the next cohort reports `after_first_state_read`, all 17 files must
+have the captured SHA-256 in both tiers. The local inode and the object version may
+only differ from those before the kill for the copy that was damaged.
+
+For S3-FENCE an epoch higher than that of the last cohort must have been granted
+before the driver observes CANCELLED or FAILED. In the `ack_cancel` cases the driver
+also holds a manifest PUT that BlobStore has received in full until it has observed
+CANCELLED. BlobStore must then reject it with 409.

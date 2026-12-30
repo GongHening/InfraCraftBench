@@ -90,7 +90,7 @@ class Client:
                 code, retryable = "protocol", False
             if started_stream or not retryable or attempts > self.config.get("max_retries", 3):
                 return dict(result="error", code=code, retryable=retryable, attempts=attempts)
-            # Historical Python policy: deterministic exponential waits, no shared budget.
+            # Exponential backoff, or the advertised Retry-After if that is longer.
             delay = max(retry_after*1000, min(self.config.get("backoff_max_ms", 8000), self.config.get("backoff_base_ms", 100)*2**(attempts-1)))
             time.sleep(delay/1000)
 

@@ -12,7 +12,7 @@ from native_grader.context import InfraError
 from native_coverage import ObserveNativeChecks
 from native_grader.run import Grader, parse_cpus
 from native_grader.cluster import InferenceCluster
-from cbtools.runtime.simaccel import Device
+from native_grader.f2.device import Device
 from simaccel_oracle.canary import canary, to_json
 
 
@@ -43,18 +43,6 @@ def container(name, role, *args):
 def shared():
     return ["-v", f"{KIT}/runtime/shared:/opt/infracraftbench:ro", "-e", "LD_LIBRARY_PATH=/opt/infracraftbench/lib",
             "-e", "SIMTOK_LIB=/opt/infracraftbench/lib/libsimtok.so", "-e", "SIMTOK_VOCAB=/opt/infracraftbench/share/simtok-v0.merges"]
-
-
-class LoggedDevice(Device):
-    def __init__(self, *args, container_name, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.container_name = container_name
-
-    def fault_effect(self, fault):
-        effect = super().fault_effect(fault)
-        result = docker("logs", self.container_name)
-        (self.logs.parent / f"{self.node}.log").write_bytes(result.stdout + result.stderr)
-        return effect
 
 
 class SingleHostCluster(InferenceCluster):
@@ -96,8 +84,7 @@ class SingleHostCluster(InferenceCluster):
                 raise InfraError("SimAccel sockets did not become available")
             time.sleep(.05)
         public.chmod(0o666)
-        device = LoggedDevice(node.name, spec["index"], public, admin, logs, control=KIT / "bin/simaccel-control",
-                              container_name=self.device_name)
+        device = Device(node.name, spec["index"], public, admin, logs, control=KIT / "bin/simaccel-control")
         proof = device.rpc("GetAdminInfo")["startup_proof"]
         if not all(proof.get(key) for key in ("passed", "expectation_matched", "differs_from_dev", "paths_agree")):
             raise InfraError("salted simulator canary did not match the independent oracle")

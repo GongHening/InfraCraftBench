@@ -168,6 +168,14 @@ type item struct {
 	commit  uint64
 }
 
+// A call to Sync seals the pending items into their own group. The writer
+// retains this group at the head of the queue until it completes, so Close
+// can also wake a caller whose write is blocked inside the filesystem.
+type syncGroup struct {
+	items []item
+	done  chan error
+}
+
 // Log is a durable Raft log.
 type Log struct {
 	dir   string
@@ -177,7 +185,8 @@ type Log struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
 	queue     []item
-	busy      bool // the writer holds items it has not finished writing
+	syncs     []syncGroup // sealed groups, in order, ahead of queue
+	busy      bool        // the writer holds items it has not finished writing
 	closed    bool
 	segs      []*segment
 	compacted []*segment // detached by Compact, still on disk until ReclaimCompacted
@@ -198,7 +207,7 @@ type Log struct {
 	bytes     atomic.Int64  // size of the segment files
 	appended  atomic.Int64  // bytes written since open
 	queued    atomic.Int64  // bytes of entry data handed to Append that the writer has not written yet
-	flushed   chan struct{}
+	closeErr  error         // reason a pending or future Sync cannot complete
 	done      chan struct{} // closed when the writer has stopped
 
 	// Recovery results.
@@ -212,7 +221,7 @@ func segName(seq uint64) string { return fmt.Sprintf("log-%020d.seg", seq) }
 
 // Open recovers the log in dir and starts the writer.
 func Open(dir string, alwaysSync bool, hooks Hooks) (*Log, error) {
-	l := &Log{dir: dir, sync: alwaysSync, hooks: hooks, flushed: make(chan struct{}), done: make(chan struct{}),
+	l := &Log{dir: dir, sync: alwaysSync, hooks: hooks, done: make(chan struct{}),
 		retry: retryEvery}
 	l.cond = sync.NewCond(&l.mu)
 	if err := l.recover(); err != nil {
@@ -314,17 +323,44 @@ func (l *Log) Reset(index, term uint64) {
 	l.mu.Unlock()
 }
 
-// Sync blocks until everything queued so far is written (and, with
-// sync=always, durable).
-func (l *Log) Sync() {
+// Sync waits for the items already admitted, including any reset marker,
+// and makes them durable even in batch mode. A later append cannot extend
+// this wait, even if it needs a segment that is not available.
+func (l *Log) Sync() error {
 	l.mu.Lock()
-	for (len(l.queue) > 0 || l.busy) && !l.closed {
-		ch := l.flushed
+	if l.closed {
+		err := l.closeErr
 		l.mu.Unlock()
-		<-ch
-		l.mu.Lock()
+		return err
 	}
+	done := make(chan error, 1)
+	l.syncs = append(l.syncs, syncGroup{items: l.queue, done: done})
+	l.queue = nil
+	l.cond.Signal()
 	l.mu.Unlock()
+	return <-done
+}
+
+// stop wakes even a Sync behind a writer that cannot obtain its next
+// segment. Completion and cancellation are ordered by mu, so each caller
+// receives exactly one result.
+func (l *Log) stop(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
+	l.closed, l.closeErr = true, err
+	for _, g := range l.syncs {
+		g.done <- err
+	}
+	l.syncs = nil
+	l.cond.Broadcast()
+}
+
+func (l *Log) fatal(event string, err error) {
+	l.stop(err)
+	l.hooks.Fatal(event, err)
 }
 
 // Close stops the writer after it wrote what is queued. It does not wait for
@@ -336,16 +372,13 @@ func (l *Log) Sync() {
 func (l *Log) Close() {
 	for end := time.Now().Add(closeWait); ; time.Sleep(2 * time.Millisecond) {
 		l.mu.Lock()
-		quiet := (len(l.queue) == 0 && !l.busy) || l.stalled || l.closed
+		quiet := (len(l.queue) == 0 && len(l.syncs) == 0 && !l.busy) || l.stalled || l.closed
 		l.mu.Unlock()
 		if quiet || time.Now().After(end) {
 			break
 		}
 	}
-	l.mu.Lock()
-	l.closed = true
-	l.cond.Broadcast()
-	l.mu.Unlock()
+	l.stop(errClosed)
 	select { // a writer that waits for a segment notices within 50 ms (rotate); one in a preallocation, when it ends
 	case <-l.done:
 	case <-time.After(closeWait / 2):
@@ -543,15 +576,21 @@ func (l *Log) run() {
 	var buf []byte
 	for {
 		l.mu.Lock()
-		for len(l.queue) == 0 && !l.closed {
+		for len(l.queue) == 0 && len(l.syncs) == 0 && !l.closed {
 			l.cond.Wait()
 		}
-		if len(l.queue) == 0 {
+		if l.closed {
 			l.mu.Unlock()
 			return
 		}
 		items := l.queue
-		l.queue, l.busy = nil, true
+		forceSync := len(l.syncs) != 0
+		if forceSync {
+			items = l.syncs[0].items
+		} else {
+			l.queue = nil
+		}
+		l.busy = true
 		l.mu.Unlock()
 
 		// A rotation syncs the segment it closes. Group commit only needs to
@@ -563,10 +602,11 @@ func (l *Log) run() {
 				buf = encodeBatch(buf[:0], kindReset, it.index+1, it.index, it.term, nil)
 				off, ok := l.place(len(buf))
 				if !ok {
-					l.endGroup() // closed while waiting for a segment: what is not written was never reported durable
 					return
 				}
-				l.write(buf, off)
+				if !l.write(buf, off) {
+					return
+				}
 				ops = append(ops, indexOp{reset: true, index: it.index, term: it.term})
 				continue
 			}
@@ -581,20 +621,25 @@ func (l *Log) run() {
 				buf = encodeBatch(buf[:0], kindEntries, part[0].Index, it.commit, 0, part)
 				off, ok := l.place(len(buf))
 				if !ok {
-					l.endGroup()
 					return
 				}
-				l.write(buf, off)
+				if !l.write(buf, off) {
+					return
+				}
 				l.queued.Add(-dataBytes(part))
 				l.cur.maxIndex = max(l.cur.maxIndex, part[n-1].Index)
 				ops = append(ops, indexOp{l: loc{seg: l.cur, off: off, size: len(buf), first: part[0].Index, n: n}})
 				lastIdx, lastTerm = part[n-1].Index, part[n-1].Term
 			}
 		}
-		if l.sync {
-			l.flushCurrent()
+		if (l.sync || forceSync) && !l.flushCurrent() {
+			return
 		}
 		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return
+		}
 		for _, op := range ops {
 			if op.reset {
 				l.resetTo(op.index, op.term)
@@ -606,19 +651,15 @@ func (l *Log) run() {
 		if lastIdx > 0 && l.hooks.Stable != nil {
 			l.hooks.Stable(lastIdx, lastTerm)
 		}
-		l.endGroup()
+		l.mu.Lock()
+		l.busy = false
+		if forceSync && !l.closed {
+			l.syncs[0].done <- nil
+			l.syncs[0] = syncGroup{}
+			l.syncs = l.syncs[1:]
+		}
+		l.mu.Unlock()
 	}
-}
-
-// endGroup tells whoever waits in Sync that the writer is done with what it
-// took from the queue.
-func (l *Log) endGroup() {
-	l.mu.Lock()
-	ch := l.flushed
-	l.flushed = make(chan struct{})
-	l.busy = false
-	l.mu.Unlock()
-	close(ch)
 }
 
 type indexOp struct {
@@ -673,31 +714,36 @@ func (l *Log) place(n int) (int64, bool) {
 			if err == errClosed {
 				return 0, false
 			}
-			l.hooks.Fatal("log_rotate_failed", err)
+			l.fatal("log_rotate_failed", err)
+			return 0, false
 		}
 	}
 }
 
-func (l *Log) write(b []byte, off int64) {
+func (l *Log) write(b []byte, off int64) bool {
 	if _, err := l.cur.f.WriteAt(b, off); err != nil {
-		l.hooks.Fatal("log_write_failed", err)
+		l.fatal("log_write_failed", err)
+		return false
 	}
 	l.curDirty = true
 	l.appended.Add(int64(len(b)))
+	return true
 }
 
-func (l *Log) flushCurrent() {
+func (l *Log) flushCurrent() bool {
 	if !l.curDirty {
-		return
+		return true
 	}
 	t0 := time.Now()
 	if err := syscall.Fdatasync(int(l.cur.f.Fd())); err != nil {
-		l.hooks.Fatal("fsync_failed", err)
+		l.fatal("fsync_failed", err)
+		return false
 	}
 	l.curDirty = false
 	if l.hooks.ObserveFsync != nil {
 		l.hooks.ObserveFsync(time.Since(t0))
 	}
+	return true
 }
 
 // updateRoom sets what Room reports (l.mu held): with the next segment
@@ -744,7 +790,9 @@ func (l *Log) rotate() error {
 	}
 	// The old segment must be durable before a newer one exists: recovery
 	// accepts a torn tail only in the newest segment.
-	l.flushCurrent()
+	if !l.flushCurrent() {
+		return errClosed
+	}
 	l.mu.Lock()
 	nf := l.next
 	seq := l.nextSeq
@@ -842,7 +890,8 @@ func (l *Log) syncLoop() {
 		}
 		t0 := time.Now()
 		if err := syscall.Fdatasync(int(s.f.Fd())); err != nil {
-			l.hooks.Fatal("fsync_failed", err)
+			l.fatal("fsync_failed", err)
+			return
 		}
 		if l.hooks.ObserveFsync != nil {
 			l.hooks.ObserveFsync(time.Since(t0))

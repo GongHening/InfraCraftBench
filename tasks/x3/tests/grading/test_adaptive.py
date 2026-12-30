@@ -8,9 +8,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan
-from checks_adaptive import _check_inputs, _check_schedule, _ledger
+from checks_adaptive import _check_schedule, _ledger
 import checks_platform
 import checks_rl
+from checks_rl import _check_inputs
 from model import Incomplete, Violation
 from prompts import PromptStream
 
@@ -93,7 +94,6 @@ class MeasurementChecks(unittest.TestCase):
         measured = case, None, Row(spec={"rollout_workers": 4}), 10, 1000, None
         with patch.object(checks_rl, "_work_rate", return_value=measured):
             self.assertEqual(checks_rl.efficiency(None, 29)["rollout_efficiency"], 0.0025)
-            self.assertEqual(checks_rl.scaling(None, 29)["rollout_scaling"], 1)
             runs.pop()
             with self.assertRaises(Incomplete):
                 checks_rl.efficiency(None, 29)

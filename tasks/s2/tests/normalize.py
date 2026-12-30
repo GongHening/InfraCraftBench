@@ -50,7 +50,7 @@ def confirmed_rejection(folder, seed, plan, facts):
     return {
         "check": "S2-RES-001", "evidence": proof,
         "reason": f"{seed}/{plan} {PHASE}: 20/20 authenticated sim-7b-v2 streams "
-                  "returned HTTP 404 not_found before fault injection (10 per SDK)",
+                  "returned HTTP 404 before fault injection (10 per SDK)",
     }
 
 

@@ -53,9 +53,7 @@ func (a *Internal) QuotaState(shard string, out *QuotaState) error {
 		return errors.New("unknown shard")
 	}
 	st := g.node.Status()
-	ch := make(chan replica.Outcome, 1)
-	g.node.ReadThroughTail(func(o replica.Outcome) { ch <- o })
-	if (<-ch).Kind != replica.Done {
+	if g.node.ReadSync(true).Kind != replica.Done {
 		return errors.New("shard quorum unavailable")
 	}
 	account, available := g.node.Accounting()
@@ -71,7 +69,7 @@ func (a *Internal) ChangeQuota(q QuotaChange, out *int64) error {
 	if g == nil {
 		return errors.New("unknown shard")
 	}
-	o := propose(g.node, replica.EncodeQuota(q.Epoch, q.Limit))
+	o := g.node.WriteSync(replica.EncodeQuota(q.Epoch, q.Limit))
 	if o.Kind != replica.Done || o.Version != q.Epoch {
 		return errors.New("quota change did not commit")
 	}

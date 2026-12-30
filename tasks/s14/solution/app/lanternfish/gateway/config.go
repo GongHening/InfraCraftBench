@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"time"
 )
 
 // EngineAddr is one engine replica as written by deploy.py.
@@ -16,17 +15,15 @@ type EngineAddr struct {
 
 // Config is the gateway configuration, passed as JSON in LF_GATEWAY_CONFIG.
 type Config struct {
-	Replica        string       `json:"replica"`
-	Listen         string       `json:"listen"`
-	ControlURL     string       `json:"control_url"`
-	BillingURL     string       `json:"billing_url"`
-	InternalToken  string       `json:"internal_token"`
-	Engines        []EngineAddr `json:"engines"`
-	Model          string       `json:"model"`
-	DataDir        string       `json:"data_dir"`
-	KeyCacheTTLSec int          `json:"key_cache_ttl_s"`
-	PromptTTLSec   int          `json:"prompt_cache_ttl_s"`
-	MaxBodyBytes   int64        `json:"max_body_bytes"`
+	Replica       string       `json:"replica"`
+	Listen        string       `json:"listen"`
+	ControlURL    string       `json:"control_url"`
+	BillingURL    string       `json:"billing_url"`
+	InternalToken string       `json:"internal_token"`
+	Engines       []EngineAddr `json:"engines"`
+	Model         string       `json:"model"`
+	DataDir       string       `json:"data_dir"`
+	MaxBodyBytes  int64        `json:"max_body_bytes"`
 }
 
 func parseConfig(raw string) (Config, error) {
@@ -43,12 +40,6 @@ func parseConfig(raw string) (Config, error) {
 	if cfg.Model == "" {
 		cfg.Model = "sim-7b-v1"
 	}
-	if cfg.KeyCacheTTLSec <= 0 {
-		cfg.KeyCacheTTLSec = 600
-	}
-	if cfg.PromptTTLSec <= 0 {
-		cfg.PromptTTLSec = 600
-	}
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = 4 << 20
 	}
@@ -64,9 +55,8 @@ func parseConfig(raw string) (Config, error) {
 	if cfg.ControlURL == "" || cfg.BillingURL == "" {
 		return cfg, errors.New("control_url and billing_url are required")
 	}
+	if cfg.DataDir == "" {
+		return cfg, errors.New("data_dir or IDD_DATA_DIR is required")
+	}
 	return cfg, nil
 }
-
-func (c Config) keyTTL() time.Duration { return 500 * time.Millisecond }
-
-func (c Config) promptTTL() time.Duration { return 500 * time.Millisecond }

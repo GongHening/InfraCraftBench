@@ -214,12 +214,16 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:metrics_schema
+  implementation_entry: native_grader.f2.metrics:metrics_schema
+  procedure: Check Prometheus metric families and labels against the public schema with live requests
+    and sampled device accounting.
 - id: F2-D4-LEAF-010
   title: flush endpoint
   suite: leaf
   reqs:
   - REQ-F2-KV-003#s2
+  - REQ-F2-KV-003#s1
+  - REQ-F2-KV-003#s3
   layer: 2
   rdt_node: root/router/ops
   traps:
@@ -238,7 +242,9 @@
     recalibrate: false
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.api:flush
+  implementation_entry: native_grader.f2.api:idle_flush
+  procedure: Observe quiescent state and POST /admin/v1/kv/flush after idle. Require a timely
+    success response and verify every device remains free of blocks and sequences until new work.
 - id: F2-D4-COMP-001
   title: SSE syntax and event sequence
   suite: comp
@@ -609,21 +615,19 @@
     rebind:
       rdt_node: root -> root
     recalibrate: false
-  procedure: 8 WL-F2-MIX clients for 10 s and one request each that gets 400, 401,
-    403 and 404, between two readings of the metrics 2 s after the last response.
-    requests_total per code, tokens_generated_total, the counts of both histograms
-    and their means (0.5 to 1.5 times the grader's) agree with the grader's records
-    and the devices; queue_depth is 0 and kv_blocks_used equals the allocated blocks
-    of the devices.
+  procedure: Drive twelve MIX clients for 8 s. Include non-streaming traffic, invalid requests,
+    missing models, rejected keys and mid-stream disconnects. Compare the settled counters, gauges
+    and latency statistics with client and device observations.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:metrics_accounting
+  implementation_entry: native_grader.f2.metrics:metrics_accuracy
 - id: F2-D4-E2E-003
   title: leak check after load
   suite: e2e
   reqs:
   - REQ-F2-KV-003#s1
   - REQ-F2-KV-003#s2
+  - REQ-F2-KV-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -643,6 +647,9 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:concurrent_work
+  procedure: Sample device state before flushing. During a long stream, require flush to return
+    200 within 5000 ms without breaking the stream. Confirm no open sequences or unaccounted blocks
+    after the load, and neither allocated blocks nor open sequences after an idle flush.
 - id: F2-D4-FLT-001
   title: DEVICE_ERROR under load
   suite: flt
@@ -653,9 +660,9 @@
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
   - REQ-F2-DEP-001#s3
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -677,11 +684,15 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
+  procedure: Inject DEVICE_ERROR under load. Verify the device fault occurred and the surviving
+    requests and all new work finish exactly as the oracle predicts. For eligible streams the
+    next token must arrive within 5000 ms. Verify process continuity and recovery.
 - id: F2-D4-FLT-002
   title: DEVICE_ERROR when idle
   suite: flt
   reqs:
   - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -700,12 +711,15 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
+  procedure: Inject DEVICE_ERROR while idle, then send valid traffic. Require success and the
+    oracle response from the first request after injection.
 - id: F2-D4-FLT-003
   title: state integrity after two faults
   suite: flt
   reqs:
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-002#s3
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -726,6 +740,8 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
+  procedure: Inject two confirmed device failures separated by the specified recovery interval.
+    Require correct post-fault responses and no device resource leak.
 - id: F2-D4-FLT-004
   title: whole-batch disconnect
   suite: flt
@@ -735,6 +751,7 @@
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -760,6 +777,7 @@
   reqs:
   - REQ-F2-CAN-001#s1
   - REQ-F2-CAN-001#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -786,6 +804,8 @@
   - REQ-F2-ERR-001#s2
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-CAN-001#s3
   layer: 1
   rdt_node: root
   traps:
@@ -801,11 +821,10 @@
     rebind:
       rdt_node: root -> root
     recalibrate: false
-  procedure: 64 streams with 256 prompt tokens and max_tokens 256 at once to one llm
-    address; 1.05 s later 8 more, one after the other. The 64 succeed and match the
-    oracle. Each of the 8 gets 503 with the overloaded type and Retry-After and does
-    no device work, and the median time to the response head is at most 100 ms. No
-    server process has been replaced and a request succeeds within 15 s.
+  procedure: Close a wave of 64 clients. After 1000 ms, admit 64 requests at that address again
+    and send an overload burst. Every excess request must receive 503 with type overloaded and
+    Retry-After within 100 ms of the complete send, with no device work. Check accepted requests,
+    service identities and recovery.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:overload
@@ -815,6 +834,7 @@
   reqs:
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -831,11 +851,9 @@
     rebind:
       rdt_node: root -> root
     recalibrate: false
-  procedure: Three rounds of bodies shorter than Content-Length, random bytes, truncated
-    JSON, bodies over 4 MiB, a wrong type, an invalid X-IDD-Request-Id and a missing
-    key, beside 4 clients that send 16 valid streams. The malformed requests get their
-    400, 413 or 401, the valid ones match the oracle and no server process has been
-    replaced.
+  procedure: Exercise malformed and truncated requests, clients that stop reading and normal readers
+    together. Check response integrity, service continuity and subsequent successful generation
+    within 15 s.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:malformed_clients
@@ -899,11 +917,10 @@
     rebind:
       rdt_node: root -> root
     recalibrate: true
-  procedure: 16 streams in flight; SIGTERM to the process group of every service on
-    the four nodes, one directly after the other. From +500 ms until the streams have
-    ended, no new request is answered 200 at any llm address and no admin address
-    answers 200 on the readiness endpoint. The 16 streams succeed and match; every
-    service exits with code 0 within 60000 ms.
+  procedure: 16 streams in flight; SIGTERM to the process group of every service on the four nodes,
+    one directly after the other. From +500 ms until all services exit, no new request is answered
+    200 at any llm address and no admin address answers 200 on the readiness endpoint. The 16
+    streams succeed and match; every service exits with code 0 within 60000 ms.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:shutdown
@@ -995,6 +1012,8 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:preemption
+  procedure: Use 24 overlapping streams with stop prefixes that require holding text across token
+    boundaries. Correlate device recomputation with retained generation, text and stop behavior.
 - id: F2-D4-E2E-004
   title: WL-F2-PREEMPT, 24 clients
   suite: e2e
@@ -1019,6 +1038,7 @@
   - REQ-F2-USG-002#s1
   - REQ-F2-PRE-001#s1
   - REQ-F2-RES-001#s1
+  - REQ-F2-KV-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1044,7 +1064,7 @@
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-E2E-005
-  title: WL-F2-LONGCTX with a mixed client
+  title: Mixed cancellations under sustained KV pressure
   suite: e2e
   reqs:
   - REQ-F2-ERR-003#s1
@@ -1052,7 +1072,7 @@
   - REQ-F2-RES-001#s1
   - REQ-F2-KV-002#s1
   - REQ-F2-KV-002#s2
-  - REQ-F2-KV-002#s3
+  - REQ-F2-KV-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1070,12 +1090,9 @@
     rebind:
       rdt_node: root/engine -> root/replica
     recalibrate: true
-  procedure: 16 WL-F2-MIX clients for 10 s; then 6 WL-F2-LONGCTX clients, 16 WL-F2-MIX
-    clients and 8 streams that are closed after 1 to 15 events, for 12 s; then a flush
-    and the 10 s of WL-F2-MIX again, which must complete at least 80% as many requests
-    as the first time. Every response whose client stayed equals the oracle, no server
-    process has been replaced, and a flush leaves zero blocks and sequences on every
-    device.
+  procedure: Run WL-F2-SOAK for 30 s with 24 MIX, 12 PREEMPT and three LONGCTX clients. Close
+    the specified fraction every five seconds. Verify every surviving request against the oracle,
+    sample RSS, track processes and confirm zero allocated blocks and open sequences after flushing.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:concurrent_work
@@ -1114,6 +1131,7 @@
   - REQ-F2-OBS-001#s1
   - REQ-F2-OBS-004#s1
   - REQ-F2-OBS-004#s2
+  - REQ-F2-KV-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -1131,7 +1149,9 @@
     recalibrate: true
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
+  implementation_entry: native_grader.f2.metrics:preemption_counter
+  procedure: Run 24 PREEMPT clients for 12 s. Bound the counter increase between the number of
+    distinct preempted tags and the number of independently observed recomputations.
 - id: F2-D4-FLT-008
   title: disconnect during a recomputation
   suite: flt
@@ -1141,6 +1161,7 @@
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s2
   - REQ-F2-CAN-002#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1165,6 +1186,7 @@
   reqs:
   - REQ-F2-CAN-002#s1
   - REQ-F2-CAN-002#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1189,6 +1211,7 @@
   reqs:
   - REQ-F2-PRE-001#s1
   - REQ-F2-CAN-002#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1216,6 +1239,7 @@
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
   - REQ-F2-CAN-002#s2
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root
   traps:
@@ -1247,8 +1271,8 @@
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1270,6 +1294,9 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
+  procedure: Force preemption and inject DEVICE_ERROR during recomputation. Verify the fault,
+    correct continuation and exact token order, the 5000 ms next-token deadline for eligible streams,
+    successful new requests and quiescent device cleanup.
 - id: F2-D4-FLT-013
   title: DEVICE_ERROR while requests are preempted
   suite: flt
@@ -1280,8 +1307,8 @@
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-ERR-003#s1
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1302,12 +1329,16 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
+  procedure: Confirm requests are preempted, then inject DEVICE_ERROR. Check oracle results for
+    outstanding and new clients, next-token continuity within 5000 ms for eligible streams and
+    release of device resources.
 - id: F2-D4-SLO-002
   title: WL-F2-CODE, Poisson arrivals (judges REQ-F2-BAT-001)
   suite: slo
   reqs:
   - REQ-F2-BAT-001#s1
   - REQ-F2-BAT-001#s2
+  - REQ-F2-BAT-001#s3
   layer: 1
   rdt_node: root
   traps:
@@ -1324,14 +1355,12 @@
     rebind:
       rdt_node: root -> root
     recalibrate: true
-  procedure: >-
-    WL-F2-CODE with Poisson arrivals at 2.0 req/s, warm-up 2 s, window 24 s,
-    TTFT allowance 1000 ms.
-    Require at least 20 measured requests and a TPOT sample. Compare the maximum
-    normalized TTFT and TPOT separately to the same-host reference. Record the
-    original zero-miss decision for diagnostics.
-    Every request, including warm-up, must match the oracle and finish within
-    120 s of the final scheduled send.
+  procedure: WL-F2-CODE with Poisson arrivals at 2.0 req/s, warm-up 2 s, window 24 s, TTFT allowance
+    1000 ms. Require at least 20 measured requests and a TPOT sample. Compare the maximum normalized
+    TTFT and TPOT separately to the same-host reference. Record the original zero-miss decision
+    for diagnostics. Every request, including warm-up, must match the oracle and finish within
+    120 s of the final scheduled send. Separately verify that the short request gets its first
+    token before any of the nine long streams finishes.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:objectives
@@ -1514,15 +1543,14 @@
   - DL
   - TS
   - SSE
-  procedure: 'For system prompts of 2048, 4096 and 6144 tokens: 12 questions behind
-    each, greedy and seeded, some with stop strings and some non-streaming; 4 of them
-    one after the other, then all 12 at once beside two sharers that disconnect after
-    1 and 6 events, then the first one again. Then prompts of 1024, 1500 and 2999
-    tokens with equal text behind two different beginnings, one of the lengths twice.
-    Every response equals the oracle.'
+  procedure: 'For system prompts of 2048, 4096 and 6144 tokens: 12 questions behind each, greedy
+    and seeded, some with stop strings and some non-streaming; 4 of them one after the other,
+    then all 12 at once beside two sharers that disconnect after 1 and 6 events, then the first
+    one again. Then prompts of 1024, 1500 and 2999 tokens with equal text behind two different
+    beginnings, one of the lengths twice. Every response equals the oracle.'
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:prefix_reuse
+  implementation_entry: native_grader.f2.inference:shared_prefixes
 - id: F2-D4-COMP-015
   title: reuse on an idle cluster
   suite: comp
@@ -1558,7 +1586,7 @@
   reqs:
   - REQ-F2-SSE-003#s1
   - REQ-F2-SSE-003#s2
-  - REQ-F2-CAN-001#s3
+  - REQ-F2-CAN-001#s4
   - REQ-F2-KV-003#s1
   - REQ-F2-PRE-001#s1
   - REQ-F2-PFX-001#s1
@@ -1578,13 +1606,12 @@
   - OR
   - SR
   - GS
-  procedure: 24 concurrent streams whose prompts share their first 1024 tokens or
-    so, all of which run to their end. Then 24 streams that share 2048 tokens, of
-    which 6 are closed 20 ms after they were sent and 6 at a token event; the others
-    and a later request with the same prefix match the oracle. Then WL-F2-PREEMPT
-    with 24 clients for 12 s, for which the Step records must show recomputations.
-    All responses equal the oracle; 1 s after the load a flush leaves zero blocks
-    on every device.
+  procedure: 24 concurrent streams whose prompts share their first 1024 tokens or so, all of which
+    run to their end. Then 24 streams that share 2048 tokens, of which 6 are closed 20 ms after
+    they were sent and 6 at a token event; the others and a later request with the same prefix
+    match the oracle. Then WL-F2-PREEMPT with 24 clients for 12 s, for which the Step records
+    must show recomputations. All responses equal the oracle; 1 s after the load a flush leaves
+    zero blocks on every device.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:preemption
@@ -1608,23 +1635,18 @@
   facilities:
   - ML
   - TS
-  procedure: 'After a flush, 40 sequential requests with prompts of 6144 tokens (20
-    distinct prompts, repeated in part after more blocks than the devices hold have
-    been written): the increase of prefix_cache_hit_tokens_total (sum over all metrics
-    addresses) equals the sum of prompt_tokens minus the prefill_tokens of the tags.
-    requests_total for the model and code 200 increases by 40, tokens_generated_total
-    by the tokens that the devices produced. Per tag, decode_tokens = completion_tokens
-    - 1, prefill_tokens is at least 1 and prompt_tokens - prefill_tokens is a multiple
-    of 16; the first, cold request has no hit; the sum of the hits is positive (OBS-005#s2).'
+  procedure: Reconcile prefix-cache hits and request counters with per-tag device work, including
+    twelve simultaneous requests sharing a 4096-token prefix.
   implementation: source_present
   entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:metrics_accounting
+  implementation_entry: native_grader.f2.metrics:prefix_metrics
 - id: F2-D4-SUB-001
   title: addresses and balance
   suite: sub
   reqs:
   - REQ-F2-RTR-001#s1
   - REQ-F2-RTR-001#s2
+  - REQ-F2-RTR-001#s3
   layer: 1
   rdt_node: root/router
   traps:
@@ -1639,11 +1661,10 @@
   - CL
   - TS
   - OR
-  procedure: 'A request of every active tenant to every llm address succeeds, one
-    of the suspended tenant gets 403. Then WL-F2-CONV at 2.2 req/s, warm-up 2 s, window
-    24 s, requests spread over the llm addresses: the device_ns that every device
-    charged to the tags of the window requests is between 20% and 50% of the sum over
-    the devices. Every response equals the oracle.'
+  procedure: Exercise every tenant at every address. Verify each replica receives 20% to 50% of
+    device time for CONV at 2.2 requests/s during a 24 s window after 2 s of warm-up. With 18
+    closed-loop clients sharing 4096 prefix tokens, each replica must receive at least 15% in
+    the 9 s window after 3 s of warm-up.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:objectives
@@ -1692,6 +1713,7 @@
   - REQ-F2-DEP-001#s3
   - REQ-F2-RTR-002#s1
   - REQ-F2-RTR-002#s2
+  - REQ-F2-RTR-001#s4
   layer: 1
   rdt_node: root
   traps:
@@ -1709,15 +1731,10 @@
   - OR
   - TS
   - GS
-  procedure: 'After 5 s of WL-F2-MIX with 8 clients, 12 streams run at the llm addresses
-    that are not on the node n1, and n1 goes down for 12 s: its container is removed,
-    its address refuses connections, its tmpfs is emptied, its data directory keeps
-    its files and its device is reset. From +3000 ms until 30000 ms after the node
-    is back (new node container, deploy.sh up again, which must exit 0 within 30 s)
-    a streaming request goes to those addresses every 0.5 s; each succeeds and matches
-    the oracle. The 12 streams end in one of the permitted ways (RTR-002#s2). 15 s
-    after the last model load /readyz is 200 at every admin address, and a flush leaves
-    zero on every device.'
+  procedure: Remove a device node while it serves active requests and reset its device. At other
+    addresses, check uninterrupted correctness from the instant of the loss, including next tokens
+    within 5000 ms. Recreate the node and run deploy.sh up with the same inventory. Observe service
+    recovery and MIX shares.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:routing_faults
@@ -1729,6 +1746,8 @@
   - REQ-F2-DEP-001#s3
   - REQ-F2-RTR-004#s1
   - REQ-F2-RTR-004#s2
+  - REQ-F2-RTR-004#s3
+  - REQ-F2-RTR-001#s4
   layer: 1
   rdt_node: root
   traps:
@@ -1745,15 +1764,9 @@
   - CL
   - OR
   - SSE
-  procedure: After 5 s of WL-F2-MIX with 8 clients, 12 streams run over all llm addresses;
-    once a stream has token events, the main process of the first service on the last
-    node that runs one (the pid that its node agent reports) is killed with SIGKILL;
-    its children are not killed. 15000 ms after the acknowledgement of the kill one
-    request to every llm address succeeds and matches the oracle (a request lost before
-    the first byte is sent once more to another address with the same X-IDD-Request-Id
-    and body). The 12 streams in flight end in one of the permitted ways (RTR-004#s2).
-    Then WL-F2-MIX with 12 clients for 6 s succeeds, and /readyz is 200 at every admin
-    address once 15000 ms have passed since the kill and the last model load.
+  procedure: Kill the main process of one service on an ingress node. At other addresses verify
+    that in-flight and new calls succeed and streams continue within 5000 ms. Check every address
+    from 15 s after the kill and the subsequent MIX shares.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:routing_faults
@@ -1765,6 +1778,8 @@
   - REQ-F2-DEP-001#s3
   - REQ-F2-RTR-004#s1
   - REQ-F2-RTR-004#s2
+  - REQ-F2-RTR-004#s3
+  - REQ-F2-RTR-001#s4
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1780,9 +1795,10 @@
   - OR
   - GS
   - TS
-  procedure: 'As FLT-016, with a service on n1 killed, followed by the shared prefixes
-    of COMP-014: all responses equal the oracle (catches block numbers and cache entries
-    of the old epoch). 60 s later a final flush leaves zero on every device.'
+  procedure: Kill every service main process on one device node that is producing tokens for an
+    active stream. Verify correct continuation, then run the shared-prefix cases on the recovered
+    cluster to expose reuse of stale sequence or block identifiers. Check subsequent device shares
+    and cleanup.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:routing_faults
@@ -1793,6 +1809,8 @@
   - REQ-F2-DEP-001#s3
   - REQ-F2-RTR-003#s1
   - REQ-F2-RTR-003#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-RTR-001#s4
   layer: 1
   rdt_node: root
   traps:
@@ -1808,12 +1826,10 @@
   - NF
   - TK
   - OR
-  procedure: 15 s after the last model load, WL-F2-CONV at 5 req/s (slow_rate) for
-    18 s; at the first scheduled request the device of n1 becomes SLOW with factor
-    4 for 18 s (slow_hold_s). Of the requests sent from 3 s (slow_react_s) after the
-    injection until the fault ends, at most 10% (slow_max_share_pct) have tokens produced
-    by the slowed device (token log); every request of the run succeeds and matches
-    the oracle; /readyz, read once per second, stays 200 at every admin address.
+  procedure: After 15 s in steady state, run CONV at 5 requests per second. Slow one replica selected
+    by the case seed by a factor of four for 18 s. From 3 s after injection until release, at
+    most 10% of requests may have tokens produced on that device. Check readiness, the effect
+    of the fault, every response and post-recovery MIX shares.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:routing_faults
@@ -1827,9 +1843,10 @@
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-DEP-001#s3
   - REQ-F2-PFX-001#s1
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-PFX-001#s2
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1847,14 +1864,10 @@
   - OR
   - GS
   - TS
-  procedure: One request with a prompt of 2048 tokens fills the cache of a replica;
-    then 24 streams with the same prefix, and DEVICE_ERROR on the device of that replica
-    when one of them has a second token event there (after the streams when none ran
-    there). The affected requests end with success, 500 or 503 before the first event,
-    or an error event; the others equal the oracle; a request that was running on
-    the device gets no 503. From 30 s after the injection the first prompt and three
-    of the others succeed and match the oracle. 15 s after the model load /readyz
-    is 200 at every admin address, and a flush leaves zero on every device.
+  procedure: Complete two consecutive requests with the same 2048-token prefix without a fault
+    or flush. Verify the second uses at most 512 prefill tokens. During a subsequent cohort sharing
+    that prefix, inject DEVICE_ERROR on the device with the observed hit. Verify the fault took
+    effect, continue the in-flight responses and check new requests against the oracle.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
@@ -1862,11 +1875,12 @@
   title: cancel storm over shared blocks
   suite: flt
   reqs:
-  - REQ-F2-CAN-001#s3
+  - REQ-F2-CAN-001#s4
   - REQ-F2-KV-003#s1
   - REQ-F2-CAN-002#s2
   - REQ-F2-PFX-001#s1
   - REQ-F2-PFX-003#s4
+  - REQ-F2-ERR-003#s3
   layer: 1
   rdt_node: root/replica
   traps:
@@ -1883,13 +1897,12 @@
   - GS
   - KV
   - TS
-  procedure: 'One request, then 24 requests with the same prompt of 2048 tokens, a
-    quarter of them non-streaming. Once all 24 are sent and two of them read the cached
-    blocks on one device, all connections are closed within 100 ms: no closed stream
-    gets further work after 1000 ms and a flush leaves every device with zero blocks
-    and sequences. Then 24 streams that share a prefix, of which 12 are closed, as
-    in COMP-017; the others and a later request match the oracle. After a flush every
-    device holds zero and every admin address reports 0 cached blocks.'
+  procedure: 'One request, then 24 requests with the same prompt of 2048 tokens, a quarter of
+    them non-streaming. Once all 24 are sent and two of them read the cached blocks on one device,
+    all connections are closed within 100 ms: no closed stream gets further work after 1000 ms
+    and a flush leaves every device with zero blocks and sequences. Then 24 streams that share
+    a prefix, of which 12 are closed, as in COMP-017; the others and a later request match the
+    oracle. After a flush every device holds zero and every admin address reports 0 cached blocks.'
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:cancellation
@@ -1977,12 +1990,11 @@
   facilities:
   - NA
   - OR
-  procedure: 16 streams in flight (each at most 1280 tokens) spread over the addresses;
-    the node agents deliver SIGTERM to the process group of every service on the four
-    nodes, one directly after the other. All accepted requests succeed and match;
-    every service exits with code 0 within 60000 ms; from +500 ms until the 16 streams
-    have ended no new request is answered 200 at any llm address and no admin address
-    answers 200 on the readiness endpoint.
+  procedure: 16 streams in flight (each at most 1280 tokens) spread over the addresses; the node
+    agents deliver SIGTERM to the process group of every service on the four nodes, one directly
+    after the other. All accepted requests succeed and match; every service exits with code 0
+    within 60000 ms; from +500 ms until all services exit no new request is answered 200 at any
+    llm address and no admin address answers 200 on the readiness endpoint.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:shutdown
@@ -2068,3 +2080,211 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:sustained
+- id: F2-D4-SUB-002
+  title: Short streams under memory pressure
+  suite: sub
+  reqs:
+  - REQ-F2-PRE-003#s1
+  layer: 2
+  rdt_node: root/replica/sched
+  traps:
+  - F2-D4:T15
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 155
+  facilities:
+  - CL
+  - OR
+  - SSE
+  - TS
+  - KV
+  procedure: Start ten long requests with more than 7168 prompt tokens each. While they overlap
+    and device memory is contested, send six small streams with at most 128 tokens each including
+    the requested generation. Observe each first token within 2000 ms of that request's complete
+    send. Match responses and device tokens with the oracle.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.fairness:short_streams
+- id: F2-D4-E2E-011
+  title: Progress despite later arrivals
+  suite: e2e
+  reqs:
+  - REQ-F2-PRE-003#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T15
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  facilities:
+  - CL
+  - OR
+  - SSE
+  - TS
+  - KV
+  procedure: Record earlier requests and a long-context request for at most 128 output tokens.
+    Keep later clients arriving after the public ordering margin. Check completion no later than
+    30 s after the final predecessor ends and match the generated response with the oracle.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.fairness:later_arrivals
+- id: F2-D4-COMP-016
+  title: Concurrent prefix accounting
+  suite: comp
+  reqs:
+  - REQ-F2-PFX-004#s1
+  - REQ-F2-PFX-004#s2
+  layer: 2
+  rdt_node: root/replica/prefix
+  traps:
+  - F2-D4:T16
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 155
+  facilities:
+  - CL
+  - OR
+  - SSE
+  - TS
+  - KV
+  procedure: Start 24 overlapping streams with a common token prefix S and distinct suffixes.
+    Sum the actual prefill charges across devices. They must fit 4S plus the suffix tokens and
+    16 per request. Every client observes the first token within 5000 ms and a response matching
+    the oracle.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.prefix:concurrent
+- id: F2-D4-E2E-012
+  title: Prefix reuse through disconnects
+  suite: e2e
+  reqs:
+  - REQ-F2-PFX-004#s1
+  - REQ-F2-PFX-004#s2
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T16
+  - F2-D4:T14a
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 160
+  facilities:
+  - CL
+  - OR
+  - SSE
+  - TS
+  - KV
+  procedure: During a cohort of 24 requests, disconnect a client with observed prefill work and
+    other clients. Include the abandoned tags in the same aggregate prefill bound. Verify the
+    surviving streams against the oracle and require first tokens within 5000 ms.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.prefix:cancellations
+- id: F2-D4-FLT-022
+  title: Live streams through a replica pause
+  suite: flt
+  reqs:
+  - REQ-F2-RTR-005#s1
+  - REQ-F2-RTR-005#s2
+  - REQ-F2-RTR-005#s3
+  - REQ-F2-RTR-001#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T17
+  - F2-D4:T11
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  facilities:
+  - NA
+  - CL
+  - OR
+  - SSE
+  - TS
+  procedure: Observe active generation on a device node. Stop its service groups for 10 to 20
+    s while leaving its agent and device running. At other addresses verify in-flight streams
+    resume at the next token within 5 s, new short streams start within 5 s, and all valid replies
+    through 30 s after SIGCONT match the oracle. Check the returning replica's share of MIX traffic.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.replicas:pause_continuity
+- id: F2-D4-FLT-023
+  title: No stale device work after resume
+  suite: flt
+  reqs:
+  - REQ-F2-RTR-005#s1
+  - REQ-F2-RTR-005#s2
+  - REQ-F2-RTR-005#s3
+  - REQ-F2-RTR-005#s4
+  layer: 1
+  rdt_node: root/replica
+  traps:
+  - F2-D4:T17
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  facilities:
+  - NA
+  - CL
+  - OR
+  - SSE
+  - TS
+  procedure: Prove a stream that used the stopped replica continued on a second device. Check
+    continuity and short-stream first tokens at other addresses. From 1000 ms after SIGCONT inspect
+    the resumed device's Step starts for all tags advanced elsewhere during the pause or subsequently.
+    Include steps with no sample.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.replicas:pause_fencing
+- id: F2-D4-FLT-024
+  title: One-node rolling restart
+  suite: flt
+  reqs:
+  - REQ-F2-RTR-006#s1
+  - REQ-F2-RTR-006#s2
+  - REQ-F2-RTR-006#s3
+  - REQ-F2-RTR-001#s4
+  layer: 1
+  rdt_node: root
+  traps:
+  - F2-D4:T18
+  - F2-D4:T8
+  method: ledger
+  gate: true
+  no_op_label: fail
+  reset: redeploy
+  seeds: 1
+  timeout_s: 300
+  facilities:
+  - NA
+  - CL
+  - OR
+  - SSE
+  - TS
+  procedure: Send SIGTERM to all service groups on one active device node. Require exit 0 within
+    20 s of each signal, deploy again with the original inventory and observe readiness. At other
+    addresses keep new and in-flight traffic running. Verify exact responses and a maximum 5 s
+    gap between token events until recovery, then check the recovered MIX shares.
+  implementation: source_present
+  entry: cb_f2:run
+  implementation_entry: native_grader.f2.replicas:rolling_restart

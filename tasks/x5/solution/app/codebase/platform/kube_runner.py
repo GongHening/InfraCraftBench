@@ -43,7 +43,7 @@ class KubeRunner:
         return self.kube(resource, method="POST",
                          body={"apiVersion": "v1", "kind": kind, "metadata": meta, **fields}, accepted=(409,))
 
-    def pod(self, row, rank, unit, labels):
+    def pod(self, rank, unit, labels):
         worker = self.workers[rank]
         security = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
         core_mounts = [{"name": "runtime", "mountPath": "/opt/idd/train", "subPath": "train", "readOnly": True},
@@ -99,4 +99,4 @@ class KubeRunner:
             "twl.dev/attempt": attempt, "twl.dev/rank": "0"}, "publishNotReadyAddresses": True,
             "ports": [{"port": 29500, "targetPort": 29500}]}})
         for rank in (0, 1):
-            self.pod(row, rank, unit, labels)
+            self.pod(rank, unit, labels)

@@ -1,4 +1,4 @@
-"""Check functions for build, deployment, API contract, tenancy, Generate, SDK live use and CLI."""
+"""Check functions for build, deployment, API contract, tenancy and Generate."""
 from __future__ import annotations
 
 import base64
@@ -11,7 +11,6 @@ import sys
 from matrix_config import DEPLOYMENT_CASE
 from model import Incomplete, Violation, require, strict_json
 from objlog import ObjectLog
-from sdk_cases import normalized
 import static_checks
 
 HERE = Path(__file__).resolve().parent
@@ -22,10 +21,27 @@ DETERMINISM_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MKL_CBWR": "
                    "ONEDNN_MAX_CPU_ISA": "AVX2", "PYTHONHASHSEED": "0"}
 SECOND = 1_000_000_000
 SAMPLE_GAP = 3 * SECOND  # of the evaluator's own Pod observer
+PATIENCE = 300 * SECOND  # far more than a working platform needs for a step that the driver waited for in vain
+ROLLOUT_SLOTS, TRAINER_SLOTS = 4, 2
+
+
+def _unsent(case, probe_id):
+    """A planned request is missing because the platform stayed away after a kill, or because the driver failed."""
+    waits = case.http_prefix("probe.ready.%s." % probe_id)
+    if waits and all(wait.status != 200 for wait in waits):
+        waited = waits[-1].end_ns - waits[0].start_ns
+        require(waited < PATIENCE, "the platform was not ready again %d s after a kill" % (waited / SECOND))
+    raise Incomplete("%s: HTTP probe %s not recorded" % (case.key, probe_id))
+
+
+def _exit_ns(case, node, pid, first_ns):
+    """When the process ended that wrote its first record at this time, or None. A node may give a pid out again."""
+    return min((row["at_ns"] for row in case.jsonl("processes") if row.get("event") == "exit"
+                and (row["node"], row["pid"]) == (node, pid) and row["at_ns"] >= first_ns - SECOND), default=None)
 
 
 def _probe_ok(case, probe_id, expect):
-    exchange = case.http(probe_id)
+    exchange = case.http(probe_id, required=False) or _unsent(case, probe_id)
     require(exchange.status == expect["status"], "%s returned %s, expected %s" % (probe_id, exchange.status, expect["status"]))
     if "code" in expect:
         error = exchange.error_fields()
@@ -39,8 +55,9 @@ def _probe_ok(case, probe_id, expect):
     if "same_as" in expect:
         other = case.http(expect["same_as"])
         require(exchange.json() == other.json(), "%s differs from %s" % (probe_id, expect["same_as"]))
-    if "state" in expect and exchange.json() is not None and expect.get("immediate", True):
-        state = exchange.json().get("state")
+    if "state" in expect and expect.get("immediate", True):
+        body = exchange.json()
+        state = body.get("state") if isinstance(body, dict) else None
         require(state == expect["state"] or (expect["state"] == "CANCELLED" and state in ("RUNNING", "PENDING", "CANCELLED")),
                 "%s returned state %s" % (probe_id, state))
     return exchange
@@ -168,7 +185,7 @@ def lifecycle(context, seed):
 def immutability(context, seed):
     observation = static_checks.workload_unchanged(context.submission)
     case = context.case("clean", seed)
-    context.require_ended(case)
+    context.require_workload(case)
     expected = {name: hashlib.sha256((HERE / "oracle_workload" / name).read_bytes()).hexdigest()
                 for name in ("rollout_worker.py", "trainer.py")}
     lock = json.loads(context.options.runtime_lock.read_text()) if context.options.runtime_lock else None
@@ -196,12 +213,20 @@ def immutability(context, seed):
     return observation
 
 
+def _after_kill(case, row):
+    """Whether this connection broke because the evaluator had just killed the Pods of its node."""
+    kills = [target for fault in case.faults() if fault.get("kind") == "kill_pods" and fault.get("applied_ns") is not None
+             for target in fault["detail"]["target"]]
+    return any(target["node"] == row["node"] and target["applied_ns"] <= row["at_ns"] <= target["exit_observed_ns"] + 2 * SECOND
+               for target in kills)
+
+
 def isolation(context, seed):
     total = 0
     for family in ("clean", "tenancy"):
         case = context.case(family, seed)
-        context.require_ended(case)
-        rejections = case.jsonl("audit_rejections")
+        context.require_workload(case, ("A", "B"))
+        rejections = [row for row in case.jsonl("audit_rejections") if not _after_kill(case, row)]
         require(not rejections, "%s: audit collector rejected %d connections or records" % (family, len(rejections)))
         accesses = case.jsonl("file_access")
         bad = [a for a in accesses if not a.get("allowed", False)]
@@ -239,19 +264,6 @@ def _job_probes(context, case, seed, prefix):
             _probe_ok(case, probe["id"], probe["expect"])
 
 
-def job_idempotency(context, seed):
-    case = context.case("api", seed)
-    for probe in _plan_probes(context, "api", seed, "idem."):
-        _probe_ok(case, probe["id"], probe["expect"])
-    first, other = case.http("idem.first").json(), case.http("idem.other-tenant").json()
-    require(first["job_id"] != other["job_id"], "another tenant's reuse of an Idempotency-Key returned the same job")
-    from telemetry import collect_pages
-    jobs = collect_pages(case, "page.jobs.full", "next_cursor", "cursor")
-    require(sum(1 for j in jobs if j.get("job_id") == first["job_id"]) == 1, "idempotent replay created a second job")
-    require(not any(j.get("name", "").endswith("-x") for j in jobs), "conflicting replay created a job")
-    return {"job_id": first["job_id"]}
-
-
 def job_lifecycle(context, seed):
     legal = {("PENDING", "RUNNING"), ("PENDING", "CANCELLED"), ("RUNNING", "SUCCEEDED"), ("RUNNING", "FAILED"),
              ("RUNNING", "CANCELLED"), ("FAILED", "PENDING"), ("CANCELLED", "PENDING")}
@@ -266,7 +278,7 @@ def job_lifecycle(context, seed):
     require(compressed[-1] == "SUCCEEDED", "%s: job ended in %s" % (family, compressed[-1]))
     succeeded = context.state_times(case, job)["SUCCEEDED"]
     final = view.final_attempt()
-    require(final.end_ns <= succeeded, "%s: SUCCEEDED reported before the trainer finished" % family)
+    require(final.end_ns is not None and final.end_ns <= succeeded, "%s: SUCCEEDED reported before the trainer finished" % family)
     log = ObjectLog(case)
     bucket = context.tenant_bucket(job["tenant"], case)
     final_version = view.initial + view.total
@@ -277,133 +289,33 @@ def job_lifecycle(context, seed):
     # The endpoint is the last observed start or trainer exit. Already
     # quiescent jobs have zero residual time at the first success poll.
     last = max((g.begin_ns for g in view.generations), default=succeeded)
-    pids = {(a.node, a.pid) for a in view.attempts.values()}
-    exits = {(p["node"], p["pid"]): p["at_ns"] for p in case.jsonl("processes") if p.get("event") == "exit"}
-    for key in pids:
-        require(key in exits, "%s: missing trainer exit after SUCCEEDED" % family)
-        last = max(last, exits[key])
+    for attempt in view.attempts.values():
+        ended = _exit_ns(case, attempt.node, attempt.pid, attempt.start_ns)
+        require(ended is not None, "%s: missing trainer exit after SUCCEEDED" % family)
+        last = max(last, ended)
     _job_probes(context, case, seed, "clean.life.")
     _pending_job_operations(context, seed)
     return {family: compressed, "job_drain_s": max(0, last - succeeded) / SECOND}
 
 
 def _pending_job_operations(context, seed):
-    """Cancel, repeated cancel and resume of a queued job, which then runs to its end."""
+    """Cancel, repeated cancel and resume of a queued job."""
     from telemetry import check_events
     case = context.case("tenancy", seed)
     for probe in _plan_probes(context, "tenancy", seed, "ten.life."):
         _probe_ok(case, probe["id"], probe["expect"])
     job = _symbol(case, "CO2")
-    answer = case.http("ten.life.resume").json()
+    resume = case.http("ten.life.resume")
+    answer = resume.json()
     require(isinstance(answer, dict) and answer.get("job_id") == job["job_id"] and answer.get("state") in ("PENDING", "RUNNING"),
             "resume did not return the same job, queued or running")
-    context.require_terminal(case, job)
     events = check_events(context.final_list(case, job, "events"))
     transitions = [(e["from"], e["to"]) for e in events.get("job_state", [])]
-    require(transitions == [(None, "PENDING"), ("PENDING", "CANCELLED"), ("CANCELLED", "PENDING"), ("PENDING", "RUNNING"),
-                            ("RUNNING", "SUCCEEDED")], "cancelled and resumed job went through %s" % transitions)
-    resumed = case.http("ten.life.resume").start_ns
-    require(all(g.begin_ns >= resumed for g in context.view(case, job).generations), "a group of the cancelled job was started")
-
-
-def _check_pending_resume(context, case, pending):
-    """Reconcile the resume response with this job's durable state transitions."""
-    from telemetry import check_events
-
-    response = case.http("life.resume.cancelled")
-    job = response.json()
-    require(isinstance(job, dict) and job.get("job_id") == pending["job_id"]
-            and job.get("tenant") == pending["tenant"], "resume did not return the same job")
-    state = job.get("state")
-    require(state in ("PENDING", "RUNNING"), "resume returned state %s" % state)
-    events = check_events(context.final_list(case, pending, "events"))
-    transitions = [(e["from"], e["to"]) for e in events.get("job_state", [])]
-    # Job P was submitted with both trainer slots occupied, cancelled twice,
-    # resumed exactly once, then cancelled again. The second cancel is idempotent.
-    prefix = [(None, "PENDING"), ("PENDING", "CANCELLED"), ("CANCELLED", "PENDING")]
-    queued = prefix + [("PENDING", "CANCELLED")]
-    admitted = prefix + [("PENDING", "RUNNING"), ("RUNNING", "CANCELLED")]
-    require(transitions == admitted or (state == "PENDING" and transitions == queued),
-            "resume response %s disagrees with job_state events %s" % (state, transitions))
-
-
-def cancel_resume(context, seed):
-    case = context.case("api", seed)
-    for probe in _plan_probes(context, "api", seed, "life."):
-        _probe_ok(case, probe["id"], probe["expect"])
-    pending = _symbol(case, "P")
-    _check_pending_resume(context, case, pending)
-    states = [b.get("state") for _, b in context.polls(case, pending)]
-    require("CANCELLED" in states, "cancelled PENDING job never shown CANCELLED")
-    basalt = _symbol(case, "BAS")
-    cancel_at = case.http("life.cancel.running").start_ns
-    cancelled = [t for t, b in context.polls(case, basalt) if t >= cancel_at and b.get("state") == "CANCELLED"]
-    require(cancelled, "RUNNING job never reached CANCELLED")
-    cancel_done = cancelled[0]
-    view = context.view(case, basalt)
-    for generation in view.generations:
-        require(generation.begin_ns <= cancelled[0], "group of the cancelled job started after it was CANCELLED")
-    exits = {(p["node"], p["pid"]): p["at_ns"] for p in case.jsonl("processes") if p.get("event") == "exit"}
-    for attempt in view.attempts.values():
-        if attempt.start_ns < cancel_at:
-            key = (attempt.node, attempt.pid)
-            require(key in exits, "cancelled job's trainer did not exit")
-            cancel_done = max(cancel_done, exits[key])
-    restart = context.case("restart", seed)
-    job = context.jobs(restart)[0]
-    cancels = sorted(x.start_ns for x in restart.http_prefix("op.cancel."))
-    require(len(cancels) >= 2, "restart family did not cancel twice")
-    shown = [t for t, b in context.polls(restart, job) if t >= cancels[0] and b.get("state") == "CANCELLED"]
-    require(shown, "restart job never reached CANCELLED")
-    for x in restart.http_prefix("op.cancel."):
-        require(x.status == 200, "repeated cancel returned %s" % x.status)
-    resume = [x for x in restart.http_prefix("op.resume.")]
-    require(len(resume) == 1 and resume[0].status == 200, "resume of the cancelled job failed")
-    restart_view = context.view(restart, job)
-    restored = [a for a in restart_view.attempts.values() if a.start_ns > resume[0].start_ns]
-    require(restored, "resume started no trainer attempt")
-    committed = restart_view.committed_before(cancels[0])
-    require(min(a.start["start_update"] for a in restored) >= committed - restart_view.interval,
-            "resume restarted further back than the latest checkpoint")
-    return {"cancel_latency_s": (cancelled[0] - cancel_at) / SECOND,
-            "cancel_s": max(cancel_done - cancel_at, shown[0] - cancels[0]) / SECOND}
-
-
-def pagination(context, seed):
-    from telemetry import collect_pages
-    case = context.case("api", seed)
-    fields = {"jobs": ("next_cursor", "cursor"), "versions": ("next_after", "after"), "checkpoints": ("next_after", "after"),
-              "events": ("next_after_seq", "after_seq")}
-    counts = {}
-    for kind, (field, cursor) in fields.items():
-        full = collect_pages(case, "page.%s.full" % kind, field, cursor)
-        for limit in (1, 2, 3):
-            items = collect_pages(case, "page.%s.%d" % (kind, limit), field, cursor)
-            pages = case.http_prefix("page.%s.%d#" % (kind, limit))
-            require(all(len(p.json()["items"]) <= limit for p in pages), "%s page exceeded limit %d" % (kind, limit))
-            require(items == full, "%s pages with limit %d differ from the full listing" % (kind, limit))
-        if kind == "versions":
-            versions = [i["version"] for i in full]
-            require(versions == sorted(versions), "versions not ascending")
-        if kind == "events":
-            require([i["seq"] for i in full] == list(range(1, len(full) + 1)), "events not gap-free from seq 1")
-        counts[kind] = len(full)
-    orchid = {j["job_id"] for j in collect_pages(case, "page.jobs.full", "next_cursor", "cursor")}
-    basalt = collect_pages(case, "page.jobs.basalt", "next_cursor", "cursor")
-    require(all(j.get("tenant") == "basalt" for j in basalt) and not orchid & {j["job_id"] for j in basalt},
-            "job listing crosses tenants")
-    return counts
-
-
-def error_table(context, seed):
-    case = context.case("api", seed)
-    checked = 0
-    for probe in _plan_probes(context, "api", seed):
-        expect = probe["expect"]
-        if "code" in expect and (probe["id"].startswith("err.") or probe["id"].startswith("gen.")):
-            _probe_ok(case, probe["id"], expect)
-            checked += 1
-    return {"probes": checked}
+    # The checks of the tenancy faults decide whether the job reaches its end.
+    path = [(None, "PENDING"), ("PENDING", "CANCELLED"), ("CANCELLED", "PENDING"), ("PENDING", "RUNNING"), ("RUNNING", "SUCCEEDED")]
+    require(len(transitions) >= 3 and transitions == path[:len(transitions)], "cancelled and resumed job went through %s" % transitions)
+    require(all(row["at_ns"] >= resume.start_ns for row in case.audit() if row["record"].get("job_id") == job["job_id"]),
+            "the cancelled job was started before its resume")
 
 
 # ---------------------------------------------------------------------- tenancy
@@ -482,7 +394,7 @@ def tenant_isolation(context, seed):
     case = context.case("tenancy", seed)
     for probe in _plan_probes(context, "tenancy", seed, "ten.unknown.") + _plan_probes(context, "tenancy", seed, "ten.cross."):
         _probe_ok(case, probe["id"], probe["expect"])
-    context.require_ended(case, ("A", "B"))
+    context.require_workload(case, ("A", "B"))
     listing = _probe_ok(case, "ten.list.basalt", {"status": 200}).json()
     items = listing.get("items") if isinstance(listing, dict) else None
     require(isinstance(items, list) and all(isinstance(j, dict) for j in items), "malformed job listing")
@@ -529,18 +441,19 @@ def quotas(context, seed):
         exchange = _probe_ok(case, name, {k: v for k, v in probe["expect"].items() if k != "quota"})
         if "quota" in probe["expect"]:
             body = exchange.json()
-            require({k: body.get(k) for k in probe["expect"]["quota"]} == probe["expect"]["quota"], "%s quota vector differs" % name)
+            require(isinstance(body, dict) and {k: body.get(k) for k in probe["expect"]["quota"]} == probe["expect"]["quota"],
+                    "%s quota vector differs" % name)
     for probe in _plan_probes(context, "tenancy", seed, "ten.gen.skipped"):
         _probe_ok(case, probe["id"], probe["expect"])
     set_at = case.http("ten.quota.set").end_ns
     read = case.http("ten.quota.get")
     second = case.http("ten.quota.second")
-    faults = [f for f in case.faults() if f["id"] == "kill-control-after-quota"
+    faults = [f for f in case.faults() if f["id"] == "kill-control"
               and f.get("role") == "control" and f.get("kind") == "kill_pods" and f.get("applied_ns") is not None]
     if len(faults) != 1:
         raise Incomplete("missing quota fault receipt")
     # Exclude the scripted pause, but include any further wait for control readiness.
-    ready = case.http_prefix("probe.ready.quota.")
+    ready = case.http_prefix("probe.ready.ten.quota.get.")
     read_started = min([read.start_ns] + [x.start_ns for x in ready])
     if not set_at <= faults[0]["applied_ns"] <= read_started <= read.start_ns <= read.end_ns <= second.start_ns:
         raise Incomplete("quota re-test timestamps out of order")
@@ -584,86 +497,123 @@ def _quota_burst(context, case, probe):
     return {"served": len(successful), "concurrent_at_last_start": len(concurrent_ok), "limited": len(limited)}
 
 
+def _running_periods(polls):
+    """[(before, first, last, after)] of the RUNNING periods in [(at, state)]: the polls inside and next to each one."""
+    periods, before = [], 0
+    for at, state in polls:
+        if state == "RUNNING":
+            if periods and periods[-1][3] is None:
+                periods[-1][2] = at
+            else:
+                periods.append([before, at, at, None])
+        else:
+            if periods and periods[-1][3] is None:
+                periods[-1][3] = at
+            before = at
+    return [(before, first, last, float("inf") if after is None else after) for before, first, last, after in periods]
+
+
+def _shared_slot(tasks, periods):
+    """The job that got a slot back after another job had used it, all in one RUNNING period of that job."""
+    for index, (at, job_id) in enumerate(tasks):
+        for before, first, last, after in periods[job_id]:
+            if before <= at <= after:
+                again = max((other for other, name in tasks[index + 1:] if name == job_id and other <= after), default=at)
+                if any(name != job_id and first <= other <= last and other < again for other, name in tasks[index + 1:]):
+                    return job_id
+    return None
+
+
 def fleet_allocation(context, seed):
     case = context.case("tenancy", seed)
-    context.require_ended(case)
+    context.require_workload(case, ("A", "B", "C", "CO1"))
     jobs = {j["job_id"]: j for j in case.jobs()}
-    running = {}
-    for job_id, job in jobs.items():
-        times = [(t, b.get("state")) for t, b in context.polls(case, job)]
-        starts = [t for t, s in times if s == "RUNNING"]
-        ends = [t for t, s in times if s in ("SUCCEEDED", "FAILED", "CANCELLED") and starts and t > starts[0]]
-        if starts:
-            running[job_id] = (starts[0], ends[0] if ends else case["ended_ns"])
-    timeline = {}
+    timelines = {job_id: [(t, b.get("state")) for t, b in context.polls(case, job)] for job_id, job in jobs.items()}
+    periods = {job_id: _running_periods(polls) for job_id, polls in timelines.items()}
+    # A platform that restarts may assign the slots of the running jobs anew.
+    restarts = [f["applied_ns"] for f in case.faults() if f.get("kind") == "kill_pods" and f.get("applied_ns") is not None]
+    holds = [(at, None, None) for at in restarts]
+    sequences, processes = {}, {}  # processes: the times of the first and the last record by (worker, node, pid)
     for row in case.audit():
-        record = row["record"]
+        record, at = row["record"], row["at_ns"]
         if record.get("role") == "rollout" and record.get("event") in ("group_begin", "probe_done") and record.get("job_id") in jobs:
-            timeline.setdefault(record["worker_id"], []).append((row["at_ns"], record["job_id"]))
-    for worker, tasks in timeline.items():
-        sequence = [job for _, job in sorted(tasks)]
-        for index, job_id in enumerate(sequence):
-            later = sequence[index + 1:]
-            if job_id in later and any(other != job_id for other in later[:later.index(job_id)]):
-                start, end = running.get(job_id, (0, 0))
-                switch = sorted(tasks)[index + 1][0]
-                require(not start <= switch <= end, "worker %s shared between jobs while %s was RUNNING" % (worker, job_id))
-    events = sorted((at, worker, job) for worker, tasks in timeline.items() for at, job in tasks)
+            process = (record["worker_id"], row["node"], row["pid"])
+            processes[process] = processes.get(process, (at, at))[0], at
+            holds.append((at, process, record["job_id"]))
+            sequences.setdefault((process[0], sum(restart < at for restart in restarts)), []).append((at, record["job_id"]))
+    for (worker, _), tasks in sequences.items():
+        shared = _shared_slot(tasks, periods)
+        require(shared is None, "worker %s shared between jobs while %s was RUNNING" % (worker, shared))
+    # A process that is gone and a job that is stopped hold no slot.
+    for process, (first, last) in processes.items():
+        ended = _exit_ns(case, *process[1:], first)
+        if ended is not None:
+            holds.append((max(last, ended), process, None))
+    for name, symbol in (("ten.stop.resume", "A"), ("ten.fail.resume", "CO1")):
+        resume = case.http(name, required=False)
+        if resume is not None:
+            holds.append((resume.start_ns, None, _symbol(case, symbol)["job_id"]))
     current = {}
-    for at, worker, job_id in events:
-        current[worker] = job_id
-        holders = sum(1 for j in current.values() if j == job_id)
-        require(holders <= jobs[job_id]["spec"]["rollout_workers"], "job %s used %d rollout slots, requested %d"
-                % (job_id, holders, jobs[job_id]["spec"]["rollout_workers"]))
+    for _, process, job_id in sorted(holds, key=lambda item: item[0]):
+        if process is None:
+            current = {held: job for held, job in current.items() if job_id is not None and job != job_id}
+        elif job_id is None:
+            current.pop(process, None)
+        else:
+            current[process] = job_id
+            holders = len({worker for (worker, _, _), job in current.items() if job == job_id})
+            require(holders <= jobs[job_id]["spec"]["rollout_workers"], "job %s used %d rollout slots, requested %d"
+                    % (job_id, holders, jobs[job_id]["spec"]["rollout_workers"]))
     intervals = []
-    exits = {(p["node"], p["pid"]): p["at_ns"] for p in case.jsonl("processes") if p.get("event") == "exit"}
     for job in jobs.values():
         try:
             attempts = context.view(case, job).attempts.values()
         except Incomplete:
             continue
-        for attempt in attempts:
-            intervals.append((attempt.start_ns, exits.get((attempt.node, attempt.pid), attempt.end_ns or case["ended_ns"])))
+        lives = [(attempt.start_ns, _exit_ns(case, attempt.node, attempt.pid, attempt.start_ns) or attempt.end_ns or case["ended_ns"])
+                 for attempt in sorted(attempts, key=lambda attempt: attempt.start_ns)]
+        for (_, ended), (started, _) in zip(lives, lives[1:]):
+            require(ended <= started, "job %s had two live trainers" % job["job_id"])
+        intervals += lives
     for at, _ in intervals:
-        require(sum(1 for a, b in intervals if a <= at <= b) <= 2, "more than two trainers ran concurrently")
+        require(sum(1 for a, b in intervals if a <= at <= b) <= TRAINER_SLOTS, "more than two trainers ran concurrently")
     queued = _symbol(case, "C")
-    timelines = {job_id: [(t, b.get("state")) for t, b in context.polls(case, job)] for job_id, job in jobs.items()}
+    polls = timelines[queued["job_id"]]
+    require(polls[-1][1] != "PENDING" and any(state in ("RUNNING", "SUCCEEDED") for _, state in polls), "queued job never started")
+    quota = {t["name"]: t["quota"]["max_rollout_workers"] for t in context.inventory(case)["tenants"]}
+    return {"workers": len({process[0] for process in processes}),
+            "pending_eligible_s": _pending_eligible(jobs, timelines, queued, quota[queued["tenant"]]) / SECOND}
+
+
+def _pending_eligible(jobs, timelines, queued, quota):
+    """The longest time for which the polls prove that the queued job waited although it fitted.
+
+    It ends at the last poll that shows PENDING, so a wait between two polls counts as zero.
+    """
+    need, longest, since = queued["spec"]["rollout_workers"], 0, None
 
     def state_at(job_id, at):
-        states = [s for t, s in timelines[job_id] if t <= at]
+        states = [state for t, state in timelines[job_id] if t <= at]
         return states[-1] if states else None
-    need, tenant = queued["spec"]["rollout_workers"], queued["tenant"]
-    quota = {t["name"]: t["quota"]["max_rollout_workers"] for t in context.inventory(case)["tenants"]}
-    instants = sorted({t for series_ in timelines.values() for t, _ in series_})
-    fitting_since = None
-    # Only count intervals where polling actually observed a fitting job
-    # waiting. A direct transition to RUNNING has no observed eligible wait.
-    longest = 0
-    for at in instants:
-        if state_at(queued["job_id"], at) != "PENDING":
-            if fitting_since is not None:
-                longest = max(longest, at - fitting_since)
-            fitting_since = None
+    for at, state in timelines[queued["job_id"]]:
+        held = [job for job_id, job in jobs.items() if job_id != queued["job_id"] and state_at(job_id, at) == "RUNNING"]
+        own = sum(job["spec"]["rollout_workers"] for job in held if job["tenant"] == queued["tenant"])
+        fits = (len(held) < TRAINER_SLOTS and own + need <= quota
+                and sum(job["spec"]["rollout_workers"] for job in held) + need <= ROLLOUT_SLOTS)
+        if state != "PENDING" or not fits:
+            since = None
             continue
-        held = [j for j in jobs if j != queued["job_id"] and state_at(j, at) == "RUNNING"]
-        free = 4 - sum(jobs[j]["spec"]["rollout_workers"] for j in held)
-        own = sum(jobs[j]["spec"]["rollout_workers"] for j in held if jobs[j]["tenant"] == tenant)
-        if free >= need and own + need <= quota[tenant]:
-            fitting_since = at if fitting_since is None else fitting_since
-            longest = max(longest, at - fitting_since)
-        else:
-            fitting_since = None
-    require(state_at(queued["job_id"], case["ended_ns"]) not in (None, "PENDING"), "queued job never started")
-    require(any(state in ("RUNNING", "SUCCEEDED") for _, state in timelines[queued["job_id"]]),
-            "no evidence of queued job execution")
-    return {"workers": len(timeline), "pending_eligible_s": longest / SECOND}
+        if since is None:
+            since = at
+        longest = max(longest, at - since)
+    return longest
 
 
 def secret_hygiene(context, seed):
     scanned = 0
     for family in ("tenancy", "clean"):
         case = context.case(family, seed)
-        context.require_ended(case)
+        context.require_workload(case)
         secrets = static_checks.secret_values(context.inventory(case))
         if not secrets:
             raise Incomplete("%s: evaluator inventory lists no secrets" % family)
@@ -764,87 +714,3 @@ def generate_api(context, seed):
         checked += exchange.id.startswith(prefix)
     require(checked >= 3, "too few successful Generate probes")
     return {"responses": checked}
-
-
-# ---------------------------------------------------------------------- SDK live and CLI
-def _frames(data):
-    frames, position = [], 0
-    while position < len(data):
-        size = struct.unpack(">I", data[position:position + 4])[0]
-        frames.append(strict_json(data[position + 4:position + 4 + size]))
-        position += 4 + size
-    return frames
-
-
-def sdk_live(context, seed):
-    case = context.case("sdk_live", seed)
-    runs = case.get("sdk_runs") or []
-    languages = {r["language"] for r in runs}
-    require("python" in languages and languages & {"go", "rust", "java", "cpp"} and languages & {"javascript", "typescript"},
-            "live SDK runs missing required languages: %s" % sorted(languages))
-    for run in runs:
-        require(run["exit_code"] == 0, "%s sdk-testee exited %s on the live deployment" % (run["language"], run["exit_code"]))
-        sent = _frames(context.evidence.bytes(run["frames_sent"]))
-        received = _frames(context.evidence.bytes(run["frames_received"]))
-        require(len(sent) == len(received), "%s: frame count mismatch" % run["language"])
-        for request, response, ids in zip(sent, received, run["http_ids"]):
-            if request.get("cmd") != "op":
-                continue
-            require(response.get("result") == "ok", "%s %s failed live: %s" % (run["language"], request["op"], response.get("code")))
-            exchanges = [case.http(i) for i in ids]
-            require(exchanges and all(x.status and 200 <= x.status < 300 for x in exchanges[-1:]), "%s: live HTTP failed" % run["language"])
-            if request["args"].get("all_pages"):
-                field = {"list_jobs": "next_cursor", "versions": "next_after", "events": "next_after_seq", "checkpoints": "next_after"}[request["op"]]
-                items = [item for x in exchanges for item in x.json()["items"]]
-                truth = {"items": items, field: None}
-            else:
-                truth = exchanges[-1].json()
-            require(response["value"] == normalized(truth), "%s %s: SDK value differs from the recorded HTTP body" % (run["language"], request["op"]))
-        job = _symbol(case, "SDK-" + run["language"])
-        context.require_terminal(case, job)
-    return {"languages": sorted(languages)}
-
-
-def cli(context, seed):
-    case = context.case("sdk_live", seed)
-    runs = {r["id"]: r for r in case.get("cli_runs") or []}
-    for name in ("submit", "get", "list", "versions", "events"):
-        require(name in runs, "CLI command %s not run" % name)
-        run = runs[name]
-        require(run["exit_code"] == 0, "rlpostctl %s exited %s" % (name, run["exit_code"]))
-        output = context.evidence.bytes(run["stdout"])
-        document = strict_json(output)
-        exchanges = [case.http(i) for i in run["http_ids"]]
-        if name in ("list", "versions", "events"):
-            field = {"list": "next_cursor", "versions": "next_after", "events": "next_after_seq"}[name]
-            truth = {"items": [i for x in exchanges for i in x.json()["items"]], field: None}
-        else:
-            truth = exchanges[-1].json()
-        require(document == truth, "rlpostctl %s output differs from the HTTP body" % name)
-        for integer in _integers(truth):
-            require(str(integer).encode() in output, "rlpostctl %s did not print int64 %d exactly" % (name, integer))
-    error = runs.get("get-unknown")
-    require(error is not None and error["exit_code"] == 1 and not context.evidence.bytes(error["stdout"]).strip(),
-            "API error did not exit 1 with empty stdout")
-    detail = strict_json(context.evidence.bytes(error["stderr"]))
-    require(detail == {"code": "NOT_FOUND", "retryable": False, "http_status": 404}, "API error stderr JSON differs")
-    usage = runs.get("usage-error")
-    require(usage is not None and usage["exit_code"] == 2, "usage error did not exit 2")
-    transport = runs.get("closed-endpoint")
-    require(transport is not None and transport["exit_code"] == 3, "transport failure did not exit 3")
-    detail = strict_json(context.evidence.bytes(transport["stderr"]))
-    require(detail.get("code") in ("CONNECTION", "TIMEOUT") and detail.get("retryable") is True and detail.get("http_status") == 0,
-            "transport error stderr JSON differs")
-    return {"commands": len(runs)}
-
-
-def _integers(value):
-    if isinstance(value, bool):
-        return []
-    if isinstance(value, int):
-        return [value] if abs(value) > 2 ** 53 else []
-    if isinstance(value, list):
-        return [i for v in value for i in _integers(v)]
-    if isinstance(value, dict):
-        return [i for v in value.values() for i in _integers(v)]
-    return []

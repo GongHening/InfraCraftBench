@@ -198,6 +198,8 @@ DELETE with the SESSION flag, which carries ClientId and Seq.
 - **Retention.** For every ClientId whose latest session write is less than 600000 ms old, the server
   retains the results of at least the 1024 highest Seqs it has executed for that ClientId. It MAY
   retain more, and MAY forget a ClientId 600000 ms after its latest session write.
+  Measure the 600000 ms interval from the most recent newly executed session write for that
+  ClientId. Replaying a cached result for the same (ClientId, Seq) does not restart the interval.
 - A session write whose (ClientId, Seq) was executed before, and whose result is retained, is
   answered with the recorded result and does not take effect again — on any member, after any
   leader change, crash or restart. The body of the repeated request is not checked (the grader's

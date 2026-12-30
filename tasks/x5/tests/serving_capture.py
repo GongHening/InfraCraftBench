@@ -73,7 +73,7 @@ class Serving:
                     code = None
                 if code not in ("NOT_SERVING", "VERSION_NOT_IN_REGION", "UNAVAILABLE"):
                     break
-        row = {"id": identity, "tenant": tenant, "kind": kind, "plan_index": None, "body": body,
+        row = {"id": identity, "tenant": tenant, "kind": kind, "body": body,
                "idempotency_key": idem, "region_sent": first, "attempt_http_ids": attempts,
                "scheduled_ns": started, "replay_of": replay_of, "final_status": record["status"]}
         self.sink.append("requests.jsonl", row)
@@ -133,9 +133,8 @@ class Serving:
                              "alias": "prod-small", "http_id": record["id"]})
 
     def weights(self, region, east, west):
-        response, raw = self.client.call(region, "admin", self.client.keys["operator"], "PUT",
-                                         "/geo/v1/traffic/prod-small",
-                                         payload={"weights": {"east": east, "west": west}}, name="route-weight")
-        if response["status"] != 200:
-            raise RuntimeError(f"traffic weights refused: {raw[:250]!r}")
+        response, _ = self.client.call(region, "admin", self.client.keys["operator"], "PUT",
+                                       "/geo/v1/traffic/prod-small",
+                                       payload={"weights": {"east": east, "west": west}}, name="route-weight")
+        self.case.require(response["status"] == 200, f"traffic weights refused: {response['id']}")
         return response

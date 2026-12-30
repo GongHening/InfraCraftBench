@@ -1,8 +1,7 @@
 """Replication, pointer ordering, consistent prefix, registry and alias-history predicates."""
 from __future__ import annotations
 
-from common import (NS, REGIONS, Incomplete, Violation, coverage, decimal, need, other, percentile, require,
-                    rows, sha_bytes)
+from common import NS, REGIONS, Incomplete, coverage, decimal, other, percentile, require, rows, sha_bytes
 
 FAULT_EVENTS = ("wan-throttle", "wan-partition", "worker-stop", "region-blackout", "region-isolation", "upgrade",
                 "device-fault")
@@ -101,11 +100,19 @@ def visibility(e, c):
                 "acknowledged mutation missing in the secondary: " + write["key"])
         checked += 1
     coverage(checked >= 500, "baseline acknowledged mutations checked: %d" % checked)
+    deleted = [e.http(c, probe["http_id"]) for probe in rows(c, "object_probes")]
+    deleted = [record["path"].split("/", 5)[4:] for record in deleted if record["method"] == "DELETE" and e.ok(record)]
+    coverage(deleted, "no acknowledged deletion")
+    for namespace, key in deleted:
+        require(("alpha", namespace, key) not in final, "deleted object still visible in the secondary: " + key)
     return {"markers": len(values), "p95_s": percentile(values, 0.95), "max_s": max(values), "mutations": checked}
 
 
 def pointer_order(e, c):
-    """X5-REP-002 (REQ-X5-REP-002): no dangling reference observed by any scan."""
+    """X5-REP-002 (REQ-X5-REP-002): no dangling reference observed by any scan.
+
+    An alias also references the record of the version it names; that reference has no digest.
+    """
     kinds = set()
     scans = rows(c, "pointer_scans", 20)
     listed = {}
@@ -123,9 +130,9 @@ def pointer_order(e, c):
             get = e.http(c, reference["get_http_id"])
             coverage(get["send_ns"] >= read["end_ns"], "reference fetched before its pointer was read")
             require(get.get("region") == scan["region"], "reference fetched from another region")
-            where = "%s %s %s -> %s" % (scan["region"], scan["kind"], scan["pointer"], reference["key"])
+            where = "%s in %s, referenced by the %s %s" % (reference["key"], scan["region"], scan["kind"], scan["pointer"])
             if not e.ok(get):
-                coverage(get.get("transport") != "timeout", "reference read timed out: " + where)
+                coverage(get.get("transport") is None, "no answer to a reference read: " + where)
                 # The list read precedes the fetch. Only a later read that still lists the pointer shows the
                 # pointer and the missing object at the same time; a pointer removed with its objects between
                 # the two reads (resynchronisation of a former primary) is not a dangling reference.
@@ -133,6 +140,8 @@ def pointer_order(e, c):
                                for at in listed.get((scan["region"], scan["kind"], scan["pointer"]), ()))
                 require(not relisted, "dangling reference: %s answered %s" % (where, get.get("status")))
                 undecided.append("%s answered %s and the pointer was not listed again" % (where, get.get("status")))
+                continue
+            if reference["sha256"] is None:
                 continue
             if get["method"] == "HEAD":
                 require(e.header(get, "etag") == '"%s"' % reference["sha256"], "dangling reference (digest): " + where)

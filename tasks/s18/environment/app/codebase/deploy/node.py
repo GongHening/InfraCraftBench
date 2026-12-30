@@ -137,7 +137,7 @@ def status() -> int:
     ready = all(checks.values()) and all(pid is not None for pid in pids.values())
     print(json.dumps({"node_id": node_id(), "role": role(), "ready": ready, "probes": checks,
                       "pids": sorted(pid for pid in pids.values() if pid is not None),
-                      "writer_pid": pids.get("ckptd")}))
+                      "writer_pid": pids.get("ckptd"), "agent_pid": pids.get("agent")}))
     return 0 if ready else 1
 
 

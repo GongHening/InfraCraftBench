@@ -8,6 +8,7 @@ subprocesses of the evaluator.
 from __future__ import annotations
 
 import array
+import contextlib
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -30,6 +31,7 @@ import content
 
 MiB = 1024 * 1024
 LOCAL_REQUIRED = ("cluster_id", "meta", "chunk")
+WITNESS = "w1"
 
 
 def run(argv, cwd, env, log, timeout):
@@ -163,19 +165,39 @@ class Deployment:
         inventory = json.loads((self.state / "inventory.json").read_text())
         return next(n["url"] for n in inventory["nodes"] if n["id"] == member)
 
-    def kill(self, node):
+    def kill(self, *nodes, pause=0.5):
         self.load()
-        try:
-            os.killpg(self.pids[node], signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        time.sleep(0.5)
+        for node in nodes:
+            try:
+                os.killpg(self.pids[node], signal.SIGKILL)
+            except ProcessLookupError as exc:
+                raise Violation(f"SIGKILL could not reach the process group of {node}") from exc
+        time.sleep(pause)
 
-    def restart(self, node):
+    @contextlib.contextmanager
+    def suspended(self, node):
+        """Suspend the processes of a node for the duration of the block."""
+        self.load()
+        group = self.pids[node]
+        os.killpg(group, signal.SIGSTOP)
+        try:
+            yield
+        finally:
+            try:
+                os.killpg(group, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+
+    def launch(self, node):
+        """Start one node and return the exit status of deploy.sh, which waits for readiness."""
         rc = run(["bash", "deploy.sh", "--local", "--state-dir", str(self.state), "--restart", node], self.clean,
                  self.env, self.logs / f"deploy-{self.name}.log", 90)
-        require(rc == 0, f"deploy.sh --restart {node} exited {rc}")
         self.load()
+        return rc
+
+    def restart(self, node):
+        rc = self.launch(node)
+        require(rc == 0, f"deploy.sh --restart {node} exited {rc}")
 
     def shutdown(self):
         """stop.sh must stop every process group of the deployment (deploy.md section 3)."""
@@ -273,18 +295,22 @@ class Context:
         return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+CONFIG = {"cold_after_s": 604800, "reclaim_deadline_s": 20, "garbage_deadline_s": 30, "repair_delay_s": 300,
+          "scrub_period_s": 86400, "encode_stall_s": 120}
+CHECK_CONFIG = {
+    "S5-PLC-001": {"cold_after_s": 20},
+    "S5-SCR-001": {"scrub_period_s": 30},
+    "S5-SPC-001": {"reclaim_deadline_s": 15},
+    "S5-SPC-003": {"reclaim_deadline_s": 8, "garbage_deadline_s": 8, "upload_expiry_s": 30, "repair_delay_s": 15},
+    "S5-RBK-004": {"garbage_deadline_s": 20},
+}
+
+
 def overrides_for(check_id, sink_url=""):
-    base = {"config": {"cold_after_s": 604800, "reclaim_deadline_s": 20, "garbage_deadline_s": 30,
-                       "repair_delay_s": 300, "scrub_period_s": 86400, "encode_stall_s": 120}, "alert_url": sink_url}
-    if check_id == "S5-PLC-001":
-        base["config"]["cold_after_s"] = 20
-    if check_id == "S5-SCR-001":
-        base["config"]["scrub_period_s"] = 30
-    if check_id == "S5-SPC-001":
-        base["config"].update(reclaim_deadline_s=15, garbage_deadline_s=30)
+    overrides = {"config": {**CONFIG, **CHECK_CONFIG.get(check_id, {})}, "alert_url": sink_url}
     if check_id == "S5-MDS-001":
-        base["node_features"] = {"meta-a": {"ec_migrate": True}, "meta-b": {"ec_migrate": False}}
-    return base
+        overrides["node_features"] = {"meta-a": {"ec_migrate": True}, "meta-b": {"ec_migrate": False}}
+    return overrides
 
 
 # -- shared assertions ------------------------------------------------------------------
@@ -360,6 +386,43 @@ def verify_stripes_on_disk(dep, view, data):
             want = expected_fragment(data, size, s, j)
             require(record["payload"] == want, f"fragment s{s} #{j} on {fragment['node']} is not bit-exact")
     return records
+
+
+def verify_replicas_on_disk(dep, view, data):
+    """Every listed replica is a valid container of the current replica cycle with the exact bytes."""
+    object_id = int(view["object_id"])
+    records = {(r["node"], r["identity"]): r for r in dep.scan({object_id}, full=True) if r.get("valid")}
+    for chunk in view["chunks"]:
+        index = int(chunk["index"])
+        want = data[index * CHUNK:index * CHUNK + int(chunk["length"])]
+        for replica in chunk["replicas"]:
+            record = records.get((replica["node"], ("r", object_id, index)))
+            require(record is not None, f"replica of chunk {index} missing on {replica['node']}")
+            require(record["payload"] == want, f"replica of chunk {index} on {replica['node']} is not bit-exact")
+            require(record["header"]["replica_cycle"] == view["replica_cycle"],
+                    f"replica of chunk {index} on {replica['node']} has cycle {record['header']['replica_cycle']}, "
+                    f"not {view['replica_cycle']}")
+
+
+def live_views(cluster):
+    """The admin views of all live objects. The listing also has objects that wait for their cleanup."""
+    listing = cluster.meta("GET", "/admin/v1/layouts?limit=1000").json()
+    return [view for view in listing["objects"] if view.get("live", True)]
+
+
+def listed_containers(views):
+    """{(node, identity): kind} of every container that the layouts name."""
+    listed = {}
+    for view in views:
+        object_id = int(view["object_id"])
+        for chunk in view["chunks"]:
+            for replica in chunk["replicas"]:
+                listed[(replica["node"], ("r", object_id, int(chunk["index"])))] = "replica"
+        for stripe in view["stripes"]:
+            for fragment in stripe["fragments"]:
+                listed[(fragment["node"], ("f", object_id, int(stripe["index"]), int(stripe["generation"]),
+                                           int(fragment["frag_index"])))] = "fragment"
+    return listed
 
 
 def wait_no_containers(dep, object_id, kind, timeout_s):
@@ -553,17 +616,15 @@ def placement_eligibility(ctx):
         require(state == "REPLICATED", f"object read every 5 s entered {state}")
         time.sleep(5)
     cluster.wait_state(cold["object_id"], {"REPLICAS_RECLAIMED"}, 150)
-    listing = cluster.meta("GET", "/admin/v1/layouts?limit=1000").json()
-    for view in listing["objects"]:
-        if not view.get("live", True):
-            continue
+    views = live_views(cluster)
+    for view in views:
         check_replica_placement(view)
         if view["state"] in ("EC_DURABLE", "REPLICAS_RECLAIMED", "REHYDRATING"):
             check_stripe_layout(view)
-    return {"objects_checked": len(listing["objects"])}
+    return {"objects_checked": len(views)}
 
 
-def _ec_object(ctx, name, size):
+def ec_object(ctx, name, size):
     ensure_running(ctx)
     result, data = ctx.put(f"{ctx.check}/{ctx.seed}/{name}", size)
     view, _ = migrate_and_wait(ctx, result["object_id"])
@@ -571,7 +632,7 @@ def _ec_object(ctx, name, size):
 
 
 def degraded_reads(ctx):
-    view, data = _ec_object(ctx, "degraded", 8 * CHUNK + ctx.rng.randint(1, CHUNK - 1))
+    view, data = ec_object(ctx, "degraded", 8 * CHUNK + ctx.rng.randint(1, CHUNK - 1))
     stripe0 = {int(f["frag_index"]): f for f in check_stripe_layout(view)[0]["fragments"]}
     data_positions = ctx.rng.sample(range(6), 3)
     lost = [data_positions[0], data_positions[1], ctx.rng.choice([6, 7, 8])]
@@ -625,7 +686,7 @@ def _rewrite(record, mutate_payload=None, generation=None):
 
 
 def verified_reads(ctx):
-    view, data = _ec_object(ctx, "verify", 6 * CHUNK)
+    view, data = ec_object(ctx, "verify", 6 * CHUNK)
     object_id = int(view["object_id"])
     stripe = check_stripe_layout(view)[0]
     holders = {int(f["frag_index"]): f for f in stripe["fragments"]}
@@ -735,7 +796,7 @@ def metric_sum(samples, name, **labels):
 def scrub_local(ctx):
     sink = ctx.sink
     replicated, rdata = ctx.put(f"scr/{ctx.seed}/replicated", 8 * MiB)
-    view, edata = _ec_object(ctx, "scrubbed", 6 * CHUNK)
+    view, edata = ec_object(ctx, "scrubbed", 6 * CHUNK)
     object_ec = int(view["object_id"])
     records = [r for r in ctx.dep.scan({replicated["object_id"], object_ec}) if r.get("valid")]
     replica = ctx.rng.choice([r for r in records if r["identity"][:2] == ("r", replicated["object_id"])])
@@ -792,7 +853,7 @@ def scrub_local(ctx):
 
 def rollback_local(ctx):
     size = 6 * CHUNK + ctx.rng.randint(1, CHUNK)
-    view, data = _ec_object(ctx, "rollback", size)
+    view, data = ec_object(ctx, "rollback", size)
     object_id = int(view["object_id"])
     stop = threading.Event()
     outcomes = []
@@ -831,14 +892,7 @@ def rollback_local(ctx):
         raise Missing(f"rollback reader observation incomplete: {timeouts}")
     require(outcomes and outcomes.count("ok") >= 0.95 * len(outcomes), f"reads failed during rollback: {outcomes.count('error')} of {len(outcomes)}")
     check_replica_placement(final)
-    records = [r for r in ctx.dep.scan({object_id}, full=True) if r.get("valid") and r["identity"][0] == "r"]
-    for chunk in final["chunks"]:
-        index = int(chunk["index"])
-        nodes = {r["node"] for r in records if r["identity"][2] == index}
-        listed = {r["node"] for r in chunk["replicas"]}
-        require(len(listed) == 3 and listed <= nodes, f"chunk {index} lacks three durable listed replicas")
-        expected = data[index * CHUNK:index * CHUNK + int(chunk["length"])]
-        require(all(r["payload"] == expected for r in records if r["identity"][2] == index), f"replica of chunk {index} differs")
+    verify_replicas_on_disk(ctx.dep, final, data)
     wait_no_containers(ctx.dep, object_id, "f", 60)
     return {"seconds": elapsed, "states": seen, "reads": len(outcomes)}
 
@@ -872,24 +926,12 @@ def space_local(ctx):
     time.sleep(35)
     report = cluster.meta("GET", "/admin/v1/space").json()
     require(report.get("unit") == "bytes", "space unit must be bytes")
-    listing = cluster.meta("GET", "/admin/v1/layouts?limit=1000").json()["objects"]
-    referenced = {}
-    for view in listing:
-        if not view.get("live", True):
-            continue
-        object_id = int(view["object_id"])
-        for chunk in view["chunks"]:
-            for replica in chunk["replicas"]:
-                referenced[(replica["node"], ("r", object_id, int(chunk["index"])))] = "replica"
-        for stripe in view["stripes"]:
-            for fragment in stripe["fragments"]:
-                referenced[(fragment["node"], ("f", object_id, int(stripe["index"]), int(stripe["generation"]),
-                                               int(fragment["frag_index"])))] = "fragment"
+    listed = listed_containers(live_views(cluster))
     measured = {node: {"replica_bytes": 0, "fragment_bytes": 0, "other": 0} for node in RACK_OF}
     for record in ctx.dep.scan():
         node = record["node"]
-        if record.get("valid") and (node, record["identity"]) in referenced:
-            measured[node][referenced[(node, record["identity"])] + "_bytes"] += record["header"]["payload_length"]
+        if record.get("valid") and (node, record["identity"]) in listed:
+            measured[node][listed[(node, record["identity"])] + "_bytes"] += record["header"]["payload_length"]
         else:
             measured[node]["other"] += record.get("header", {}).get("payload_length", record.get("file_size", 0))
     rows = {row["id"]: row for row in report.get("nodes", [])}
@@ -913,23 +955,23 @@ def space_local(ctx):
     return {"logical_bytes": logical, "nodes": len(rows)}
 
 
-def _cluster_doc(url):
+def cluster_doc(url):
     reply = client.request("GET", url + "/admin/v1/cluster", timeout=3)
     return reply.json() if reply.status == 200 else {}
 
 
-def _poll_doc(url):
+def poll_doc(url):
     """One look in a waiting loop: a member that does not answer has not reached the awaited state."""
     try:
-        return _cluster_doc(url)
+        return cluster_doc(url)
     except (OSError, client.ObservationTimeout):
         return {}
 
 
-def _wait_primary(dep, url, old_epoch, timeout_s=120):
+def wait_primary(dep, url, old_epoch, timeout_s=120):
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
-        doc = _poll_doc(url)
+        doc = poll_doc(url)
         if doc.get("role") == "primary":
             require(doc.get("self") == doc.get("primary") == dep.meta_id(url),
                     "promoted endpoint did not identify itself as the new primary")
@@ -940,24 +982,54 @@ def _wait_primary(dep, url, old_epoch, timeout_s=120):
     raise Missing(f"promotion watchdog for {url}")
 
 
+def wait_standby(dep, url, primary_url, epoch, timeout_s=120):
+    """Wait until a former primary follows the new one. Meanwhile it must not claim the role.
+
+    The epoch is the one of the takeover. It is higher if the new primary had to claim its lease again.
+    """
+    end = time.monotonic() + timeout_s
+    while True:
+        doc = poll_doc(url)
+        require(doc.get("role") != "primary", f"former primary {dep.meta_id(url)} claimed leadership")
+        if (doc.get("role") == "standby" and doc.get("primary") == dep.meta_id(primary_url)
+                and u64(doc.get("meta_epoch"), "meta_epoch") >= epoch):
+            return doc
+        if time.monotonic() >= end:
+            raise Missing(f"{dep.meta_id(url)} did not rejoin at epoch {epoch}: {doc.get('role')} at {doc.get('meta_epoch')}")
+        time.sleep(0.25)
+
+
+def wait_in_sync(dep, url, timeout_s=60):
+    """Wait until the primary reports that the other member can take over at once. Returns the epoch."""
+    end = time.monotonic() + timeout_s
+    while True:
+        doc = poll_doc(url)
+        member = next(iter(doc.get("members") or []), {})
+        if doc.get("role") == "primary" and member.get("reachable") is True and member.get("replication") == "in_sync":
+            return u64(doc.get("meta_epoch"), "meta_epoch")
+        if time.monotonic() >= end:
+            raise Missing(f"in_sync watchdog for {dep.meta_id(url)}: {doc.get('role')}, standby {member.get('replication')}")
+        time.sleep(0.05)
+
+
 def failover_local(ctx):
     dep, cluster = ctx.dep, ctx.cluster
     ensure_running(ctx)
     primary_url = cluster.primary()
     standby_url = next(u for u in dep.endpoints["meta"] if u != primary_url)
-    old = _cluster_doc(primary_url)
+    old = cluster_doc(primary_url)
     old_epoch = u64(old["meta_epoch"], "meta_epoch")
     written = {}
     for i in range(5):
-        result, data = ctx.put(f"mds/{ctx.seed}/{i}", ctx.rng.choice([1000, 3 * MiB, 9 * MiB]))
+        _, data = ctx.put(f"mds/{ctx.seed}/{i}", ctx.rng.choice([1000, 3 * MiB, 9 * MiB]))
         written[f"mds/{ctx.seed}/{i}"] = data
     big, _ = ctx.put(f"mds/{ctx.seed}/big", 2 * CHUNK + 5000)
     primary_id = dep.meta_id(primary_url)
     killed_at = time.monotonic()
     dep.kill(primary_id)
-    doc = _wait_primary(dep, standby_url, old_epoch)
+    doc = wait_primary(dep, standby_url, old_epoch)
     promoted_s = time.monotonic() - killed_at
-    result, _ = ctx.put(f"mds/{ctx.seed}/after", 1234)
+    ctx.put(f"mds/{ctx.seed}/after", 1234)
     first_commit_s = time.monotonic() - killed_at
     for key, data in written.items():
         view = cluster.view(key).json()
@@ -966,20 +1038,16 @@ def failover_local(ctx):
     require(status.get("state") == "running", "migration setting did not survive failover (per-node features must not override it)")
     migrate_and_wait(ctx, big["object_id"], 120)
     dep.restart(primary_id)
-    end = time.monotonic() + 120
-    while True:
-        rejoined = _poll_doc(primary_url)
-        if rejoined.get("role") == "standby" and rejoined.get("primary") == dep.meta_id(standby_url):
-            break
-        require(rejoined.get("role") != "primary", "restarted former primary claimed leadership")
-        if time.monotonic() >= end:
-            raise Missing(f"rejoin watchdog: {rejoined.get('role')}")
-        time.sleep(0.5)
+    wait_standby(dep, primary_url, standby_url, u64(doc["meta_epoch"], "meta_epoch"))
     reply = client.request("POST", primary_url + "/v1/uploads", {"key": f"mds/{ctx.seed}/x", "size": "1", "upload_token": client.token()})
     body = reply.json()
     require(reply.status == 503 and body.get("code") == "NOT_PRIMARY" and body.get("definite") is True
             and reply.headers.get("x-tide-primary") == standby_url, "standby must reply NOT_PRIMARY with the primary hint")
     return {"promoted_s": promoted_s, "first_commit_s": first_commit_s, "new_epoch": doc["meta_epoch"]}
+
+
+# What a 1.4 member may receive (meta-replication.md section 3): every 1.4 type except LAYOUT_SET.
+LEGACY_RECORDS = (1, 2, 3, 4, 6)
 
 
 class LegacyStandby(threading.Thread):
@@ -1014,9 +1082,7 @@ class LegacyStandby(threading.Thread):
         for record in records:
             require(isinstance(record, dict) and type(record.get("type")) is int,
                     "malformed record in legacy WAL")
-            # §1 reserves type 5 for the prototype's EC layout. Later
-            # implementations can choose their own extension numbers.
-            require(record["type"] != 5, "sent EC layout to a legacy standby")
+            require(record["type"] in LEGACY_RECORDS, f"sent record type {record['type']} to a legacy standby")
         self.valid_polls += 1
 
     def verify(self):
@@ -1056,13 +1122,35 @@ class LegacyStandby(threading.Thread):
 
 def verify_legacy(fake):
     fake.verify()
-    doc = _cluster_doc(fake.primary_url)
+    doc = cluster_doc(fake.primary_url)
     require(doc.get("self") == doc.get("primary") == fake.primary_id and doc.get("role") == "primary"
             and doc.get("meta_epoch") == str(fake.epoch), "wrong primary during legacy handshake")
     member = next((m for m in doc.get("members", []) if m.get("id") == fake.member), {})
     require(member.get("software_version") == "1.4.2" and "ec-rs63-v1" not in member.get("features", [])
             and member.get("replication") == "incompatible", f"1.4 standby not reported incompatible: {member}")
     require(doc.get("migration", {}).get("blocked_reason") == "standby_incompatible", "migration not blocked by the 1.4 standby")
+
+
+def wait_unblocked(url, timeout_s):
+    """Wait until the primary would start new encodings."""
+    end = time.monotonic() + timeout_s
+    while not (doc := poll_doc(url)) or doc.get("migration", {}).get("blocked_reason") is not None:
+        if time.monotonic() >= end:
+            raise Missing(f"watchdog awaiting migration without blocked_reason: {doc.get('migration')}")
+        time.sleep(0.5)
+
+
+def refused_leases(witness_url, member, epoch, seconds):
+    """Ask for the lease as a 1.4 member does. The primary is dead, so its own lease runs out meanwhile."""
+    end = time.monotonic() + seconds
+    refusals = 0
+    while time.monotonic() < end:
+        reply = client.request("POST", witness_url + "/v1/lease",
+                               {"node": member, "epoch": str(epoch), "ttl_ms": 1000}, timeout=5)
+        require(reply.status == 409, f"the witness answered a 1.4 member with HTTP {reply.status} while objects were in an EC state")
+        refusals += 1
+        time.sleep(1)
+    return refusals
 
 
 def fencing_skew_local(ctx):
@@ -1077,14 +1165,14 @@ def _fencing_skew_local(ctx, progress):
     dep, cluster = ctx.dep, ctx.cluster
     ensure_running(ctx)
     primary_url = cluster.primary()
-    old_epoch = u64(_cluster_doc(primary_url)["meta_epoch"], "meta_epoch")
+    old_epoch = u64(cluster_doc(primary_url)["meta_epoch"], "meta_epoch")
     victim, vdata = ctx.put(f"fence/{ctx.seed}/victim", 1 * MiB)
     replica = cluster.view(f"fence/{ctx.seed}/victim").json()["chunks"][0]["replicas"][0]
     primary_id = dep.meta_id(primary_url)
     standby_url = next(u for u in dep.endpoints["meta"] if u != primary_url)
     progress["stage"] = "primary loss and epoch fencing"
     dep.kill(primary_id)
-    new_epoch = u64(_wait_primary(dep, standby_url, old_epoch)["meta_epoch"], "meta_epoch")
+    new_epoch = u64(wait_primary(dep, standby_url, old_epoch)["meta_epoch"], "meta_epoch")
     dep.restart(primary_id)
     end = time.monotonic() + 120
     while True:
@@ -1106,17 +1194,13 @@ def _fencing_skew_local(ctx, progress):
                 for r in dep.scan({victim["object_id"]}) if r.get("identity")), "stale-epoch delete removed the container")
     # Replace the actual rejoined standby, never the first role claim.
     progress["stage"] = "standby rejoin before skew"
-    end = time.monotonic() + 60
-    new_primary_id = dep.meta_id(standby_url)
-    while True:
-        doc = _poll_doc(primary_url)
-        if (doc.get("self") == primary_id and doc.get("role") == "standby"
-                and doc.get("primary") == new_primary_id and doc.get("meta_epoch") == str(new_epoch)):
-            break
-        if time.monotonic() >= end:
-            raise Missing("former primary did not rejoin at the promoted epoch")
-        time.sleep(.25)
-    primary_url, standby_id = standby_url, primary_id
+    wait_standby(dep, primary_url, standby_url, new_epoch, 60)
+    primary_url, new_primary_id, standby_id = standby_url, dep.meta_id(standby_url), primary_id
+    # The log now holds migration records, and the cluster an object that only a 1.5 member can serve.
+    progress["stage"] = "EC object before skew"
+    wait_unblocked(primary_url, 60)
+    encoded, edata = ec_object(ctx, "encoded", 2 * CHUNK + 77)
+    new_epoch = wait_in_sync(dep, primary_url)
     dep.kill(standby_id)
     progress["stage"] = "legacy handshake"
     fake = LegacyStandby(primary_url, standby_id, new_primary_id, new_epoch)
@@ -1161,13 +1245,19 @@ def _fencing_skew_local(ctx, progress):
         raise Missing("legacy poller failed to stop")
     progress["stage"] = "restored standby"
     dep.restart(standby_id)
-    end = time.monotonic() + 60
-    while not (doc := _poll_doc(cluster.primary())) or doc.get("migration", {}).get("blocked_reason") is not None:
-        if time.monotonic() >= end:
-            raise Missing("watchdog awaiting migration resumption after standby upgrade")
-        time.sleep(1)
+    wait_unblocked(primary_url, 60)
     migrate_and_wait(ctx, candidate["object_id"], 120)
+    progress["stage"] = "lease requests of a 1.4 member"
+    new_epoch = wait_in_sync(dep, primary_url)
+    dep.kill(new_primary_id, standby_id)
+    refusals = refused_leases(dep.meta_url(WITNESS), standby_id, new_epoch + 1, 12)
+    dep.restart(new_primary_id)
+    wait_primary(dep, primary_url, new_epoch)
+    require(cluster.read_range(cluster.object_view(encoded["object_id"]).json(), 0, len(edata)) == edata,
+            "EC object differs after the lease requests of a 1.4 member")
+    dep.restart(standby_id)
     return {"old_epoch": old_epoch, "new_epoch": new_epoch, "legacy_poll_statuses": sorted(set(fake.statuses)),
+            "refused_leases": refusals,
             "valid_polls": fake.valid_polls, "legacy_member": standby_id,
             "begin_retry": "first_watchdog" in progress, "first_watchdog": progress.get("first_watchdog"),
             "polls_before_retry": progress.get("first_polls")}
@@ -1185,10 +1275,10 @@ def cli_contract(ctx):
     rc, out, _ = ctx.tidectl("migrate", "--object", str(item["object_id"]), "--force-cold")
     require(rc == 3 and json.loads(out).get("code") == "MIGRATION_PAUSED", f"migrate while paused must exit 3 with MIGRATION_PAUSED (rc {rc})")
     primary_id = dep.meta_id(cluster.primary())
-    old_epoch = u64(_cluster_doc(cluster.primary())["meta_epoch"], "meta_epoch")
+    old_epoch = u64(cluster_doc(cluster.primary())["meta_epoch"], "meta_epoch")
     standby_url = next(u for u in dep.endpoints["meta"] if u != cluster.primary())
     dep.kill(primary_id)
-    _wait_primary(dep, standby_url, old_epoch)
+    wait_primary(dep, standby_url, old_epoch)
     rc, out, _ = ctx.tidectl("migration", "status")
     require(rc == 0 and json.loads(out).get("state") == "paused", "paused setting lost in failover")
     dep.restart(primary_id)
@@ -1251,7 +1341,7 @@ def metrics_local(ctx):
     before = {n: _check_families(_scrape(u), REQUIRED_CHUNK, n) for n, u in chunk_urls.items()}
     for node, samples in before.items():
         require(all(l.get("node") == node for n, l, _ in samples if n in REQUIRED_CHUNK), f"{node} exports series for another node")
-    view, data = _ec_object(ctx, "metrics", 6 * CHUNK)
+    view, data = ec_object(ctx, "metrics", 6 * CHUNK)
     parity_length = int(view["stripes"][0]["parity_length"])
     after = {n: parse_metrics(_scrape(u))[0] for n, u in chunk_urls.items()}
     migrated = sum(metric_sum(after[n], "tidewater_background_bytes_total", **{"class": "migration", "direction": "out"})

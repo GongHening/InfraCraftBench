@@ -12,9 +12,9 @@ from service import Handler, QuarryHTTPServer  # noqa: E402
 
 
 class ListenerTests(unittest.TestCase):
-    def test_overlapping_execute_and_completion_bursts(self):
-        # Hold off accept() until every client has connected, as if the
-        # coordinator were descheduled across two waves of gateway RPCs.
+    def test_a_burst_of_connections_waits_for_accept(self):
+        # Hold off accept() until every client has connected, as if the process
+        # had used up its CPU quota while several services called it at once.
         with QuarryHTTPServer(("127.0.0.1", 0), Handler) as server, ExitStack() as clients:
             server.socket.settimeout(1)
             expected, accepted = [], []

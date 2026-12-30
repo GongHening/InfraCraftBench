@@ -9,7 +9,7 @@ import unittest
 
 DRIVER = runpy.run_path(str(Path(__file__).with_name("driver.py")))
 score, scenario = DRIVER["score"], DRIVER["scenario"]
-from runtime import CONTROLS, CREDENTIALS, DATA, EVENT  # noqa: E402  (run puts evaluator/ on the path)
+from runtime import CONTROLS, CREDENTIALS, DATA, EVENT  # noqa: E402  (driver.py puts evaluator/ on the path)
 
 SECOND = 1_000_000_000
 ORIGIN = 1000
@@ -52,8 +52,9 @@ class Trial:
         self.witness = []
         for t in range(END+1):
             for role in DATA:
-                if role != TARGET or t < self.isolated:
-                    self.witness += [dict(kind="ingress", path="/internal/get", node=role, ns=ns(t+.05+i*.02)) for i in range(40)]
+                # 200 reads per second, by five nodes or by four.
+                count = 40 if t < self.isolated else 50 if role != TARGET else 0
+                self.witness += [dict(kind="ingress", path="/internal/get", node=role, ns=ns(t+.05+i*.018)) for i in range(count)]
         self.witness += [dict(kind="repair", src=SOURCE, dst=DESTINATION, ns=ns(ONSET+8+i*.1), bytes=1 << 20) for i in range(65)]
         alert = dict(schema="s1-alert-v1", event_id="e1", cluster_id="trial", node=TARGET, event="node_slow", state="firing",
                      device=f"virtual-{TARGET}", reason="disk_latency", observed_p99_seconds=.25)
@@ -149,7 +150,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(self.failed(without("retained.json")), {"ISO-001"})
         self.assertEqual(self.failed(without("d5.device.bin")), {"OBS-001", "DET-001", "HDG-001"})
         self.assertEqual(self.failed(without("witness.log")),
-                         {"OBS-001", "ISO-001", "RPR-001", "ALR-001", "ALR-002", "RPR-002"})
+                         {"OBS-001", "ISO-001", "HDG-001", "RPR-001", "ALR-001", "ALR-002", "RPR-002"})
 
     def test_an_unanswered_poll_costs_only_the_checks_of_that_interface(self):
         self.answers(100, "d5")["/metrics"] = dict(error="timed out")
@@ -168,6 +169,12 @@ class TrialTests(unittest.TestCase):
                     answer["payload"] = "\n".join(lines)
                 self.assertEqual(self.failed(), {"OBS-001"})
                 self.assertIn(message, self.result["OBS-001"]["error"])
+
+    def test_values_must_come_from_the_data_nodes(self):
+        self.trial.witness = [row for number, row in enumerate(self.trial.witness)
+                              if row["kind"] != "ingress" or row["ns"] < ns(ONSET) or number % 4 == 0]
+        self.assertEqual(self.failed(), {"HDG-001"})
+        self.assertIn("without a backend read", self.result["HDG-001"]["error"])
 
     def test_drain_starts_at_the_observed_agreement(self):
         agreed = self.trial.isolated+.4

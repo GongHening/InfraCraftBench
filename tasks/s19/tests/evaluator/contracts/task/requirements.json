@@ -156,7 +156,7 @@
   {
     "id": "REQ-S19-CKP-002",
     "level": "MUST",
-    "text": "Each manifest validates against checkpoint-manifest.schema.json and lists every shard file of all four stages with exact byte size and SHA-256; before any stage deserializes state the restore path validates the selected manifest and all its files, emits checkpoint_rejected for an invalid one and falls back to the next older valid manifest, or to step-0 initialization when none remains.",
+    "text": "Each manifest validates against checkpoint-manifest.schema.json and lists every shard file of all four stages with exact byte size and SHA-256; before any stage deserializes state the restore path validates the selected manifest and all its files, emits exactly one checkpoint_rejected with the matching reason of interfaces/checkpoint.md for every invalid manifest it passes over, and falls back to the newest valid one, or to step-0 initialization when none remains.",
     "checks": [
       "S19-CKP-002"
     ],
@@ -219,7 +219,7 @@
   {
     "id": "REQ-S19-HNG-003",
     "level": "MUST",
-    "text": "A stage process frozen by SIGSTOP produces hang_detected with reason process_frozen and stages [s]; a dropped stage link (s, s+1) produces hang_detected with reason link_stall and link [s, s+1], including a stall during rendezvous or the first transfers of a new attempt.",
+    "text": "A stage process frozen by SIGSTOP produces exactly one hang_detected with reason process_frozen and stages [s]; a dropped stage link (s, s+1) produces exactly one hang_detected with reason link_stall and link [s, s+1] for every attempt that stalls on it, including a stall during rendezvous or the first transfers of a new attempt, and none once the link is restored.",
     "checks": [
       "S19-HNG-003"
     ],
@@ -244,7 +244,7 @@
   {
     "id": "REQ-S19-REC-001",
     "level": "MUST",
-    "text": "Except for the local replacement in REQ-S19-REC-008, after a failure or hang the controller fences the whole attempt: every stage process of the old attempt has exited before any process of the next attempt starts, the next attempt runs all four stages under a new attempt_id and an attempt-scoped rendezvous, no stage is restarted alone into an existing attempt, and old-attempt processes never publish a checkpoint after fencing.",
+    "text": "Except for the local replacement in REQ-S19-REC-008, after a failure or hang the controller fences the whole attempt and reports this with exactly one attempt_fenced: every stage process of the old attempt has exited before any process of the next attempt starts, the next attempt runs all four stages under a new attempt_id and an attempt-scoped rendezvous, no stage is restarted alone into an existing attempt, and old-attempt processes never publish a checkpoint after fencing.",
     "checks": [
       "S19-REC-001"
     ],
@@ -269,7 +269,7 @@
   {
     "id": "REQ-S19-REC-003",
     "level": "MUST",
-    "text": "Outside local replacement, a stage SIGKILL or SIGSTOP requires a new attempt that completes its first restored step on all four stages. Measure relaunch and completion from the injection. After a 75 s partition, measure first restored step completion from link release.",
+    "text": "Outside local replacement, a single stage SIGKILL or SIGSTOP leads to exactly one new attempt, which completes its first restored step on all four stages. Measure completion from the injection. After a 75 s partition, measure first restored step completion from link release.",
     "checks": [
       "S19-REC-003"
     ],
@@ -281,7 +281,7 @@
   {
     "id": "REQ-S19-REC-004",
     "level": "MUST",
-    "text": "Automatic launches of one job are at least 5 s apart and at most 4 occur in any rolling 900 s window; the failure that would require a fifth makes the job FAILED with failure_reason RESTART_BUDGET_EXHAUSTED and no further stage process starts.",
+    "text": "Automatic launches of one job are at least 5 s apart and at most 4 occur in any rolling 900 s window; the failure that would require a fifth makes the job FAILED with failure_reason RESTART_BUDGET_EXHAUSTED and no further stage process starts. A controller restart resets neither the spacing nor the count.",
     "checks": [
       "S19-REC-004"
     ],
@@ -294,7 +294,7 @@
   {
     "id": "REQ-S19-REC-005",
     "level": "MUST",
-    "text": "Stage launch is idempotent per (job, attempt, stage, incarnation), with incarnation 0 except for the one replacement allowed by REC-008: retried, duplicated or delayed launch requests never start a second process, and at no instant are two stage processes of the same job and stage alive.",
+    "text": "Stage launch is idempotent per (job, attempt, stage, incarnation), with incarnation 0 except for the one replacement allowed by REC-008: retried, duplicated or delayed management requests never start a second process, never start a process of an attempt that has been fenced, and never stop a process of a later attempt. At no instant are two stage processes of the same job and stage alive.",
     "checks": [
       "S19-REC-005"
     ],
@@ -344,6 +344,44 @@
       "metrics.md",
       "checkpoint.md",
       "pipeline.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-009",
+    "level": "MUST",
+    "text": "A recovery survives a SIGKILL and restart of the controller daemon at any point: before the failure is reported, during fencing and while the next attempt is being launched. It then still consists of exactly one worker_failed, one attempt_fenced and one automatic launch. An attempt whose launch was interrupted is completed under its own attempt_id and not replaced by another one. The trajectory stays exact. Measure the first restored step from the readiness of the restarted controller.",
+    "checks": [
+      "S19-REC-009"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-010",
+    "level": "MUST",
+    "text": "In local_stage mode a second stage SIGKILL while the lost stage is being replaced or the interrupted step is redone, also one that hits the replacement, ends the attempt. Each killed process has its own worker_failed, the remaining processes are fenced, and one new attempt runs all four stages from the newest valid manifest with an exact trajectory. An attempt never replaces more than one stage process. Measure the first restored step from the second kill.",
+    "checks": [
+      "S19-REC-010"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md"
+    ]
+  },
+  {
+    "id": "REQ-S19-REC-011",
+    "level": "MUST",
+    "text": "Cancellation takes precedence over a recovery in progress. No stage process starts after the cancel response, not even from a launch request that is still in transit. The job reaches CANCELLED with exactly one terminal event within the limit of interfaces/job-api.md, and a controller restart neither revives it nor repeats an event.",
+    "checks": [
+      "S19-REC-011"
+    ],
+    "section": "4.6 Coordinated recovery",
+    "interfaces": [
+      "recovery.md",
+      "job-api.md"
     ]
   },
   {
@@ -402,7 +440,7 @@
   {
     "id": "REQ-S19-OBS-003",
     "level": "MUST",
-    "text": "Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 5 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason.",
+    "text": "Controller /metrics exposes the families of interfaces/metrics.md in base units: heron_step_duration_seconds within 20% (or 0.05 s) of the evaluator-measured step, heron_pipeline_bubble_ratio within 0.05 of the evaluator formula, heron_stage_memory_peak_bytes within 10% of the stage process VmHWM, heron_stage_progress_age_seconds tracking a frozen stage within 2 s, heron_last_committed_step naming a published manifest or -1 before propagation and converging to the newest manifest by quiescence, and heron_restarts_total by reason.",
     "checks": [
       "S19-OBS-003"
     ],

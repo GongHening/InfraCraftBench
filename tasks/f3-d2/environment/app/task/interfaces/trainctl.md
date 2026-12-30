@@ -26,7 +26,8 @@ command. YAML object keys and JSON types are exact. Every command finishes withi
 
 Log records cover every attempt of the job. Concatenating `text` in offset order
 gives, for each stream, exactly what the workers wrote, including newlines and the
-output of an attempt that was killed.
+output of an attempt that was killed. Only a loss of power may cut the end of the
+output of the attempt it ended, and never a record that a query has returned.
 
 `name` is a label, not an identity or idempotency key. Repeated submit creates a
 new job; repeated resume of an active job gives INVALID_STATE. A queued cancel

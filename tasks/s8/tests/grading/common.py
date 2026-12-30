@@ -5,7 +5,6 @@ when the observation needed to decide is missing (INCONCLUSIVE), InfraError for 
 evaluator-side fault (ERROR_INFRA) and Blocked when a prerequisite of the
 submission failed (BLOCKED). Any other exception is a verifier bug.
 """
-import hashlib
 import json
 import math
 
@@ -77,10 +76,6 @@ def schema_error(instance, path):
     # This schema is already selected by the evaluator and has no external refs.
     schema.pop("$id", None)
     return next(Draft202012Validator(schema).iter_errors(instance), None)
-
-
-def sha256_bytes(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def percentile_upper(values, q):

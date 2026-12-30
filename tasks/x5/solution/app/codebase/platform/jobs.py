@@ -6,6 +6,7 @@ import hmac
 from io import BytesIO
 import json
 import logging
+import math
 import re
 import tarfile
 import time
@@ -16,8 +17,28 @@ from lease import APIError
 from store import mutation, object_name
 
 MEMBERS = {"model.safetensors", "optim.safetensors", "extra.json"}
+DATASET = ("manifest.json", "train.bin", "eval.bin", "tokenizer.json")
 ACTIVE = {"PENDING", "RUNNING", "RECOVERING"}
 PUBLIC = ("id", "state", "region", "attempt_id", "completed_step", "resumed_from", "epoch")
+# The ranks report every step, and their collectives give up after 300 s (idtrain.py). An attempt that has
+# been silent for longer has no rank left that could go on.
+SILENCE_S = 300
+
+
+def require_dataset(store, tenant, dataset):
+    for name in DATASET:
+        key = dataset["prefix"] + "/" + name
+        try:
+            store.file(tenant, {"namespace": dataset["namespace"], "key": key})
+        except APIError as error:
+            if error.code == "NOT_FOUND":
+                raise APIError("BLOB_MISSING", missing=[key]) from error
+            raise
+
+
+def cancelled(row, epoch):
+    """The record after a cancellation. A job that has ended keeps its outcome."""
+    return row | {"state": "CANCELLED", "epoch": str(epoch)} if row["state"] in ACTIVE else row
 
 
 class Jobs:
@@ -25,6 +46,7 @@ class Jobs:
         self.journal, self.lease, self.replica, self.store = journal, lease, replica, store
         self.tenants = config["credentials"]["tenants"]
         self.token_key = config["credentials"]["operator"].encode()
+        self.heard = {}    # attempt -> time of its last request
         self.runner = None
 
     def token(self, identity, attempt):
@@ -35,30 +57,21 @@ class Jobs:
             args = json.loads(body)
             seed, steps, width = args["seed"], args["max_steps"], args["world_size"]
             interval, keep = args["checkpoint"]["interval_steps"], args["checkpoint"]["keep_last"]
-            dataset = args["dataset"]
+            dataset = {"namespace": args["dataset"]["namespace"], "prefix": args["dataset"]["prefix"].rstrip("/")}
             if (not isinstance(seed, str) or not re.fullmatch(r"0|[1-9][0-9]{0,18}", seed) or int(seed) >= 1 << 63
                     or type(steps) is not int or not 1 <= steps <= 10000 or type(width) is not int or width != 2
                     or type(interval) is not int or not 1 <= interval <= steps or type(keep) is not int or not 1 <= keep <= 10):
                 raise APIError("BAD_REQUEST")
-            prefix = dataset["prefix"].rstrip("/")
-            for name in ("manifest.json", "train.bin", "eval.bin", "tokenizer.json"):
-                try:
-                    self.store.file(tenant, {"namespace": dataset["namespace"], "key": prefix + "/" + name})
-                except APIError as error:
-                    if error.code == "NOT_FOUND":
-                        raise APIError("BLOB_MISSING", missing=[prefix + "/" + name]) from error
-                    raise
+            require_dataset(self.store, tenant, dataset)
             identity = uuid.uuid4().hex
             row = {"id": identity, "state": "PENDING", "region": self.lease.region, "epoch": str(epoch),
                    "attempt_id": None, "completed_step": None, "resumed_from": None, "seed": int(seed),
-                   "dataset": {"namespace": dataset["namespace"], "prefix": prefix}, "max_steps": steps,
-                   "interval_steps": interval, "keep_last": keep}
+                   "dataset": dataset, "max_steps": steps, "interval_steps": interval, "keep_last": keep}
             response = {key: row[key] for key in ("id", "state", "region", "epoch")}
             return mutation(201, response, [change("jobs", identity, row)])
         match = re.fullmatch(r"/api/v1/jobs/([a-f0-9]{32})/cancel", path)
         if match and method == "POST":
-            current = self.journal.get(tenant, "jobs", match[1])
-            row = current | {"state": "CANCELLED", "epoch": str(epoch)}
+            row = cancelled(self.journal.get(tenant, "jobs", match[1]), epoch)
             return mutation(200, self.visible(row), [change("jobs", row["id"], row)])
         raise APIError("NOT_FOUND")
 
@@ -86,10 +99,19 @@ class Jobs:
             snapshots, _ = self.journal.items(tenant, "checkpoints/" + row["id"])
             return {"checkpoints": sorted(snapshots, key=lambda group: (group["step"], int(group["epoch"])))}
 
+    def ended(self, attempt):
+        """Whether an attempt is over for good: it was told to stop, or it has been silent for too long."""
+        now = time.monotonic()
+        return now - self.heard.setdefault(attempt, now) >= SILENCE_S
+
+    def live(self, row):
+        """Whether the attempt of a job can still commit something under the current epoch."""
+        return (row["state"] in ("RUNNING", "RECOVERING") and row["epoch"] == str(self.lease.epoch)
+                and row["region"] == self.lease.region and not row.get("drained") and not self.ended(row["attempt_id"]))
+
     def allow(self, row, attempt, epoch):
-        return (self.lease.holder == self.lease.region and self.lease.role in ("primary", "draining")
-                and row["state"] in ("RUNNING", "RECOVERING") and row["epoch"] == epoch == str(self.lease.epoch)
-                and row["attempt_id"] == attempt and row["region"] == self.lease.region)
+        return (self.lease.role in ("primary", "draining") and self.live(row)
+                and (row["attempt_id"], row["epoch"]) == (attempt, epoch))
 
     def publish(self, row, epoch, attempt, status, response, updates, blobs=()):
         if not self.allow(row, attempt, epoch):
@@ -101,12 +123,16 @@ class Jobs:
         return event["pos"]
 
     def control(self, request, identity, attempt, action, epoch):
+        if not self.ended(attempt):
+            self.heard[attempt] = time.monotonic()
         if action == "/directive" and request.command == "GET":
             with self.journal.lock:
                 _, row = self.current(identity)
-                if not self.allow(row, attempt, epoch):
-                    return {"directive": "stop"}
-                return {"directive": "drain" if self.lease.draining else "run"}
+                if self.allow(row, attempt, epoch):
+                    return {"directive": "drain" if self.lease.draining else "run"}
+                # Final, even if this region renews its lease after all: the job then gets a new attempt.
+                self.heard[attempt] = -math.inf
+                return {"directive": "stop"}
         checkpoint = re.fullmatch(r"/checkpoint/([0-9]+)", action)
         if checkpoint and request.command == "PUT":
             return self.checkpoint(request, identity, attempt, epoch, int(checkpoint[1]))
@@ -122,15 +148,16 @@ class Jobs:
                 updated = {**row, "completed_step": step, "state": "RUNNING"}
                 if action == "/finished":
                     groups, _ = self.journal.items(tenant, "checkpoints/" + identity)
-                    if step is not None and not any(g["step"] == step and g["attempt_id"] == attempt for g in groups):
+                    # It may be the checkpoint that this attempt resumed from.
+                    if step is not None and all(group["step"] != step for group in groups):
                         raise APIError("BLOB_MISSING")
-                    reason = body["drained"]
-                    if type(reason) is not bool:
+                    drained = body["drained"]
+                    if type(drained) is not bool:
                         raise APIError("BAD_REQUEST")
-                    if reason:
-                        updated.update(state="RECOVERING", drained=True)
-                    elif step == row["max_steps"] - 1:
+                    if step == row["max_steps"] - 1:
                         updated["state"] = "SUCCEEDED"
+                    elif drained:
+                        updated.update(state="RECOVERING", drained=True)
                     else:
                         raise APIError("CONFLICT")
                 row["tenant"] = tenant
@@ -193,21 +220,22 @@ class Jobs:
             self.publish(row, epoch, attempt, 200, listing, changes, [c["sha256"] for c in staged])
             return listing
 
-    def all_active(self):
-        for tenant in self.tenants:
-            rows, _ = self.journal.items(tenant, "jobs")
-            for row in rows:
-                if row["state"] in ACTIVE:
-                    yield tenant, row
+    def rows(self):
+        return [(tenant, row) for tenant in self.tenants
+                for row in self.journal.items(tenant, "jobs", limit=1_000_000)[0]]
 
     def drained(self):
-        return not any(row["region"] == self.lease.region and row["epoch"] == str(self.lease.epoch)
-                       and row["state"] in ("RUNNING", "RECOVERING") and not row.get("drained")
-                       for _, row in self.all_active())
+        return not any(self.live(row) for _, row in self.rows())
 
-    def assign(self, tenant, row):
+    def needs_attempt(self, row):
+        return row["state"] in ACTIVE and not self.live(row)
+
+    def assign(self, tenant, identity):
         with self.journal.transaction():
             epoch = self.lease.guard()
+            row = self.journal.get(tenant, "jobs", identity)
+            if not self.needs_attempt(row):
+                return row    # it was cancelled or has finished meanwhile
             groups, _ = self.journal.items(tenant, "checkpoints/" + row["id"])
             best = max(groups, key=lambda g: (g["step"], int(g["epoch"])), default=None)
             attempt = uuid.uuid4().hex
@@ -251,17 +279,15 @@ class Jobs:
 
     def run(self):
         while not self.lease.stop.wait(0.5):
-            if self.runner is None or self.lease.role != "primary":
+            if self.lease.role != "primary":
                 continue
             with self.journal.lock:
-                candidates = [(tenant, row) for tenant in self.tenants
-                              for row in self.journal.items(tenant, "jobs")[0]]
-            for tenant, row in candidates:
+                rows = self.rows()
+            for tenant, row in rows:
                 try:
+                    if self.needs_attempt(row):
+                        row = self.assign(tenant, row["id"])
                     if row["state"] in ACTIVE:
-                        epoch = str(self.lease.epoch)
-                        if not row["attempt_id"] or row["epoch"] != epoch or row.get("drained"):
-                            row = self.assign(tenant, row)
                         self.runner.ensure(tenant, row)
                     self.retain(tenant, row)
                 except (APIError, OSError, ValueError, RuntimeError) as error:

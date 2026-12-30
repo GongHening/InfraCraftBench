@@ -17,7 +17,7 @@ esac
 
 node="${HERON_NODE_ID:?HERON_NODE_ID is required}"
 role="${HERON_NODE_ROLE:?HERON_NODE_ROLE is required}"
-topology="${HERON_TOPOLOGY_FILE:-/run/heron/topology.json}"
+topology="${HERON_TOPOLOGY_FILE:-/etc/heron-topology.json}"
 state="${HERON_STATE_DIR:-/data/heron}"
 run_dir="$state/run"
 log_dir="$state/logs"

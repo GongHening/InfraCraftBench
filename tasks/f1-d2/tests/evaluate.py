@@ -174,7 +174,7 @@ class SingleHostGrader(ObserveNativeChecks, Grader):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--submission", type=Path)
-    parser.add_argument("--bootstrap", action="store_true")
+    parser.add_argument("--bootstrap", action="store_true", help="build and deploy only, without any check")
     parser.add_argument("--preflight", action="store_true",
                         help="check the host and the plan, without touching the submission")
     args = parser.parse_args()

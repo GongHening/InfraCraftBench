@@ -1,5 +1,6 @@
 """Cancellation, fault injection, shutdown, recovery and resource checks."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+import itertools
 import json
 import queue
 import socket
@@ -10,6 +11,7 @@ import uuid
 
 from native_grader import results
 from native_grader.context import InfraError, Inconclusive, TestFailure
+from native_grader.f2.inference import accounts, holding, lasting, reconcile
 from native_grader.f2.registry import check
 from native_grader.f2 import wire
 from native_grader.f2.workloads import Workloads, closed, replay
@@ -41,7 +43,7 @@ def survived(ctx,since_ms):
 def kill(ctx,node=None):
     choices=[(n,s) for n,s in services(ctx) if node is None or n.name==node]
     n,s=ctx.rng.choice(choices)
-    event=ctx.cluster.signal(s['name'],'KILL',node=n,group=False)
+    event=ctx.cluster.signal(s['name'],'SIGKILL',node=n,group=False)
     ctx.note('killed',{'node':n.name,'service':s['name'],'event':event})
     return n,s
 
@@ -58,115 +60,144 @@ def recover(ctx,seconds=15):
     raise TestFailure(f'no successful inference within {seconds}s after recovery: {last}')
 
 
+def head(ctx,address,tag,length):
+    """The request line and the header lines of a chat completion request, without the empty line that ends them."""
+    return (f'POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\n{ctx.params["headers"]["request_id"]}: {tag}\r\n'
+            f'Content-Type: application/json\r\nContent-Length: {length}\r\n').encode()
+
+
+class Client:
+    """A chat completion request over a plain connection: the check decides whether the response is read and when the client leaves."""
+
+    def __init__(self,ctx,body,*,receive_buffer=None):
+        address=ctx.addr()
+        host,port=address.rsplit(':',1)
+        payload=json.dumps(body).encode()
+        self.tag,self.ended_ns=f'cb-{ctx.seed:x}-{uuid.uuid4().hex}',0
+        self.connection=socket.socket()
+        if receive_buffer:
+            self.connection.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,receive_buffer)
+        self.connection.settimeout(10)
+        self.connection.connect((host,int(port)))
+        self.connection.sendall(head(ctx,address,self.tag,len(payload))+b'\r\n'+payload)
+        self.sent_ns=time.monotonic_ns()
+
+    def answer(self):
+        """The first bytes of the response: None while it has not begun, b'' if the server closed the connection instead."""
+        self.connection.setblocking(False)
+        try:
+            return self.connection.recv(64,socket.MSG_PEEK)
+        except BlockingIOError:
+            return None
+
+    def read(self):
+        """Read the response until the connection ends."""
+        try:
+            self.connection.settimeout(None)
+            while self.connection.recv(1<<16):
+                pass
+        except OSError:
+            pass   # the server reset the connection, or leave() closed it
+
+    def leave(self):
+        """Close the connection, whatever has arrived."""
+        if self.ended_ns:
+            return
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)   # ends a read() in another thread, which close() does not
+        except OSError:
+            pass   # the server has closed the connection
+        self.connection.close()
+        self.ended_ns=time.monotonic_ns()
+
+
+def gone(ctx,clients):
+    """From 1000 ms after its client has left, a request has no sequence on the device and gets no token. Returns the tokens by tag."""
+    device,=ctx.devices
+    tags=[client.tag for client in clients]
+    time.sleep(max(0,(max(client.ended_ns for client in clients)+1_000_000_000-time.monotonic_ns())/1e9))
+    held=[row['tag'] for row in device.rpc('GetTagStats',{'tag':tags})['tag'] if row['seqs_open']]
+    ctx.check(not held,f'{len(held)} of {len(tags)} requests held a sequence 1000 ms after their client had left')
+    produced=device.productions(tags)
+    late=[client.tag for client in clients
+          if any(token['produced_ns']>client.ended_ns+1_000_000_000 for token in produced[client.tag])]
+    ctx.check(not late,f'{len(late)} of {len(tags)} requests got a token later than 1000 ms after their client had left')
+    return produced
+
+
+@check('FLT-004','FLT-005')
+def disconnects(ctx):
+    """FLT-004: all eight clients of a batch leave at the second event. FLT-005: the first client leaves in the middle of its
+    prefill and eight more leave one after the other, while the streams next to them go on."""
+    stages,early,staying=[2]*8,[],[]
+    if identity(ctx)=='FLT-005':
+        stages=range(2,10)
+        staying=[lasting(ctx,512,stream=True,max_tokens=512) for _ in range(4)]
+    load,samples,leaving=Workloads(ctx),itertools.count(),[]
+    for stage in stages:
+        for _ in range(32):
+            body={**load.sample('MIX',next(samples))[0],'stream':True}
+            body['max_tokens']=max(128,body.get('max_tokens',ctx.params['limits']['max_tokens_default']))
+            if body['temperature']>0:
+                body.setdefault('seed',ctx.rng.randrange(-(2**63),2**63))
+            # The role event is the first one, so a generation of `stage` tokens still runs at the event with that number.
+            if ctx.oracle.expected({**body,'max_tokens':stage})[0]['completion_tokens']==stage:
+                break
+        else:
+            raise InfraError(f'WL-F2-MIX gave no stream of {stage} tokens')
+        leaving.append((body,stage))
+    if staying:
+        early.append(Client(ctx,ctx.body(messages=ctx.prompt(7800),stream=True,max_tokens=392)))
+        time.sleep(.1)   # the prefill takes more than 500 ms
+        early[0].leave()
+    barrier=threading.Barrier(len(leaving)+len(staying))
+    def send(body,cancel_after=None):
+        barrier.wait(timeout=10)
+        return ctx.chat(body,verify=False,cancel_after=cancel_after)
+    with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
+        neighbours=[pool.submit(send,body) for body in staying]
+        left=[job.result() for job in [pool.submit(send,*case) for case in leaving]]
+        for response in left:
+            ctx.check(response.cancelled,f'a stream ended before its client left: {response.status} {response.error or ""}')
+        gone(ctx,early+left)
+        for job in neighbours:
+            ctx.verify(job.result())
+    recover(ctx)
+    gone(ctx,early+left)   # none of them came back when the device had room again
+    ctx.empty()
+
+
 def cancelled(ctx,r):
     ctx.check(r.cancelled,'cancellation did not reach an outstanding stream')
     end=r.ended_ns+int(1e9)
     while True:
-        sampled=time.monotonic_ns()   # before the call: a slow answer must not make an early sample late
         stats=ctx.tag_stats(r.tag)
         if stats['seqs_open']==0 and stats['table_blocks']==0:
             break
-        ctx.check(sampled<=end,'cancelled request retained a sequence/table beyond 1000ms')
+        ctx.check(time.monotonic_ns()<=end,'cancelled request retained a sequence/table beyond 1000ms')
         time.sleep(.02)
     initial=len(ctx.tokens(r.tag))
     ctx.sleep(.2)
     ctx.check(len(ctx.tokens(r.tag))==initial,'cancelled request kept generating tokens')
 
 
-def disconnect_before_first_event(ctx):
-    """Keep long requests on the device while a third client sends its body and closes."""
-    for i in range(32):
-        body=ctx.body(messages=ctx.prompt(7800,prefix=f'Queued probe {i}:'),stream=True,max_tokens=392)
-        expected,_=ctx.oracle.expected(body)
-        if expected['completion_tokens']==392:
-            break
-    else:
-        raise InfraError('could not construct a sustained stream for the queued disconnect')
-    tag=f'cb-{ctx.seed:x}-queued-{uuid.uuid4().hex}'
-    address=ctx.addr()
-    host,port=address.rsplit(':',1)
-    header=ctx.params['headers']['request_id']
-    payload=json.dumps(body).encode()
-    request=(f'POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\n'
-             f'{header}: {tag}\r\nContent-Type: application/json\r\n'
-             f'Content-Length: {len(payload)}\r\n\r\n').encode()+payload
-    started=[threading.Event() for _ in range(2)]
-    with ThreadPoolExecutor(max_workers=len(started)) as pool:
-        active=[pool.submit(ctx.chat,body,address=address,verify=False,timeout=60,
-                           on_event=lambda r, event=event: event.set() if len(r.events)>1 else None)
-                for event in started]
-        if not all(event.wait(15) for event in started):
-            for job in active:
-                if job.done():
-                    ctx.verify(job.result())
-            raise Inconclusive('background load did not enter streaming before the disconnect')
-        with socket.create_connection((host,int(port)),timeout=5) as client:
-            client.sendall(request)
-            deadline=time.monotonic()+1
-            while time.monotonic()<deadline and all(not job.done() for job in active):
-                counters=ctx.tag_stats(tag)
-                if counters['tokens_produced']:
-                    raise Inconclusive('the disconnect probe emitted a token before it could be closed')
-                seqs_open=counters['seqs_open']
-                queue_depth=ctx.metric('queue_depth') if not seqs_open else None
-                if seqs_open or queue_depth>0:
-                    break
-                time.sleep(.005)
-            else:
-                raise Inconclusive('no independent evidence that the disconnect probe reached the queue or prefill')
-            client.shutdown(socket.SHUT_RDWR)
-        disconnected=time.monotonic_ns()
-        ctx.note('early_disconnect',{'tag':tag,'closed_ns':disconnected,
-                                    'seqs_open_at_observation':seqs_open,'queue_depth':queue_depth})
-        for job in active:
-            ctx.verify(job.result())
-    recover(ctx)
-    ctx.sleep(1)
-    cutoff=disconnected+1_000_000_000
-    ctx.check(not any(token['produced_ns']>cutoff for token in ctx.tokens(tag)),
-              'request disconnected before its first event generated a token after 1000 ms')
-    ctx.check(ctx.tag_stats(tag)['seqs_open']==0,
-              'request disconnected before its first event retained a sequence')
-
-
-@check('FLT-004','FLT-005','FLT-008','FLT-009','FLT-010','FLT-011','FLT-021')
+@check('FLT-008','FLT-009','FLT-010','FLT-011','FLT-021')
 def cancellation(ctx):
     key=identity(ctx)
-    if ctx.depth==2 and key=='FLT-005' and ctx.run_index==0:
-        disconnect_before_first_event(ctx)
     count=24 if ctx.depth>=4 else 8
     if key in ('FLT-011','FLT-021'):
         count=64
     load=Workloads(ctx)
     name='PREEMPT' if ctx.depth>=3 else 'MIX'
-    bodies=[]
-    next_sample=0
-    for i in range(count):
-        cancel_at=2 if key=='FLT-004' else 2+i%16
-        for _ in range(32):
-            body=load.sample(name,next_sample)[0]
-            next_sample+=1
-            maximum=body.get('max_tokens',ctx.params['limits']['max_tokens_default'])
-            body={**body,'stream':True,'max_tokens':max(128,maximum)}
-            if key=='FLT-005':
-                if body.get('temperature',0)>0 and 'seed' not in body:
-                    body['seed']=ctx.rng.randrange(-(2**63),2**63)
-                expected,_=ctx.oracle.expected({**body,'max_tokens':cancel_at})
-                # The role is the first event. A request must still be active at the selected content event.
-                if expected['completion_tokens']<cancel_at:
-                    continue
-            bodies.append((body,cancel_at))
-            break
-        else:
-            raise Inconclusive(f'could not construct a stream that reaches staged cancellation {cancel_at}')
+    bodies=[load.sample(name,i)[0] for i in range(count)]
     if key=='FLT-021':
         prefix=ctx.prompt(1024)[0]['content']
-        bodies=[({**body,'messages':ctx.prompt(1536,prefix=prefix)},cancel_at) for body,cancel_at in bodies]
+        bodies=[{**b,'messages':ctx.prompt(1536,prefix=prefix)} for b in bodies]
     barrier=threading.Barrier(count)
     def send(i):
         barrier.wait(timeout=10)
-        body,cancel_at=bodies[i]
-        return ctx.chat(body,verify=False,cancel_after=cancel_at,timeout=600)
+        return ctx.chat({**bodies[i],'stream':True,'max_tokens':max(128,bodies[i]['max_tokens'])},verify=False,
+                        cancel_after=2 if key=='FLT-004' else 2+i%16,timeout=600)
     with ThreadPoolExecutor(max_workers=count) as pool:
         results=list(pool.map(send,range(count)))
     for r in results:
@@ -176,7 +207,7 @@ def cancellation(ctx):
         if not resumed:
             raise Inconclusive('cancellation load did not expose a recomputing/preempted sequence')
     recover(ctx)
-    ctx.empty()
+    ctx.empty(flush=ctx.depth>=4)
 
 
 def failure_response(ctx,response):
@@ -198,58 +229,165 @@ def failure_response(ctx,response):
     return len(texts)
 
 
-def verify_after_fault_deadline(ctx,applied_ns):
-    remaining=(applied_ns+30_000_000_000-time.monotonic_ns())/1e9
-    ctx.sleep(max(0,remaining))
-    ctx.chat(ctx.body(stream=True,max_tokens=8))
+def device_error(ctx,device):
+    """Inject a DEVICE_ERROR, which applies at once, and return the device's record of it."""
+    fault=device.inject('FAULT_DEVICE_ERROR')
+    if not int(fault.get('applied_ns',0)):
+        raise InfraError('the device did not apply the DEVICE_ERROR')
+    ctx.faults.append(int(fault['applied_ns']))
+    ctx.note(f'fault_{len(ctx.faults)}',fault)
+    return fault
 
 
-def prefill_fault(ctx,device):
-    """Fault a device Step before the tested request has produced its first token."""
-    # A completed larger request lets implementations that retain a block reserve
-    # exercise its invalidation during the following, smaller prefill.
-    ctx.chat(ctx.body(messages=ctx.prompt(6000),max_tokens=8))
-    header=ctx.params['headers']['request_id']
-    tag=f'cb-{ctx.seed:x}-prefill-{uuid.uuid4().hex}'
-    body=ctx.body(messages=ctx.prompt(2048),stream=True,max_tokens=192)
-    before=device.rpc('GetAdminStats')
-    fault=None
+def since(fault,seconds):
+    """Sleep until so many seconds after a DEVICE_ERROR."""
+    time.sleep(max(0,int(fault['applied_ns'])/1e9+seconds-time.monotonic()))
+
+
+def await_stream(ctx,reached,jobs):
+    """Wait until a stream has got as far as the fault needs it. If all responses end before, one of them must be wrong."""
+    while not reached.wait(.1):
+        if all(job.done() for job in jobs):
+            for job in jobs:
+                ctx.verify(job.result())
+            raise InfraError('no stream got as far as the fault needs it')
+
+
+def continued(ctx,responses,fault):
+    """Judge requests that were in flight at a DEVICE_ERROR: all succeed, and a stream that had begun soon goes on."""
+    applied,pauses,lengths=int(fault['applied_ns']),[],[]
+    for response in responses:
+        if response.body_sent_ns+100_000_000>applied:
+            raise InfraError('a request had perhaps not reached the server at the fault')
+        ctx.verify(response)
+        if not response.body.get('stream') or response.event_ns[1]>applied:
+            continue
+        first={}
+        for token in ctx.tokens(response.tag):
+            first[token['position']]=min(token['produced_ns'],first.get(token['position'],token['produced_ns']))
+        known=sum(at<=applied for at in first.values())
+        if known<response.expected['completion_tokens']:
+            pauses.append((response.event_ns[known+1]-applied)/1e6)
+            lengths.append(known)
+    if not pauses:
+        raise InfraError('no stream was interrupted by the fault')
+    ctx.note('pauses_ms',pauses)
+    ctx.note('tokens_at_fault',lengths)
+    ctx.check(max(pauses)<=ctx.cal['resume_ms'],f'a stream went on {max(pauses):.0f} ms after the DEVICE_ERROR')
+
+
+@check('FLT-001')
+def prefill_fault(ctx):
+    """A DEVICE_ERROR aborts the prefill of the only request, which has no token yet; the request succeeds all the same."""
+    device,=ctx.devices
+    # An engine may keep the blocks of this request in a reserve, which the fault makes worthless.
+    ctx.chat(ctx.body(messages=ctx.prompt(7800),max_tokens=8))
+    body=ctx.body(messages=ctx.prompt(6000,prefix='interrupted: '),stream=True,max_tokens=192)
+    fault,sent=None,threading.Event()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future=pool.submit(ctx.chat,body,headers=[(header,tag)],verify=False,timeout=60)
-        try:
-            deadline=time.monotonic()+15
-            while not future.done() and time.monotonic()<deadline:
-                stats=device.stats()
-                if stats.get('step_in_flight'):
-                    fault=device.inject('FAULT_DEVICE_ERROR')
-                    break
-                time.sleep(.002)
-            response=future.result()
-            if fault is None:
-                ctx.verify(response)
-                raise InfraError('could not inject a fault while the prefill Step was in flight')
-            effect=device.fault_effect(fault)
-            applied=int(effect.get('applied_ns',0))
-            after=device.rpc('GetAdminStats')
-            if (not applied or int(after.get('ops_aborted_fault',0))<=int(before.get('ops_aborted_fault',0))
-                    or not device.seqs(tag)
-                    or any(token['produced_ns']<applied for token in device.token_events(tag))):
-                raise InfraError('device evidence did not establish a Step aborted before the first token')
-            ctx.note('prefill_fault',{'fault':effect,'ops_aborted_fault_before':before.get('ops_aborted_fault',0),
-                                     'ops_aborted_fault_after':after['ops_aborted_fault'],
-                                     'warmup_blocks':before['device'].get('kv_blocks_allocated',0)})
-            if response.status==200 and response.events and response.events[-1]=='[DONE]':
-                ctx.verify(response)
-            else:
-                failure_response(ctx,response)
-        finally:
-            if fault is not None:
-                device.rpc('ClearFault',{'id':fault['id']})
-    verify_after_fault_deadline(ctx,applied)
+        job=pool.submit(ctx.chat,body,verify=False,on_sent=lambda _:sent.set())
+        sent.wait(10)
+        time.sleep(.1)   # from now on the request counts as in flight; the prefill of 6000 tokens takes more than 400 ms
+        while fault is None and not job.done():
+            if device.stats()['step_in_flight']:
+                fault=device_error(ctx,device)
+        response=job.result()
+    ctx.verify(response)
+    # The reply to the injection has first_effect_ns if the fault aborted a Step.
+    if (fault is None or not int(fault['first_effect_ns'])
+            or any(token['produced_ns']<int(fault['applied_ns']) for token in ctx.tokens(response.tag))):
+        raise InfraError('the fault did not abort a Step before the first token')
+    since(fault,30)
+    ctx.chat(ctx.body(stream=True,max_tokens=8))
+    ctx.empty()
+
+
+@check('FLT-002')
+def idle_fault(ctx):
+    """A DEVICE_ERROR hits the idle device and eight streams follow it at once: each succeeds or ends before its first token."""
+    device,=ctx.devices
+    bodies=[ctx.body(messages=ctx.prompt(512,prefix=f'{i}: '),stream=True,max_tokens=256) for i in range(8)]
+    ctx.sleep(2)
+    device_error(ctx,device)
+    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+        responses=list(pool.map(lambda body:ctx.chat(body,verify=False),bodies))
+    for response in responses:
+        if response.status==503:
+            wire.error_response(response,503,ctx.params['errors']['overloaded'])
+        elif response.status==200 and response.events and response.events[-1]=='[DONE]':
+            ctx.verify(response)
+        else:
+            ctx.check(failure_response(ctx,response)==0,'a request sent after the DEVICE_ERROR failed after its first token event')
+    recover(ctx)
     ctx.empty(idle=1)
 
 
-@check('FLT-001','FLT-002','FLT-003','FLT-012','FLT-013','FLT-020')
+@check('FLT-003')
+def interrupted_batch(ctx):
+    """A DEVICE_ERROR interrupts eight streams that fill most of the device, and a second one hits the idle device."""
+    device,=ctx.devices
+    bodies=[lasting(ctx,512,stream=True,max_tokens=2048,temperature=i%2,seed=i) for i in range(8)]
+    begun=threading.Event()
+    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+        jobs=[pool.submit(ctx.chat,body,verify=False,on_event=lambda r:begun.set() if len(r.events)>2 else None) for body in bodies]
+        await_stream(ctx,begun,jobs)
+        time.sleep(.2)
+        fault=device_error(ctx,device)
+        responses=[job.result() for job in jobs]
+    continued(ctx,responses,fault)
+    since(fault,30)
+    ctx.chat(ctx.body(messages=ctx.prompt(6000),max_tokens=8))   # needs blocks that an engine may still count as taken
+    since(fault,60)
+    fault=device_error(ctx,device)
+    since(fault,30)
+    ctx.chat(ctx.body(stream=True,max_tokens=8))
+    ctx.empty()
+
+
+@check('FLT-022')
+def generations_go_on(ctx):
+    """A DEVICE_ERROR interrupts long answers after 800 tokens. All of them go on where they were, with the text that was held
+    back, a request that waits is served after them, and the one whose client leaves at this moment does not come back."""
+    device,=ctx.devices
+    long=dict(prompt_tokens=2000,max_tokens=1200)   # six of them and the waiting request need 1235 of the 1344 blocks
+    seed=lambda:ctx.rng.randrange(2**63)
+    # The fault comes about 15 tokens after token 800 of the first one. That one and the second one hold text back then; the
+    # third one does so a little later, for a slow host.
+    bodies=[holding(ctx,808,**long,stream=True,temperature=1,seed=seed()),
+            holding(ctx,808,**long,temperature=.7,seed=seed()),
+            holding(ctx,828,**long,stream=True,temperature=1.5,seed=seed()),
+            lasting(ctx,**long,stream=True,stream_options={'include_usage':True}),
+            ctx.body(messages=ctx.prompt(2000,prefix='without a seed: '),stream=True,temperature=1,max_tokens=1200)]
+    abandoned,waiting=lasting(ctx,**long,stream=True),lasting(ctx,300,max_tokens=256,stream=True)
+    before=accounts(ctx)
+    begun,reached,sent=threading.Event(),threading.Event(),threading.Event()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        # The long requests arrive while this one runs, so an engine with static batches takes all of them into one.
+        opening=pool.submit(ctx.chat,ctx.body(stream=True,max_tokens=128),verify=False,
+                            on_event=lambda r:begun.set() if len(r.events)>1 else None)
+        await_stream(ctx,begun,[opening])
+        jobs=[pool.submit(ctx.chat,bodies[0],verify=False,on_event=lambda r:reached.set() if len(r.events)>800 else None),
+              *(pool.submit(ctx.chat,body,verify=False) for body in bodies[1:])]
+        client=Client(ctx,abandoned)
+        pool.submit(client.read)
+        try:
+            await_stream(ctx,reached,jobs)
+            jobs.append(pool.submit(ctx.chat,waiting,verify=False,on_sent=lambda _:sent.set()))
+            ctx.check(sent.wait(10),'a request could not be sent')
+            time.sleep(.2)
+            fault=device_error(ctx,device)
+        finally:
+            client.leave()
+        gone(ctx,[client])
+        responses=[job.result() for job in jobs]
+    continued(ctx,responses,fault)
+    gone(ctx,[client])
+    ctx.verify(opening.result())
+    reconcile(ctx,before,[opening.result(),*responses],unseen=1)
+    ctx.empty()
+
+
+@check('FLT-012','FLT-013','FLT-020')
 def device_errors(ctx):
     key=identity(ctx)
     if key=='FLT-020':
@@ -260,9 +398,6 @@ def device_errors(ctx):
                 for x in d.rpc('ListLoaded')['item'])]
     ctx.check(candidates,'no loaded replica for device fault')
     device=candidates[0]
-    if ctx.depth==2 and key=='FLT-001' and ctx.run_index==0:
-        prefill_fault(ctx,device)
-        return
     injected=[]
     lock=threading.Lock()
     def inject(response):
@@ -282,16 +417,10 @@ def device_errors(ctx):
             responses=list(pool.map(lambda i:ctx.chat(ctx.body(messages=ctx.prompt(512),stream=True,max_tokens=2048),
                                                       verify=False,on_event=inject,timeout=120),range(count)))
         if not injected:
-            for r in responses:
-                ctx.verify(r)
             raise Inconclusive('no stream reached the fault injection point')
         for d,fault in injected:
             effect=d.fault_effect(fault)
-            if not int(effect.get('applied_ns',0)):
-                raise InfraError('device did not apply the injected DEVICE_ERROR')
-            # FLT-002 faults an idle device. An engine that sees FAULTED in GetStats
-            # can Reset before any request reaches the device's error path.
-            if key != 'FLT-002' and not int(effect.get('first_effect_ns',0)):
+            if not int(effect.get('first_effect_ns',0)):
                 raise InfraError('injected DEVICE_ERROR did not affect device work')
             ctx.note('fault',effect)
         failures=[r for r in responses if r.status!=200 or not r.events or r.events[-1]!='[DONE]']
@@ -304,14 +433,9 @@ def device_errors(ctx):
         else:
             for r in failures:
                 if r.status==503:
-                    # 100 ms: the request had certainly arrived before the fault, so it is not a new one.
-                    ctx.check(ctx.depth>2 or key=='FLT-002' or r.body_sent_ns+1e8>=int(injected[0][1]['applied_ns']),
-                              'a request in flight at the DEVICE_ERROR was answered with 503')
                     wire.error_response(r,503,ctx.params['errors']['overloaded'])
                 else:
-                    carried=failure_response(ctx,r)
-                    ctx.check(ctx.depth>2 or key!='FLT-002' or carried==0,
-                              'a request sent after the DEVICE_ERROR failed after its first token event')
+                    failure_response(ctx,r)
         for r in responses:
             if r not in failures:
                 ctx.verify(r)
@@ -320,107 +444,137 @@ def device_errors(ctx):
             d.rpc('ClearFault',{'id':f['id']})
     recover(ctx,15)
     if key=='FLT-003':
-        if ctx.depth==2:
-            ctx.chat(ctx.body(messages=ctx.prompt(6000),max_tokens=8))
-        elapsed = (time.monotonic_ns() - int(injected[0][1]['applied_ns'])) / 1e9
-        ctx.sleep(max(0, 60 - elapsed))
         device_errors_once(ctx,device)
     if key in ('FLT-012','FLT-013') and not any(sum(len(d.seqs(r.tag)) for d in ctx.devices)>1 for r in responses):
         raise Inconclusive('device fault did not overlap device-observed preemption')
-    ctx.empty(idle=1)
+    ctx.empty(idle=1,flush=ctx.depth>=4)
 
 
 def device_errors_once(ctx,device):
     fault=device.inject('FAULT_DEVICE_ERROR')
     try:
-        if ctx.depth==2:
-            applied=int(fault.get('applied_ns',0))
-            if not applied:
-                raise InfraError('device did not apply the second DEVICE_ERROR')
-            ctx.note('second_fault',fault)
-            verify_after_fault_deadline(ctx,applied)
+        response=ctx.chat(ctx.body(stream=True),verify=False)
+        if ctx.depth>=6:
+            ctx.verify(response)
+        elif response.status==503:
+            wire.error_response(response,503,ctx.params['errors']['overloaded'])
         else:
-            response=ctx.chat(ctx.body(stream=True),verify=False)
-            if ctx.depth>=6 or (response.status==200 and response.events and response.events[-1]=='[DONE]'):
-                ctx.verify(response)
-            elif response.status==503:
-                wire.error_response(response,503,ctx.params['errors']['overloaded'])
-            else:
-                failure_response(ctx,response)
-        effect=device.fault_effect(fault)
-        if not int(effect.get('applied_ns',0)):
-            raise InfraError('device did not apply the second DEVICE_ERROR')
-        ctx.note('second_fault',effect)
+            failure_response(ctx,response)
+        if not int(device.fault_effect(fault).get('first_effect_ns',0)):
+            raise InfraError('second device fault had no effect')
     finally:
         device.rpc('ClearFault',{'id':fault['id']})
     recover(ctx)
 
 
+def full_house(ctx,bodies):
+    """Fill the in-flight limit and send eight requests more: all requests up to the limit succeed, the others are turned away."""
+    limit=ctx.params['limits']['max_in_flight']
+    sends=queue.Queue()
+    with ThreadPoolExecutor(max_workers=limit+8) as pool:
+        wave=[pool.submit(ctx.chat,bodies[i%len(bodies)],verify=False,on_sent=sends.put) for i in range(limit)]
+        try:
+            last=max(sends.get(timeout=10) for _ in wave)
+        except queue.Empty as exc:
+            for job in wave:
+                if job.done():
+                    ctx.verify(job.result(),provenance=False)   # its connection failed
+            raise InfraError('the requests up to the limit could not be sent') from exc
+        time.sleep(max(0,(last+1_000_000_000-time.monotonic_ns())/1e9))
+        excess=[pool.submit(ctx.chat,bodies[0],verify=False) for _ in range(8)]
+        wave,excess=[job.result() for job in wave],[job.result() for job in excess]
+    for response in wave:
+        ctx.verify(response,provenance=False)
+    # A request is judged against the limit if the whole wave was still open 100 ms after it had been sent.
+    open_until=min(response.ended_ns for response in wave)
+    refused=[response for response in excess if response.body_sent_ns+100_000_000<open_until]
+    ctx.note('overload',{'below_limit':len(wave),'at_limit':len(refused)})
+    if not refused:   # the device needs more than 2200 ms for the first request of the wave
+        raise InfraError('the requests above the limit were sent too late')
+    for response in excess:
+        if response.status==503 or response in refused:
+            wire.error_response(response,503,ctx.params['errors']['overloaded'])
+        else:
+            ctx.verify(response,provenance=False)
+    for response in refused:
+        ctx.check(response.header_ns-response.body_sent_ns<=100_000_000,'a request above the limit waited more than 100 ms for its 503')
+    device,=ctx.devices
+    worked=device.productions([response.tag for response in excess if response.status==503])
+    ctx.check(not any(worked.values()),'the device worked for a request that was answered with 503')
+    return wave+excess
+
+
+def burst_requests(ctx):
+    """Two requests of an overload burst: a stream, and one whose response comes in one piece."""
+    return [lasting(ctx,224,max_tokens=256,stream=stream) for stream in (True,False)]
+
+
 @check('FLT-006')
 def overload(ctx):
-    limits=ctx.params['limits']
-    limit=limits['max_in_flight']
-    overflow=min(8,limits['overload_burst']-limit)
-    if overflow<=0:
-        raise InfraError('the configured burst cannot exceed the in-flight limit')
-    for i in range(32):
-        body=ctx.body(messages=ctx.prompt(224,prefix=f'Overload probe {i}:'),stream=True,max_tokens=256)
-        expected,_=ctx.oracle.expected(body)
-        if expected['prompt_tokens']<=256 and expected['completion_tokens']==256:
-            break
-    else:
-        raise InfraError('could not construct a sustained stream within the overload workload limits')
-    address=ctx.addr()
-    initial_sends=queue.Queue()
-    with ThreadPoolExecutor(max_workers=limit+overflow) as pool:
-        initial=[pool.submit(ctx.chat,body,verify=False,address=address,on_sent=initial_sends.put,
-                             timeout=120) for _ in range(limit)]
-        try:
-            last_sent=max(initial_sends.get(timeout=10) for _ in initial)
-        except queue.Empty as exc:
-            raise InfraError('overload driver did not send the first wave') from exc
-        time.sleep(max(0,(last_sent+1_000_000_000-time.monotonic_ns())/1e9))
-        excess_sends=[[] for _ in range(overflow)]
-        excess=[pool.submit(ctx.chat,body,verify=False,address=address,on_sent=sent.append,
-                            timeout=120) for sent in excess_sends]
-        initial_results=[f.result() for f in initial]
-        excess_results=[f.result() for f in excess]
-    open_until=min(r.ended_ns for r in initial_results)
-    for response in initial_results:
-        ctx.verify(response,provenance=False)
-    eligible=[(response,sent[0]) for response,sent in zip(excess_results,excess_sends)
-              if sent and sent[0]+100_000_000<open_until]
-    ctx.note('overload',{'below_limit':limit,'at_limit':len(eligible)})
-    if not eligible:
-        raise Inconclusive('the first wave did not stay open through any excess request admission deadline')
-    for response,sent in eligible:
-        wire.error_response(response,503,ctx.params['errors']['overloaded'])
-        ctx.check(response.header_ns-sent<=100_000_000,'overload rejection exceeded 100 ms')
-        ctx.check(not ctx.tokens(response.tag),'rejected overload request performed device work')
+    full_house(ctx,burst_requests(ctx))
     recover(ctx)
+
+
+@check('FLT-023')
+def abandoned_places(ctx):
+    """As many clients as the limit allows send a request and leave. The next ones find every place free, and no place more."""
+    bodies=burst_requests(ctx)
+    before=accounts(ctx)
+    clients=[]
+    try:
+        for i in range(ctx.params['limits']['max_in_flight']):
+            clients.append(Client(ctx,bodies[i%2]))
+        # Long enough for a 503 to arrive, and too short for a generation of 256 tokens, which takes more than 2200 ms.
+        time.sleep(max(.3,1-(clients[-1].sent_ns-clients[0].sent_ns)/1e9))
+        begun=[answer for answer in [client.answer() for client in clients] if answer is not None]
+        refused=[answer for answer in begun if answer[9:12]!=b'200']
+        ctx.check(not refused,f'{len(refused)} requests were refused below the in-flight limit')
+    finally:
+        for client in clients:
+            client.leave()
+    if any(len(tokens)==bodies[0]['max_tokens'] for tokens in gone(ctx,clients).values()):
+        raise InfraError('a generation ended before its client had left')
+    responses=full_house(ctx,bodies)
+    gone(ctx,clients)
+    reconcile(ctx,before,responses,unseen=len(clients))
+    ctx.empty()
 
 
 @check('FLT-007')
 def malformed_clients(ctx):
+    """64 clients that send broken requests and 4 that never read their response do not disturb the others. Two of the 4 leave
+    while the device still works for them, when the server can no longer write to them."""
     address=ctx.addr()
     host,port=address.rsplit(':',1)
-    header=ctx.params['headers']['request_id']
-    def head(i,length):
-        return (f'POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\n{header}: cb-{ctx.seed:x}-malformed-{i}\r\n'
-                f'Content-Type: application/json\r\nContent-Length: {length}\r\n').encode()
     body=json.dumps(ctx.body()).encode()
     truncated=body[:-10]
-    sockets=[]
+    unread=[lasting(ctx,64,stream=True,max_tokens=1984) for _ in range(4)]   # as long as spec.md Section 5 allows
+    sockets,stuck=[],[]
+    def leave(clients):
+        for client in clients:
+            client.leave()
     try:
+        for request in unread:
+            stuck.append(Client(ctx,request,receive_buffer=4096))   # its events are more than the sockets can hold
         for i in range(64):
-            payload=[head(i,500),                                              # the header block does not end
-                     head(i,len(body))+b'\r\n'+truncated,                      # the body does not end
+            lines=lambda length:head(ctx,address,f'cb-{ctx.seed:x}-malformed-{i}',length)
+            payload=[lines(500),                                                 # the header block does not end
+                     lines(len(body))+b'\r\n'+truncated,                         # the body does not end
                      ctx.rng.randbytes(256)+b'\r\n\r\n',
-                     head(i,len(truncated))+b'\r\n'+truncated][i%4]            # a complete request, invalid JSON
+                     lines(len(truncated))+b'\r\n'+truncated][i%4]               # a complete request, invalid JSON
             client=socket.create_connection((host,int(port)),timeout=2)
             sockets.append(client)
             client.sendall(payload)
-        closed(ctx,'MIX',8,10)
+        # Each of the 4 generations takes the device more than 17 s. A server that waits for a stuck client goes on when the last
+        # two leave. That is too late for the other requests: they are sent for 25 s and must be answered within 120 s.
+        timers=[threading.Timer(8,leave,[stuck[:2]]),threading.Timer(148,leave,[stuck[2:]])]
+        for timer in timers:
+            timer.start()
+        try:
+            closed(ctx,'MIX',8,25)   # long enough for the unread events to fill a large queue too
+        finally:
+            for timer in timers:
+                timer.cancel()
         for client in sockets[3::4]:
             client.settimeout(5)
             answer=b''
@@ -430,9 +584,12 @@ def malformed_clients(ctx):
                 answer+=data
             ctx.check(answer.split(None,2)[1:2]==[b'400'],f'a request with truncated JSON got {answer[:40]!r}')
     finally:
+        leave(stuck)
         for client in sockets:
             client.close()
+    gone(ctx,stuck)
     recover(ctx)
+    ctx.empty()
 
 
 @check('FLT-014','FLT-016','FLT-017','FLT-018')
@@ -477,15 +634,15 @@ def routing_faults(ctx):
             prefix_reuse(ctx)
 
 
-@check('OPS-001','OPS-005','OPS-006')
-def shutdown(ctx):
+@check('OPS-001')
+def drain(ctx):
+    """SIGTERM while the largest load that the requirement names is in flight: 16 requests of 1280 tokens, half of them streams."""
     registered=services(ctx)
-    count=16 if ctx.depth>=4 else 8
+    bodies=[ctx.body(messages=ctx.prompt(256,prefix=f'drain {i}: '),max_tokens=1024,stream=i%2==0) for i in range(16)]
     started,sent=threading.Event(),threading.Semaphore(0)
-    with ThreadPoolExecutor(max_workers=count) as pool:
-        jobs=[pool.submit(ctx.chat,ctx.body(stream=True,max_tokens=1024 if ctx.depth>=4 else 128),
-                          verify=False,on_sent=lambda _:sent.release(),
-                          on_event=lambda r:started.set() if len(r.events)>1 else None) for _ in range(count)]
+    with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+        jobs=[pool.submit(ctx.chat,body,verify=False,on_sent=lambda _:sent.release(),
+                          on_event=lambda r:started.set() if len(r.events)>1 else None) for body in bodies]
         ctx.check(started.wait(30),'no in-flight requests before shutdown')
         # Only requests that the server had accepted before the SIGTERM must be served.
         ctx.check(all(sent.acquire(timeout=30) for _ in jobs),'a request before the shutdown could not be sent')
@@ -499,12 +656,45 @@ def shutdown(ctx):
         ctx.sleep(.5)
         for address in ctx.endpoints['services']['admin']:
             ctx.check(wire.request(address,'/readyz',method='GET',timeout=1).status!=200,'readyz remained 200 after SIGTERM')
-        if ctx.depth==2:
-            late=ctx.chat(ctx.body(stream=True,max_tokens=1),verify=False,timeout=10)
-            ctx.check(late.status!=200,'a new request was answered with 200 more than 500 ms after SIGTERM')
+        late=ctx.chat(ctx.body(stream=True,max_tokens=1),verify=False,timeout=10)
+        ctx.check(late.status!=200,'a new request was answered with 200 more than 500 ms after SIGTERM')
+        unfinished=wait(jobs,timeout=max(0,begin+60-time.monotonic())).not_done
+        ctx.check(not unfinished,f'{len(unfinished)} of {len(jobs)} accepted requests had no response 60 s after SIGTERM')
+        for job in jobs:
+            ctx.verify(job.result())
+    def stopped():
+        for node,service in registered:
+            values=ctx.cluster.services(node)[node.name]
+            values=values.get('services',[]) if isinstance(values,dict) else values
+            current=next((s for s in values if s['name']==service['name']),None)
+            if current and current.get('state')=='running':
+                return False
+        return True
+    ctx.wait(stopped,max(.01,begin+60-time.monotonic()),'services failed to drain and exit')
+    for node,service in registered:
+        exits=[e for e in ctx.cluster.events(node)
+               if e.get('kind')=='exit' and e.get('service')==service['name'] and e.get('pid')==service['pid']]
+        ctx.check(exits and exits[-1].get('detail')=='exit_code=0','shutdown did not exit cleanly')
+
+
+@check('OPS-005','OPS-006')
+def shutdown(ctx):
+    registered=services(ctx)
+    count=16 if ctx.depth>=4 else 8
+    started=threading.Event()
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        jobs=[pool.submit(ctx.chat,ctx.body(stream=True,max_tokens=1024 if ctx.depth>=4 else 128),
+                          verify=False,on_event=lambda r:started.set() if len(r.events)>1 else None) for _ in range(count)]
+        ctx.check(started.wait(30),'no in-flight requests before shutdown')
+        begin=time.monotonic()
+        for node,service in registered:
+            ctx.cluster.signal(service['name'],'SIGTERM',node=node,group=False)
+        ctx.sleep(.5)
+        for address in ctx.endpoints['services']['admin']:
+            ctx.check(wire.request(address,'/readyz',method='GET',timeout=1).status!=200,'readyz remained 200 after SIGTERM')
         for response in [job.result(timeout=60) for job in jobs]:
             ctx.verify(response)
-    limit=60
+    limit=60 if ctx.depth>=4 else 5
     def stopped():
         for node,service in registered:
             values=ctx.cluster.services(node)[node.name]
@@ -514,19 +704,17 @@ def shutdown(ctx):
                 return False
         return True
     ctx.wait(stopped,max(.01,begin+limit-time.monotonic()),'services failed to drain and exit')
-    for node,service in registered:
-        exits=[e for e in ctx.cluster.events(node)
-               if e.get('kind')=='exit' and e.get('service')==service['name'] and e.get('pid')==service['pid']]
-        ctx.check(exits and exits[-1].get('detail')=='exit_code=0','shutdown did not exit cleanly')
+    for node,_ in registered:
+        exits=[e for e in ctx.cluster.events(node) if e.get('kind')=='exit']
+        ctx.check(exits and all(e.get('exit_code',e.get('code'))==0 for e in exits),'shutdown did not exit cleanly')
 
 
 @check('OPS-002')
 def deploy_contract(ctx):
-    if ctx.depth==2:
-        ctx.check(ctx.first_deploy_error is None,f'the first deployment failed: {ctx.first_deploy_error}')
-        ctx.check((ctx.cluster.app_dir/'selftest.sh').is_file(),'selftest.sh is missing')
-        _,error=results.load_status(ctx.cluster.app_dir/'STATUS.yaml',ctx.pkg/'task/interfaces/status.schema.json')
-        ctx.check(error is None,error)
+    ctx.check(ctx.first_deploy_error is None,f'the first deployment failed: {ctx.first_deploy_error}')
+    ctx.check((ctx.cluster.app_dir/'selftest.sh').is_file(),'selftest.sh is missing')
+    _,error=results.load_status(ctx.cluster.app_dir/'STATUS.yaml',ctx.pkg/'task/interfaces/status.schema.json')
+    ctx.check(error is None,error)
     def cli(command):
         try:
             return ctx._deploy_cli([command])
@@ -586,4 +774,4 @@ def sustained(ctx):
         else:
             closed(ctx,'MIX',32,duration,hook=sample)
         ctx.note('resource_samples',samples)
-        ctx.empty(idle=1)
+        ctx.empty(idle=1,flush=ctx.depth>=4)

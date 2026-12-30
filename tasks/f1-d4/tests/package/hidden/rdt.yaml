@@ -167,20 +167,20 @@ coupling_edges:
      inherited: true, reqs: [REQ-F1-SLO-003, REQ-F1-SNP-002]}
   - {trap: F1-D3:T9, between: [root/ops, root/replica/catchup/snapshot], kind: observability contract,
      inherited: true, reqs: [REQ-F1-SNP-004]}
-  # --- new at F1-D4 (spec §4.3 trap list)
+  # Replication and membership constraints
   - trap: F1-D4:T3
     between: [root/proto, root/replica/consensus/replication]
     kind: consistency
     constraint: >-
-      a read is answered only from state that is linearizable at its arrival: on the leader after a
-      round confirming its leadership, never from a member's own applied state alone
+      every successful read must reflect a legal state between invocation and completion,
+      including reads served by followers and by a former leader after a pause
     reqs: [REQ-F1-REP-001, REQ-F1-REP-006]
   - trap: F1-D4:T2
     between: [root/proto, root/replica/fsm/sessions]
     kind: idempotence
     constraint: >-
-      a repeated (ClientId, Seq) write takes effect once and is answered with the first result,
-      across leader changes and restarts; beyond the retention window SESSION_EXPIRED
+      a retry of an executed session write returns the retained result across leadership changes
+      and restarts. Retention runs from the latest newly executed session write (KVP Section 1.9).
     reqs: [REQ-F1-REP-007]
   - trap: F1-D4:T14
     between: [root/replica/fsm/sessions, root/replica/catchup/snapshot]
@@ -215,7 +215,7 @@ coupling_edges:
       the log is truncated behind snapshots on every member, also while a member is down, so each
       data volume stays within 3 x used bytes + 512 MiB
     reqs: [REQ-F1-SNP-006]
-deliberate_blanks:   # spec §2.3 R5: hidden tests check invariants only, never these choices
+deliberate_blanks:
   design_freedom:
     - consensus algorithm and its timeouts
     - which nodes execute which operations, and whether non-leaders forward requests

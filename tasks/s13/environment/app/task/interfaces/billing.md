@@ -63,7 +63,9 @@ Rows are sums over the charged units; values are JSON integers and may exceed 2^
 visible in the usage API within 5 s of their acknowledgement. The router reports usage promptly: the
 unit of a finished request is in the usage and records APIs within 5 s of the end of the request while
 the billing service is up. Events the router could not deliver because the service was down are
-delivered after its restart. The ingest, usage and records APIs answer every request within 10 s.
+delivered after its restart. They also survive SIGKILL of the router: once both services are ready
+again, the unit of every request that had ended before the kill is in both APIs within 10 s, charged
+once. The ingest, usage and records APIs answer every request within 10 s.
 
 ## 4. Records API
 

@@ -5,6 +5,7 @@ package state
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -17,8 +18,8 @@ import (
 // ChunkSize is fixed for the lifetime of a cluster.
 const ChunkSize uint64 = 4 << 20
 
-// Object layout states. The prototype only ever writes REPLICATED, ENCODING and
-// REPLICAS_RECLAIMED; the remaining names are reserved for the finished migration.
+// Object layout states (meta-api.md section 5.1). Gone never becomes visible: it drops an
+// object whose containers have been deleted.
 const (
 	Replicated        = "REPLICATED"
 	Encoding          = "ENCODING"
@@ -49,16 +50,18 @@ type Stripe struct {
 
 // Object is an immutable committed blob.
 type Object struct {
-	ID                uint64
-	Key               string
-	Version           uint64
-	Size              uint64
-	State             string
-	Chunks            []Chunk
-	Stripes           []Stripe
-	LayoutEpoch       uint64
-	Live              bool
-	CommittedMS       int64
+	ID          uint64
+	Key         string
+	Version     uint64
+	Size        uint64
+	State       string
+	Chunks      []Chunk
+	Stripes     []Stripe
+	LayoutEpoch uint64
+	Live        bool
+	CommittedMS int64
+	EncodingMS  int64 // start of the current ENCODING attempt
+	RollbackMS  int64 // end of the last rollback
 	// The copy made by a client upload starts at cycle zero. A completed
 	// rehydration adopts the committed generation of stripe zero. Cleanup
 	// can still be outstanding for a different cycle of this same object.
@@ -67,7 +70,6 @@ type Object struct {
 	ReplicaReclaimLSN uint64
 	RetiredReplicas   [][]string
 	RetiredStripes    []Stripe
-	RollbackMS        int64
 	RestoreReplicas   [][]string
 	PendingMove       *ReplicaMove
 }
@@ -81,6 +83,37 @@ func (o *Object) RestoreCycle() uint32 {
 		}
 	}
 	return 0
+}
+
+// HasReplica reports whether the layout names a replica container: a current or planned
+// copy, or one whose deletion is still being driven by the scheduler.
+func (o *Object) HasReplica(node string, index, cycle uint32) bool {
+	i := int(index)
+	if i >= len(o.Chunks) {
+		return false
+	}
+	if cycle == o.ReplicaCycle {
+		if slices.Contains(o.Chunks[i].Replicas, node) {
+			return true
+		}
+		if move := o.PendingMove; move != nil && move.Index == index && move.Target == node {
+			return true
+		}
+	}
+	return i < len(o.RestoreReplicas) && cycle == o.RestoreCycle() && slices.Contains(o.RestoreReplicas[i], node) ||
+		i < len(o.RetiredReplicas) && cycle == o.RetiredCycle && slices.Contains(o.RetiredReplicas[i], node)
+}
+
+// HasFragment is HasReplica for a fragment container.
+func (o *Object) HasFragment(node string, stripe, generation, position uint32) bool {
+	for _, list := range [][]Stripe{o.Stripes, o.RetiredStripes} {
+		for _, st := range list {
+			if st.Index == stripe && st.Generation == generation && int(position) < len(st.Nodes) && st.Nodes[position] == node {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (o *Object) clone() *Object {
@@ -121,6 +154,7 @@ type Upload struct {
 	Size      uint64
 	Token     string
 	Plan      []ChunkPlan
+	BegunMS   int64
 	Committed bool
 	Version   uint64
 }
@@ -138,6 +172,7 @@ type State struct {
 	keys       map[string]KeyEntry
 	objects    map[uint64]*Object
 	uploads    map[uint64]*Upload
+	open       map[uint64]uint64 // object id reserved by an uncommitted upload -> upload id
 	tokens     map[string]uint64
 	delTokens  map[string]Delete
 	nodes      map[string]string
@@ -157,6 +192,7 @@ func New() *State {
 		keys:       map[string]KeyEntry{},
 		objects:    map[uint64]*Object{},
 		uploads:    map[uint64]*Upload{},
+		open:       map[uint64]uint64{},
 		tokens:     map[string]uint64{},
 		delTokens:  map[string]Delete{},
 		nodes:      map[string]string{},
@@ -175,7 +211,7 @@ func (s *State) Reset(log *wal.Log) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.keys, s.objects, s.uploads = next.keys, next.objects, next.uploads
+	s.keys, s.objects, s.uploads, s.open = next.keys, next.objects, next.uploads, next.open
 	s.tokens, s.delTokens, s.nodes = next.tokens, next.delTokens, next.nodes
 	s.epoch, s.holder, s.applied = next.epoch, next.holder, next.applied
 	s.nextObject, s.nextUpload = next.nextObject, next.nextUpload
@@ -183,12 +219,16 @@ func (s *State) Reset(log *wal.Log) error {
 	return nil
 }
 
-// Apply folds one WAL record into the state. Records at or below the applied LSN are ignored.
+// Apply folds one WAL record into the state. Records at or below the applied LSN are
+// ignored; a gap or a record that cannot be applied is an error, never skipped.
 func (s *State) Apply(rec wal.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if rec.LSN <= s.applied {
 		return nil
+	}
+	if rec.LSN != s.applied+1 {
+		return fmt.Errorf("apply lsn %d after %d", rec.LSN, s.applied)
 	}
 	var err error
 	switch rec.Type {
@@ -250,10 +290,13 @@ func (s *State) Apply(rec wal.Record) error {
 		if err = json.Unmarshal(rec.Body, &b); err == nil && b.Epoch > s.epoch {
 			s.epoch, s.holder = b.Epoch, b.Holder
 		}
+	case RecUploadExpire:
+		var b UploadExpire
+		if err = json.Unmarshal(rec.Body, &b); err == nil {
+			s.applyUploadExpire(b.UploadID)
+		}
 	default:
-		// Records written by newer primaries are skipped so that a standby keeps
-		// replicating during a rolling upgrade instead of stopping at the first
-		// record type it does not know.
+		err = errors.New("unknown record type")
 	}
 	if err != nil {
 		return fmt.Errorf("apply lsn %d type %d: %w", rec.LSN, rec.Type, err)
@@ -263,7 +306,9 @@ func (s *State) Apply(rec wal.Record) error {
 }
 
 func (s *State) applyUploadBegin(b UploadBegin) {
-	s.uploads[b.UploadID] = &Upload{ID: b.UploadID, ObjectID: b.ObjectID, Key: b.Key, Size: b.Size, Token: b.Token, Plan: b.Chunks}
+	s.uploads[b.UploadID] = &Upload{ID: b.UploadID, ObjectID: b.ObjectID, Key: b.Key, Size: b.Size, Token: b.Token,
+		Plan: b.Chunks, BegunMS: b.AtMS}
+	s.open[b.ObjectID] = b.UploadID
 	s.tokens[b.Token] = b.UploadID
 	if b.UploadID >= s.nextUpload {
 		s.nextUpload = b.UploadID + 1
@@ -292,10 +337,23 @@ func (s *State) applyCommit(b Commit) error {
 			Replicas: append([]string(nil), p.Replicas...)})
 	}
 	s.objects[obj.ID] = obj
+	delete(s.open, obj.ID)
 	up.Committed, up.Version = true, b.Version
 	s.retire(up.Key)
 	s.keys[up.Key] = KeyEntry{Version: b.Version, ObjectID: obj.ID}
 	return nil
+}
+
+func (s *State) applyUploadExpire(id uint64) {
+	up := s.uploads[id]
+	if up == nil || up.Committed {
+		return
+	}
+	delete(s.uploads, id)
+	delete(s.open, up.ObjectID)
+	if s.tokens[up.Token] == id {
+		delete(s.tokens, up.Token)
+	}
 }
 
 func (s *State) applyDelete(b Delete) {
@@ -394,6 +452,9 @@ func (s *State) applyLayout(b LayoutSet, lsn uint64) {
 		}
 		s.migrated += obj.Size
 	}
+	if b.State == Encoding && obj.State != Encoding {
+		obj.EncodingMS = b.AtMS
+	}
 	obj.State = b.State
 	if b.Stripes != nil {
 		obj.Stripes = nil
@@ -454,10 +515,58 @@ func (s *State) Upload(id uint64) (Upload, bool) {
 	return copyUpload(up), true
 }
 
+// StaleUploads lists the uncommitted uploads begun at or before the cutoff.
+func (s *State) StaleUploads(cutoffMS int64) []uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []uint64
+	for _, id := range s.open {
+		if s.uploads[id].BegunMS <= cutoffMS {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Forgotten reports whether an object id was allocated once and nothing refers to it any
+// more: its upload expired or its object was collected.
+func (s *State) Forgotten(id uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, open := s.open[id]
+	return id >= FirstObjectID && id < s.nextObject && !open && s.objects[id] == nil
+}
+
+// ErasureCoded reports whether any object has, or may still have, fragments.
+func (s *State) ErasureCoded() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, obj := range s.objects {
+		if obj.State != Replicated || len(obj.RetiredStripes) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func copyUpload(up *Upload) Upload {
 	c := *up
 	c.Plan = append([]ChunkPlan(nil), up.Plan...)
 	return c
+}
+
+// Current returns the object a key names, or nil if it names none, and the version of the
+// key. Both belong to the same moment.
+func (s *State) Current(key string) (*Object, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry := s.keys[key]
+	obj := s.objects[entry.ObjectID]
+	if entry.Deleted || obj == nil {
+		return nil, entry.Version
+	}
+	return obj.clone(), entry.Version
 }
 
 // Key returns the current entry of a key.
@@ -485,6 +594,16 @@ func (s *State) Object(id uint64) (*Object, bool) {
 		return nil, false
 	}
 	return obj.clone(), true
+}
+
+// LayoutEpoch returns the layout epoch of an object, or 0 if it does not exist.
+func (s *State) LayoutEpoch(id uint64) uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if obj := s.objects[id]; obj != nil {
+		return obj.LayoutEpoch
+	}
+	return 0
 }
 
 // Objects returns copies of every known object ordered by id.

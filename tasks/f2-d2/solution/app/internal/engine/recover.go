@@ -12,6 +12,9 @@ import (
 	pb "f2ref/internal/pb"
 )
 
+// maxStalls is how many device failures in a row a job may see without getting a token in between.
+const maxStalls = 3
+
 // startup is the start-up sequence, run once by the engine goroutine after the HTTP listeners are up:
 // GetDeviceInfo (the handshake; the socket may not be there yet), Reset, the model (LoadModel when it is not loaded; the call
 // blocks for the load time), and the parameters of the device. Only then does the engine accept jobs.
@@ -204,9 +207,8 @@ func orDefault(v, def int) int {
 	return v
 }
 
-// onFailure is the way a failed device call ends: whatever the engine believes about the device is wrong or lost. The jobs that
-// were in a Step that was sent fail; the jobs that no Step included go back to the head of the queue; the engine recovers
-// (Reset) in the next round. An unexpected failure (an engine bug, or a transport error) is logged as an error with the details.
+// onFailure is the way a failed device call ends: whatever the engine believes about the device is wrong or lost, and the next round
+// recovers it. An unexpected failure (an engine bug, or a transport error) is logged as an error with the details.
 func (e *Engine) onFailure(op string, err error) {
 	switch {
 	case device.IsDeviceError(err):
@@ -216,41 +218,41 @@ func (e *Engine) onFailure(op string, err error) {
 			"reason", device.ReasonOf(err).String(), "index", device.IndexOf(err))
 	}
 	e.loaded.Store(false)
-	e.failBatch()
 	e.faulted = true
 }
 
-// failBatch ends the attempt of every job of the batch: a job that a Step included fails (its tokens may be partly delivered, a
-// restart would repeat or lose some); a job that no Step included has nothing on the device and is queued again, with its tag
-// and its seed. The lists of sequences and blocks to release are void: the device state is gone.
-func (e *Engine) failBatch() {
-	var back []*req
-	for _, r := range slices.Clone(e.batch) {
-		if r.stepped {
-			e.fail(r)
-		} else {
-			back = append(back, r)
-		}
-	}
-	e.requeue(back)
-	e.batch = e.batch[:0]
-	e.closeList, e.freeList = nil, nil
-}
-
-// recover brings the device back after a fault: everything the engine knew about the device is dropped,
-// the device is reset, checked and given its model again. Block numbers are reused after a Reset, so the engine holds none from
-// before.
+// recover brings the device back after a failure. The jobs of the batch go back to the queue and everything the engine knew about
+// the device is dropped (block numbers are used again after a Reset); then the device is reset, checked and given its model again.
 func (e *Engine) recover() {
-	e.loaded.Store(false)
-	e.failBatch()
+	e.log.Info("recovering the device", "jobs", len(e.batch))
+	e.suspendBatch()
 	e.reserve = e.reserve[:0]
 	e.closeList, e.freeList = nil, nil
-	e.log.Info("recovering the device")
+	e.publishHeld()
 	if !e.bringUp() {
 		return
 	}
 	e.faulted = false
 	e.loaded.Store(true)
-	e.publishHeld()
 	e.log.Info("the device is back", "epoch", e.epoch)
+}
+
+// suspendBatch puts the jobs of the batch back at the head of the queue, in their order: the next batch writes their KV again and
+// they go on. A job that was in a Step and has come here again and again without a new token is given up, because it may be the one
+// that the device cannot process, and the jobs behind it would never be served.
+func (e *Engine) suspendBatch() {
+	var back []*req
+	for _, r := range slices.Clone(e.batch) {
+		if r.stepped {
+			r.stalls++
+		}
+		if r.stalls > maxStalls {
+			e.log.Error("a job is given up: the device keeps failing", "id", r.id, "tag", r.job.Tag, "tokens", len(r.history))
+			e.fail(r)
+			continue
+		}
+		back = append(back, r)
+	}
+	e.batch = nil
+	e.requeue(back)
 }

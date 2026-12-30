@@ -58,12 +58,15 @@ func (s *Server) Handler() http.Handler {
 }
 
 type apiError struct {
-	status      int
-	typ         string
-	code        string
-	message     string
-	definite    bool
-	retryAfter  int
+	status     int
+	typ        string
+	code       string
+	message    string
+	definite   bool
+	retryAfter int
+	// exhausted: every engine that could take the request refused or lost it.
+	exhausted bool
+	// handoffDone closes when the abandoned recipient of a handoff has answered.
 	handoffDone <-chan struct{}
 }
 
@@ -82,6 +85,10 @@ func writeError(w http.ResponseWriter, e *apiError) {
 
 func invalid(code, message string) *apiError {
 	return &apiError{status: http.StatusBadRequest, typ: "invalid_request_error", code: code, message: message}
+}
+
+func internal(message string) *apiError {
+	return &apiError{status: http.StatusInternalServerError, typ: "internal_error", code: "internal", message: message}
 }
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:/@=+-]{1,64}$`)

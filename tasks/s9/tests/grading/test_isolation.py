@@ -20,6 +20,7 @@ import topology_checks
 from common import CHUNK, Violation, canonical, run_predicate
 from evidence import CAP, NODES, PLANS
 from test_rollout_evidence import TESTS, reduce_run, trials
+from cache import PowerCache  # found through the import of trials
 
 KEY = bytes(32)
 ROLES = ("origin", "controller", *NODES)
@@ -28,6 +29,12 @@ FILES = {"config.json": 1413, **{f"layers-{i:02}.bin": 3 * CHUNK for i in range(
 TOTAL = sum(FILES.values())
 RELEASE = dict(root="new", previous_root="old", total_bytes=TOTAL, chunks=CHUNKS,
                files={name: {"bytes": size, "sha256": name} for name, size in FILES.items()})
+PUBLICATION = (("mkdir", "/releases"), ("mkdir", "/staging"), ("mkdir", "/staging/new"), ("create", "/staging/new/config.json"),
+               ("fsyncdir", "/staging/new"), ("rename", "/staging/new", "/releases/new"), ("fsyncdir", "/releases"))
+
+
+def names(*operations):
+    return [dict(zip(("op", "path", "to"), operation)) for operation in operations]
 
 
 def transfer(src, dst, digest, t0, **changes):
@@ -49,7 +56,8 @@ def make_run(plan):
         origin_requests=[transfer("n01", "origin", CHUNKS[0], 110, injected="503" if plan == "origin-errors" else None)],
         fabric_requests=[transfer(NODES[(i + 1) % 24], n, CHUNKS[i], 150 + i) for i, n in enumerate(NODES)],
         origin_bins=[{"bin": 11000, "bytes": CHUNK}], requests_until=361, process_events=[], agent_checks=[],
-        daemon_states=[], fs_events=[], fs_events_lost=None, node_ingress=[dict(node=n, bytes=TOTAL) for n in NODES])
+        daemon_states=[], fs_events=[], fs_events_lost=None, active_samples=[],
+        node_ingress=[dict(node=n, bytes=TOTAL) for n in NODES])
     if plan == "skew":
         run["skew"] = dict(alternate_root="other", responses=[200, 201, 200, 200, 200], seal={"root": "other"},
                            by_name=True, by_old_root=True)
@@ -58,17 +66,23 @@ def make_run(plan):
         run["fabric_requests"].append(transfer("n03", "n09", CHUNKS[1], 160, corrupted=True, body_sha256="bad"))
     if plan == "crash":
         targets = ["n05", "n06", "n07"]
-        run["crash"] = dict(targets=targets, power_loss="n05", cuts=[])
+        run["crash"] = dict(targets=targets, power_loss="n05", cuts=[], final_cut=dict(
+            node="n05", t=301, t_ready=305, active=dict(node="n05", t=305, status=200, root="new"), names=names(*PUBLICATION),
+            cut=dict(target_process_exited=True, pre_cut={"crashes": 1}, post_cut={"crashes": 2, "dirty_bytes": 0})))
+        run["active_samples"] = [dict(node="n05", t=t, status=status, root=root) for t, status, root in
+                                 ((290, 200, "old"), (303, 0, None), (306, 200, "new"))]
         for node in targets:
             run["process_events"].append(dict(node=node, action="start", t=10))
             for ordinal, (t, share) in enumerate(((170, .31), (220, .71)), 1):
                 cut = dict(node=node, ordinal=ordinal, t=t, proxy_bytes=share * TOTAL)
                 if node == "n05" and ordinal == 1:
-                    cut["cut"] = dict(target_process_exited=True, pre_cut={"crashes": 0},
+                    cut["cut"] = dict(target_process_exited=True, t_armed=t - 2, pre_cut={"crashes": 0},
                                       post_cut={"crashes": 1, "dirty_bytes": 0})
                 run["crash"]["cuts"].append(cut)
                 run["process_events"] += [dict(node=node, action="SIGKILL", t=t + 1, signal_t=t, exit_code=137),
                                           dict(node=node, action="start", t=t + 3)]
+        run["process_events"] += [dict(node="n05", action="SIGKILL", t=302, signal_t=301, exit_code=137),
+                                  dict(node="n05", action="start", t=304)]
     return run
 
 
@@ -114,7 +128,7 @@ class ReductionTests(unittest.TestCase):
         done = reduce_run(str(self.out), build_exit)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         self.result = json.loads((self.out / "result.json").read_text())
-        self.assertEqual(len(self.result["checks"]), 32)
+        self.assertEqual(len(self.result["checks"]), 37)
         self.assertTrue(all(row["detail"] for row in self.result["checks"]) and self.result["evidence"])
         self.assertEqual(self.result["success"], {0: True, 1: False, 2: None}[code])
         return {row["id"][3:]: row["status"] for row in self.result["checks"] if row["status"] != "PASS"}
@@ -187,6 +201,15 @@ class ReductionTests(unittest.TestCase):
         self.runs["crash"]["crash"]["cuts"][0]["proxy_bytes"] = .75 * TOTAL
         self.assertEqual(self.reduce(2), dict.fromkeys(("CRS-001", "ROL-001"), "INCONCLUSIVE"))
 
+    def test_power_loss_after_the_rollout(self):
+        crash = self.runs["crash"]
+        crash["crash"]["final_cut"]["cut"]["post_cut"]["crashes"] = 1  # nothing was discarded
+        self.assertEqual(self.reduce(2), {"CRS-001": "INCONCLUSIVE"})
+        crash["crash"].pop("final_cut")
+        self.assertEqual(self.reduce(2), {"CRS-001": "INCONCLUSIVE"})
+        crash["errors"]["power loss"] = "RuntimeError: Docker start failed"
+        self.assertEqual(self.reduce(2), dict.fromkeys(("CRS-001", "LDR-003"), "INCONCLUSIVE"))
+
     def test_status_yaml(self):
         text = self.status.read_text()
         for broken in (text.replace("REQ-S9-RES-002", "REQ-S9-RES-001"), text.replace("p_pass: 0.9", "p_pass: 1.9", 1),
@@ -206,7 +229,7 @@ class ReductionTests(unittest.TestCase):
         shutil.rmtree(self.out / "topology")
         self.runs = {}
         states = self.reduce(2)
-        self.assertEqual((len(states), set(states.values())), (31, {"INCONCLUSIVE"}))
+        self.assertEqual((len(states), set(states.values())), (36, {"INCONCLUSIVE"}))
 
 
 class TopologyTests(unittest.TestCase):
@@ -218,6 +241,74 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(run_predicate(topology_checks.crash_recovery, RELEASE, run)[0], "PASS")
         run["fabric_requests"].append(transfer("n06", "n02", CHUNKS[3], 181))
         self.assertIn("fetched again", run_predicate(topology_checks.crash_recovery, RELEASE, run)[1])
+        # In the power loss of n05 at t=170 the chunks count that were due for a sync before the disk was armed.
+        for t_armed, index, outcome in ((168, 3, "FAIL"), (168, 7, "PASS"), (125, 3, "PASS")):
+            run = make_run("crash")
+            run["crash"]["cuts"][0]["cut"]["t_armed"] = t_armed
+            run["fabric_requests"] += [transfer("n05", "n01", CHUNKS[i], 120 + i) for i in range(10)]
+            run["fabric_requests"].append(transfer("n05", "n02", CHUNKS[index], 180))
+            status, detail = run_predicate(topology_checks.crash_recovery, RELEASE, run)
+            self.assertEqual(status, outcome, detail)
+
+    def test_publication_and_activation_survive_a_power_loss(self):
+        def lookup(run, **changes):
+            run["crash"]["final_cut"]["active"].update(changes)
+
+        def sample(run, **changes):
+            run["active_samples"].append(dict(dict(node="n05", t=310, status=200, root="new"), **changes))
+        for change, outcome in (
+                (lambda run: lookup(run, status=404, root=None), "FAIL"),       # activation was not synced
+                (lambda run: lookup(run, root="old"), "FAIL"),
+                (lambda run: lookup(run, status=None), "INCONCLUSIVE"),
+                (lambda run: sample(run, status=404, root=None), "FAIL"),       # lost, then restored by the controller
+                (lambda run: sample(run, status=None, root=None), "PASS"),
+                (lambda run: sample(run, node="n06", root="old"), "PASS"),
+                (lambda run: run["origin_requests"].append(transfer("n05", "origin", CHUNKS[9], 307)), "FAIL"),
+                (lambda run: run["fabric_requests"].append(transfer("n05", "n09", "f" * 64, 307)), "PASS"),
+                (lambda run: run["crash"].pop("final_cut"), "INCONCLUSIVE")):
+            run = make_run("crash")
+            change(run)
+            status, detail = run_predicate(topology_checks.crash_recovery, RELEASE, run)
+            self.assertEqual(status, outcome, detail)
+
+    def test_names_are_synced_around_the_publication(self):
+        parents, (create, sync, publish, final) = PUBLICATION[:3], PUBLICATION[3:]
+        draft = (("mkdir", "/draft"), ("create", "/draft/config.json"), ("fsyncdir", "/draft"), ("rename", "/draft", "/staging/new"))
+        direct = (("mkdir", "/releases/new"), ("create", "/releases/new/config.json"), ("fsyncdir", "/releases/new"))
+        for operations, outcome in (
+                (PUBLICATION, "PASS"),
+                ((*parents, create, publish, final), "FAIL"),
+                ((*parents, sync, create, publish, final), "FAIL"),
+                ((*parents, create, publish, ("fsyncdir", "/releases/new"), final), "FAIL"),
+                ((*parents, create, sync, publish), "FAIL"),
+                ((*parents, create, sync, final, publish), "FAIL"),
+                ((*parents[:2], *draft, publish, final), "PASS"),  # synced under an earlier name
+                ((*parents, *direct, final), "FAIL"),
+                ((), "INCONCLUSIVE")):
+            with self.subTest(operations=operations):
+                run = make_run("crash")
+                run["crash"]["final_cut"]["names"] = names(*operations)
+                status, detail = run_predicate(topology_checks.crash_recovery, RELEASE, run)
+                self.assertEqual(status, outcome, detail)
+
+    def test_operation_log_of_the_power_volume(self):
+        rows = [dict(op="create", path="/a", errno=0, seq=0, ino=7), dict(op="write", path="/a", errno=0, len=3),
+                dict(op="mkdir", path="/b", errno=17), dict(op="rename", path="/a", to="/b/a", errno=0, ino=7),
+                dict(op="fsyncdir", path="/b", errno=0)]
+        with tempfile.TemporaryDirectory() as work:
+            volume = PowerCache.__new__(PowerCache)
+            volume.trace = Path(work) / "trace.jsonl"
+            volume.trace.write_text("".join(json.dumps(row) + "\n" for row in rows) + '{"op": "cre')
+            self.assertEqual(volume.name_changes(), names(("create", "/a"), ("rename", "/a", "/b/a"), ("fsyncdir", "/b")))
+
+    def test_roles_follow_from_the_private_key(self):
+        def trial(nonce):
+            with patch.object(trials, "make_release"):
+                made = trials.Trial(None, Path("crash-91019"), "crash", 91019, nonce)
+            return made.crash_targets, made.rng.random(), made.faults.schedule.random()
+        self.assertEqual(trial(KEY), trial(KEY))
+        self.assertGreater(len({trial(bytes([i]) * 32)[1:] for i in range(8)}), 7)
+        self.assertGreater(len({tuple(trial(bytes([i]) * 32)[0]) for i in range(8)}), 1)
 
     def test_stage_keeps_later_parts(self):
         trial = trials.Trial.__new__(trials.Trial)

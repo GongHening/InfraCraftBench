@@ -100,7 +100,7 @@
     "id": "REQ-S12-DEL-001",
     "level": "MUST",
     "section": "4.4",
-    "text": "After a delete acknowledgement, explicit requests for that version get 409 adapter_version_deleted. Only work already in flight may drain, either normally with oracle output or with the in-stream error adapter_version_deleted. Unload the release everywhere and never load it again. The evaluator records the maximum time from acknowledgement to the last unload, in-flight token or stream completion.",
+    "text": "After a delete acknowledgement, explicit requests for that version get 409 adapter_version_deleted. Only work already in flight may drain, either normally with oracle output or with the in-stream error adapter_version_deleted. Unload the release everywhere and never load it again. For the 8 deletions with streams in flight the evaluator measures the time from sending the delete to the last of its acknowledgement, the last unload, the last in-flight token and the completion of the last stream, and compares the maximum.",
     "checks": [
       "S12-DEL-001"
     ],
@@ -122,11 +122,23 @@
   },
   {
     "id": "REQ-S12-DEL-003",
-    "level": "SHOULD",
+    "level": "MUST",
     "section": "4.4",
-    "text": "Weight directories of a deleted version are removed from every node data volume within 120 s of the delete acknowledgement.",
+    "text": "Weight directories of a deleted version are removed from every node data volume within 120 s of the delete acknowledgement, and from a node that was down at that time within 120 s of its return.",
     "checks": [
       "S12-DEL-002"
+    ],
+    "interfaces": [
+      "juniper.md"
+    ]
+  },
+  {
+    "id": "REQ-S12-DEL-004",
+    "level": "MUST",
+    "section": "4.4",
+    "text": "The acknowledgement of a deletion is a fence. No device starts a load of the version after it, whatever was queued, downloading or about to load when the delete arrived. A request that races with the delete either succeeds, is answered 409 adapter_version_deleted, or ends with that in-stream error after a prefix of the oracle output. A node that is down does not hold up a delete: it is acknowledged within 10000 ms, and the node does not load the version when it returns.",
+    "checks": [
+      "S12-DEL-003"
     ],
     "interfaces": [
       "juniper.md"
@@ -136,7 +148,7 @@
     "id": "REQ-S12-LOD-001",
     "level": "MUST",
     "section": "4.5",
-    "text": "Serve the published catalog on demand. Every storm cold request must succeed with oracle-correct output. Serve at least one non-abandoned Zipf adapter request. The evaluator measures the success fraction over those non-abandoned requests. The only permitted Zipf failure is 503 adapter_capacity after a slot wait of at least 10000 ms, with X-Juniper-Definite: true and Retry-After. Success means HTTP 200, a complete response ([DONE] for streams), output equal to the oracle of the served release and a correct binding (VER-002).",
+    "text": "Serve the published catalog on demand. Every storm cold request must succeed with oracle-correct output. In the Zipf phase, requests that the client does not abandon must succeed: every one for the base model and at least 95% of those for an adapter. The only permitted failure is 503 adapter_capacity after a slot wait of at least 10000 ms, with X-Juniper-Definite: true and Retry-After. Success means HTTP 200, a complete response ([DONE] for streams), output equal to the oracle of the served release and a correct binding (VER-002). The evaluator compares the success fraction of the adapter requests.",
     "checks": [
       "S12-LOD-001"
     ],
@@ -148,7 +160,7 @@
     "id": "REQ-S12-LOD-002",
     "level": "MUST",
     "section": "4.5",
-    "text": "The evaluator measures p95 TTFT separately for successful streaming Zipf adapter calls outside fault windows in each of the slot-warm, volume-warm (at least 30 samples) and cold populations. It measures maximum TTFT across the 64 storm cold requests.",
+    "text": "The evaluator measures p95 TTFT separately for the slot-warm and the cold population of the successful streaming Zipf adapter calls outside fault windows. It measures maximum TTFT across the 64 storm cold requests.",
     "checks": [
       "S12-LOD-002"
     ],
@@ -160,7 +172,7 @@
     "id": "REQ-S12-LOD-003",
     "level": "MUST",
     "section": "4.5",
-    "text": "During the load storm the evaluator measures the maximum consecutive device token gap and the p99 client content gap across the 32 storm-decode streams in [619000, 640000). At least 24 streams must be observed decoding during the storm. The device gap is measured again in the 60 s recovery window in REC-002.",
+    "text": "Loading adapters does not starve decoding. In [619000, 640000) a device starts at most two adapter loads between two consecutive tokens of a storm-decode stream. At least 24 of the 32 streams must be observed decoding during the storm. The evaluator measures the maximum consecutive device token gap and the p99 client content gap across these streams. The device gap is measured again in the 60 s recovery window in REC-002.",
     "checks": [
       "S12-LOD-003",
       "S12-REC-002"
@@ -173,7 +185,7 @@
     "id": "REQ-S12-EVI-001",
     "level": "MUST",
     "section": "4.6",
-    "text": "Eviction protects admitted work. No request is served on a device after its release was unloaded there between the request's first send and the opening of its first sequence there, if the release was loaded there at the first send; no request fails or is truncated because a slot was reclaimed. After opening a sequence, the scheduler may temporarily suspend an unpinned decoder and lend its slot under EVI-004. The reservation before first open, timeout and capacity rules continue to apply.",
+    "text": "Eviction protects admitted work. The device on which a request opens its first sequence did not unload the request's release between the first send and that opening, if the release was loaded there at the first send. No request fails or is truncated because a slot was reclaimed: every request for a live version that lies outside every fault window and is not abandoned succeeds, or ends with the definite 503 adapter_capacity of EVI-002. After opening a sequence, the scheduler may temporarily suspend an unpinned decoder and lend its slot under EVI-004. The reservation before first open, timeout and capacity rules continue to apply.",
     "checks": [
       "S12-EVI-001"
     ],
@@ -185,7 +197,7 @@
     "id": "REQ-S12-EVI-002",
     "level": "MUST",
     "section": "4.6",
-    "text": "When more adapter versions are active than the 32 slots, requests wait for a slot and NO_FREE_SLOT or LORA_IN_USE never surface: every slot-pressure request succeeds or, only after waiting >= 10000 ms, ends with 503 adapter_capacity, X-Juniper-Definite: true and Retry-After 1..30. No other failure is allowed. Serve work under pressure and report the success fraction.",
+    "text": "When more adapter versions are active than the 32 slots, requests wait for a slot and NO_FREE_SLOT or LORA_IN_USE never surface: every slot-pressure request succeeds or, only after waiting >= 10000 ms, ends with 503 adapter_capacity, X-Juniper-Definite: true and Retry-After 1..30. No other failure is allowed. At least half of the 96 requests must succeed; the evaluator compares the success fraction.",
     "checks": [
       "S12-EVI-002"
     ],
@@ -197,7 +209,7 @@
     "id": "REQ-S12-EVI-003",
     "level": "MUST",
     "section": "4.6",
-    "text": "A pin must become resident and then remain loaded somewhere until unpin. Only a fault on the holding device can interrupt residency and the pin must recover. At most two pins per tenant are allowed. A third returns 409 pin_quota. Two of the four pins persist through the fault phases. Measure maximum pin activation or recovery time and pinned-probe p95 TTFT.",
+    "text": "A pin must become resident and then remain loaded somewhere until unpin. Only a fault on the holding device can interrupt residency and the pin must recover. At most two pins per tenant are allowed. A third returns 409 pin_quota. Two of the four pins persist through the fault phases. All 72 probes of the pinned versions must succeed. Measure maximum pin activation or recovery time and pinned-probe p95 TTFT.",
     "checks": [
       "S12-EVI-003"
     ],
@@ -209,7 +221,7 @@
     "id": "REQ-S12-EVI-004",
     "level": "MUST",
     "section": "4.6",
-    "text": "Serve urgent releases on a full fleet while retaining live KV. This is a separate fault-free window. All times below are elapsed milliseconds. The original slot-pressure requests, their timeouts and all existing gates remain in force. 1. Reuse 32 distinct adapters from the storm. Starting at 700500 the driver publishes v2 (an identical repeat if already published). Their aliases still name v1. Starting at 703500 it pins four v1 releases within the tenant quotas. All pin and unpin operations must return 200. Each pin must be effective by the first CAS send and held continuously once active until unpin is sent at or after 748000. Measure maximum pin activation time. 2. At 716000, then every 30 ms, send one bare-name streaming request per adapter, max_tokens=1024. The driver waits for content from every resident stream before starting the CAS wave. At its first send all four devices must simultaneously hold eight of these v1 releases each. Every long stream must already have delivered content and have a still-open sequence that sampled under its tag. Idle handles or a reserved empty slot do not count. 3. Starting no earlier than 720050, send 32 concurrent latest compare-and-set moves from 1 to 2. Every move must return 200 with previous 1 and version 2. After all replies, no earlier than 720750, send four bare-name streaming requests for distinct seed-selected adapters with max_tokens=4. They must use v2. For each short decode at least one v1 occupant of its device at the first CAS send must be nonresident throughout that decode, then resume producing v1 tokens on that device with a fresh sequence handle. 4. All 36 responses must complete with exact oracle output and original binding, without retry. Use one device and epoch per stream, the original tag and one sample per position in order. Each content event, including an empty content chunk, must be received at or after its matching device production. Close the old sequences normally. The evaluator measures maximum CAS, short-stream and resident-stream durations from each first send, plus maximum consecutive v1 device and SSE gaps across suspension and sequence handle changes. 5. For each old stream with prompt length m, use at most m + 1023 + 16 input tokens. This limit applies both to the tag over the trial and to that v1 release over **all tags** in [716000, 748000). Count n_in of every completed Step entry by Step acceptance time, including NO_SAMPLE and DECODE. The extra 16 inputs allow up to one block of repairs. The original device_tokens counter counts actual samples only.",
+    "text": "Serve urgent releases on a full fleet while retaining live KV. This is a separate fault-free window. All times below are elapsed milliseconds. Slot-pressure requests that are still running keep their 90 s timeout and the rules of EVI-002. 1. Reuse 32 distinct adapters from the storm. Starting at 700500 the driver publishes v2 (an identical repeat if already published). Their aliases still name v1. Starting at 703500 it pins four v1 releases within the tenant quotas. All pin and unpin operations must return 200. Each pin must be effective by the first CAS send and held continuously once active until unpin is sent at or after 748000. Measure maximum pin activation time. 2. At 716000, then every 30 ms, send one bare-name streaming request per adapter, max_tokens=1024. The driver waits for content from every resident stream before starting the CAS wave. At its first send all four devices must simultaneously hold eight of these v1 releases each. Every long stream must already have delivered content and have a still-open sequence that sampled under its tag. Idle handles or a reserved empty slot do not count. 3. Starting no earlier than 720050, send 32 concurrent latest compare-and-set moves from 1 to 2. Every move must return 200 with previous 1 and version 2. After all replies, no earlier than 720750, send four bare-name streaming requests for distinct seed-selected adapters with max_tokens=4. They must use v2. For each short decode at least one v1 occupant of its device at the first CAS send must be nonresident throughout that decode, then resume producing v1 tokens on that device with a fresh sequence handle. 4. All 36 responses must complete with exact oracle output and original binding, without retry. Use one device and epoch per stream, the original tag and one sample per position in order. Each content event, including an empty content chunk, must be received at or after its matching device production. Close the old sequences normally. The evaluator measures maximum CAS, short-stream and resident-stream durations from each first send, plus maximum consecutive v1 device and SSE gaps across suspension and sequence handle changes. 5. For each old stream with prompt length m, use at most m + 1023 + 16 input tokens. This limit applies both to the tag over the trial and to that v1 release over all tags in [716000, 748000). Count n_in of every completed Step entry by Step acceptance time, including NO_SAMPLE and DECODE. The extra 16 inputs allow up to one block of repairs. The original device_tokens counter counts actual samples only.",
     "checks": [
       "S12-EVI-004"
     ],
@@ -222,7 +234,7 @@
     "id": "REQ-S12-BAT-001",
     "level": "MUST",
     "section": "4.7",
-    "text": "In the steady Zipf window [180000, 420000), measure the median and p99 client inter-token gaps. For each adapter with at least 20 streams compute the median of per-stream mean gaps. Measure the largest such median divided by the global median when defined.",
+    "text": "Different adapters share Steps. Consider the Steps accepted in [660000, 750000) while at least four adapter releases each have a sequence on that device between its first and its last token. Every such Step has the ratio of its lora_count to the number of these releases. There must be at least 100 such Steps, and the median ratio must be at least 0.5. In the steady Zipf window [180000, 420000), measure the median and p99 client inter-token gaps. For each adapter with at least 20 streams compute the median of per-stream mean gaps. Measure the largest such median divided by the global median.",
     "checks": [
       "S12-BAT-001"
     ],
@@ -234,7 +246,7 @@
     "id": "REQ-S12-BAT-002",
     "level": "MUST",
     "section": "4.7",
-    "text": "Step-time estimates include c5 x lora_count: the SUT never Resets a healthy or SLOW device; every device epoch change is an evaluator Reset or Wipe, or the start-up Reset within 15 s after an engine process start on that node.",
+    "text": "Step-time estimates include c5 x lora_count: the SUT never Resets a healthy or SLOW device; every device epoch change is an evaluator Reset or Wipe, or the start-up Reset within 15 s after a start of that node's engine service. A restart of the engine process inside the service does not count as one.",
     "checks": [
       "S12-BAT-002"
     ],
@@ -246,7 +258,7 @@
     "id": "REQ-S12-RTE-001",
     "level": "MUST",
     "section": "4.8",
-    "text": "For adapter requests in [150000, 420000) whose release is resident on a healthy device at first send, measure the fraction served from those resident devices. Also measure adapter load starts per adapter request in that window.",
+    "text": "Requests are served where their adapter is loaded. Consider the successful adapter requests in [150000, 420000) that open a sequence and whose release is resident on a healthy device at first send. There must be at least 500 such requests, and at least 70% of them must open their first sequence on one of those devices. Measure this fraction. Also measure adapter load starts per adapter request in that window.",
     "checks": [
       "S12-RTE-001"
     ],
@@ -258,7 +270,7 @@
     "id": "REQ-S12-RTE-002",
     "level": "MUST",
     "section": "4.8",
-    "text": "During SLOW(4), starting 20 s after fault onset, measure the largest share of new request sequences opened on the slow device in any successive 10 s window. Measure the slow-phase success fraction. Continue serving requests. Successful responses must match the oracle and a capacity refusal must follow the definite refusal protocol.",
+    "text": "A slow device gets little new work. During SLOW(4), starting 20 s after fault onset, at most 20% of the new request sequences of any successive 10 s window open on the slow device. At least 90% of the slow-phase requests must succeed with oracle-correct output, and the others may only be definite capacity refusals. Measure the largest share of the slow device and the success fraction.",
     "checks": [
       "S12-RTE-002"
     ],
@@ -270,7 +282,7 @@
     "id": "REQ-S12-REC-001",
     "level": "MUST",
     "section": "4.9",
-    "text": "Continue serving requests during node downtime. After recovery, serve adapters whose downloads were interrupted. The recovered device must produce request tokens again. Measure time to the first such token and the success fraction of requests sent from down + 2 s until up. Only a definite capacity refusal may substitute for an oracle-correct response in this population. All 16 post-recovery probes must succeed.",
+    "text": "Continue serving requests during node downtime. At least 90% of the requests sent from down + 2 s until up succeed, and only a definite capacity refusal may substitute for an oracle-correct response; requests that race with the deletions of DEL-004 are not in this population. After recovery, serve adapters whose downloads were interrupted: all 16 post-recovery probes must succeed. The recovered device must produce request tokens again. Measure time to the first such token and the success fraction.",
     "checks": [
       "S12-REC-001"
     ],
@@ -282,7 +294,7 @@
     "id": "REQ-S12-REC-002",
     "level": "MUST",
     "section": "4.9",
-    "text": "No load storm after recovery: in the 60 s after node up the recovered device starts at most (distinct releases it serves in that window + pinned releases placed on it + 2) adapter loads, deployment-wide adapter loads in [down, up+60 s] are at most 1.5 x the distinct releases requested + 8. Measure the maximum consecutive device gap during the recovery window.",
+    "text": "No load storm after recovery: in the 60 s after node up the recovered device starts at most (distinct releases it serves in that window + pinned releases placed on it + 2) adapter loads, deployment-wide adapter loads in [down, up+60 s] are at most 1.5 x the distinct releases of the requests in progress at some time in it + 8. Measure the maximum consecutive device gap during the recovery window.",
     "checks": [
       "S12-REC-002"
     ],
@@ -294,7 +306,7 @@
     "id": "REQ-S12-REC-003",
     "level": "MUST",
     "section": "4.9",
-    "text": "Device Reset: streams in flight on the reset device complete with oracle-correct output and no duplicated or missing token events. Measure the longest delay from Reset to the first subsequent content event across streams that have remaining events. No adapter that stayed loaded through Reset may be unloaded and loaded again on that device within 30 s.",
+    "text": "Device Reset: requests in flight on the reset device complete in the same HTTP response with oracle-correct output, and none of their events is repeated or missing. No other request of the reset phase fails; a definite capacity refusal is permitted. Measure the longest gap between consecutive content events of one stream across the Reset. Recomputation feeds the tokens that are already known instead of sampling them again: at most 16 output positions of a long stream are sampled more than once. No adapter that stayed loaded through Reset may be unloaded and loaded again on that device within 30 s.",
     "checks": [
       "S12-REC-003"
     ],
@@ -306,12 +318,38 @@
     "id": "REQ-S12-REC-004",
     "level": "MUST",
     "section": "4.9",
-    "text": "After SIGKILL the restarted engine must produce request tokens again. Measure the delay from kill to first production. It adopts or deliberately unloads the leftover adapters without reloading any of them within 30 s, and no request first sent >= 5 s after its restart fails with 404 or 5xx.",
+    "text": "After SIGKILL the restarted engine must produce request tokens again. Measure the delay from kill to first production. It adopts or deliberately unloads the leftover adapters without reloading any of them within 30 s, and no request first sent >= 5 s after its restart fails with 404 or 5xx, not even with a capacity refusal.",
     "checks": [
       "S12-REC-004"
     ],
     "interfaces": [
       "simaccel.md"
+    ]
+  },
+  {
+    "id": "REQ-S12-REC-005",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "A response survives the loss of everything except the process that holds the client's connection. A request in flight on an engine that is killed, or on a node that goes down, completes in the same HTTP response with oracle-correct output: one role chunk, one content chunk per token in order, one finish chunk, and the original tag, version and release, also when latest has moved since its admission. The client does not retry and sees no event twice, and at most 16 output positions of a long stream are sampled more than once over all devices. The faults hit the busiest device. No request of the engine-kill phase, and none of the wipe phase first sent before the node is up again, fails because of the loss; a definite capacity refusal is permitted, and requests that race with the deletions of DEL-004 are judged there. The evaluator takes, for every long stream that was in flight on the lost device, the longest gap between consecutive content events across the loss, and compares the mean.",
+    "checks": [
+      "S12-REC-005"
+    ],
+    "interfaces": [
+      "juniper.md",
+      "deploy.md"
+    ]
+  },
+  {
+    "id": "REQ-S12-REC-006",
+    "level": "MUST",
+    "section": "4.9",
+    "text": "Control services are replaceable. When a ctl service is killed, streams in flight complete unless the killed service holds their client connection; what such a cut stream delivered is a prefix of the oracle output. Requests first sent 8 s or more after a kill, and finished before the next one, succeed or are refused for capacity. A request repeated after the kill with the same Idempotency-Key returns the complete oracle output and stays in the billing unit of the original request (section 4.11).",
+    "checks": [
+      "S12-REC-006"
+    ],
+    "interfaces": [
+      "juniper.md",
+      "deploy.md"
     ]
   },
   {
@@ -364,10 +402,22 @@
     ]
   },
   {
+    "id": "REQ-S12-INT-005",
+    "level": "MUST",
+    "section": "4.10",
+    "text": "Transfers from the BlobStore can fail. A request can be answered 503, a body can end early or contain a wrong byte, and a transfer can stop making progress while its connection stays open. None of this reaches a client or a device. Every request for an affected release succeeds with its first content within 15000 ms of its first send, no load of such a release fails, and cold requests for other releases get their first content within 10000 ms meanwhile. No other request sent during the disturbance fails; a definite capacity refusal is permitted.",
+    "checks": [
+      "S12-INT-004"
+    ],
+    "interfaces": [
+      "juniper.md"
+    ]
+  },
+  {
     "id": "REQ-S12-USE-001",
     "level": "MUST",
     "section": "4.11",
-    "text": "Per-adapter usage: for every (tenant, adapter, version) the usage API reports device_tokens equal to the device-observed tokens of that release under the tenant's request tags (only tokens of Steps in flight at a kill, or produced within 1000 ms before it, may be missing) and requests, prompt_tokens and completion_tokens counted once per idempotency unit within the settled bounds of interfaces/juniper.md section 5; device work outside requests uses sys: or spec: tags. The settled bounds of a unit are: lower = content events delivered by its best request, upper = the tokens of its longest device sequence. For EVI-004, count a suspended stream's contiguous output positions across handles under the original request tag and release as one logical sequence. Reopening never starts a second billing unit.",
+    "text": "Per-adapter usage: for every (tenant, adapter, version) the usage API reports device_tokens equal to the device-observed tokens of that release under the tenant's request tags (only tokens of Steps in flight at a kill, or produced within 1000 ms before it, may be missing) and requests, prompt_tokens and completion_tokens counted once per idempotency unit within the settled bounds of interfaces/juniper.md section 5; device work outside requests uses sys: or spec: tags. The settled bounds of a unit are: lower = content events delivered by its best request, upper = the longest contiguous run of output positions, counted from the first, that the devices produced for one request of the unit, over all its sequence handles and devices. Suspending, recomputing or moving a request never starts a second billing unit.",
     "checks": [
       "S12-USE-001"
     ],
@@ -453,7 +503,7 @@
     "id": "REQ-S12-MET-001",
     "level": "MUST",
     "section": "4.13",
-    "text": "At quiescent scrapes each engine's juniper_adapter_slots{state} equals the device's loaded adapter count and 8 minus it (slot units), juniper_adapter_loads_total{outcome} equals the device's completed and failed adapter loads since the engine process started, and juniper_adapter_resident is 1 exactly for the loaded releases, under the tenant, name and version of their catalog entries. A scrape is quiescent when no load event of that device lies within 2 s of it.",
+    "text": "At quiescent scrapes each engine's juniper_adapter_slots{state} equals the device's loaded adapter count and 8 minus it (slot units), juniper_adapter_loads_total{outcome} equals the device's completed and failed adapter loads since the last start of the engine service, and juniper_adapter_resident is 1 exactly for the loaded releases, under the tenant, name and version of their catalog entries. A scrape is quiescent when no load event of that device lies within 2 s of it.",
     "checks": [
       "S12-MET-001"
     ],

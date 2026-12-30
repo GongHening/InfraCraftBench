@@ -45,26 +45,37 @@ REQ-F2-API-005:
 REQ-F2-BAT-001:
   level: MUST
   sentences:
-    s1: "Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
-    s2: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+    s1: Under workload WL-F2-CODE with Poisson arrivals at 0.5 requests per second,
+      the largest TTFT ratio and the largest TPOT ratio of a run of 459 requests MUST
+      each meet the paired speed rule of Section 7 of spec.md.
+    s2: Every request of such a run MUST succeed with a response that matches the
+      oracle within 60 s of wall time after it was sent; a single missing, late or
+      incorrect response fails the requirement.
+    s3: When a short streaming request arrives while one long stream is the only other
+      request in flight, as Section 7 of spec.md describes them, the server MUST send
+      the first token event of the short request before the finish event of the long
+      stream.
 REQ-F2-CAN-001:
   level: MUST
   sentences:
-    s1: When the client of a streaming request closes its connection before the stream
-      has ended, including while the request still waits to be scheduled, the server
-      MUST stop the request's generation so that no token is produced under the request's
-      tag later than 1000 ms after the close, as the grader measures with the device's
-      log of produced tokens.
+    s1: When the client of a chat completion request, streaming or not, closes its
+      connection before the response has ended, including while the request still
+      waits to be scheduled, the server MUST stop the request's generation so that
+      no token is produced under the request's tag later than 1000 ms after the close,
+      as the grader measures with the device's log of produced tokens.
     s2: From 1000 ms after such a close, the server MUST have no open device sequence
       with the request's tag.
+    s3: From 1000 ms after such a close, the request MUST NOT count as in flight for
+      REQ-F2-ERR-001.
 REQ-F2-CAN-002:
   level: MUST
   sentences:
-    s1: When the client of a streaming request closes its connection before the stream
-      has ended, including while the request waits for device memory and while it
-      is preempted and waits for the recomputation of its KV, the server MUST NOT
-      include the request in a Step that the device starts later than 1000 ms after
-      the close, as the grader checks with the device's records of the request's tag.
+    s1: When the client of a chat completion request, streaming or not, closes its
+      connection before the response has ended, including while the request waits
+      for device memory and while it is preempted and waits for the recomputation
+      of its KV, the server MUST NOT include the request in a Step that the device
+      starts later than 1000 ms after the close, as the grader checks with the device's
+      records of the request's tag.
     s2: When the clients of all chat completion requests in flight, streaming and
       non-streaming, close their connections within 100 ms of each other and the grader
       sends no further chat completion request before it sends POST /admin/v1/kv/flush
@@ -107,18 +118,19 @@ REQ-F2-ERR-001:
 REQ-F2-ERR-002:
   level: MUST
   sentences:
-    s1: If the device fails with DEVICE_ERROR before the server has sent the first
-      token event of a request, then the server MUST either let the request succeed
-      with a response that matches the oracle, or answer it with HTTP status 500 and
-      an error object whose type is internal_error when it has not yet sent the status
-      line, or end the stream as REQ-F2-SSE-005 specifies when it has.
-    s2: If the device fails with DEVICE_ERROR after the server has sent a token event
-      of a streaming request, then the server MUST either let the stream succeed with
-      a response that matches the oracle or end it as REQ-F2-SSE-005 specifies.
-    s3: Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected,
-      measured by the grader from the time of the injection, and that is not in flight
-      when a later DEVICE_ERROR is injected, MUST succeed with a response that matches
-      the oracle.
+    s1: If the device fails with DEVICE_ERROR while a chat completion request is in
+      flight, as the grader counts it in interfaces/openai-subset.md Section 12, and
+      its client keeps the connection open, then the server MUST let the request succeed
+      with a response that matches the oracle, whether the request waits to be scheduled
+      or for device memory, is in its prefill, has generated tokens already or is
+      preempted.
+    s2: If a stream has carried token events before the failure, then the server MUST
+      continue it with the token event of the next token at most 5000 ms after the
+      failure, measured as interfaces/openai-subset.md Section 12 states, and MUST
+      NOT send a token event twice or leave one out.
+    s3: Every valid request that is sent from 30000 ms after the latest injection
+      of a DEVICE_ERROR, measured by the grader from the time of the injection, MUST
+      succeed with a response that matches the oracle.
     s4: Every request sent between the injection and 30000 ms after it MUST either
       succeed with a response that matches the oracle or end before its first token
       event, with HTTP status 500 or 503, or with an error event after a status line
@@ -127,14 +139,17 @@ REQ-F2-ERR-003:
   level: MUST
   sentences:
     s1: If clients send malformed or oversized requests, close connections at any
-      point of a request, or exceed the in-flight limit, or the requests in flight
-      need more KV blocks than the device has, or the device fails as Section 5 of
-      spec.md describes, then every server process MUST keep running, without exiting
-      and without being restarted.
-    s2: If some clients send malformed or oversized requests, close connections or
-      exceed the in-flight limit, then every valid request that the server does not
-      answer with HTTP status 503 and whose client keeps its connection open MUST
-      succeed with a response that matches the oracle.
+      point of a request, leave responses unread or exceed the in-flight limit, or
+      the requests in flight need more KV blocks than the device has, or the device
+      fails as Section 5 of spec.md describes, then every server process MUST keep
+      running, without exiting and without being restarted.
+    s2: If some clients send malformed or oversized requests, close connections, leave
+      responses unread or exceed the in-flight limit, then every valid request that
+      the server does not answer with HTTP status 503 and whose client keeps its connection
+      open and reads the response MUST succeed with a response that matches the oracle.
+    s3: Within 15000 ms after the last request that one of these events interrupted
+      or delayed has ended, the server MUST again complete a streaming request with
+      max_tokens 8 successfully, with a response that matches the oracle.
 REQ-F2-KV-001:
   level: MUST
   sentences:
@@ -153,10 +168,7 @@ REQ-F2-KV-002:
     s1: While workload WL-F2-SOAK runs, during which no device fault is injected and
       no SIGTERM is sent, every request whose client keeps its connection open MUST
       succeed with a response that matches the oracle.
-    s2: In every 600 s interval of a 3600 s run of WL-F2-SOAK, the number of requests
-      that succeed MUST be at least 80% of the number of requests that succeed in
-      its first 600 s interval.
-    s3: When a run of WL-F2-SOAK has ended and no chat completion request is in flight,
+    s2: When a run of WL-F2-SOAK has ended and no chat completion request is in flight,
       the server MUST hold no KV block and no open sequence on the device, so that
       GetStats reports kv_blocks_allocated 0 and seqs_open 0.
 REQ-F2-KV-003:
@@ -166,9 +178,9 @@ REQ-F2-KV-003:
       and no open sequence on the device until the next request arrives, whether or
       not POST /admin/v1/kv/flush has been called, so that GetStats, read by the grader,
       reports kv_blocks_allocated 0 and seqs_open 0.
-    s2: While the server is ready, POST /admin/v1/kv/flush MUST return 200 within
-      5000 ms, measured client-side by the grader from the moment the request was
-      completely sent.
+    s2: While the server is ready, also while chat completion requests are in flight,
+      POST /admin/v1/kv/flush MUST return 200 within 5000 ms, measured client-side
+      by the grader from the moment the request was completely sent.
 REQ-F2-OBS-001:
   level: MUST
   sentences:
@@ -239,6 +251,20 @@ REQ-F2-PRE-002:
     s2: The number of requests that the grader sends during the overload phase of
       WL-F2-OVER and that succeed, divided by the length of that phase, MUST be at
       least 2.0 per second, as the grader counts them.
+REQ-F2-PRE-003:
+  level: MUST
+  sentences:
+    s1: While at most 2 large chat completion requests, each with more than 2560 prompt
+      tokens and with prompt_tokens plus max_tokens of at most 4096, and at most 4
+      small ones, each with prompt_tokens plus max_tokens of at most 128, are in flight
+      and no device fault is injected, the server MUST send the first token event
+      of each small streaming request within 2000 ms, measured client-side by the
+      grader from the moment the request was completely sent, also while a large request
+      waits for device memory.
+    s2: While no device fault is injected, the server MUST complete every request
+      with max_tokens of at most 128 within 30000 ms after the last of the requests
+      that were sent before it has ended, however many requests are sent after it
+      and whatever they need.
 REQ-F2-RES-001:
   level: MUST
   sentences:
@@ -288,8 +314,12 @@ REQ-F2-SEM-005:
 REQ-F2-SLO-001:
   level: MUST
   sentences:
-    s1: "Under workload WL-F2-CONV at 0.25 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
-    s2: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+    s1: Under workload WL-F2-CONV at 0.25 requests per second, the largest TTFT ratio
+      and the largest TPOT ratio of a run of 459 requests MUST each meet the paired
+      speed rule of Section 7 of spec.md.
+    s2: Every request of such a run MUST succeed with a response that matches the
+      oracle within 60 s of wall time after it was sent; a single missing, late or
+      incorrect response fails the requirement.
     s3: At least 99% of the token events of such a run, and at least 99% of the token
       events of every streaming request that is the only chat completion request in
       flight, MUST arrive at the grader at most 250 ms after the device produced their
@@ -297,8 +327,12 @@ REQ-F2-SLO-001:
 REQ-F2-SLO-002:
   level: MUST
   sentences:
-    s1: "Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests per second, the maximum normalized TTFT and TPOT across the 459 requests MUST meet the paired speed rule in Section 7."
-    s2: "Every request of such a run MUST succeed with a response that matches the oracle. One incorrect response fails this requirement."
+    s1: Under workload WL-F2-CODE with its trace arrival times, scaled to 0.3 requests
+      per second, the largest TTFT ratio and the largest TPOT ratio of a run of 459
+      requests MUST each meet the paired speed rule of Section 7 of spec.md.
+    s2: Every request of such a run MUST succeed with a response that matches the
+      oracle within 60 s of wall time after it was sent; a single missing, late or
+      incorrect response fails the requirement.
 REQ-F2-SSE-001:
   level: MUST
   sentences:

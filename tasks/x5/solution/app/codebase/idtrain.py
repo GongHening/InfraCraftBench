@@ -85,6 +85,8 @@ class Worker:
             conn.close()
 
     def poll(self):
+        if self.directive == "stop":
+            return "stop"    # final: the job may have a new attempt already
         message = [None]
         if self.ctx.rank == 0:
             try:

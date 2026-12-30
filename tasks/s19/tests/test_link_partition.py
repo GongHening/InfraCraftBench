@@ -82,7 +82,7 @@ class LinkPartition(unittest.TestCase):
                       for stage, worker in enumerate([1, 3, 0, 2])]
         self.observer = Observer(SimpleNamespace(info={n: {"address": a} for n, a in self.addresses.items()}), None)
         self.observer.processes = dict(enumerate(self.peers))
-        self.observer.audit = [{"record": {"event": "fwd_begin", "step": 4}, "pid": 100}]
+        self.observer.audit = [{"at_ns": 1, "record": {"event": "fwd_begin", "step": 4}, "pid": 100}]
         self.observer.process = Mock(return_value=True)
         self.detail = {"nodes": ["worker-3", "worker-0"], "addresses": ["10.19.0.13", "10.19.0.10"],
                        "table": "s19_test", "netns": 50001, "ruleset": ruleset("s19_test", "10.19.0.10"),
@@ -95,16 +95,16 @@ class LinkPartition(unittest.TestCase):
                 "processes": self.peers, "faults": [fault]}
         return Evidence({"cases": [self.plan]}, capture={"cases": [case]}).case(case["id"])
 
-    def test_kernel_evidence_without_http_probe(self):
+    def test_kernel_evidence_is_sufficient(self):
         self.assertEqual(self.evaluate(self.detail)["outcome"], "collected")
 
     def test_incomplete_or_wrong_receipts_are_missing(self):
-        for mutation in ("old_proxy", "scope", "duration", "one_way", "wrong_peer", "no_drop", "different_count"):
+        for mutation in ("foreign", "scope", "duration", "one_way", "wrong_peer", "no_drop", "different_count"):
             with self.subTest(mutation=mutation), self.assertRaises(Missing):
                 detail = deepcopy(self.detail)
                 rows = detail["ruleset"]["nftables"]
-                if mutation == "old_proxy":
-                    detail = {"blocked_calls": 8, "closed_peer_requests": 1}
+                if mutation == "foreign":
+                    detail = {"blocked_calls": 8}
                 elif mutation == "scope":
                     detail["nodes"] = ["worker-1", "worker-2"]
                 elif mutation == "duration":

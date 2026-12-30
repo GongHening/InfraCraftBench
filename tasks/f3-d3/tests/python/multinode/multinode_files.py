@@ -36,7 +36,14 @@ def names(tail):
     return [json.loads(value) for value in QUOTED.findall(tail)]
 
 
-def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=False):
+def relocate(entries, old, target):
+    committed = bool(COMMITTED.fullmatch(str(target)))
+    for child in entries.values():
+        if child.path.is_relative_to(old):
+            child.move(old, target, committed)
+
+
+def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=False, include_created=False):
     """Join FUSE requests/replies for one proxy, following commit renames.
 
     The monotonic reply timestamp observes operation completion. The request
@@ -65,6 +72,10 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
             entry = entries.get(nodeid)
             if entry is None:
                 continue
+            event = {"pid": pid, "node": node, "device": device, "inode": entry.inode,
+                     "generation": entry.generation, "at_ns": int(clock), "enter_ns": entered,
+                     "result": -code, "raw_path": str(entry.path),
+                     "trace_ref": {"file": filename, "request_line": request_index, "reply_line": index}}
             if op in NAMED and code == 0:
                 child = ENTRY.match(fields)
                 if child and int(child[1]):
@@ -73,11 +84,12 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
                     previous = entries.get(new_id)
                     if previous is None or (previous.inode, previous.generation) != (inode, generation):
                         entries[new_id] = Entry(child_path, inode, generation)
+                    elif previous.path != child_path:
+                        relocate(entries, previous.path, child_path)  # Another node renamed it.
+                    if include_created and op in ("MKDIR", "CREATE"):
+                        event.update(op="create", raw_path=str(child_path), inode=inode, generation=generation)
+                        events.append((event, entries[new_id]))
                 continue
-            event = {"pid": pid, "node": node, "device": device, "inode": entry.inode,
-                     "generation": entry.generation, "at_ns": int(clock), "enter_ns": entered,
-                     "result": -code, "raw_path": str(entry.path),
-                     "trace_ref": {"file": filename, "request_line": request_index, "reply_line": index}}
             if op == "RENAME" and code == 0:
                 detail = RENAME.match(tail)
                 if detail is None or int(detail[2]) != 0:
@@ -87,14 +99,12 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
                     continue
                 old_name, new_name = names(tail)
                 old, target = entry.path / old_name, new_parent.path / new_name
-                moved = [child for child in entries.values() if child.path.is_relative_to(old)]
-                source = next((child for child in moved if child.path == old), None)
+                source = next((child for child in reversed(entries.values()) if child.path == old), None)
                 if source is None:
                     continue
                 event.update(op="rename", raw_path=str(old), destination=str(target),
                              inode=source.inode, generation=source.generation)
-                for child in moved:
-                    child.move(old, target, bool(COMMITTED.fullmatch(str(target))))
+                relocate(entries, old, target)
                 events.append((event, source))
             elif op in ("UNLINK", "RMDIR"):
                 child_path = entry.path / names(tail)[0]

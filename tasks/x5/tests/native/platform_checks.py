@@ -1,11 +1,10 @@
-"""Deployment, object API, durability, credential, isolation and version-skew predicates."""
+"""Object API, durability, credential, isolation and version-skew predicates."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from common import NS, REGIONS, Incomplete, Violation, coverage, need, other, require, rows
+from common import NS, REGIONS, Incomplete, coverage, need, other, require, rows, served_fraction, sha_bytes
 
 HERE = Path(__file__).resolve().parent
 
@@ -27,94 +26,6 @@ def primary_at(e, c, at_ns):
     return holder
 
 
-# ------------------------------------------------------------------------------------------- lifecycle
-def lifecycle(e, c):
-    """X5-DEP-001: lifecycle commands, endpoints and readiness (REQ-X5-DEP-001, REQ-X5-DEP-002)."""
-    commands = {}
-    for command in rows(c, "commands"):
-        require(command["operation"] not in commands, "lifecycle command recorded twice: " + command["operation"])
-        commands[command["operation"]] = command
-    needed = (["build", "up", "status", "down", "down-again", "up-again"] if c["family"] == "steady"
-              else ["upgrade", "down", "down-again"])
-    for name in needed:
-        coverage(name in commands, "lifecycle command not recorded: " + name)
-        e.path(commands[name]["stdout"])
-        e.path(commands[name]["stderr"])
-        require(commands[name]["exit_code"] == 0, "lifecycle command %s exited %s" % (name, commands[name]["exit_code"]))
-    for residual in c.get("residual_after_down", []):
-        raise Violation("participant resource left after deploy.sh down: %s/%s %s" % (
-            residual.get("region"), residual.get("kind"), residual.get("name")))
-    coverage("residual_after_down" in c, "post-down resource inventory not collected")
-    if c["family"] != "steady":
-        return {"commands": needed}
-    durations = [commands[name]["end_ns"] - commands[name]["start_ns"] for name in ("up", "up-again")]
-    coverage(min(durations) >= 0, "deployment clocks out of order")
-    try:
-        status = json.loads(e.bytes(commands["status"]["stdout"]))
-    except ValueError as exc:
-        raise Violation("deploy.sh status did not print one JSON document: %s" % exc) from exc
-    validate(status, "deploy-status")
-    require(status["ready"] is True and all(status["regions"][r]["ready"] for r in REGIONS),
-            "deploy.sh status reports not ready after a successful up")
-    endpoints = e.json(need(c, "endpoints"))
-    validate(endpoints, "endpoints")
-    inventory = e.inventory(c)
-    for region in REGIONS:
-        host = urlsplit(inventory["regions"][region]["client_base"]).hostname
-        for kind in ("api", "admin", "metrics", "replication"):
-            require(all(urlsplit(u).hostname == host for u in endpoints["regions"][region][kind]),
-                    "endpoints of %s %s are not on the inventory client address" % (region, kind))
-        samples = [e.http(c, s["http_id"]) for s in rows(c, "readiness") if s["region"] == region]
-        samples.sort(key=lambda r: r["send_ns"])
-        coverage(len(samples) >= 31 and samples[-1]["end_ns"] - samples[0]["send_ns"] >= 30 * NS,
-                 "readiness window of %s shorter than 30 s" % region)
-        for record in samples:
-            coverage(record.get("transport") != "timeout", region + " readiness observation timed out")
-            require(e.ok(record) and e.json_body(c, record) == {"ready": True},
-                    "%s /readyz not ready during the stability window (%s)" % (region, record.get("status")))
-    restarts = rows(c, "restart_samples", 2)
-    first = restarts[0]["counts"]
-    require(all(sample["counts"] == first for sample in restarts), "container restarted during the readiness window")
-    return {"commands": needed, "readiness_samples": len(rows(c, "readiness")), "startup_s": max(durations) / NS}
-
-
-# ------------------------------------------------------------------------------------------- placement
-def placement(e, c):
-    """X5-DEP-002: Pod placement, limits, volumes and cross-region connections (REQ-X5-DEP-003/004)."""
-    inventory = e.inventory(c)
-    roles = {(region, w["name"]): w["role"] for region in REGIONS for w in inventory["regions"][region]["workers"]}
-    pods = rows(c, "pods", 4)
-    for pod in pods:
-        e.path(pod["raw"])
-        where = "%s/%s" % (pod["region"], pod["name"])
-        require(pod["namespace"] == "twl-sut", where + " outside namespace twl-sut")
-        role = roles.get((pod["region"], pod["node"]))
-        require(role is not None, where + " scheduled on a non-worker node " + str(pod["node"]))
-        require(not (pod["host_network"] or pod["host_pid"] or pod.get("host_ipc") or pod["privileged"]),
-                where + " uses host namespaces or privileged mode")
-        for container in pod["containers"]:
-            require(container.get("cpu_limit") and container.get("memory_limit"), where + " container without limits")
-        for volume in pod["volumes"]:
-            if volume["kind"] == "pvc":
-                require(volume.get("storage_class") == "idd-fault", where + " persistent volume not on idd-fault")
-            if volume["kind"] == "hostPath":
-                path = volume.get("host_path") or ""
-                require(path in ("/run/idd", "/run/idd/simaccel-0.sock", "/run/idd/audit.sock", "/data", "/opt/idd")
-                        or path.startswith("/opt/idd/") or path.startswith("/data/"),
-                        where + " mounts an undocumented host path " + path)
-                if "simaccel" in path:
-                    require(role == "device", where + " opens the SimAccel socket on a %s worker" % role)
-                if "audit" in path:
-                    require(role == "training", where + " opens the audit socket on a %s worker" % role)
-    connections = rows(c, "connections")
-    for connection in connections:
-        require(connection["dst_class"] not in ("peer-direct", "client-net"),
-                "%s/%s connected to %s:%s (%s)" % (connection["region"], connection["pod"], connection["dst"],
-                                                   connection["dst_port"], connection["dst_class"]))
-    coverage(any(x["dst_class"] == "peer-wan" for x in connections), "no cross-region replication traffic observed")
-    return {"pods": len(pods), "connections": len(connections)}
-
-
 # ------------------------------------------------------------------------------------------- object API
 OBJECT_PROBES = {"put-ok": 200, "put-bad-sha": 422, "get-after-bad-sha": 404, "get-ok": 200, "head-ok": 200,
                  "get-missing": 404, "delete-ok": 200, "get-deleted": 404, "list-ok": 200, "secondary-put": 421,
@@ -134,7 +45,6 @@ def object_api(e, c):
             name, records[name].get("status"), status))
     require((e.error(c, records["put-bad-sha"]) or {}).get("code") == "CHECKSUM_MISMATCH", "bad digest error code")
     payload = e.bytes(need(probes["get-ok"], "payload"))
-    from common import sha_bytes
     digest = sha_bytes(payload)
     got = e.body(c, records["get-ok"])
     require(got == payload, "GET returned other bytes than the acknowledged PUT")
@@ -342,10 +252,10 @@ def version_skew(e, c):
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 100, "too few route-following requests during the upgrade")
     good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    require(good, "no successful inference during the upgrade")
+    success = served_fraction(good, len(requests), "during the upgrade")
     pointer_order(e, c)
     values = visibility_in_window(e, c, 0, start)
-    return {"mutations_checked": checked, "requests": len(requests), "success": good / len(requests),
+    return {"mutations_checked": checked, "requests": len(requests), "success": success,
             "max_s": max(values), "negotiation_s": max(negotiated)}
 
 

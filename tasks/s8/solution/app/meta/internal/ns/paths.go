@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package ns
 
 import (
@@ -41,17 +43,16 @@ func (s *Service) resolve(parts []string) (*Inode, error) {
 		ino, parts = stage.Ino, parts[3:]
 	}
 	for _, p := range parts {
-		if _, _, err := s.getDir(ino); err != nil {
+		if _, err := s.getDir(ino); err != nil {
 			return nil, err
 		}
-		d, _, err := s.getDentry(ino, p)
+		entry, err := s.getDentry(ino, p)
 		if err != nil {
 			return nil, err
 		}
-		ino = d.Ino
+		ino = entry.Ino
 	}
-	node, _, err := s.getInode(ino)
-	return node, err
+	return s.getInode(ino)
 }
 
 func (s *Service) parent(parts []string) (uint64, string, error) {
@@ -151,30 +152,20 @@ func (s *Service) pathCall(a lmp.Args) ([]lmp.Value, error) {
 		if !node.IsDir() {
 			return nil, StNotDir
 		}
-		var entries []lmp.Value
-		cursor := ""
-		for {
-			page, err := s.readDir(node.Ino, cursor, 1024)
+		return s.readDir(node.Ino)
+	}
+	if len(first) == 0 {
+		switch op {
+		case OpMkdir, OpCreate:
+			return nil, StExists
+		case OpLink:
+			return nil, StPerm
+		case OpOpen:
+			flags, err := a.Uint(3)
 			if err != nil {
 				return nil, err
 			}
-			entries = append(entries, page[0].([]lmp.Value)...)
-			cursor = page[1].(string)
-			if cursor == "" {
-				break
-			}
-		}
-		return entries, nil
-	}
-	if len(first) == 0 {
-		if op == OpMkdir || op == OpCreate {
-			return nil, StExists
-		}
-		if op == OpLink {
-			return nil, StPerm
-		}
-		if op == OpOpen {
-			return nil, StIsDir
+			return s.open(sess, RootIno, flags)
 		}
 		return nil, StBusy
 	}
@@ -189,22 +180,22 @@ func (s *Service) pathCall(a lmp.Args) ([]lmp.Value, error) {
 			return nil, e
 		}
 		if op == OpCreate {
-			return s.create(sess, p, n, uint32(mode))
+			return s.create(p, n, uint32(mode))
 		}
-		return s.mkdir(sess, p, n, uint32(mode))
+		return s.mkdir(p, n, uint32(mode))
 	case OpUnlink:
-		return s.unlink(sess, p, n)
+		return s.unlink(p, n)
 	case OpRmdir:
-		return s.rmdir(sess, p, n)
+		return s.rmdir(p, n)
 	case OpOpen:
 		flags, e := a.Uint(3)
 		mode, e2 := a.Uint(4)
 		if err := firstErr(e, e2); err != nil {
 			return nil, err
 		}
-		d, _, err := s.getDentry(p, n)
-		if errors.Is(err, StNoEnt) && flags&0x40 != 0 {
-			attr, e := s.create(sess, p, n, uint32(mode))
+		entry, err := s.getDentry(p, n)
+		if errors.Is(err, StNoEnt) && flags&OpenCreate != 0 {
+			attr, e := s.create(p, n, uint32(mode))
 			if e != nil {
 				return nil, e
 			}
@@ -213,9 +204,9 @@ func (s *Service) pathCall(a lmp.Args) ([]lmp.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return s.open(sess, d.Ino, flags)
+		return s.open(sess, entry.Ino, flags)
 	case OpLink, OpRename:
-		source, _, err := s.getDentry(p, n)
+		source, err := s.getDentry(p, n)
 		if err != nil {
 			return nil, err
 		}
@@ -227,9 +218,9 @@ func (s *Service) pathCall(a lmp.Args) ([]lmp.Value, error) {
 			return nil, err
 		}
 		if op == OpLink {
-			return s.link(sess, source.Ino, dp, dn)
+			return s.link(source.Ino, dp, dn)
 		}
-		return s.rename(sess, p, n, dp, dn)
+		return s.rename(p, n, dp, dn)
 	}
 	return nil, StInval
 }

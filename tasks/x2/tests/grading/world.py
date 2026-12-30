@@ -25,13 +25,13 @@ KEEP_TEXT_LIMIT = 20000
 
 class Version:
     __slots__ = ("tenant", "collection", "doc_id", "version", "ref", "labels", "created_start", "created_ack",
-                 "removed", "spans", "nbytes", "marker", "_text", "creator")
+                 "removed", "spans", "nbytes", "marker", "_text")
 
-    def __init__(self, seed, tenant, doc, version, start, ack, creator, spans, data, keep):
+    def __init__(self, seed, tenant, doc, version, start, ack, spans, data, keep):
         self.tenant, self.collection, self.doc_id = tenant, doc.collection, doc.doc_id
         self.version, self.labels, self.marker = version, doc.labels, doc.marker
         self.ref = (seed, doc.tenant, doc.index, doc.revision, doc.doc_id if doc.index < 0 else None)
-        self.created_start, self.created_ack, self.creator = start, ack, creator
+        self.created_start, self.created_ack = start, ack
         self.removed = None
         self.spans = spans
         self.nbytes = len(data)
@@ -106,10 +106,7 @@ class World:
         self.versions = {}
         self.docs = {}
         self.tainted = set()
-        self.inconsistencies = []
-        self.write_ops = {}
         self.probe_index = {}
-        self.hlc = []
         self._build()
         self._sessions()
 
@@ -154,7 +151,6 @@ class World:
                     self._check_request(x, doc, body)
             success = [x for x in attempts if x.ok and x.complete]
             key = (tenant, attempts[0].collection, attempts[0].resource)
-            self.write_ops[op.id] = (op, success[0] if success else None)
             if not success:
                 if not all(definite_failure(x) for x in attempts):
                     self.tainted.add(key)
@@ -163,38 +159,27 @@ class World:
             try:
                 response = first.response_json()
             except (Incomplete, ValueError):
-                self.inconsistencies.append(("malformed-ack", first.id))
                 self.tainted.add(key)
                 continue
             if op.kind == "delete":
                 deleted = decimal(response.get("deleted_version")) if isinstance(response, dict) else None
                 if deleted is None:
-                    self.inconsistencies.append(("malformed-delete-ack", first.id))
                     self.tainted.add(key)
                     continue
-                deletions.setdefault(key, {}).setdefault(deleted, (attempts[0].start, first.end, first.id))
+                deletions.setdefault(key, {}).setdefault(deleted, (attempts[0].start, first.end))
                 continue
             version = decimal(response.get("version")) if isinstance(response, dict) else None
             if version is None:
-                self.inconsistencies.append(("malformed-ingest-ack", first.id))
                 self.tainted.add(key)
                 continue
-            for other in success[1:]:
-                try:
-                    if other.response_json() != response:
-                        self.inconsistencies.append(("replay-differs", other.id))
-                except (Incomplete, ValueError):
-                    self.inconsistencies.append(("replay-malformed", other.id))
             data = doc.text.encode("utf-8")
             spans = tuple(chunker.chunk(data, self.max_bytes, self.overlap))
             keep = tenant != "scale" or len(self.versions) < KEEP_TEXT_LIMIT
-            v = Version(self.seed, tenant, doc, version, attempts[0].start, first.end, first.id, spans, data, keep)
+            v = Version(self.seed, tenant, doc, version, attempts[0].start, first.end, spans, data, keep)
             if (tenant, v.collection, v.doc_id, version) in self.versions:
-                self.inconsistencies.append(("duplicate-version", first.id))
                 continue
             self.versions[(tenant, v.collection, v.doc_id, version)] = v
             creations.setdefault(key, []).append(v)
-            self.hlc.append((v, self.case.wall_ms(first.end)))
             if tenant != "scale" and spans:
                 start, end = spans[0]
                 self.probe_index.setdefault((tenant, data[start:end]), []).append(v)
@@ -203,19 +188,11 @@ class World:
             removed = deletions.get(key, {})
             for i, v in enumerate(versions):
                 if v.version in removed:
-                    start, ack, _ = removed[v.version]
-                    v.removed = (start, ack)
+                    v.removed = removed[v.version]
                 elif i + 1 < len(versions):
                     nxt = versions[i + 1]
                     v.removed = (nxt.created_start, nxt.created_ack)
-            known = {v.version for v in versions}
-            for deleted in removed:
-                if deleted not in known and key not in self.tainted:
-                    self.inconsistencies.append(("delete-of-unknown-version", "%s %d" % (key, deleted)))
             self.docs[key] = versions
-        for key, removed in deletions.items():
-            if key not in creations and key not in self.tainted:
-                self.inconsistencies.append(("delete-without-ingest", str(key)))
         self.tenants = sorted({k[0] for k in self.docs})
         self._max_ack = {}
         self._any_removed = {}
@@ -285,10 +262,6 @@ class World:
             return ALLOWED
         return REQUIRED if start >= v.created_ack + T_FRESH else ALLOWED
 
-    def session_forbidden_only(self, v, start, coverage):
-        """True when v is forbidden only because of the session (not by the T_del rule)."""
-        return self.classify(v, start, None) != FORBIDDEN and self.classify(v, start, coverage) == FORBIDDEN
-
     # -- sessions --------------------------------------------------------------------------------
     def _sessions(self):
         self.coverage_in = {}
@@ -320,7 +293,6 @@ class World:
             out[x.id] = result
             if produced is not None and produced not in producer:
                 producer[produced] = x.id
-        self.session_producer = producer
 
     def _effect(self, x):
         route = x.route

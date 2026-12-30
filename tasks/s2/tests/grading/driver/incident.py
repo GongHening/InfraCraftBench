@@ -76,16 +76,10 @@ def kill_billing(facility, fault, origin_ns, clock, out):
     if prior['state'] != 'running':
         raise RuntimeError('billing service was not running before scheduled SIGKILL')
     wait_until(origin_ns + fault['at_ms'] * 1_000_000)
-    killed = facility.agent(front, 'POST', '/grader/signal',
-                            {'name': 'billing', 'signal': 'KILL', 'group': False}, private=True, timeout=2)
-    if killed['pid'] != prior['pid'] or killed['signal'] != 'KILL':
-        raise RuntimeError('node agent did not signal the observed billing main PID')
-    after = facility.await_restart(front, 'billing', prior['pid'])
-    events = facility.agent(front, 'GET', '/grader/events', private=True)
-    write(out / 'billing-kill.json', {'before': prior, 'signal': killed, 'after': after, 'events': events})
-    return {'kind': 'SIGKILL', 'started_ms': clock_ms(killed['time_ms'] * 1_000_000 - clock.offset_ns, origin_ns),
-            'ended_ms': clock_ms(after['started_at_ms'] * 1_000_000 - clock.offset_ns, origin_ns) if after else None,
-            'target': 'billing', 'factor': 1, 'signal': 9, 'pid': prior['pid'], 'scope': 'incident'}
+    replies, killed = facility.sigkill(front, 'billing', prior, target='billing', scope='incident',
+                                       epoch_ms=(origin_ns + clock.offset_ns) / 1e6)
+    write(out / 'billing-kill.json', replies)
+    return killed
 
 
 def diagnostic_calls(rows, completions, facility, origin_ns):
@@ -214,6 +208,7 @@ def final_observations(facility, device, profile, origin_ns, before, position_ta
 
 
 def execute(facility, out, seed, plan, client_cpus, capture_cpus, fault_cpus, source_sha256):
+    import legacy
     import topology
     from probes_run import extra_tenants, run_phases
 
@@ -225,8 +220,11 @@ def execute(facility, out, seed, plan, client_cpus, capture_cpus, fault_cpus, so
     trial = {'gaps': gaps, 'faults': [], 'samples': [], 'completions': {}}
     try:
         facility.verify_participant_images(out)
+        predecessor = legacy.Predecessor(facility.trial_key, facility.oracle)
+        write(out / 'legacy-ledger.json', predecessor.rows)
         try:
-            facility.start(run_selftest=False, extra_tenants=extra_tenants(topology.FULL_PHASES))
+            facility.start(run_selftest=False, extra_tenants=extra_tenants(topology.FULL_PHASES),
+                           prepare_volume=predecessor.install)
         except DeploymentFailed as error:
             topology.dump(out / 'topology-raw.json', topology.payload(source_sha256, [], deployment_failure=str(error)))
             return
@@ -248,7 +246,8 @@ def execute(facility, out, seed, plan, client_cpus, capture_cpus, fault_cpus, so
         clock, origin_ns = trial['clock'], trial['origin_ns']
         stage = out / 'subtrials'
         stage.mkdir()
-        probe_args = argparse.Namespace(out=stage, seed=seed, client_cpus=client_cpus, phases=topology.FULL_PHASES)
+        probe_args = argparse.Namespace(out=stage, seed=seed, client_cpus=client_cpus, phases=topology.FULL_PHASES,
+                                        predecessor=predecessor)
         phases, retry_ids = run_phases(facility, capture, probe_args, origin_ns, clock)
         write(stage / 'phase-summary.json', phases)
         write(stage / 'scheduled-retry-probe-ids.json', retry_ids)

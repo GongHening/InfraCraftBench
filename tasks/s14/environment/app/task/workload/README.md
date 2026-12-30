@@ -24,9 +24,12 @@ The single-host grader runs:
 | Workload | Spec | Shape |
 |---|---|---|
 | Regression, reuse, isolation, block-key collision, shared prompt, quota and pressure phases | §5.12 | three tenants, `max_tokens` 3; phase table in the spec |
+| Live quotas | §5.13 | one lowered quota, one new tenant, eight sequential completions with private prompts of about 340 to 700 tokens |
+| Burst | §5.13 | 48 concurrent requests of one tenant with `max_tokens` 128, then one request of another tenant per engine |
 | Revocation trials | §5.9 | three trials, two rounds of single requests per trial |
-| Settlement | §5.10 | usage, audit, billing restart, ledger export, admin routes |
 | Tenant policy snapshot | §5.11 | two PATCHes, six completions including two paused dispatches, one private reuse pair and one neighbor control |
+| Broken dispatches and billing faults | §5.14 | three broken and three refused connections to engines; single completions while billing answers are lost or billing is cut off; four clients of a gateway that is killed |
+| Settlement | §5.10 | usage, audit, billing restart, ledger export, admin routes |
 
 Token counts given in the spec ("about 500 tokens") are approximate; the evaluator computes exact
 token sequences with simtok and the oracle, and every threshold is defined on those exact values.

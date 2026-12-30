@@ -12,10 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef JN_MERGES
 #define JN_MERGES "/opt/infracraftbench/share/simtok-v0.merges"
-#endif
-#define JN_DEFAULT_LORA_LOAD_NS 64000000ull
 
 struct jn_engine {
     sa_client *client;
@@ -42,7 +39,7 @@ static void note(jn_engine *e, const char *what, int rc) {
 
 /* GetDeviceInfo. A deployment with a large adapter catalog reports more available releases than
  * the fixed array of the C ABI holds; the library then answers SA_ERR_BUFFER and fills the first
- * entries. The engine only needs the limits, the model and the first catalog entries. */
+ * entries. The engine needs only the limits, the model and the loaded adapters, which are complete. */
 static int refresh_info(jn_engine *e) {
     e->info.struct_size = sizeof e->info;
     int rc = sa_get_device_info(e->client, &e->info, &e->last);
@@ -125,42 +122,18 @@ jn_engine *jn_open(const char *socket, const char *model_dir, const char *model_
     return e;
 }
 
-static uint32_t listed_loras(const jn_engine *e) {
-    return e->info.n_available_loras < SA_MAX_AVAILABLE_LORAS ? e->info.n_available_loras
-                                                               : SA_MAX_AVAILABLE_LORAS;
-}
-
 int jn_limits_get(jn_engine *e, jn_limits *out) {
     memset(out, 0, sizeof *out);
-    out->max_batch = e->info.max_batch;
     out->max_step_tokens = e->info.max_step_tokens;
     out->max_context = e->model.max_context;
     out->eos_token = e->info.eos_token;
-    out->block_tokens = e->info.block_tokens;
     out->max_loras = e->info.max_loras;
-    out->n_available_loras = e->info.n_available_loras;
-    out->n_available_listed = listed_loras(e);
     out->c0_ns = e->model.latency.c0_ns;
     out->c1_ns = e->model.latency.c1_ns_per_token;
     out->c2_ns = e->model.latency.c2_ns_per_pair;
     out->c3_ns = e->model.latency.c3_ns_per_seq;
     out->c4_ns = e->model.latency.c4_ns_per_ctx;
     out->c5_ns = e->model.latency.c5_ns_per_lora;
-    out->lora_load_time_ns = out->n_available_listed ? e->info.available_loras[0].load_time_ns
-                                                     : JN_DEFAULT_LORA_LOAD_NS;
-    out->hbm_bytes = e->info.hbm_bytes;
-    out->kv_block_bytes = e->info.kv_block_bytes;
-    out->kv_blocks_total = e->info.kv_blocks_total;
-    return 0;
-}
-
-int jn_available_lora(jn_engine *e, uint32_t index, char *lora_id, char *version, size_t cap) {
-    if (index >= listed_loras(e) || cap == 0) {
-        return -1;
-    }
-    const sa_lora_info *item = &e->info.available_loras[index];
-    snprintf(lora_id, cap, "%s", item->lora_id);
-    snprintf(version, cap, "%s", item->version);
     return 0;
 }
 
@@ -285,12 +258,18 @@ int jn_begin(jn_engine *e, const char *tag, uint32_t lora, uint32_t tokens, floa
         spec.temperature = temperature;
         spec.top_p = top_p;
         spec.seed = seed;
-        rc = sa_open_seqs(e->client, &spec, 1, &s->handle, NULL, &e->last);
+        uint64_t epoch = 0;
+        rc = sa_open_seqs(e->client, &spec, 1, &s->handle, &epoch, &e->last);
         if (rc) {
             note(e, "OpenSeq", rc);
             int32_t saved = e->last.reason;
             sa_free_blocks(e->client, s->blocks, s->n_blocks, s->epoch, NULL, NULL);
             e->last.reason = saved;
+        } else if (epoch != s->epoch) {
+            /* A Reset in between has taken the blocks away. They may belong to another sequence soon. */
+            snprintf(e->message, sizeof e->message, "the device was reset between AllocBlocks and OpenSeq");
+            sa_close_seqs(e->client, &s->handle, 1, NULL, NULL, NULL);
+            rc = SA_ERR_STALE_EPOCH;
         }
     }
     if (rc) {
@@ -340,6 +319,7 @@ int jn_resume(jn_engine *e, jn_seq *s, const char *tag, uint32_t lora, float tem
         return rc;
     }
     if (epoch != s->epoch) {
+        snprintf(e->message, sizeof e->message, "the blocks belong to an earlier epoch");
         sa_close_seqs(e->client, &handle, 1, NULL, NULL, NULL);
         return SA_ERR_STALE_EPOCH;
     }
@@ -494,8 +474,4 @@ int jn_epoch(jn_engine *e, uint64_t *epoch, int32_t *state) {
 
 const char *jn_last_error(jn_engine *e) {
     return e ? e->message : "no engine";
-}
-
-int jn_definite(int status) {
-    return sa_status_is_definite(status);
 }

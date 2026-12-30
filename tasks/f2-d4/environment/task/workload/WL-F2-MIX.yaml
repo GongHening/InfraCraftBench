@@ -1,8 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 # WL-F2-MIX: a closed-loop mix of small chat requests that exercises every member of the API subset.
 # It is used by functional tests and by fault tests that need varied
-# requests; it is not used for a latency objective. The number of clients is stated by the test
-# (at most 128). Field meanings: README.md.
+# requests; it is not used for a latency objective. The number of clients is stated by the test.
+# Field meanings: README.md.
 name: WL-F2-MIX
 since: 2
 description: >-

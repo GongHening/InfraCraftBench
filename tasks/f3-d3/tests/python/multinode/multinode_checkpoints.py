@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import nullcontext
 import hashlib
 from http.client import IncompleteRead
 import os
@@ -69,7 +68,6 @@ def archive_blob(path, store, digest):
         alternate.replace(path)
 
 
-
 def checkpoint_root(backing, job):
     """The job- prefix may be part of the ID or added by the storage layout."""
     base = Path(backing) / "ckpt"
@@ -83,8 +81,7 @@ def checkpoint_root(backing, job):
 
 
 class CheckpointSurvey:
-    def __init__(self, controller, origin, backing, job, out, *, interval=.2, blob_store=None, scans=None):
-        self.scans = scans
+    def __init__(self, controller, origin, backing, job, out, *, interval=.2, blob_store=None):
         self.controller = controller
         self.origin = origin
         self.backing = backing
@@ -94,6 +91,7 @@ class CheckpointSurvey:
         self.blob_store = Path(blob_store) if blob_store is not None else None
         self.stop = threading.Event()
         self.seen = {}
+        self.copies = 0
         self.snapshots = {}
         self.listed = {}
         self.views = []
@@ -128,7 +126,9 @@ class CheckpointSurvey:
                     manifest = validate_checkpoint(path, self.job, step)
                     version = (step, signature[0][1], signature[0][-2], signature[0][-1])
                     if version not in self.snapshots:
-                        snapshot = self.out / "snapshots" / f"{step}-{len(self.snapshots)}"
+                        # A copy during which the checkpoint disappeared leaves its directory behind.
+                        snapshot = self.out / "snapshots" / f"{step}-{self.copies}"
+                        self.copies += 1
                         snapshot.mkdir()
                         for name in ("manifest.json", *SHARDS):
                             shutil.copyfile(path / name, snapshot / name)
@@ -148,11 +148,10 @@ class CheckpointSurvey:
         return sorted(actual), sorted(invalid)
 
     def _query(self, path, raw):
-        with self.scans.polling("checkpoints") if self.scans else nullcontext():
-            raw["before"] = http(self.origin, "GET", path)
-            raw["cli"] = self.controller.command(TRAINCTL, "checkpoints", self.job, "--json", timeout=10)
-            raw["after"] = http(self.origin, "GET", path)
-            raw["at_ns"] = time.monotonic_ns()
+        raw["before"] = http(self.origin, "GET", path)
+        raw["cli"] = self.controller.command(TRAINCTL, "checkpoints", self.job, "--json", timeout=10)
+        raw["after"] = http(self.origin, "GET", path)
+        raw["at_ns"] = time.monotonic_ns()
 
     def _sample(self, pool, path):
         actual, invalid = self.inspect()
@@ -177,7 +176,8 @@ class CheckpointSurvey:
         before_code, before = raw["before"]
         after_code, after = raw["after"]
         cli, at_ns = raw["cli"], raw["at_ns"]
-        if before_code == after_code == 200 and cli["exit_code"] == 0 and before == after:
+        # A controller that ends within a response leaves text that is no JSON behind the status line.
+        if before_code == after_code == 200 and cli["exit_code"] == 0 and before == after and isinstance(after, dict):
             http_steps = [row["step"] for row in after["items"]]
             cli_steps = [row["step"] for row in json.loads(cli["stdout"])["items"]]
             self.views.append({"at_ns": at_ns, "http_steps": http_steps, "cli_steps": cli_steps,
@@ -189,7 +189,7 @@ class CheckpointSurvey:
         # the second reply or that reply was lost. The end of the sample bounds its time.
         for stage in ("before", "after"):
             code, body = raw.get(stage, (None, None))
-            if code == 200:
+            if code == 200 and isinstance(body, dict):
                 for item in body["items"]:
                     self.listed.setdefault((item["step"], item["attempt_id"]), raw["at_ns"])
 
@@ -230,40 +230,58 @@ class CheckpointSurvey:
         self.record.close()
 
 
-def publication_trace(operations, destination, inode, *, through=None):
-    """Bind the current generation to a completed rename and subsequent parent flush."""
+def publication(operations, destination, inode, copied_ns):
+    """The rename that published the directory a copy was taken from: the last one before the copy."""
     published = [row for row in operations if row["op"] == "rename" and row["result"] == 0
-                 and row["destination"] == destination and (through is None or row["at_ns"] <= through)]
-    candidates = [row for row in published if row["inode"] == inode]
-    if len(candidates) != 1:
-        return None
-    rename, = candidates
-    if through is not None and any(row["at_ns"] > rename["at_ns"] for row in published):
-        return None
-    parent = str(Path(destination).parent)
-    flushes = [row for row in operations if row["op"] == "fsync_dir" and row["result"] == 0
-               and row["path"] == parent and row["node"] == rename["node"] and row["pid"] == rename["pid"]
-               and row["enter_ns"] >= rename["at_ns"] and (through is None or row["at_ns"] <= through)]
-    if not flushes:
-        return None
-    return rename, min(flushes, key=lambda row: row["at_ns"])
+                 and row["destination"] == destination and row["inode"] == inode and row["enter_ns"] <= copied_ns]
+    return max(published, key=lambda row: row["enter_ns"], default=None)
 
 
-def attach_durability(survey, operations, *, relative_prefix=""):
+def removal_ns(operations, path, since_ns):
+    """When a published directory lost its name or its first file, or None."""
+    return min((row["at_ns"] for row in operations if row["result"] == 0 and row["at_ns"] > since_ns
+                and (row["op"] == "rename" and row["raw_path"] == path
+                     or row["op"] == "unlink" and row["raw_path"].startswith(path + "/"))), default=None)
+
+
+def directory_flushes(operations, rename):
+    """The flushes of the parent directory that followed a rename: those of the thread that renamed, and all."""
+    parent = str(Path(rename["destination"]).parent)
+    flushes = sorted((row for row in operations if row["op"] == "fsync_dir" and row["result"] == 0
+                      and row["path"] == parent and row["enter_ns"] >= rename["at_ns"]), key=lambda row: row["at_ns"])
+    return [row for row in flushes if (row["node"], row["pid"]) == (rename["node"], rename["pid"])], flushes
+
+
+def attach_durability(survey, operations, *, relative_prefix="", returned=frozenset(), undone=()):
     """Match immutable copies to a real rename and its parent-directory flush.
 
-    first_listed_ns stays None for a commit that no public list showed."""
+    The thread that renamed owes this flush. If its process ended first, the publication was interrupted: it is
+    a commit from the first later flush on, whoever made it, and none at all if it was removed before that.
+    returned names the (attempt, step) whose checkpoint call came back to the workload, undone the renames that a
+    loss of power took back. first_listed_ns is None for a commit that no public list showed, and removed_ns for
+    one that was never removed."""
+    lost = {(row["node"], row["trace_ref"]["request_line"]) for row in undone}
     published = []
     for copy in survey.snapshots.values():
-        destination = f"/shared/ckpt/{survey.source.name}/{copy['step']}"
-        evidence = publication_trace(operations, destination, copy["directory_inode"])
-        if evidence is None:
-            raise SubmissionFailure(f"no unique publication followed by directory flush for checkpoint {copy['step']}")
-        rename, durable = evidence
-        published.append({"step": copy["step"], "attempt_id": copy["attempt_id"],
-                          "sut_path": rename["destination"], "snapshot": relative_prefix + copy["snapshot"],
-                          "publish_ns": rename["at_ns"], "durable_ns": durable["at_ns"],
-                          "first_listed_ns": survey.listed.get((copy["step"], copy["attempt_id"])),
+        step, attempt = copy["step"], copy["attempt_id"]
+        destination = f"/shared/ckpt/{survey.source.name}/{step}"
+        rename = publication(operations, destination, copy["directory_inode"], copy["copied_ns"])
+        if rename is None:
+            raise SubmissionFailure(f"checkpoint {step} was not published by a rename")
+        if (rename["node"], rename["trace_ref"]["request_line"]) in lost:
+            continue
+        own, flushes = directory_flushes(operations, rename)
+        removed = removal_ns(operations, destination, rename["at_ns"])
+        interrupted = not own and (attempt, step) not in returned
+        durable = next(iter(flushes if interrupted else own), None)
+        if interrupted and removed is not None and (durable is None or removed < durable["at_ns"]):
+            continue
+        if durable is None:
+            raise SubmissionFailure(f"no directory flush followed the publication of checkpoint {step}")
+        published.append({"step": step, "attempt_id": attempt,
+                          "sut_path": destination, "snapshot": relative_prefix + copy["snapshot"],
+                          "publish_ns": rename["at_ns"], "durable_ns": durable["at_ns"], "removed_ns": removed,
+                          "interrupted": interrupted, "first_listed_ns": survey.listed.get((step, attempt)),
                           "publish_trace_ref": rename["trace_ref"],
                           "durable_trace_ref": durable["trace_ref"]})
     return sorted(published, key=lambda row: row["publish_ns"])

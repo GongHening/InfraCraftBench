@@ -1,5 +1,5 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-// The TypeScript client predates the Python client's backoff change.
+// Cinder TypeScript SDK. Wire framing lives in driver.ts; HTTP policy lives here.
 export type Config = {base_url:string; billing_url?:string; api_key:string; max_retries?:number; timeout_ms?:number; backoff_base_ms?:number; backoff_max_ms?:number};
 type Args = Record<string,any>;
 const delay = (ms:number) => new Promise(resolve=>setTimeout(resolve,ms));
@@ -60,7 +60,6 @@ export class Client {
       }catch(error:any){code=abort.signal.aborted?"timeout":error.message==="stream_error"?"stream_error":error instanceof SyntaxError?"protocol":"connection";retryable=code!=="protocol";}
       finally{clearTimeout(timer);}
       if(streamStarted||!retryable||attempts>(this.config.max_retries??3))return {result:"error",code,retryable,attempts};
-      // Retry-After was interpreted as milliseconds in the old JS transport.
       await delay(Math.max(retryAfter,this.config.backoff_base_ms??100));
     }
   }

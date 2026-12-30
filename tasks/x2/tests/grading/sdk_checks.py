@@ -168,6 +168,15 @@ def _check_retries(lang, name, log, expected_waits):
                 "%s %s: waited %.0f ms, expected %d ms (x1.25 + 50)" % (lang, name, actual, expected))
 
 
+def check_deadline(lang, situation, reply, attempts, kind):
+    """An operation with timeout_ms 800 ended at its deadline with the given error kind, after one attempt."""
+    require(reply.get("result") == "error" and reply.get("kind") == kind and reply.get("attempts") == attempts == 1,
+            "%s: %s ended with %s after %s attempts, expected %s after one"
+            % (lang, situation, reply.get("kind", reply.get("result")), attempts, kind))
+    require(reply["_elapsed_ms"] < 800 + 1500, "%s: %s held an operation with a deadline of 800 ms for %.0f ms"
+            % (lang, situation, reply["_elapsed_ms"]))
+
+
 def conformance(rt, seed):
     server = ss.Recorder().start()
     try:
@@ -252,11 +261,21 @@ def conformance(rt, seed):
                         "%s: %d %s maps to %s/%s, expected %s" % (lang, status, code, res[0].get("kind"), res[0].get("retryable"), kind))
                 mapped.append(public(res[0]))
             outcome.append(mapped)
+            # 11. one deadline for the whole operation, however slowly the server answers
+            fragments, _ = sse_script(seed)
+            for situation, action, op, kind in (
+                    ("no response", ss.silence(6), ("retrieve", {"query": "q"}), "timeout"),
+                    ("a body that arrives byte by byte", ss.trickle(200, RETRIEVE_OK, 6), ("retrieve", {"query": "q"}), "timeout"),
+                    ("a stream that goes on", ss.stream(fragments, pause_s=6 / len(fragments)),
+                     ("answer", {"question": "q", "stream": True}), "stream_error")):
+                res, log = run(rt, server, lang, [action], config(server, seed, timeout_ms=800), [op])
+                check_deadline(lang, situation, res[0], len(log), kind)
+                outcome.append(public(res[0]))
             per_lang[lang] = outcome
         reference = per_lang[LANGS[0]]
         for lang in LANGS[1:]:
             require(per_lang[lang] == reference, "SDK results differ between %s and %s" % (LANGS[0], lang))
-        return {"scenarios": 10, "error_codes": len(ERRORS)}
+        return {"scenarios": 11, "error_codes": len(ERRORS)}
     finally:
         server.shutdown()
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from common import NS, REGIONS, Incomplete, Violation, coverage, decimal, need, require, rows
+from common import NS, REGIONS, Incomplete, coverage, decimal, require, rows
 from serving import final_record, sequences_by_tag
 
 MAX_STATES = 200_000

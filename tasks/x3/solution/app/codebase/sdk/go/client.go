@@ -100,6 +100,11 @@ func NewClient(config map[string]any) (*Client, error) {
 	if !okBase || !okToken || err1 != nil || err2 != nil || err3 != nil || err4 != nil || timeout == 0 || retries > 10 {
 		return nil, &SDKError{Code: "INVALID_ARGUMENT"}
 	}
+	target, err := url.Parse(base)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" ||
+		target.RawQuery != "" || target.Fragment != "" {
+		return nil, &SDKError{Code: "INVALID_ARGUMENT"}
+	}
 	limit := time.Duration(timeout) * time.Millisecond
 	return &Client{base: strings.TrimRight(base, "/"), token: token, maxRetries: retries, baseMS: baseMS, maxMS: maxMS,
 		http: &http.Client{Timeout: limit, CheckRedirect: func(*http.Request, []*http.Request) error {

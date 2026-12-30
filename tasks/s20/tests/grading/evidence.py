@@ -1,4 +1,4 @@
-"""Trust boundary for the external driver's s20-evidence-v1 bundle.
+"""Trust boundary for the driver's s20-evidence-v1 bundle.
 
 Every referenced file must be listed in capture.json with size and SHA-256 and
 live beneath the fresh capture directory. Streams are JSON lines validated

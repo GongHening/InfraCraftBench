@@ -249,18 +249,27 @@ uint8_t Store::inspect(const std::string& id, bool deep, uint64_t& len, uint32_t
     return lcp::kOk;
 }
 
-uint8_t Store::remove(const std::string& id) {
+uint8_t Store::remove(const std::string& id, uint64_t& freed) {
     if (!valid_id(id)) return lcp::kBadRequest;
     std::lock_guard<std::mutex> serial(bucket(id));
     bool existed = false;
-    for (const auto& path : {data_path(id), meta_path(id)}) {
-        if (::unlink(path.c_str()) == 0) existed = true;
-        else if (errno != ENOENT) return lcp::kIoError;
+    freed = 0;
+    for (const auto& path : {data_path(id), meta_path(id), meta_path(id) + ".tmp"}) {
+        struct stat st {};
+        if (lstat(path.c_str(), &st) == 0 && ::unlink(path.c_str()) == 0) {
+            existed = true;
+            freed += static_cast<uint64_t>(st.st_size);
+        } else if (errno != ENOENT) {
+            return lcp::kIoError;
+        }
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
         index_.erase(id);
     }
+    // The collector forgets the chunk after this answer, so the removal has to survive a power loss, even if it was
+    // an earlier attempt that removed the files.
+    if (!sync_directory(volume_ + "/chunks/" + id.substr(0, 2)) && errno != ENOENT) return lcp::kIoError;
     return existed ? lcp::kOk : lcp::kNotFound;
 }
 

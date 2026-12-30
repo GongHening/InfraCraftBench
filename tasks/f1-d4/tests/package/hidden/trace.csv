@@ -320,10 +320,14 @@ REQ-F1-REP-007,s2,MUST,F1-D4-OPS-009,ops,True,1,root,F1-D4:T2 F1-D4:T4 F1-D4:T14
 REQ-F1-SLO-004,s1,MUST,F1-D4-SLO-005,slo,True,1,root,F1-D2:T12
 REQ-F1-REP-006,s1,MUST,F1-D4-FLT-033,flt,True,1,root/replica/consensus,F1-D4:T1
 REQ-F1-REP-001,s1,MUST,F1-D4-FLT-033,flt,True,1,root/replica/consensus,F1-D4:T1
-REQ-F1-REP-001,s1,MUST,F1-D4-FLT-034,flt,True,1,root/replica/consensus,F1-D4:T3 F1-D4:T11
-REQ-F1-REP-008,s1,MUST,F1-D4-FLT-034,flt,True,1,root/replica/consensus,F1-D4:T3 F1-D4:T11
-REQ-F1-REP-007,s1,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14
-REQ-F1-REP-007,s2,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14
+REQ-F1-REP-001,s1,MUST,F1-D4-FLT-034,flt,True,1,root/replica/consensus,F1-D4:T3 F1-D4:T11 F1-D2:T6b
+REQ-F1-REP-008,s1,MUST,F1-D4-FLT-034,flt,True,1,root/replica/consensus,F1-D4:T3 F1-D4:T11 F1-D2:T6b
+REQ-F1-SEM-005,s1,MUST,F1-D4-FLT-034,flt,True,1,root/replica/consensus,F1-D4:T3 F1-D4:T11 F1-D2:T6b
+REQ-F1-REP-007,s1,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14 F1-D3:T9 F1-D3:T3a
+REQ-F1-REP-007,s2,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14 F1-D3:T9 F1-D3:T3a
+REQ-F1-SNP-004,s1,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14 F1-D3:T9 F1-D3:T3a
+REQ-F1-REC-001,s1,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14 F1-D3:T9 F1-D3:T3a
+REQ-F1-DUR-001,s1,MUST,F1-D4-FLT-035,flt,True,1,root/replica/fsm/sessions,F1-D4:T2 F1-D4:T14 F1-D3:T9 F1-D3:T3a
 REQ-F1-MEM-004,s1,MUST,F1-D4-SUB-008,sub,True,1,root/replica/consensus/membership,F1-D4:T8
 REQ-F1-SNP-001,s1,MUST,F1-D4-OPS-010,ops,True,1,root/replica/catchup/snapshot,F1-D4:T4 F1-D3:T4
 REQ-F1-DUR-003,s3,MUST,F1-D4-RULE-DUR-003-S3,flt,True,1,root/persist/log,

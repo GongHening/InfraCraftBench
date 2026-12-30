@@ -21,7 +21,7 @@ class SlowTimingTest(unittest.TestCase):
         self.samples = [dict(device="n2", at_ms=t+10, slow_factor=4 if 120000 <= t < 240000 else 1)
                         for t in range(115000, 245001, 5000)]
         self.tokens = [dict(step_id=s["id"], at_ms=s["ended_ms"]) for s in self.steps[1:] for _ in range(10)]
-        self.run = dict(seed=82031, faults=[self.fault], fault_samples=self.samples, device_steps=self.steps,
+        self.run = dict(seed=82021, faults=[self.fault], fault_samples=self.samples, device_steps=self.steps,
                         sequences=[dict(device="n2", tokens=self.tokens)])
 
     def check(self):
@@ -62,11 +62,9 @@ class SlowTimingTest(unittest.TestCase):
             self.check()
 
     def test_missing_timing_never_grants_grace(self):
-        del self.fault["first_effect_ns"]
-        with self.assertRaisesRegex(Missing, "incomplete SLOW timing"):
-            self.check()
-        del self.fault["applied_ns"]
-        with self.assertRaisesRegex(Missing, "ineffective slowdown"):
-            self.check()
+        # Even steps that are all slow do not replace the daemon's own record.
         self.steps[0]["charged_ns"] *= 4
-        self.check()
+        for name in ("first_effect_ns", "applied_ns"):
+            del self.fault[name]
+            with self.subTest(missing=name), self.assertRaisesRegex(Missing, "incomplete SLOW timing"):
+                self.check()

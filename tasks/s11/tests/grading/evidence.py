@@ -35,8 +35,6 @@ ORACLE_VERSION = "simaccel-core/v0+simtok/v0"
 PROBE_DRIVER_FIELDS = {"stop", "seed", "temperature", "top_p"}
 
 
-
-
 class Missing(Exception):
     """The evidence cannot establish the predicate (INCONCLUSIVE), as opposed to a violation."""
 
@@ -86,20 +84,17 @@ def _reject_constant(name):
     raise Missing("non-finite JSON constant " + name)
 
 
-def _schema(name):
-    full = json.loads((ROOT / "evidence.schema.json").read_text())
-    if name == "bundle":
-        return full
-    return {"$schema": full["$schema"], "$ref": "#/$defs/" + name, "$defs": full["$defs"]}
+def _schema():
+    return json.loads((ROOT / "evidence.schema.json").read_text())
 
 
-def _validate(value, name, schema=None):
+def _validate(value, name, schema):
     try:
         import jsonschema
     except ImportError as exc:
         raise Missing("jsonschema is not installed; the evidence cannot be validated") from exc
     try:
-        jsonschema.validate(value, schema or _schema(name))
+        jsonschema.validate(value, schema)
     except jsonschema.ValidationError as exc:
         raise Missing("%s schema: %s at /%s" % (name, exc.message[:300], "/".join(str(p) for p in exc.absolute_path))) from exc
 
@@ -122,7 +117,7 @@ def load_manifest(directory: Path | None, key_path: Path | None, source_sha256: 
     signature = hmac.new(key, canonical(payload), hashlib.sha256).hexdigest()
     require(hmac.compare_digest(signature, str(envelope.get("hmac_sha256", ""))), "evidence signature invalid")
     _finite(payload)
-    _validate(envelope, "bundle")
+    _validate(envelope, "bundle", _schema())
     require(payload["schema"] == SCHEMA, "unsupported evidence schema")
     require(payload["collector"] == COLLECTOR, "unsupported collector")
     require(payload["oracle_version"] == ORACLE_VERSION, "unsupported oracle")
@@ -130,16 +125,14 @@ def load_manifest(directory: Path | None, key_path: Path | None, source_sha256: 
     require(payload["oracle_sha256"] == oracle_digest(), "evidence used other workload fixtures")
     keys = [(r["plan"], r["seed"]) for r in payload["runs"]]
     require(len(keys) == len(set(keys)), "duplicate run entries")
-    seeds = [b["seed"] for b in payload["baselines"]]
-    require(len(seeds) == len(set(seeds)), "duplicate baseline entries")
     return payload
 
 
-def load_file(directory: Path, entry: dict, kind: str) -> dict:
-    """Reads one run or baseline file listed in the authenticated manifest and checks its digest.
-    examine_run validates the channels of a run."""
+def load_run(directory: Path, entry: dict) -> dict:
+    """Reads one run file listed in the authenticated manifest and checks its digest.
+    examine_run validates its channels."""
     name = entry["file"]
-    require("/" not in name.replace("runs/", "", 1).replace("baselines/", "", 1) and ".." not in name, "unsafe file name " + name)
+    require("/" not in name.replace("runs/", "", 1) and ".." not in name, "unsafe file name " + name)
     path = directory / name
     try:
         require(path.is_file() and not path.is_symlink(), "evidence file missing: " + name)
@@ -152,8 +145,6 @@ def load_file(directory: Path, entry: dict, kind: str) -> dict:
     except (ValueError, OSError, EOFError) as exc:
         raise Missing("%s is not JSON: %s" % (name, exc)) from exc
     _finite(value)
-    if kind != "run":
-        _validate(value, kind)
     return value
 
 
@@ -222,8 +213,7 @@ def _body_matches(call, generated):
 
 def _check_workload(run):
     """Every generated call is present with its schedule and body; nothing else was sent."""
-    plan = "existing-api" if run["plan"] == "existing-api" else run["plan"]
-    generated = WORKLOAD.plan_calls(plan, run["seed"])
+    generated = WORKLOAD.plan_calls(run["plan"], run["seed"])
     phases = {p["name"]: p for p in run["phases"]}
     calls = {c["id"]: c for c in run["calls"]}
     require(len(calls) == len(run["calls"]), "duplicate call id")
@@ -281,7 +271,7 @@ def examine_run(run) -> dict:
 
     The collector's own problems come first: it writes what it observed until a stage failed. Missing is
     raised only for what every check needs: the identity, the clock and the deployment record."""
-    full = _schema("bundle")
+    full = _schema()
     fields = full["$defs"]["run"]["properties"]
 
     def well_formed(name):
@@ -311,22 +301,3 @@ def examine_run(run) -> dict:
             problems.setdefault(name, str(exc))
             run[name] = EMPTY[name]
     return problems
-
-
-def validate_baseline(base):
-    """Authenticate the legacy WL-MIXED coverage and diagnostics population."""
-    _check_clock(base)
-    _check_topology(base)
-    expected = WORKLOAD.plan_calls("baseline", base["seed"])
-    calls = {c["id"]: c for c in base["calls"]}
-    require(len(calls) == len(base["calls"]) == len(expected), "baseline call set differs from the workload")
-    for g in expected:
-        call = calls.get(g["id"])
-        require(call is not None, "baseline call missing: " + g["id"])
-        require(_body_matches(call, g), "baseline body changed: " + g["id"])
-        due = base["phases"][0]["start_ms"] + g["offset_ms"]
-        require(abs(call["scheduled_ms"] - due) <= 1.0, "baseline schedule changed: " + g["id"])
-        require(call["scheduled_ms"] <= call["sent_ms"] <= call["ended_ms"],
-                "invalid baseline send chronology: " + g["id"])
-        if call.get("oracle") is not None:
-            check_oracle(call)

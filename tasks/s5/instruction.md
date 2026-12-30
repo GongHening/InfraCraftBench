@@ -6,11 +6,13 @@ three-way replication to RS(6,3) while reads and ingest continue. A previous att
 returned wrong bytes, caused a repair storm and broke space reporting. Read the incident and the
 change request in `task/spec.md`, the interface cards in `task/interfaces/`, and `SCORING.md`.
 
-A delayed cleanup retry also erased a new copy after an operator rolled an object back. The primary
-had never changed. Preserve the existing 1.4 data and client contract while implementing the amended
-replica DELETE precondition, administrative `replica_cycle` field and TDWC header in the interface
-cards. The separate `replica-aba` plan in `task/spec.md` §5 tests repeated migrations and rehydrations
-of the same immutable object, including a chunk-node restart.
+Two failures only showed up after a sequence of events. In a second metadata failover, uploads that
+clients had seen acknowledged disappeared. And a delayed cleanup retry erased a new copy after an
+operator had rolled an object back, although the primary had never changed. The interface cards define
+what prevents both: the rules for leases, confirmation and rejoining members in `meta-replication.md`,
+and the replica DELETE precondition, the administrative `replica_cycle` field and the TDWC header. The
+separate `replica-aba` plan in `task/spec.md` §5 tests repeated migrations and rehydrations of the same
+immutable object, including a chunk-node restart. Preserve the existing 1.4 data and client contract.
 
 The `binary-v3` rubric gives every scored item a PASS or FAIL result. The capability groups allocate
 80 points to functional checks, split equally within each group. Checks with performance measurements

@@ -1,36 +1,38 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Durable job state in one SQLite file shared by the runner, the worker library and nothing else.
+"""Durable job state in one SQLite file shared by the runner, the workers and their log pumps.
 
-Every public query (status, events, metrics, counters) reads this file, so a killed runner or
-worker loses nothing that was acknowledged. Transactions use the rollback journal with full
-synchronisation; no shared-memory file is needed on the data volume.
+Every public query is answered from this file. A transaction is on the volume before any other
+process can read it, so whatever a query has reported survives a kill and a loss of power.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
-import os
 import sqlite3
 import time
-from pathlib import Path
+
+from . import files
 
 STATES = ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED")
-TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
   job_id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
   state TEXT NOT NULL, attempt_id TEXT, current_step INTEGER NOT NULL DEFAULT -1,
   created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, error TEXT,
-  cancel_requested INTEGER NOT NULL DEFAULT 0, final_ready INTEGER NOT NULL DEFAULT 0,
-  step_seconds REAL, worker_pid INTEGER, worker_ticks INTEGER, attempts INTEGER NOT NULL DEFAULT 0);
+  cancel_requested INTEGER NOT NULL DEFAULT 0, final_ready INTEGER NOT NULL DEFAULT 0, step_seconds REAL,
+  attempts INTEGER NOT NULL DEFAULT 0, idle_restarts INTEGER NOT NULL DEFAULT 0, worker TEXT, pump TEXT);
 CREATE TABLE IF NOT EXISTS events(
   job_id TEXT NOT NULL, seq INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, attempt_id TEXT,
   type TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(job_id, seq));
 CREATE TABLE IF NOT EXISTS metrics(
   job_id TEXT NOT NULL, step INTEGER NOT NULL, attempt_id TEXT NOT NULL, loss_global REAL NOT NULL,
   loss_rank REAL NOT NULL, lr REAL NOT NULL, eval_loss REAL, PRIMARY KEY(job_id, step));
+CREATE TABLE IF NOT EXISTS logs(
+  job_id TEXT NOT NULL, offset INTEGER NOT NULL, stream TEXT NOT NULL, text TEXT NOT NULL,
+  PRIMARY KEY(job_id, offset));
 CREATE TABLE IF NOT EXISTS checkpoints(
   job_id TEXT NOT NULL, step INTEGER NOT NULL, attempt_id TEXT NOT NULL, manifest_sha256 TEXT NOT NULL,
-  committed_at_ms INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(job_id, step, attempt_id));
+  committed_at_ms INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(job_id, step));
 CREATE TABLE IF NOT EXISTS counters(
   job_id TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(job_id, name));
 """
@@ -40,46 +42,46 @@ def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-def data_dir() -> Path:
-    return Path(os.environ.get("IDD_DATA_DIR", "/data"))
-
-
-def ckpt_root() -> Path:
-    return Path(os.environ.get("IDD_CKPT_ROOT", str(data_dir() / "ckpt")))
-
-
-def tmp_dir() -> Path:
-    return Path(os.environ.get("IDD_TMP_DIR", "/tmp"))
+class Fenced(Exception):
+    """The attempt is not the current one of a running job, so it may not change anything."""
 
 
 class Store:
-    def __init__(self, path: Path | None = None):
-        self.path = path or data_dir() / "state" / "jobs.db"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path, timeout=30.0, isolation_level=None, check_same_thread=False)
+    def __init__(self):
+        self.db = sqlite3.connect(files.data_dir() / "state" / "jobs.db", timeout=30.0, isolation_level=None,
+                                  check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=DELETE")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA busy_timeout=30000")
-        with self.tx() as db:
+        # A commit ends with the removal of the rollback journal. FULL lets others read the new state
+        # before that removal is flushed, and a loss of power could then still undo it.
+        self.db.execute("PRAGMA synchronous=EXTRA")
+
+    @classmethod
+    def create(cls) -> None:
+        """Make the store of a new data volume; one that exists stays as it is."""
+        files.make_dirs(files.data_dir() / "state")
+        with cls().tx() as db:
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
 
-    class _Tx:
-        def __init__(self, db):
-            self.db = db
-
-        def __enter__(self):
-            self.db.execute("BEGIN IMMEDIATE")
-            return self.db
-
-        def __exit__(self, kind, value, trace):
-            self.db.execute("ROLLBACK" if kind else "COMMIT")
-            return False
-
+    @contextmanager
     def tx(self):
-        return Store._Tx(self.db)
+        """One write transaction: durable once the block has ended, without effect if it raises."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.db
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @contextmanager
+    def owned(self, job_id: str, attempt_id: str):
+        """A write transaction of an attempt. Raises Fenced unless the attempt owns the job."""
+        with self.tx() as db:
+            self.owner(job_id, attempt_id)
+            yield db
 
     # ------------------------------------------------------------------ rows
     @staticmethod
@@ -92,110 +94,160 @@ class Store:
     def job(self, job_id: str):
         return self.db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
 
-    def jobs(self, *states: str) -> list:
-        if not states:
-            return self.db.execute("SELECT * FROM jobs ORDER BY ordinal").fetchall()
-        marks = ",".join("?" * len(states))
-        return self.db.execute(f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY ordinal", states).fetchall()
+    def jobs(self, state: str | None = None) -> list:
+        return self.db.execute("SELECT * FROM jobs WHERE state=COALESCE(?, state) ORDER BY ordinal",
+                               (state,)).fetchall()
+
+    def owner(self, job_id: str, attempt_id: str):
+        """The row of the job an attempt owns; raises Fenced when it owns it no longer."""
+        row = self.job(job_id)
+        if row is None or (row["state"], row["attempt_id"]) != ("RUNNING", attempt_id):
+            raise Fenced(f"attempt {attempt_id} does not own job {job_id}")
+        return row
 
     # ---------------------------------------------------------------- events
-    def _emit(self, db, job_id: str, kind: str, details: dict, attempt_id: str | None) -> int:
+    @staticmethod
+    def _emit(db, job_id: str, kind: str, details: dict, attempt_id: str | None) -> None:
         seq = db.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM events WHERE job_id=?", (job_id,)).fetchone()[0]
         db.execute("INSERT INTO events VALUES(?,?,?,?,?,?)",
                    (job_id, seq, now_ms(), attempt_id, kind, json.dumps(details, sort_keys=True)))
-        return seq
 
-    def emit(self, job_id: str, kind: str, details: dict | None = None, attempt_id: str | None = None) -> int:
-        with self.tx() as db:
-            return self._emit(db, job_id, kind, details or {}, attempt_id)
-
-    def _bump(self, db, job_id: str, name: str, by: int = 1):
-        db.execute("INSERT INTO counters VALUES(?,?,?) ON CONFLICT(job_id,name) DO UPDATE SET value=value+?",
-                   (job_id, name, by, by))
+    @staticmethod
+    def _bump(db, job_id: str, name: str) -> None:
+        db.execute("INSERT INTO counters VALUES(?,?,1) ON CONFLICT(job_id,name) DO UPDATE SET value=value+1",
+                   (job_id, name))
 
     def counter(self, job_id: str, name: str) -> int:
         row = self.db.execute("SELECT value FROM counters WHERE job_id=? AND name=?", (job_id, name)).fetchone()
         return row[0] if row else 0
 
     # ------------------------------------------------------------- lifecycle
-    def submit(self, job_id: str, spec: dict) -> dict:
+    def submit(self, job_id: str, spec: dict) -> None:
         with self.tx() as db:
             ordinal = db.execute("SELECT COALESCE(MAX(ordinal), -1) + 1 FROM jobs").fetchone()[0]
             stamp = now_ms()
             db.execute("INSERT INTO jobs(job_id, ordinal, name, spec, state, created_at_ms, updated_at_ms) "
-                       "VALUES(?,?,?,?,?,?,?)", (job_id, ordinal, spec["name"], json.dumps(spec), "PENDING", stamp, stamp))
+                       "VALUES(?,?,?,?,'PENDING',?,?)", (job_id, ordinal, spec["name"], json.dumps(spec), stamp, stamp))
             self._emit(db, job_id, "submitted", {}, None)
-        return self.job_view(self.job(job_id))
 
-    def transition(self, job_id: str, state: str, *, event: str | None = None, details: dict | None = None,
-                   error: dict | None = None, expect: tuple[str, ...] | None = None, **columns) -> bool:
-        """Move a job to state and emit its event in one transaction; False when expect does not hold."""
+    def _move(self, db, job_id: str, state: str, event: str, details: dict | None, error: dict | None,
+              attempt_id: str | None) -> None:
+        db.execute("UPDATE jobs SET state=?, error=?, updated_at_ms=? WHERE job_id=?",
+                   (state, json.dumps(error) if error else None, now_ms(), job_id))
+        self._emit(db, job_id, event, details or {}, attempt_id)
+
+    def transition(self, job_id: str, state: str, event: str, *, expect: tuple[str, ...],
+                   details: dict | None = None, error: dict | None = None) -> bool:
+        """Move a job to a state and emit the event of it; False when it is not in one of the expected states."""
         with self.tx() as db:
-            row = db.execute("SELECT state, attempt_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            if row is None or (expect is not None and row["state"] not in expect):
+            row = self.job(job_id)
+            if row["state"] not in expect:
                 return False
-            columns = {"state": state, "updated_at_ms": now_ms(), "error": json.dumps(error) if error else None,
-                       **columns}
-            names = ",".join(f"{k}=?" for k in columns)
-            db.execute(f"UPDATE jobs SET {names} WHERE job_id=?", (*columns.values(), job_id))
-            if event:
-                self._emit(db, job_id, event, details or {}, columns.get("attempt_id", row["attempt_id"]))
+            self._move(db, job_id, state, event, details, error, row["attempt_id"])
         return True
 
-    def update(self, job_id: str, **columns):
+    def begin_attempt(self, job_id: str, attempt_id: str, lost: str | None = None) -> bool:
+        """Give a job a new current attempt: the first one since it was PENDING, or the successor of an attempt
+        that was lost for the given reason. False when the job is not in the state for that."""
         with self.tx() as db:
-            names = ",".join(f"{k}=?" for k in columns)
-            db.execute(f"UPDATE jobs SET {names} WHERE job_id=?", (*columns.values(), job_id))
+            row = self.job(job_id)
+            if row["state"] != ("RUNNING" if lost else "PENDING"):
+                return False
+            if lost:
+                self._bump(db, job_id, "restarts_" + lost)
+                self._emit(db, job_id, "restart", {"reason": lost, "previous_attempt_id": row["attempt_id"]},
+                           row["attempt_id"])
+            else:
+                self._emit(db, job_id, "running", {}, attempt_id)
+            db.execute("UPDATE jobs SET state='RUNNING', attempt_id=?, attempts=attempts+1, worker=NULL, pump=NULL, "
+                       "idle_restarts=idle_restarts+?, final_ready=0, updated_at_ms=? WHERE job_id=?",
+                       (attempt_id, 1 if lost == "worker_killed" else 0, now_ms(), job_id))
+        return True
 
-    # ----------------------------------------------------------- worker side
-    def log_step(self, job_id: str, attempt_id: str, step: int, metrics: dict, seconds: float | None):
+    def register(self, job_id: str, attempt_id: str, worker: str | None, pump: str | None) -> None:
+        """Put the processes of an attempt on record, where whoever replaces the attempt finds them."""
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("UPDATE jobs SET worker=?, pump=? WHERE job_id=?", (worker, pump, job_id))
+
+    def request_cancel(self, job_id: str) -> None:
         with self.tx() as db:
-            db.execute("INSERT INTO metrics VALUES(?,?,?,?,?,?,?) ON CONFLICT(job_id,step) DO UPDATE SET "
-                       "attempt_id=excluded.attempt_id, loss_global=excluded.loss_global, loss_rank=excluded.loss_rank, "
-                       "lr=excluded.lr, eval_loss=excluded.eval_loss",
+            db.execute("UPDATE jobs SET cancel_requested=1 WHERE job_id=? AND state='RUNNING'", (job_id,))
+
+    def resume(self, job_id: str) -> bool:
+        with self.tx() as db:
+            row = self.job(job_id)
+            if row["state"] not in ("FAILED", "CANCELLED"):
+                return False
+            self._move(db, job_id, "PENDING", "resumed", None, None, row["attempt_id"])
+            db.execute("UPDATE jobs SET cancel_requested=0, idle_restarts=0 WHERE job_id=?", (job_id,))
+        return True
+
+    # ------------------------------------------------- what an attempt writes
+    def log_step(self, job_id: str, attempt_id: str, step: int, metrics: dict, seconds: float | None) -> None:
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("INSERT OR REPLACE INTO metrics VALUES(?,?,?,?,?,?,?)",
                        (job_id, step, attempt_id, metrics["loss_global"], metrics["loss_rank"], metrics["lr"],
                         metrics.get("eval_loss")))
-            if seconds is not None and seconds > 0:
-                db.execute("UPDATE jobs SET current_step=?, step_seconds=?, updated_at_ms=? WHERE job_id=?",
-                           (step, seconds, now_ms(), job_id))
-            else:
-                db.execute("UPDATE jobs SET current_step=?, updated_at_ms=? WHERE job_id=?", (step, now_ms(), job_id))
+            db.execute("UPDATE jobs SET current_step=?, step_seconds=COALESCE(?, step_seconds), idle_restarts=0, "
+                       "updated_at_ms=? WHERE job_id=?", (step, seconds, now_ms(), job_id))
 
-    def record_commit(self, job_id: str, attempt_id: str, step: int, manifest_sha256: str) -> bool:
-        """Register one durable publication exactly once; True when it was new."""
-        with self.tx() as db:
-            known = db.execute("SELECT 1 FROM checkpoints WHERE job_id=? AND step=? AND attempt_id=?",
-                               (job_id, step, attempt_id)).fetchone()
-            if known:
-                return False
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
-                       (job_id, step, attempt_id, manifest_sha256, now_ms(), "valid"))
+    def record_recovery(self, job_id: str, attempt_id: str, from_step: int | None, next_step: int) -> None:
+        with self.owned(job_id, attempt_id) as db:
+            self._emit(db, job_id, "recovery", {"from_step": from_step, "next_step": next_step}, attempt_id)
+
+    def record_commit(self, job_id: str, attempt_id: str, step: int, manifest_sha256: str,
+                      writer: str | None = None) -> None:
+        """Register a checkpoint whose publication is durable. Its writer is another attempt when that one was
+        killed before it could do this itself."""
+        writer = writer or attempt_id
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,'valid')",
+                       (job_id, step, writer, manifest_sha256, now_ms()))
             self._bump(db, job_id, "checkpoints_committed")
-            self._emit(db, job_id, "checkpoint_committed", {"step": step, "manifest_sha256": manifest_sha256}, attempt_id)
-        return True
+            self._emit(db, job_id, "checkpoint_committed", {"step": step, "manifest_sha256": manifest_sha256}, writer)
 
-    def record_corrupt(self, job_id: str, attempt_id: str | None, step: int, owner: str, path: str):
-        with self.tx() as db:
-            db.execute("UPDATE checkpoints SET status='corrupt' WHERE job_id=? AND step=? AND attempt_id=?",
-                       (job_id, step, owner))
+    def record_corrupt(self, job_id: str, attempt_id: str, step: int, path: str) -> None:
+        """Announce a damaged checkpoint. Its row stays until the directory is gone, so that this happens once."""
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("UPDATE checkpoints SET status='corrupt' WHERE job_id=? AND step=?", (job_id, step))
             self._emit(db, job_id, "checkpoint_corrupt", {"step": step, "path": path, "reason": "CHECKSUM_MISMATCH"},
                        attempt_id)
 
-    def record_removed(self, job_id: str, step: int, owner: str):
-        with self.tx() as db:
-            db.execute("UPDATE checkpoints SET status='removed' WHERE job_id=? AND step=? AND attempt_id=? AND status='valid'",
-                       (job_id, step, owner))
+    def record_removed(self, job_id: str, attempt_id: str, step: int) -> None:
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("DELETE FROM checkpoints WHERE job_id=? AND step=?", (job_id, step))
 
-    def record_failed_write(self, job_id: str, attempt_id: str, step: int, policy: str):
-        with self.tx() as db:
+    def record_failed_write(self, job_id: str, attempt_id: str, step: int, policy: str) -> None:
+        """A write of training state found the volume full. Under the policy fail that is the end of the job."""
+        with self.owned(job_id, attempt_id) as db:
             self._bump(db, job_id, "checkpoints_failed")
             self._emit(db, job_id, "checkpoint_failed", {"step": step, "code": "NO_SPACE", "policy": policy}, attempt_id)
+            if policy == "fail":
+                self._move(db, job_id, "FAILED", "failed", {"step": step, "code": "NO_SPACE"},
+                           {"code": "NO_SPACE", "message": f"no space for the state of step {step}", "step": step},
+                           attempt_id)
 
-    def checkpoint_row(self, job_id: str, step: int, attempt_id: str):
-        return self.db.execute("SELECT * FROM checkpoints WHERE job_id=? AND step=? AND attempt_id=?",
-                               (job_id, step, attempt_id)).fetchone()
+    def record_final(self, job_id: str, attempt_id: str) -> None:
+        with self.owned(job_id, attempt_id) as db:
+            db.execute("UPDATE jobs SET final_ready=1 WHERE job_id=?", (job_id,))
+
+    def append_log(self, job_id: str, records: list[tuple[str, str]]) -> None:
+        """Add (stream, text) records to the output of a job. The offset of one is the number of bytes before it."""
+        with self.tx() as db:
+            last = db.execute("SELECT offset, text FROM logs WHERE job_id=? ORDER BY offset DESC LIMIT 1",
+                              (job_id,)).fetchone()
+            offset = last["offset"] + len(last["text"].encode()) if last else 0
+            for stream, text in records:
+                db.execute("INSERT INTO logs VALUES(?,?,?,?)", (job_id, offset, stream, text))
+                offset += len(text.encode())
 
     # --------------------------------------------------------------- queries
+    def checkpoint(self, job_id: str, step: int):
+        return self.db.execute("SELECT * FROM checkpoints WHERE job_id=? AND step=?", (job_id, step)).fetchone()
+
+    def checkpoints(self, job_id: str) -> list:
+        return self.db.execute("SELECT * FROM checkpoints WHERE job_id=? ORDER BY step", (job_id,)).fetchall()
+
     def events(self, job_id: str, after_seq: int, limit: int) -> dict:
         rows = self.db.execute("SELECT * FROM events WHERE job_id=? AND seq>? ORDER BY seq LIMIT ?",
                                (job_id, after_seq, limit + 1)).fetchall()
@@ -215,6 +267,12 @@ class Store:
                 item["eval_loss"] = r["eval_loss"]
             items.append(item)
         return {"items": items, "next_step": items[-1]["step"] + 1 if len(rows) > limit else None}
+
+    def logs(self, job_id: str, after_offset: int, limit: int) -> dict:
+        rows = self.db.execute("SELECT * FROM logs WHERE job_id=? AND offset>? ORDER BY offset LIMIT ?",
+                               (job_id, after_offset, limit + 1)).fetchall()
+        items = [{"offset": r["offset"], "stream": r["stream"], "text": r["text"]} for r in rows[:limit]]
+        return {"items": items, "next_offset": items[-1]["offset"] if len(rows) > limit else None}
 
     def step_count(self, job_id: str) -> int:
         return self.db.execute("SELECT COUNT(*) FROM metrics WHERE job_id=?", (job_id,)).fetchone()[0]

@@ -1,6 +1,6 @@
 {
   "task": "S1",
-  "profile": "single-host-v4",
+  "profile": "single-host-v5",
   "seeds": [
     352091,
     230343,
@@ -46,7 +46,15 @@
       "gate": true
     },
     {
+      "id": "S1-DET-003",
+      "gate": true
+    },
+    {
       "id": "S1-ISO-001",
+      "gate": true
+    },
+    {
+      "id": "S1-CTL-001",
       "gate": true
     },
     {
@@ -67,6 +75,10 @@
     },
     {
       "id": "S1-SAF-001",
+      "gate": true
+    },
+    {
+      "id": "S1-ORD-001",
       "gate": true
     },
     {
@@ -105,7 +117,13 @@
       "restart-768988",
       "relay-352091",
       "relay-230343",
-      "relay-768988"
+      "relay-768988",
+      "control-352091",
+      "control-230343",
+      "control-768988",
+      "interrupt-352091",
+      "interrupt-230343",
+      "interrupt-768988"
     ],
     "cases": [
       {
@@ -120,6 +138,21 @@
         "path": "raw/*-relay-*/observations.json",
         "require": [
           "/checks/RLY-001"
+        ],
+        "value": "/case"
+      },
+      {
+        "path": "raw/*-control-*/observations.json",
+        "require": [
+          "/checks/DET-003",
+          "/checks/CTL-001"
+        ],
+        "value": "/case"
+      },
+      {
+        "path": "raw/*-interrupt-*/observations.json",
+        "require": [
+          "/checks/ORD-001"
         ],
         "value": "/case"
       }

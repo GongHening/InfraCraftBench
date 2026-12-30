@@ -7,4 +7,6 @@ t_min,event,capacity_used_pct,fg_get_p99_ms,rack_uplink_peak_pct,objects_unreada
 33,second node lost; repair of all affected chunks starts at once,80,2800,100,37,243.0
 58,repair of the second node still queued behind first,79,1900,100,41,243.2
 71,metadata failover; standby stops migrating,79,90,64,41,243.2
+78,operator rollback hangs after a chunk node that receives replicas dies,79,110,52,41,243.4
+86,second metadata failover to a member that had been away; acknowledged uploads missing,79,160,38,41,243.4
 95,flag disabled; manual cleanup begins,79,42,25,41,212.4

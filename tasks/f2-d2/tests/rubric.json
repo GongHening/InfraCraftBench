@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Requests and interfaces",
-      "points": 15,
+      "points": 10,
       "checks": [
         "F2-D2-LEAF-001",
         "F2-D2-LEAF-002",
@@ -17,7 +17,7 @@
     },
     {
       "name": "Sampling, output and device evidence",
-      "points": 30,
+      "points": 25,
       "checks": [
         "F2-D2-COMP-001",
         "F2-D2-COMP-002",
@@ -34,7 +34,7 @@
     },
     {
       "name": "Concurrent end-to-end behavior",
-      "points": 20,
+      "points": 15,
       "checks": [
         "F2-D2-E2E-001",
         "F2-D2-E2E-002",
@@ -43,7 +43,7 @@
     },
     {
       "name": "Faults and overload",
-      "points": 20,
+      "points": 35,
       "checks": [
         "F2-D2-FLT-001",
         "F2-D2-FLT-002",
@@ -51,7 +51,9 @@
         "F2-D2-FLT-004",
         "F2-D2-FLT-005",
         "F2-D2-FLT-006",
-        "F2-D2-FLT-007"
+        "F2-D2-FLT-007",
+        "F2-D2-FLT-022",
+        "F2-D2-FLT-023"
       ]
     },
     {

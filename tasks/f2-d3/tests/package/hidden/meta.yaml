@@ -1,7 +1,6 @@
-$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae.
+$comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae
 task: F2-D3
 variant: p000
-environment: formal (spec §16-19)
 structure:
   D: 3
   b:
@@ -12,11 +11,6 @@ structure:
   nodes: 10
   coupling_edges: 28
   kappa: 2.8
-  reference_loc: {}
-  languages: []
-human_baseline:
-  estimate_h: 12
-  measured_h: null
 traps:
 - id: F2-D3:T14a
   between:
@@ -32,6 +26,7 @@ traps:
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s2
   tests:
+  - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
   - F2-D3-FLT-010
@@ -47,8 +42,6 @@ traps:
   - REQ-F2-PRE-001#s1
   - REQ-F2-SSE-003#s1
   - REQ-F2-SSE-003#s2
-  - REQ-F2-SEM-002#s1
-  - REQ-F2-SEM-002#s2
   tests:
   - F2-D3-COMP-012
   - F2-D3-COMP-013
@@ -77,6 +70,7 @@ traps:
   - REQ-F2-BAT-001#s1
   - REQ-F2-SLO-002#s1
   - REQ-F2-SLO-001#s1
+  - REQ-F2-BAT-001#s3
   tests:
   - F2-D3-SLO-001
   - F2-D3-SLO-002
@@ -145,7 +139,6 @@ traps:
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
   tests:
@@ -172,8 +165,12 @@ traps:
   - REQ-F2-PRE-002#s1
   - REQ-F2-PRE-002#s2
   - REQ-F2-PRE-001#s1
+  - REQ-F2-PRE-003#s1
+  - REQ-F2-PRE-003#s2
   tests:
   - F2-D3-E2E-005
+  - F2-D3-E2E-011
+  - F2-D3-E2E-012
   - F2-D3-OPS-003
 - id: F2-D3:T7
   between:
@@ -202,7 +199,7 @@ traps:
   - root/api/ops
   - root/engine/decode
   kind: accounting convention
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-USG-001#s2
   - REQ-F2-USG-002#s1
@@ -217,7 +214,7 @@ traps:
   - root/engine/decode
   - root/api/http
   kind: interface semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-SEM-003#s1
   - REQ-F2-SEM-003#s2
@@ -230,7 +227,7 @@ traps:
   - root/api/http
   - client
   kind: cross-runtime text semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-SSE-002#s1
   - REQ-F2-SSE-002#s2
@@ -250,7 +247,7 @@ traps:
   - root/engine/sched
   - device
   kind: cross-layer semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-SEM-002#s1
   - REQ-F2-SEM-002#s2
@@ -258,27 +255,31 @@ traps:
   tests:
   - F2-D3-COMP-003
   - F2-D3-E2E-001
-  - F2-D3-COMP-013
 - id: F2-D2:T1
   between:
   - root/engine/kv
   - root/api/http
   kind: error semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-SSE-005#s1
   - REQ-F2-SSE-005#s2
+  - REQ-F2-ERR-002#s4
   tests:
   - F2-D3-FLT-001
+  - F2-D3-FLT-002
+  - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
+  - F2-D3-FLT-013
 - id: F2-D2:T8a
   between:
   - root/api/ops
   - root/engine/kv
   kind: lifecycle
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-DEP-001#s1
   - REQ-F2-DEP-001#s2
@@ -291,24 +292,27 @@ traps:
   - root/api/http
   - root/engine/sched
   kind: global resource budget
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-ERR-001#s1
   - REQ-F2-ERR-001#s2
   - REQ-F2-ERR-003#s1
   - REQ-F2-ERR-003#s2
   - REQ-F2-API-001#s2
+  - REQ-F2-ERR-003#s3
+  - REQ-F2-CAN-001#s3
   tests:
   - F2-D3-LEAF-002
   - F2-D3-FLT-006
   - F2-D3-FLT-007
+  - F2-D3-FLT-023
   - F2-D3-FLT-011
 - id: F2-D2:T14a
   between:
   - root/engine/kv
   - device
   kind: recovery consistency
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-ERR-002#s3
   - REQ-F2-ERR-002#s4
@@ -317,6 +321,7 @@ traps:
   - F2-D3-FLT-001
   - F2-D3-FLT-002
   - F2-D3-FLT-003
+  - F2-D3-FLT-022
   - F2-D3-FLT-012
   - F2-D3-FLT-013
 - id: F2-D2:T14b
@@ -324,17 +329,21 @@ traps:
   - root/api/http
   - root/engine/cancel
   kind: cancellation and cleanup
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-CAN-001#s1
   - REQ-F2-CAN-001#s2
   - REQ-F2-KV-003#s1
+  - REQ-F2-CAN-001#s3
   tests:
   - F2-D3-LEAF-010
   - F2-D3-E2E-003
   - F2-D3-FLT-003
   - F2-D3-FLT-004
   - F2-D3-FLT-005
+  - F2-D3-FLT-007
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
   - F2-D3-FLT-011
 - id: F2-D2:T8b
   between:
@@ -342,7 +351,7 @@ traps:
   - root/engine/sched
   - root/api/http
   kind: lifecycle
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-OPS-001#s1
   - REQ-F2-OPS-001#s2
@@ -356,7 +365,7 @@ traps:
   - root/api/ops
   - root/engine/kv
   kind: observability contract
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-OBS-001#s1
   - REQ-F2-OBS-001#s2
@@ -367,12 +376,14 @@ traps:
   tests:
   - F2-D3-LEAF-009
   - F2-D3-E2E-002
+  - F2-D3-FLT-022
+  - F2-D3-FLT-023
 - id: F2-D2:T13c
   between:
   - root/api/http
   - device
   kind: cross-runtime numerics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-SEM-001#s1
   tests:
@@ -382,7 +393,7 @@ traps:
   - root/api/http
   - device
   kind: configuration and naming
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-API-004#s1
   - REQ-F2-API-004#s2
@@ -393,13 +404,14 @@ traps:
   - F2-D3-LEAF-009
   - F2-D3-COMP-009
   - F2-D3-FLT-001
+  - F2-D3-FLT-022
   - F2-D3-OPS-002
 - id: F2-D2:T6c
   between:
   - root/api/http
   - device
   kind: encoding semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-USG-001#s1
   - REQ-F2-SEM-001#s1
@@ -412,7 +424,7 @@ traps:
   - root/engine/sched
   - device
   kind: consistency semantics
-  inherited: false
+  inherited: true
   reqs:
   - REQ-F2-SEM-004#s1
   - REQ-F2-SSE-004#s1
@@ -422,70 +434,42 @@ traps:
   - F2-D3-E2E-001
 deliberate_blanks:
   design_freedom:
-  - batching policy (static, iteration-level or other; the latency requirements make a batch-at-a-time engine fail
-    BAT-001)
-  - KV allocation scheme (on demand, watermark, reserve), prefix reuse
+  - batching policy (an engine that runs a batch to its end before it starts the next one fails BAT-001)
+  - KV allocation scheme (growth step and headroom within the two blocks per request of spec.md Section 6.7), prefix
+    reuse among the requests in flight
   - 'how a preempted request is recomputed: in one prefill or in chunks, whole sequence or part of it'
-  - admission order and victim selection, bounded by the 600000 ms completion bound
+  - admission order and victim selection, bounded by PRE-003 and by the 600000 ms of PRE-002
   - whether prefill and decode share a Step and whether prompts are prefilled in chunks
-  - whether a request hit by DEVICE_ERROR fails or is redone transparently (both outcomes comply)
+  - how the KV of interrupted generations is rebuilt after a DEVICE_ERROR (chunk size, order, batching)
+  - what becomes of the response of a client that stops reading
   - origin of the tokenizer and the device client (reference library, generated stub, C ABI, own code)
   - process structure, threading model, ports except the reserved ones, implementation language(s)
   should_clauses:
   - REQ-F2-SEM-005
-calibration:
-  parameters: ../tests/params.json
-  scope: "The native parameters are design values without independent host calibration. See environment/task/spec.md Section 7 for the single-host comparison."
-  n_seed:
-    F2-D3-LEAF-001: 1
-    F2-D3-LEAF-002: 1
-    F2-D3-LEAF-003: 1
-    F2-D3-LEAF-004: 1
-    F2-D3-LEAF-005: 1
-    F2-D3-LEAF-006: 1
-    F2-D3-LEAF-007: 1
-    F2-D3-LEAF-009: 1
-    F2-D3-LEAF-010: 1
-    F2-D3-COMP-001: 1
-    F2-D3-COMP-002: 1
-    F2-D3-COMP-003: 1
-    F2-D3-COMP-004: 1
-    F2-D3-COMP-005: 1
-    F2-D3-COMP-006: 1
-    F2-D3-COMP-007: 1
-    F2-D3-COMP-008: 1
-    F2-D3-COMP-009: 1
-    F2-D3-COMP-010: 1
-    F2-D3-COMP-011: 1
-    F2-D3-E2E-001: 1
-    F2-D3-E2E-002: 1
-    F2-D3-E2E-003: 1
-    F2-D3-FLT-001: 1
-    F2-D3-FLT-002: 1
-    F2-D3-FLT-003: 1
-    F2-D3-FLT-004: 1
-    F2-D3-FLT-005: 1
-    F2-D3-FLT-006: 1
-    F2-D3-FLT-007: 1
-    F2-D3-SLO-001: 1
-    F2-D3-OPS-001: 1
-    F2-D3-OPS-002: 1
-    F2-D3-COMP-012: 1
-    F2-D3-COMP-013: 1
-    F2-D3-E2E-004: 1
-    F2-D3-E2E-005: 1
-    F2-D3-E2E-006: 1
-    F2-D3-E2E-007: 1
-    F2-D3-FLT-008: 1
-    F2-D3-FLT-009: 1
-    F2-D3-FLT-010: 1
-    F2-D3-FLT-011: 1
-    F2-D3-FLT-012: 1
-    F2-D3-FLT-013: 1
-    F2-D3-SLO-002: 1
-    F2-D3-SLO-003: 1
-    F2-D3-OPS-003: 1
-    F2-D3-OPS-005: 1
+thresholds:
+  rate_conv, rate_bat, rate_code: 'a discrete-event simulation of the SimAccel latency model with the Azure 2023
+    traces: with a KV cache of 5120 tokens the waits for device memory dominate the TTFT at these rates, and an
+    engine with static batching fell behind in every simulated run at rate_bat'
+  ttft_add_ms, bat_ttft_add_ms, code_ttft_add_ms: room for those waits in the divisor of the TTFT ratio; no request
+    has to meet them
+  slo_requests: Each SLO run measures 459 requests. The TTFT and TPOT maxima are compared separately with the
+    paired reference. Absolute budget misses are diagnostic.
+  slo_decision: The zero-miss row selects the maxima and supplies the diagnostic allowance. KV-001 uses
+    early_stopping_pass independently on 464 requests.
+  slo_time_scale: The device runs at scale 0.05. The evaluator uses a measured wall-time ratio shared across
+    all SLO workloads of a pair for both arrival gaps and latency budgets.
+  earlystop_requests, earlystop_ttft_ms: 29 waves of 16 are the first whole number of waves with at least 459 requests.
+    The prompts of a wave need less than 0.3 s of prefills. A server that reserves max_tokens has room for 3 of
+    the 16 at a time, and the last of them waits for five others in a row
+  fair_ttft_ms: a small request of E2E-011 has at most the prefill of a prompt of 3200 tokens in front of it, 0.2
+    s. Behind a large request that waits for memory it has the rest of a generation of 700 tokens, up to 7 s
+  fair_complete_ms: in E2E-012 the requests sent before the large one end within a few seconds, and it then needs
+    2 s. A server that starves it starts it when the other clients have stopped, 37 s after it was sent
+  event_lag_ms: the lag contains no device time; only a server that holds tokens back needs 250 ms
+  resume_ms: after the DEVICE_ERROR of FLT-022 the KV of about 4000 tokens has to be written again, 0.3 s of device
+    time; to generate the 700 tokens of each answer again takes more than 6 s
+  over_goodput: 42 requests are sent in the 8 s of the overload phase. A server that admits as many as REQ-F2-ERR-001
+    asks for completes at least 32 of them, 4 per second
 forbidden:
 - inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server, Ray Serve LLM and
   similar)

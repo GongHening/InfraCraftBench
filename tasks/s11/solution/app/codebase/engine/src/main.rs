@@ -1,5 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-//! fennel-engine: serves sim-7b-v1 on one SimAccel device (colocated prefill and decode).
+//! fennel-engine: serves sim-7b-v1 on one SimAccel device, for whole requests or for one side of
+//! a disaggregated one (docs/architecture.md).
 //!
 //! Environment (set by deploy/node_launch.py):
 //!   FENNEL_NODE            node name, used in metrics and registration
@@ -9,7 +10,6 @@
 //!   FENNEL_ADVERTISE       host:port that the gateway uses to reach this engine
 //!   FENNEL_CONTROL_URL     control plane base URL; FENNEL_INTERNAL_TOKEN its token
 //!   FENNEL_MERGES          simtok vocabulary (default /opt/infracraftbench/share/simtok-v0.merges)
-//!   FENNEL_PD_PILOT        "1" enables the unfinished prefill-only endpoint of the 2.3 pilot
 
 mod api;
 mod control;
@@ -95,9 +95,12 @@ fn main() {
     let tok = Arc::new(Mutex::new(tok));
     let metrics = Arc::new(metrics::Metrics::new());
     let (tx, rx) = mpsc::channel();
-    let scheduler = Scheduler::new(dev, info, tok.clone(), metrics.clone(), Setup { node: node.clone(), weights_dir: weights.clone(), socket: socket.clone() });
+    let setup = Setup { node: node.clone(), weights_dir: weights, socket };
+    let scheduler = Scheduler::new(dev, info, tok.clone(), metrics.clone(), setup);
     thread::Builder::new().name("scheduler".into()).spawn(move || scheduler.run(rx)).expect("spawn scheduler");
 
+    // Bound before the registration: requests may arrive right after the first heartbeat.
+    let listener = TcpListener::bind(&listen).unwrap_or_else(|e| fatal(&format!("bind {}: {}", listen, e)));
     control::spawn(
         control::ControlConfig {
             base: control_url,
@@ -120,7 +123,6 @@ fn main() {
         max_context: info.max_context as usize,
         inflight: Mutex::new(HashSet::new()),
     });
-    let listener = TcpListener::bind(&listen).unwrap_or_else(|e| fatal(&format!("bind {}: {}", listen, e)));
     shared.ready.store(true, Relaxed);
     for conn in listener.incoming() {
         match conn {

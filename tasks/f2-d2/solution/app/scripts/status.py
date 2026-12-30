@@ -9,8 +9,8 @@
                                                 selftest/run.py; exit 1 if anything is wrong
 
 DIR is the rendered task package (the directory with reqs.yaml and interfaces/). Every requirement gets one claim with status done;
-p_pass is 0.9 except for REQ-F2-SLO-001, where it is 0.6. The evidence of a claim is the list of
-selftest cases that observe the requirement (selftest/evidence.yaml), written as selftest:classname.name.
+p_pass is 0.9, and 0.6 for REQ-F2-SLO-001, which also depends on the timing of the grading host. The evidence of a claim is the list
+of selftest cases that observe the requirement (selftest/evidence.yaml), written as selftest:classname.name.
 
 Run it with a Python that has PyYAML and jsonschema (the repository's .venv/bin/python from `uv sync --locked`). Nothing else is read or
 written.

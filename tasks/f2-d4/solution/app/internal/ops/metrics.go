@@ -17,12 +17,33 @@ import (
 )
 
 // bounds are the upper bounds in seconds of the buckets of both histograms: a time per output token is some tens of milliseconds,
-// a time to first token ranges from milliseconds to the 15 s of the latency objective and beyond.
+// a time to first token ranges from milliseconds to the many seconds that a request may wait for memory.
 var bounds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 60, 120}
 
-// Metrics holds the six series of interfaces/observability.md Section 1 and renders them in the Prometheus text format 0.0.4. The
-// metric prefix and the label names come from the task parameters. It implements shared.EngineObserver and shared.RequestObserver;
-// every method is safe for concurrent use.
+// EngineMetrics collects the figures of the engine of a worker; the gateway asks for them. It implements shared.EngineObserver; every
+// method is safe for concurrent use.
+type EngineMetrics struct {
+	tokens, preemptions, prefixHits atomic.Uint64
+	queue, kvBlocks                 atomic.Int64
+}
+
+var _ shared.EngineObserver = (*EngineMetrics)(nil)
+
+func (m *EngineMetrics) TokensGenerated(n int) { m.tokens.Add(uint64(n)) }
+func (m *EngineMetrics) Preempted()            { m.preemptions.Add(1) }
+func (m *EngineMetrics) PrefixHit(tokens int)  { m.prefixHits.Add(uint64(tokens)) }
+func (m *EngineMetrics) SetQueueDepth(n int)   { m.queue.Store(int64(n)) }
+func (m *EngineMetrics) SetKVBlocksUsed(n int) { m.kvBlocks.Store(int64(n)) }
+
+// Figures returns the present values. The size of the prefix cache is not among them: the engine knows it itself.
+func (m *EngineMetrics) Figures() shared.Figures {
+	return shared.Figures{TokensGenerated: m.tokens.Load(), Preemptions: m.preemptions.Load(), PrefixHitTokens: m.prefixHits.Load(),
+		QueueDepth: int(m.queue.Load()), KVBlocksUsed: int(m.kvBlocks.Load())}
+}
+
+// Metrics holds the request metrics of the gateway and renders all eight metrics of interfaces/observability.md Section 1 in the
+// Prometheus text format 0.0.4. The metric prefix and the label names come from the task parameters. It implements
+// shared.RequestObserver; every method is safe for concurrent use.
 type Metrics struct {
 	prefix     string // observability.metric_prefix
 	labelModel string // observability.labels.model: the name of the label "model"
@@ -32,20 +53,10 @@ type Metrics struct {
 	mu       sync.Mutex
 	requests map[reqKey]uint64
 
-	ttft, tpot  *histogram
-	tokens      atomic.Uint64
-	queue       atomic.Int64
-	kvBlocks    atomic.Int64
-	preemptions atomic.Uint64
-	cacheHits   atomic.Uint64
-	clustered   bool
-	continuous  bool
+	ttft, tpot *histogram
 }
 
-var (
-	_ shared.EngineObserver  = (*Metrics)(nil)
-	_ shared.RequestObserver = (*Metrics)(nil)
-)
+var _ shared.RequestObserver = (*Metrics)(nil)
 
 // reqKey is one series of llm_requests_total: the label values as they are written.
 type reqKey struct{ model, code string }
@@ -58,8 +69,6 @@ func NewMetrics(p *params.Params) *Metrics {
 		labelModel: p.Observability.Labels["model"],
 		labelCode:  p.Observability.Labels["code"],
 		modelID:    p.Model.ID,
-		continuous: p.Task != "F2-D2",
-		clustered:  p.Task != "F2-D2" && p.Task != "F2-D3",
 		requests:   make(map[reqKey]uint64),
 		ttft:       newHistogram(),
 		tpot:       newHistogram(),
@@ -80,26 +89,8 @@ func (m *Metrics) TTFT(d time.Duration) { m.ttft.observe(d.Seconds()) }
 // TPOT observes the time per output token of a request that succeeded with at least two completion tokens, in seconds.
 func (m *Metrics) TPOT(d time.Duration) { m.tpot.observe(d.Seconds()) }
 
-// TokensGenerated counts tokens that Step replies returned for client requests.
-func (m *Metrics) TokensGenerated(n int) {
-	if n > 0 {
-		m.tokens.Add(uint64(n))
-	}
-}
-
-// Preempted counts a resumed request after its first KV recomputation Step succeeds.
-func (m *Metrics) PrefixHit(tokens int) { m.cacheHits.Add(uint64(tokens)) }
-
-func (m *Metrics) Preempted() { m.preemptions.Add(1) }
-
-// SetQueueDepth sets llm_queue_depth.
-func (m *Metrics) SetQueueDepth(n int) { m.queue.Store(int64(n)) }
-
-// SetKVBlocksUsed sets llm_kv_blocks_used.
-func (m *Metrics) SetKVBlocksUsed(n int) { m.kvBlocks.Store(int64(n)) }
-
-// Write renders all families in a fixed order: requests, the two histograms, tokens, queue depth, KV blocks.
-func (m *Metrics) Write(w io.Writer) {
+// Write renders all families in a fixed order: requests, the two histograms, and the figures of the replicas.
+func (m *Metrics) Write(w io.Writer, replicas shared.Figures) {
 	var b bytes.Buffer
 	p := m.prefix
 
@@ -129,24 +120,20 @@ func (m *Metrics) Write(w io.Writer) {
 	family(&b, p+"tpot_seconds", "histogram", "Seconds per output token, from the first to the last token, of requests with at least 2 completion tokens.")
 	m.tpot.write(&b, p+"tpot_seconds")
 
-	family(&b, p+"tokens_generated_total", "counter", "Tokens that the device returned to the server for client requests.")
+	family(&b, p+"tokens_generated_total", "counter", "Tokens that the devices returned to the server for client requests.")
 	b.WriteString(p + "tokens_generated_total{" + m.labelModel + "=\"" + escape(m.modelID) + "\"} ")
-	b.WriteString(strconv.FormatUint(m.tokens.Load(), 10))
+	b.WriteString(strconv.FormatUint(replicas.TokensGenerated, 10))
 	b.WriteByte('\n')
 
 	family(&b, p+"queue_depth", "gauge", "Chat completion requests in flight that no Step has included yet.")
-	b.WriteString(p + "queue_depth " + strconv.FormatInt(m.queue.Load(), 10) + "\n")
-	family(&b, p+"kv_blocks_used", "gauge", "KV blocks that the server holds allocated on the device, reserve included.")
-	b.WriteString(p + "kv_blocks_used " + strconv.FormatInt(m.kvBlocks.Load(), 10) + "\n")
+	b.WriteString(p + "queue_depth " + strconv.Itoa(replicas.QueueDepth) + "\n")
+	family(&b, p+"kv_blocks_used", "gauge", "KV blocks that the server holds allocated on the devices, reserves included.")
+	b.WriteString(p + "kv_blocks_used " + strconv.Itoa(replicas.KVBlocksUsed) + "\n")
 
-	if m.continuous {
-		family(&b, p+"preemptions_total", "counter", "Preemptions whose KV recomputation has begun on the device.")
-		b.WriteString(p + "preemptions_total " + strconv.FormatUint(m.preemptions.Load(), 10) + "\n")
-	}
-	if m.clustered {
-		family(&b, p+"prefix_cache_hit_tokens_total", "counter", "Prompt tokens reused from the replica prefix cache.")
-		b.WriteString(p + "prefix_cache_hit_tokens_total " + strconv.FormatUint(m.cacheHits.Load(), 10) + "\n")
-	}
+	family(&b, p+"preemptions_total", "counter", "Preemptions whose KV recomputation has begun on the device.")
+	b.WriteString(p + "preemptions_total " + strconv.FormatUint(replicas.Preemptions, 10) + "\n")
+	family(&b, p+"prefix_cache_hit_tokens_total", "counter", "Prompt tokens whose KV came from a prefix cache instead of a prefill.")
+	b.WriteString(p + "prefix_cache_hit_tokens_total " + strconv.FormatUint(replicas.PrefixHitTokens, 10) + "\n")
 	w.Write(b.Bytes())
 }
 

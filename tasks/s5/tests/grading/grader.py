@@ -1,15 +1,14 @@
-#!/usr/bin/env python3
-"""S5 Tidewater evaluator. Run only inside the benchmark's disposable evaluator sandbox.
+"""The native suite of S5: the clean build, the SDK checks and the checks on local deployments.
 
-Submitted code runs exclusively as subprocesses (build.sh, deploy.sh, selftest.sh, tidectl,
-sdk-testee) with a scrubbed environment, timeouts and process-group kill. Nothing from the
-submission is imported, and no submitted status, metric or log is accepted as evidence.
+fixture/native_suite.py starts it inside the disposable evaluator sandbox. Submitted code runs
+exclusively as subprocesses (build.sh, deploy.sh, selftest.sh, tidectl, sdk-testee) with a scrubbed
+environment, timeouts and process-group kill. Nothing from the submission is imported, and no
+submitted status, metric or log is accepted as evidence.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import os
 from pathlib import Path
@@ -25,14 +24,15 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from common import (InfraError, Missing, PLANS, SEEDS, Violation, classify, reduce_states)  # noqa: E402
+from common import SEEDS, classify, reduce_states  # noqa: E402
 
 TOP_LEVEL_PRODUCTS = {".git", "bin", "build", "node_modules", "target"}  # build products, top level only
 ANYWHERE = {"__pycache__", ".pytest_cache"}
 TOOLS = ("bash", "go", "make", "c++", "javac", "java", "python3")
 SDK_CHECKS = ("S5-SDK-001", "S5-SDK-002", "S5-SDK-003")
 LOCAL_ORDER = ("S5-REG-001", "S5-COD-001", "S5-PLC-001", "S5-RD-001", "S5-RD-002", "S5-SCR-001", "S5-RBK-001",
-               "S5-SPC-001", "S5-MDS-001", "S5-MDS-002", "S5-CLI-001", "S5-OBS-001")
+               "S5-RBK-004", "S5-SPC-001", "S5-SPC-003", "S5-MDS-001", "S5-MDS-002", "S5-MDS-004", "S5-MDS-005",
+               "S5-CLI-001", "S5-OBS-001")
 
 
 class InvalidSubmission(ValueError):
@@ -171,7 +171,7 @@ def run_seeded(function, contexts):
                 raise
             if isinstance(exc, TimeoutError):
                 seeds[seed] = ("INCONCLUSIVE", f"observation timed out: {exc}")
-            elif isinstance(exc, OSError) and not isinstance(exc, InfraError):
+            elif isinstance(exc, OSError):
                 seeds[seed] = ("FAIL", f"system under test unreachable or misbehaving: {exc}")
             else:
                 state = classify(exc)
@@ -182,40 +182,6 @@ def run_seeded(function, contexts):
     return seeds
 
 
-def local_suite(recorder, clean, env, work, out):
-    import local_checks
-    for check_id in LOCAL_ORDER:
-        sink = local_checks.AlertSink() if check_id == "S5-SCR-001" else None
-        deployment = local_checks.Deployment(clean, work, env, check_id.lower(), local_checks.overrides_for(
-            check_id, sink.url if sink else ""))
-        try:
-            try:
-                deployment.start()
-            except (Missing, TimeoutError) as exc:
-                recorder.set(check_id, "INCONCLUSIVE", f"deployment observation unavailable: {exc}")
-                continue
-            except (Violation, OSError, ValueError, KeyError) as exc:
-                if check_id == "S5-REG-001":
-                    recorder.set(check_id, "FAIL", None, {s: ("FAIL", f"local deployment failed: {exc}") for s in SEEDS})
-                else:
-                    recorder.set(check_id, "BLOCKED", f"local deployment failed to start: {exc}")
-                continue
-            function = local_checks.CHECKS[check_id]
-            contexts = [(seed, local_checks.Context(deployment, seed, clean, env, work, check_id, SEEDS, sink)) for seed in SEEDS]
-            seeds = run_seeded(function, contexts)
-            recorder.set(check_id, None, {"deployment": deployment.name}, seeds)
-        except Exception as exc:  # noqa: BLE001 - an evaluator defect must not lose other results
-            if check_id in recorder.pending():
-                recorder.set(check_id, "VERIFIER_BUG", f"{type(exc).__name__}: {exc}")
-        finally:
-            try:
-                deployment.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            if sink:
-                sink.close()
-
-
 def sdk_suite(recorder, clean, env, work):
     import sdk_checks
     for check_id in SDK_CHECKS:
@@ -223,64 +189,13 @@ def sdk_suite(recorder, clean, env, work):
         recorder.set(check_id, None, {"languages": ["python", "java"]}, run_seeded(sdk_checks.CHECKS[check_id], contexts))
 
 
-def resolve(entrypoint):
-    module, function = entrypoint.split(":", 1)
-    return getattr(importlib.import_module(module), function)
-
-
-def evidence_suite(recorder, checks, topology, key_file, source_hash):
-    import evidence
-    evidence_checks = [c for c in checks if c["id"] in recorder.pending() and c["entrypoint"].split(":")[0] in ("durability", "predicates")]
-    try:
-        trials = evidence.load_bundle(topology, key_file, source_hash)
-    except Missing as exc:
-        for check in evidence_checks:
-            recorder.set(check["id"], "INCONCLUSIVE", f"topology evidence unavailable: {exc}")
-        return [f"topology evidence: {exc}"]
-    results = {c["id"]: {} for c in evidence_checks}
-    for (plan, seed), trial in sorted(trials.items()):
-        try:
-            evidence.validate_infrastructure(trial)
-            invalid = None
-        except Missing as exc:
-            invalid = f"trial {plan}/{seed} invalid: {exc}"
-        except Exception as exc:  # noqa: BLE001
-            invalid = f"trial {plan}/{seed} validation error: {type(exc).__name__}: {exc}"
-        for check in evidence_checks:
-            if plan not in check["plans"]:
-                continue
-            if invalid:
-                results[check["id"]][(plan, seed)] = ("INCONCLUSIVE", invalid)
-                continue
-            try:
-                results[check["id"]][(plan, seed)] = ("PASS", resolve(check["entrypoint"])(trial))
-            except BaseException as exc:  # noqa: BLE001
-                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                    raise
-                state = classify(exc)
-                text = f"{type(exc).__name__}: {exc}"
-                if state == "VERIFIER_BUG":
-                    text += " | " + traceback.format_exc(limit=3).replace("\n", " ")[-600:]
-                results[check["id"]][(plan, seed)] = (state, text)
-        trial.cache.clear()
-        trial._ops = trial._listings = trial._cluster = trial._wire = None
-    for check in evidence_checks:
-        rows = results[check["id"]]
-        seeds = {seed: (reduce_states(rows.get((plan, seed), ("INCONCLUSIVE", ""))[0] for plan in check["plans"]),
-                        {plan: rows.get((plan, seed), ("INCONCLUSIVE", "missing"))[1] for plan in check["plans"]})
-                 for seed in SEEDS}
-        recorder.set(check["id"], None, {"plans": check["plans"]}, seeds)
-    return []
-
-
-def main():
+def main(local_suite):
+    """Run every check of this suite. local_suite(recorder, clean, env, work) covers LOCAL_ORDER."""
     if not __debug__:
         raise SystemExit("python -O is unsupported")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--submission", type=Path, required=True, help="participant repository (read-only input)")
     parser.add_argument("--out", type=Path, required=True, help="empty output directory outside the submission")
-    parser.add_argument("--topology-evidence", type=Path, help="signed s5-evidence-v1 bundle from the external driver")
-    parser.add_argument("--evidence-key-file", type=Path, help="HMAC key that verifies the evidence bundle")
     args = parser.parse_args()
     source = args.submission.resolve(strict=True)
     out = args.out.resolve()
@@ -288,19 +203,14 @@ def main():
         parser.error("--submission must be a directory")
     if out == source or out.is_relative_to(source) or source.is_relative_to(out):
         parser.error("--out must be outside the submission and must not contain it")
-    for external in (args.topology_evidence, args.evidence_key_file):
-        if external is not None:
-            resolved = external.resolve()
-            if resolved.is_relative_to(source) or resolved.is_relative_to(out):
-                parser.error("evaluator evidence and keys must live outside the submission and output")
     if out.exists() and any(out.iterdir()):
         parser.error("--out must be absent or empty")
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    checks = json.loads((HERE / "checks.json").read_text())
+    checks = [row for row in json.loads((HERE / "checks.json").read_text()) if row["plans"] == ["local"]]
     requirements = json.loads((HERE / "requirements.json").read_text())
     recorder = Recorder(out, checks)
-    stage = {"build": "not_run", "sdk": "not_run", "local": "not_run", "evidence": "not_run"}
+    stage = {"build": "not_run", "sdk": "not_run", "local": "not_run"}
     infrastructure = []
     source_hash = None
     try:
@@ -337,7 +247,7 @@ def main():
                         recorder.set(check_id, "BLOCKED", "clean offline build failed")
                 else:
                     for name, suite in (("sdk", lambda: sdk_suite(recorder, clean, env, work)),
-                                        ("local", lambda: local_suite(recorder, clean, env, work, out))):
+                                        ("local", lambda: local_suite(recorder, clean, env, work))):
                         try:
                             suite()
                             stage[name] = "done"
@@ -350,36 +260,13 @@ def main():
         except OSError as exc:
             infrastructure.append(f"evaluator work area: {exc}")
             for check_id in recorder.pending():
-                if recorder.defs[check_id]["entrypoint"].split(":")[0] not in ("durability", "predicates"):
-                    recorder.set(check_id, "ERROR_INFRA", f"evaluator facility error: {exc}")
-        if stage["build"] != "failed":
-            try:
-                infrastructure += evidence_suite(recorder, checks, args.topology_evidence, args.evidence_key_file, source_hash)
-                stage["evidence"] = "done"
-            except Exception as exc:  # noqa: BLE001
-                stage["evidence"] = "verifier_error"
-                infrastructure.append(f"evidence suite: {type(exc).__name__}: {exc}")
-                for check_id in recorder.pending():
-                    recorder.set(check_id, "VERIFIER_BUG", f"{type(exc).__name__}: {exc}")
+                recorder.set(check_id, "ERROR_INFRA", f"evaluator facility error: {exc}")
     for check_id in recorder.pending():
         recorder.set(check_id, "INCONCLUSIVE", "not executed")
     rows = [recorder.rows[c] for c in recorder.order]
     overall = reduce_states(row["status"] for row in rows if row["gate"])
-    by_id = {row["id"]: row["status"] for row in rows}
-    req_rows = [{"id": r["id"], "level": r["level"], "checks": r["checks"],
-                 "status": reduce_states(by_id.get(c, "INCONCLUSIVE") for c in r["checks"])} for r in requirements]
-    result = {"schema": "infracraftbench-standalone-result-v1", "task": "S5", "version": "1.0.0-dev",
-              "status": overall, "success": overall == "PASS", "release_eligible": False,
-              "source_sha256": source_hash, "stage": stage, "elapsed_s": round(time.monotonic() - started, 1),
-              "plans": list(PLANS), "seeds": list(SEEDS), "checks": rows, "requirements": req_rows,
-              "infrastructure": infrastructure,
-              "limitations": ["Relative performance is evaluated separately from the functional checks.",
-                              "Topology checks depend on the external driver that collects the raw evidence.",
-                              "The standalone report does not certify the runtime environment."]}
+    result = {"task": "S5", "status": overall, "source_sha256": source_hash, "stage": stage,
+              "elapsed_s": round(time.monotonic() - started, 1), "checks": rows, "infrastructure": infrastructure}
     (out / "result.json").write_text(json.dumps(clean_json(result), indent=2, allow_nan=False) + "\n")
     print(json.dumps({"task": "S5", "status": overall, "result": str(out / "result.json")}))
     return 0 if overall == "PASS" else 1 if overall == "FAIL" else 2
-
-
-if __name__ == "__main__":
-    sys.exit(main())

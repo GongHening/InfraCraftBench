@@ -27,8 +27,9 @@ of a removed chunk returns `404 CHUNK_NOT_FOUND`. These 404 bodies are identical
 IDs) to those for identifiers that never existed and to those for other tenants' identifiers.
 
 Idempotent replays: a replay whose stored response contains a chunk of a version removed at
-least 2000 ms earlier returns `409 REPLAY_EXPIRED` (definite, not charged). Other replays return
-the stored response.
+least 2000 ms earlier returns `409 REPLAY_EXPIRED` (definite, not charged). Within the first
+2000 ms after the removal both this error and the stored response are allowed, but only the error
+in a session that covers the removal. Other replays return the stored response.
 
 ## 2. Purge (T_purge)
 

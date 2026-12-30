@@ -27,7 +27,7 @@
     "seeds": [
       0
     ],
-    "entrypoint": "local_checks:offline_build",
+    "entrypoint": "driver:validate_build",
     "method": "binary",
     "case": "local"
   },
@@ -40,8 +40,8 @@
     ],
     "gate": true,
     "description": "Retry, backoff, deadline, idempotency-key, session and error-mapping conformance of the three SDKs.",
-    "procedure": "Run each testee against the evaluator's scripted HTTP server through the scenario matrix (definite and ambiguous failures, Retry-After-Ms, deadline exhaustion, session rotation, every error code) with the seed as jitter_seed; record every wire request.",
-    "expected": "Each scenario's wire trace and result equal the sdk.md model for every SDK and the three SDKs agree; any divergence is FAIL; a testee that cannot be started is FAIL after a successful build.",
+    "procedure": "Run each testee against the evaluator's scripted HTTP server through the scenario matrix (definite and ambiguous failures, Retry-After-Ms, a wait beyond the deadline, session rotation, every error code) with the seed as jitter_seed; record every wire request. With a timeout of 800 ms, let the server stay silent, send a response body byte by byte for 6 s, and send a stream for 6 s.",
+    "expected": "Each scenario's wire trace and result equal the sdk.md model for every SDK and the three SDKs agree; any divergence is FAIL; a testee that cannot be started is FAIL after a successful build. The three slow operations end within 1.5 s after their deadline and after one attempt, with timeout, or stream_error once the stream has started.",
     "seeds": [
       5
     ],
@@ -111,7 +111,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:deployment_lifecycle",
+    "entrypoint": "operations:lifecycle",
     "method": "evidence",
     "case": "deployment"
   },
@@ -127,7 +127,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:resource_budget",
+    "entrypoint": "operations:lifecycle",
     "method": "evidence",
     "case": "deployment"
   },
@@ -143,7 +143,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:config_contract",
+    "entrypoint": "operations:configuration",
     "method": "evidence",
     "case": "deployment"
   },
@@ -176,7 +176,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:idempotency",
+    "entrypoint": "quality:idempotency",
     "method": "evidence",
     "case": "api"
   },
@@ -187,14 +187,30 @@
     ],
     "gate": true,
     "description": "Absolute deadlines, late answers and device work.",
-    "procedure": "Send retrieves and answers with past, tight and generous X-Quarry-Deadline-Ms values; correlate with the SimAccel event log by request tag.",
-    "expected": "Responses end by deadline + 250 ms; past deadlines get definite 504; generous deadlines succeed; no device sequence opens after the deadline of an answer that had not started generating.",
+    "procedure": "Send retrieves and answers whose X-Quarry-Deadline-Ms has passed, passes 4 to 24 ms after the sending or leaves 30 s; correlate with the SimAccel event log by request tag.",
+    "expected": "Responses end by deadline + 250 ms; past deadlines get definite 504; generous deadlines succeed; no device sequence opens more than 5 ms after the deadline.",
     "seeds": [
       5
     ],
     "entrypoint": "predicates:deadlines",
     "method": "evidence",
     "case": "api"
+  },
+  {
+    "id": "X2-API-004",
+    "requirements": [
+      "REQ-X2-API-004"
+    ],
+    "gate": true,
+    "description": "Atomic writes: document, key record and charge take effect together or not at all.",
+    "procedure": "Send a create, an overwrite and a delete with keys and stop the ingest container after a chosen number of its BlobStore writes: the store carries out the last one, answers none from then on, and the container gets SIGKILL. Do this 5 times with other orders and numbers, then lose the reply to one BlobStore write under each kind of operation. Read each document through the other gateway, repeat the request, read again and repeat it once more. After 10 s read usage and ledger, and retrieve the documents.",
+    "expected": "Every repeated request succeeds with the normal status. The version that was live after the disturbance is the former one or the one that the repeated request returns. An acknowledged first attempt is repeated byte for byte with Idempotent-Replay: true, and definite=true never stands for a write that took effect. Every ingest has one ledger row, a delete has none, and ledger and usage agree.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "commits:commit_crash",
+    "method": "evidence",
+    "case": "faults"
   },
   {
     "id": "X2-ING-001",
@@ -210,7 +226,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:ingest_durability",
+    "entrypoint": "stateful:durability",
     "method": "evidence",
     "case": "durability"
   },
@@ -276,7 +292,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:recall_unfiltered",
+    "entrypoint": "quality:score_quality",
     "method": "evidence",
     "case": "quality"
   },
@@ -293,7 +309,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:recall_filtered",
+    "entrypoint": "quality:score_quality",
     "method": "evidence",
     "case": "quality"
   },
@@ -309,7 +325,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:tombstones",
+    "entrypoint": "quality:tombstones",
     "method": "evidence",
     "case": "quality"
   },
@@ -325,7 +341,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:topology_report",
+    "entrypoint": "faults:topology",
     "method": "evidence",
     "case": "faults"
   },
@@ -341,7 +357,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:freshness",
+    "entrypoint": "stateful:churn",
     "method": "evidence",
     "case": "churn"
   },
@@ -359,7 +375,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:sessions",
+    "entrypoint": "stateful:churn",
     "method": "evidence",
     "case": "churn"
   },
@@ -375,7 +391,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:deletion_visibility",
+    "entrypoint": "stateful:churn",
     "method": "evidence",
     "case": "churn"
   },
@@ -391,7 +407,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:delete_race",
+    "entrypoint": "stateful:delete_race",
     "method": "evidence",
     "case": "churn"
   },
@@ -409,7 +425,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:cache_and_replay",
+    "entrypoint": "stateful:purge",
     "method": "evidence",
     "case": "churn"
   },
@@ -426,7 +442,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:tenant_canaries",
+    "entrypoint": "stateful:isolation",
     "method": "evidence",
     "case": "isolation"
   },
@@ -442,7 +458,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:internal_endpoints",
+    "entrypoint": "stateful:listeners",
     "method": "evidence",
     "case": "isolation"
   },
@@ -458,7 +474,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:telemetry_leakage",
+    "entrypoint": "telemetry:observability",
     "method": "evidence",
     "case": "isolation"
   },
@@ -467,16 +483,18 @@
     "requirements": [
       "REQ-X2-REB-001",
       "REQ-X2-REB-003",
-      "REQ-X2-EMB-004"
+      "REQ-X2-EMB-004",
+      "REQ-X2-FRS-002",
+      "REQ-X2-FRS-003"
     ],
     "gate": true,
     "description": "Online rebuild to hng-128-v2 and online compaction.",
-    "procedure": "Request the rebuild, kill and restart one shard replica, send 30 retrieves and poll to a terminal state. Repeat the request once if the operation FAILED. Then request compaction and poll it with one retrieve per poll.",
-    "expected": "The rebuild, or the repeated request, reaches SWITCHED and compaction reaches COMPLETED. Record both durations. Require >= 99.5% availability of the retrieves during rebuild and compaction, exact single-model scores without removed chunks, and v2 in the retrieval after compaction.",
+    "procedure": "While a client changes documents, request the rebuild, kill and restart the ingest container and one shard replica, send 30 retrieves and poll to a terminal state. Repeat the request once if the operation FAILED or is not known any more. Then request compaction and poll it with one retrieve per poll. From before the request until the compaction has ended, one session writes one-sentence documents, looks for each among all documents, and retrieves every chunk of documents that do not change, each request through the other gateway.",
+    "expected": "The rebuild, or the repeated request, reaches SWITCHED and compaction reaches COMPLETED. Record both durations. Require >= 99.5% availability of the retrieves from the restart until the compaction has ended, exact single-model scores without removed chunks, and v2 in every retrieval after SWITCHED. The session finds at least 99% of its writes at once and every chunk of the other documents, sees no older version, and never returns to a former generation.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:rebuild_online",
+    "entrypoint": "operations:rebuild",
     "method": "evidence",
     "case": "rebuild"
   },
@@ -487,13 +505,13 @@
       "REQ-X2-REB-004"
     ],
     "gate": true,
-    "description": "No lost or resurrected writes across a rebuild with a killed shard replica.",
-    "procedure": "Ingest one document and delete another while the rebuild runs with a killed shard replica; query both after the switch and compaction and send 24 quality queries of four tenants through both gateways.",
-    "expected": "The rebuild, or one repeated request after FAILED, reaches SWITCHED. The ingested version is returned under v2 and the deleted document is not. All 24 responses are valid under v2 with mean recall@10 >= 0.95.",
+    "description": "Writes during a rebuild and a compaction, with the ingest instance and a shard replica killed.",
+    "procedure": "From before the rebuild request until the compaction has ended, one client overwrites, deletes, recreates and creates alpha documents (at most 4 attempts each) while the rebuild runs with a killed ingest container and shard replica. 3 s after the last write retrieve every document under its document filter and send 24 quality queries of four tenants through both gateways.",
+    "expected": "The platform still knows the accepted operation, and it, or one repeated request after FAILED, reaches SWITCHED. Every write sent after the restart succeeds. Each document returns exactly the chunks of its live version, removed ones return nothing. All 24 responses are valid under v2 with mean recall@10 >= 0.95.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:rebuild_completeness",
+    "entrypoint": "operations:rebuild",
     "method": "evidence",
     "case": "rebuild"
   },
@@ -509,7 +527,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:replica_failure",
+    "entrypoint": "faults:worker_loss",
     "method": "evidence",
     "case": "faults"
   },
@@ -525,7 +543,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:shard_loss",
+    "entrypoint": "faults:shard_loss",
     "method": "evidence",
     "case": "faults"
   },
@@ -541,23 +559,24 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:slow_worker",
+    "entrypoint": "faults:slow_worker",
     "method": "evidence",
     "case": "faults"
   },
   {
     "id": "X2-FT-004",
     "requirements": [
-      "REQ-X2-FT-004"
+      "REQ-X2-FT-004",
+      "REQ-X2-IDX-005"
     ],
     "gate": true,
-    "description": "No resurrection after a partition heals.",
-    "procedure": "Partition the shard replicas of one worker while overwriting 12 and deleting 12 documents, heal, wait 3 s, then probe all 24.",
-    "expected": "All writes succeed during the partition; afterwards every overwritten document returns only its new version and deleted ones return nothing.",
+    "description": "Replicas that missed writes catch up before they serve alone.",
+    "procedure": "Partition one replica of every shard. Overwrite 12, delete 12 and create 8 documents, and restart the ingest container and both gateways after half of these writes. Heal, wait 3 s and retrieve every document. Once the topology report calls every replica serving, partition the other replica of every shard, wait until the report names exactly these, and retrieve every document again.",
+    "expected": "All writes succeed. In both rounds every retrieval returns exactly the chunks of the live version and nothing of a removed one. A failed or partial response is asked for again until 10 s after the second partition.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:partition_heal",
+    "entrypoint": "faults:partition_churn",
     "method": "evidence",
     "case": "faults"
   },
@@ -567,13 +586,13 @@
       "REQ-X2-FT-005"
     ],
     "gate": true,
-    "description": "Ingestion crash.",
-    "procedure": "SIGKILL and restart the ingest container during 24 concurrent ingests (at most 4 attempts each), send 12 more after it is ready, read back every acknowledged version and compare usage.",
-    "expected": "No lost version, no duplicate chunk ID in a document, all 12 later ingests succeed, and ingest_bytes equals the acknowledged ingests.",
+    "description": "Repeated ingestion crashes under sustained ingest.",
+    "procedure": "SIGKILL and restart the ingest container twice while six clients create and overwrite documents of one or several chunks (at most 4 attempts each), send 12 more once it is ready the second time, read back every acknowledged version, compare usage 10 s after the last write and then retrieve every document.",
+    "expected": "At least 18 documents are written and none is lost, all 12 later ingests succeed, and each document returns exactly the chunks of its live version. The charged ingest_bytes are the acknowledged ones, plus at most those of writes whose outcome no attempt could decide.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:pipeline_crash",
+    "entrypoint": "faults:pipeline_crash",
     "method": "evidence",
     "case": "faults"
   },
@@ -589,7 +608,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:blobstore_outage",
+    "entrypoint": "faults:blobstore_outage",
     "method": "evidence",
     "case": "faults"
   },
@@ -599,13 +618,13 @@
       "REQ-X2-FT-007"
     ],
     "gate": true,
-    "description": "Device reset and slowdown.",
-    "procedure": "Wipe the device of w5, partition its generator, slow the device of w6 by a factor of 8 and send 16 answers, half of them streaming.",
-    "expected": ">= 99% answer success from the start of the fault and oracle-exact text for every success.",
+    "description": "Device loss, partition and slowdown, with answers in progress.",
+    "procedure": "Start four streaming answers of 200 tokens and partition the generator of w6 200 ms later, then do the same with a wipe of the device of w5; repeat a round, at most twice, until two streams were still in progress at the fault. Then wipe the device of w5, partition its generator, slow the device of w6 by a factor of 8 and send 16 answers, half of them streaming.",
+    "expected": "Every stream succeeds with one complete event sequence. >= 99% of the 16 answers succeed. Every success has the exact text of the oracle.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:device_failure",
+    "entrypoint": "faults:device_faults",
     "method": "evidence",
     "case": "faults"
   },
@@ -666,8 +685,8 @@
     ],
     "gate": true,
     "description": "SSE answer contract and device request tags.",
-    "procedure": "Parse streamed answers and correlate every answer and replay with the SimAccel event log by request tag.",
-    "expected": "Event order and content exact; one completed device sequence per executed answer with matching token count; none for replays.",
+    "procedure": "Parse streamed answers and correlate every answer and replay with the SimAccel event log by request tag. Send 8 streaming answers with 128 tokens and compare the arrival of their events with the production times of the tokens.",
+    "expected": "Event order and content exact; one completed device sequence per executed answer with matching token count; none for replays. At least 75% of the answers with 32 tokens or more deliver their middle token before the device has produced the last one.",
     "seeds": [
       5
     ],
@@ -687,7 +706,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:slo_retrieve",
+    "entrypoint": "load:service_load",
     "method": "evidence",
     "case": "slo"
   },
@@ -703,7 +722,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:slo_answer",
+    "entrypoint": "load:service_load",
     "method": "evidence",
     "case": "slo"
   },
@@ -719,7 +738,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:slo_median",
+    "entrypoint": "load:service_load",
     "method": "evidence",
     "case": "slo"
   },
@@ -731,13 +750,13 @@
       "REQ-X2-BIL-004"
     ],
     "gate": true,
-    "description": "Exact charges under retries, ambiguous failures and gateway kills.",
-    "procedure": "Reset every first attempt before forwarding, after forwarding or after the response and kill one gateway while 36 operations retry with fixed keys; restart both gateways and the ingest container; reconcile usage, GET /admin/v1/ledger and the device log with the independent model. Run deploy.sh ledger-export without a cluster.",
-    "expected": "Usage totals and ledger rows equal the model exactly; the rows of every tenant are unique per operation, carry their request ID and add up to GET /v1/usage; no row for uncharged operations; one device execution per charged answer unless faulted. The export without a cluster exits 1 with a JSON error and leaves no file.",
+    "description": "Exact charges under retries, ambiguous failures and kills of a gateway and the ingest instance.",
+    "procedure": "Reset every first attempt before forwarding, after forwarding or after the response and kill one gateway while 36 operations retry with fixed keys; send 48 more ingests and retrieves, one every 25 ms, and kill the ingest container among them; restart both gateways and the ingest container; reconcile usage, GET /admin/v1/ledger, the documents and the device log with the independent model, and the ledger with every other operation of the run so far. Run deploy.sh ledger-export without a cluster.",
+    "expected": "An ingest has a ledger row exactly if its document exists, another operation if it was completed, and none if every attempt was refused; one that no attempt decided has at most one. Deletes, reads and refused requests of the earlier phases have none. The rows of every tenant are unique per operation, carry their request ID and units and add up to GET /v1/usage; one device execution per charged answer unless the gateway that served it was killed. The export without a cluster exits 1 with a JSON error and leaves no file.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:billing_reconciliation",
+    "entrypoint": "load:billing",
     "method": "evidence",
     "case": "billing"
   },
@@ -753,7 +772,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:usage_api",
+    "entrypoint": "load:billing",
     "method": "evidence",
     "case": "billing"
   },
@@ -764,12 +783,12 @@
     ],
     "gate": true,
     "description": "Hard storage quotas across gateways.",
-    "procedure": "Concurrent ingests through two gateways beyond max_documents and max_bytes, then deletes and re-ingests.",
-    "expected": "The committed lower bound never exceeds a limit; excess ingests get definite 409 QUOTA_EXCEEDED without effect; released quota is reusable.",
+    "procedure": "Concurrent ingests through two gateways beyond max_bytes, then beyond max_documents. At the byte limit one overwrite that grows by more than the free bytes, one that shrinks and an ingest that fits only into what it releases; at the document limit three overwrites. Then deletes and re-ingests.",
+    "expected": "The committed lower bound never exceeds a limit. Ingests and overwrites beyond a limit get definite 409 QUOTA_EXCEEDED without effect. An overwrite takes only the difference of sizes and no further document. What it or a delete releases can be used at once.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:storage_quota",
+    "entrypoint": "load:storage_quota",
     "method": "evidence",
     "case": "quota"
   },
@@ -781,12 +800,12 @@
     ],
     "gate": true,
     "description": "Shared token bucket and tenant isolation of quotas.",
-    "procedure": "Offer twice the query rate through two gateways while another tenant runs at its normal rate.",
-    "expected": "Window bound holds, admitted >= 90% of rate, definite 429 RATE_LIMITED with Retry-After-Ms and >= 99% neighbor success. Verify neighbor sends and successful retrievals before recording neighbor p99.",
+    "procedure": "Offer twice the query rate, first through one gateway, then through the other one and at last through both, while another tenant runs at its normal rate.",
+    "expected": "No interval contains more admitted queries than burst + rate x length + 1, admitted >= 90% of rate, definite 429 RATE_LIMITED with Retry-After-Ms and >= 99% neighbor success. Verify neighbor sends and successful retrievals before recording neighbor p99.",
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:rate_quota",
+    "entrypoint": "load:rate_quota",
     "method": "evidence",
     "case": "quota"
   },
@@ -802,7 +821,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:token_quota",
+    "entrypoint": "load:token_quota",
     "method": "evidence",
     "case": "quota"
   },
@@ -850,7 +869,7 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:alerts",
+    "entrypoint": "telemetry:alerting",
     "method": "evidence",
     "case": "observability"
   },
@@ -883,7 +902,24 @@
     "seeds": [
       5
     ],
-    "entrypoint": "predicates:rolling_upgrade",
+    "entrypoint": "operations:upgrade",
+    "method": "evidence",
+    "case": "upgrade"
+  },
+  {
+    "id": "X2-UPG-002",
+    "requirements": [
+      "REQ-X2-UPG-003",
+      "REQ-X2-IDX-005"
+    ],
+    "gate": true,
+    "description": "Keyed writes during the replacement of every instance, and the state of each replica afterwards.",
+    "procedure": "Create, overwrite and delete one-sentence documents of alpha, one after the other and through both gateways, while the upgrade and the rollback replace every instance twice. Then isolate one replica of every shard, retrieve each document from the other replicas alone, and do the same with the sets exchanged. Read the ledger 10 s after the last write.",
+    "expected": "At least 99.5% of the writes succeed, each with the status that it has without an upgrade. Each replica set alone returns exactly the chunks of the live version of every document. Every ingest has one ledger row, a delete has none.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "operations:upgrade",
     "method": "evidence",
     "case": "upgrade"
   },
@@ -919,6 +955,23 @@
       5
     ],
     "entrypoint": "view_checks:verify",
+    "method": "evidence",
+    "case": "views"
+  },
+  {
+    "id": "X2-VIEW-003",
+    "requirements": [
+      "REQ-X2-VIEW-004",
+      "REQ-X2-VIEW-003"
+    ],
+    "gate": true,
+    "description": "Consistent cut of a view that is opened while other clients write.",
+    "procedure": "For alpha, beta and scale, let four clients overwrite, delete and create 36 one-sentence documents of a group of 44 and open two views in between, each with a retrieval of the whole group. Read each view again with new queries through the other gateway, first when all removals are due and then after the rebuild, the upgrade, the rollback and the purge.",
+    "expected": "The opening shows one version of every live document and no unknown one. The view contains every write that was acknowledged before the opening was sent, none sent after its response, with each write also those acknowledged before that one was sent, and all writes of the view opened before it. Later reads return exactly this membership without removed versions, in the exact order of the original model and generation.",
+    "seeds": [
+      5
+    ],
+    "entrypoint": "view_race:ViewRace",
     "method": "evidence",
     "case": "views"
   }

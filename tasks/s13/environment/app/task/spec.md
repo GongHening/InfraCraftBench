@@ -13,7 +13,9 @@ per replica, a Python billing service, a Python rollout controller and Python an
   from the engines;
 - billed tokens diverged from device tokens by 3-11 %;
 - canary dashboards mixed `v1` and `v2` traffic;
-- after the rollback the hit ratio did not come back.
+- after the rollback the hit ratio did not come back;
+- while on-call restarted edge services, sessions changed their release, finished calls were missing
+  from the bills, and the rollback never ended.
 
 The incident narrative is an authored scenario, not production telemetry. This document is the
 normative change request. Interface cards in `interfaces/` are part of it: `releases.md` and
@@ -90,10 +92,11 @@ from 120 s to the end of the main trial with at least 60 successful calls per wi
 **REQ-S13-TPL-001 (MUST).** Every request is rendered with the template of its served release
 exactly as `releases.md` and the catalog define (`hy-chat/1`, `hy-chat/2`: BOS, default system
 message, byte-level CRLF folding and trailing ASCII whitespace stripping, EOS after assistant
-turns), and `usage.prompt_tokens` equals the length of that rendering. Observable: the
+turns), and `usage.prompt_tokens` equals the length of that rendering. Observable: in the
 template-edge subtrial (at least 40 calls from both SDKs, pinned to the release that is stable
-after the main trial, so the two plans cover both releases) and all other successful calls: `usage.prompt_tokens` and the device's prefilled-plus-reused positions equal the
-reference rendering length, and the output equals the oracle.
+after the main trial, so the two plans cover both releases) and in all other successful calls,
+`usage.prompt_tokens` and the device's prefilled-plus-reused positions equal the reference rendering
+length, and the output equals the oracle.
 
 **REQ-S13-TPL-002 (MUST).** Router, engines, billing and both SDKs take templates, default stops and
 release names from the release catalog, so that response usage, device-observed prompt length,
@@ -143,18 +146,19 @@ rollout API rejects non-canonical names with 400 `invalid_release` and no effect
 
 **REQ-S13-RO-001 (MUST).** The controller implements the API and state machine of `rollout.md`:
 create, weight, rollback, finalize, status and placement, with the specified validation errors, 409
-for a conflicting rollout and idempotent replay of a POST with the same `Idempotency-Key`.
+for a conflicting rollout and idempotent replay of a POST with the same `Idempotency-Key`, also when
+the first answer was an error.
 
 ### 6.2 Split and stickiness
 
 **REQ-S13-RO-002 (MUST).** New alias sessions are assigned to the new release with the configured
 weight: for each accepted weight `w` and window [acceptance + 10 s, next transition), among the
 alias sessions whose first call was admitted in the window (n >= 60), the share served by the new
-release differs from `w` by at most `max(0.05, 3*sqrt(w*(1-w)/n))`.
+release differs from `w` by at most `max(0.05, 4*sqrt(w*(1-w)/n))`.
 
-**REQ-S13-RO-003 (MUST).** New admissions keep the release of the session's first successful
-fresh call until a rollback or finalize boundary (`rollout.md` Section 3). Weight changes never move
-existing sessions.
+**REQ-S13-RO-003 (MUST).** The first fresh call whose response begins fixes the release of its
+session. New admissions keep it until a rollback or finalize boundary (`rollout.md` Section 3).
+Weight changes and restarts of the router never move existing sessions.
 
 ### 6.3 Drain
 
@@ -192,10 +196,11 @@ Idempotency-Key conflict. A different tenant owns an independent unit. See halya
 A replay does not create, refresh or change a session binding. Rollback ends old bindings. A later
 rollout to the same target starts a new assignment for each session on its first fresh admission.
 Each successful HTTP response contributes its original release and token counts to metrics, while
-billing records and the final ledger retain exactly one original charge and unit id. With no client
-call in flight, the router must become ready under a new PID after SIGKILL on the same node
-and data directory. Measure rollback A to last unload and SIGKILL to readiness separately.
-No recovery of interrupted streams is requested. Section 12 gives the observable sequence.
+billing records and the final ledger retain exactly one original charge and unit id. The router must
+become ready under a new PID after SIGKILL on the same node and data directory. Measure rollback A
+to last unload and SIGKILL to readiness separately. After an interruption the client repeats the request
+from the start. Replay a complete stored response if one exists. Otherwise execute the request again
+with the original serving tuple (REQ-S13-FLT-003). Section 12 gives the observable sequence.
 
 ## 7. Memory budget and invalidation
 
@@ -222,6 +227,24 @@ opened by the slow device over 10 s windows starting every second from 210 throu
 Lower is better. Each window requires at least 40 opens cluster-wide. Pinning and stickiness
 remain mandatory.
 
+**REQ-S13-FLT-003 (MUST).** Routing state survives SIGKILL of the router, also when the new process is
+killed as soon as it is ready. Every process on the same node and data directory routes as the one
+before did: the stable release, the active rollout with its weight, the replicas that serve each
+release, and the release of every session of which a client has seen a response begin. It answers
+`GET /readyz` with 200 under a new PID within 60 s of the kill, also while the billing service is
+down. A completed response is replayed (Section 6.5). A call whose response had begun when the kill
+cut it can be repeated with the same key and body. It is then executed with the serving tuple that its
+client has already seen, or answered with the stored response if that was complete. Another body under
+its key is a conflict (`halyard-api.md` Section 7).
+
+**REQ-S13-FLT-004 (MUST).** Rollout state survives SIGKILL of the controller, also when an engine is
+killed during the same transition. An accepted rollback or finalize reaches its terminal state within
+240 s of acceptance without another command. Meanwhile the rollout is never unknown and never goes
+back to an earlier state, and at most one replica drains at a time. The retired release is not loaded
+again. At the end every replica, also the one whose engine was killed, serves the stable release and
+nothing else. Rollouts, their ids and the answers to repeated commands stay the same
+(`rollout.md` Section 6).
+
 ## 9. Usage and billing
 
 **REQ-S13-BIL-001 (MUST).** Response usage equals device-observed counts: `prompt_tokens` is the
@@ -241,6 +264,11 @@ acknowledged event is durable.
 
 **REQ-S13-BIL-004 (MUST).** The usage API groups by release with exact integer sums, and the records
 API returns one record per charged unit with a unique int64 `unit_id`.
+
+**REQ-S13-BIL-005 (MUST).** The usage of every call that ended before a SIGKILL of the router is
+charged exactly once, although the billing service was down at that time. The records are complete
+within 10 s after billing and router are ready again. Observable: the records API and the final ledger
+export for all units of the calls around the kill, compared as for BIL-002.
 
 ## 10. Metrics
 
@@ -307,7 +335,8 @@ s. After the main trial it runs these subtrials in quiescent periods, against th
 stable at that time: existing-api, template-edge, tenant-scope, stop-strings and billing-retry
 (duplicate keys, concurrent duplicates, interrupted streams and a billing SIGKILL). It then sends
 requests that the router has to reject, such as a malformed `stop` or a pin to the retired release.
-Metrics are scraped at quiescent points before and after the main trial.
+Metrics are scraped at quiescent points before and after the main trial. The durable replay subtrial
+and the recovery subtrial below come last.
 
 **Durable replay subtrial (canary-rollback only).** After billing-retry, use the same deployment.
 These sparse batches use deterministic routing at 0% and 100%. The statistical split and cache-hit
@@ -335,7 +364,36 @@ repeated body identically.
    ledger, and per-release metric deltas over the retired and active intervals separately.
    Metrics are never differenced across the process restart.
 
-Exemptions: calls in flight on the replica whose engine is killed, between the kill and the end of
-the call, and calls the evaluator deliberately interrupts. A gate check passes only if its predicate
+**Recovery subtrial (both plans).** It ends the trial on the same deployment, with the rollout that is
+active then: rollout B to v2 in `canary-rollback`, and in `full-rollout-slow` a rollout from v2 to v1
+that the evaluator creates at weight 0 after the rejected requests. The public generator emits its
+batches as `rec-*` phases with offsets relative to each batch's start.
+
+1. *Router and billing.* The evaluator sets weight 0 (rec-low) and then weight 100 (rec-high), and new
+   sessions make their first calls under each of them. It kills billing and keeps it down. In
+   rec-outage these sessions go on, one completed call is repeated, and the client leaves two streams
+   early. In rec-cut five long streams, one of them the first call of a new session, and one short call
+   start. The router is killed when the short call has ended and every stream has begun, with billing
+   still down, and it is killed again as soon as it is ready. When it is ready for the second time,
+   rec-restored sends calls of the earlier sessions, first calls of new sessions and pinned calls for
+   both releases, repeats completed, abandoned and cut calls with their keys and bodies, and sends
+   other bodies with the keys of an abandoned and a cut call. The evaluator sets weight 0 and sends
+   rec-new, which also goes on with the sessions of the higher weight. Then billing starts again, and
+   the evaluator schedules both tenant records queries for 10 s after it first observes a successful
+   billing health response. The router has already returned to readiness at this point.
+2. *Controller and engine.* At weight 100 and during rec-transition the evaluator finalizes the
+   rollout (`canary-rollback`) or rolls it back (`full-rollout-slow`). It kills the controller 1, 4 or
+   7 s after the answer, depending on the seed, and then the engine of the first replica that has
+   given up the retired release. It sends no other command until the rollout has ended and every
+   replica serves, and polls the rollout and the placement every second. After rec-final it repeats
+   the transition, the first create of the trial and the create that was refused with 409, each with
+   its key and body, and compares the answers and the rollout list with the earlier ones.
+
+Latencies: engine rejoin (FLT-001), unload (RO-006, MEM-002, RPL-001) and router readiness (RPL-001)
+are compared with the reference as at least 5 s, so differences below 5 s do not count.
+
+Exemptions: calls that run on a replica when its engine is killed or that have been dispatched to it,
+and calls the evaluator deliberately interrupts, which includes the calls in flight at the router when
+that is killed. The billing rules hold for their units too. A gate check passes only if its predicate
 holds and its required observations are complete for every evaluator seed of every applicable plan. A
 violated predicate or a missing required observation earns no credit for that check (`SCORING.md`).

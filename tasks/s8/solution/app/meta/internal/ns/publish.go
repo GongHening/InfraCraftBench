@@ -1,8 +1,9 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package ns
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"lattice.local/meta/internal/kv"
@@ -17,9 +18,6 @@ type stageRecord struct {
 	Token       string
 	PublishedNs int64
 }
-
-func stageKey(id string) string             { return "stage/" + id }
-func stageOwnerKey(owner, id string) string { return "staged/" + owner + "/" + id }
 
 func validToken(s string) bool {
 	if len(s) == 0 || len(s) > 64 {
@@ -42,14 +40,7 @@ func stageID(parts []string) string {
 
 func (s *Service) getStage(id string) (stageRecord, error) {
 	var stage stageRecord
-	row, err := s.kv.Get(0, stageKey(id))
-	if errors.Is(err, kv.ErrNotFound) {
-		return stage, StNoEnt
-	}
-	if err != nil {
-		return stage, err
-	}
-	err = json.Unmarshal(row.Value, &stage)
+	err := s.load(0, stageKey(id), &stage)
 	return stage, err
 }
 
@@ -71,24 +62,23 @@ func (s *Service) stage(owner string, parentParts []string, name string) ([]lmp.
 		return nil, StPerm
 	}
 	id := randomID(16)
-	shard := int(fnv32(id) % NumShards)
-	ino, err := s.allocIno(shard)
+	ino, err := s.allocIno(hashShard(id))
 	if err != nil {
 		return nil, err
 	}
 	now := nowNs()
 	node := Inode{Ino: ino, Type: "d", Nlink: 2, Mode: 0o755, MtimeNs: now, CtimeNs: now, ChunkKiB: DefaultChunkKiB, Gen: 1}
-	_, err = s.kv.Txn(shard, nil, []kv.Mutation{put(inodeKey(ino), node)})
-	if err != nil {
+	if err = s.write(shardOf(ino), put(inodeKey(ino), node)); err != nil {
 		return nil, err
 	}
-	_, err = s.kv.Txn(0, []kv.Cond{{Key: stageKey(id), Expect: kv.ExpectAbsent}},
-		[]kv.Mutation{put(stageKey(id), stageRecord{Ino: ino, Parent: parent.Ino, Name: name, Owner: owner})})
-	if err != nil {
+	record := stageRecord{Ino: ino, Parent: parent.Ino, Name: name, Owner: owner}
+	if err = s.write(0, put(stageKey(id), record)); err != nil {
 		return nil, err
 	}
-	_, err = s.kv.Txn(sessionShard(owner), nil, []kv.Mutation{put(stageOwnerKey(owner, id), id)})
-	return []lmp.Value{stagePrefix + id}, err
+	if err = s.write(hashShard(owner), put(stageOwnerKey(owner, id), id)); err != nil {
+		return nil, err
+	}
+	return []lmp.Value{stagePrefix + id}, nil
 }
 
 func parseManifest(raw string) (map[string]uint64, bool, error) {
@@ -140,7 +130,7 @@ func (s *Service) stageTree(parent uint64, prefix string, visit func(string, *In
 			return err
 		}
 		path := prefix + strings.TrimPrefix(row.Key, dentryPrefix(parent))
-		node, _, err := s.getInode(entry.Ino)
+		node, err := s.getInode(entry.Ino)
 		if err != nil {
 			return err
 		}
@@ -161,7 +151,6 @@ func (s *Service) publish(id, raw, token string) ([]lmp.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := nowNs()
 	if stage.Token != "" {
 		// The completed record is durable. Comparing wall clocks across
 		// coordinators could end the promised 600 s retry window early.
@@ -177,17 +166,14 @@ func (s *Service) publish(id, raw, token string) ([]lmp.Value, error) {
 	if !validToken(token) {
 		return nil, StInval
 	}
-	parent, _, err := s.getDir(stage.Parent)
+	parent, err := s.getDir(stage.Parent)
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err = s.getDentry(stage.Parent, stage.Name); !errors.Is(err, StNoEnt) {
-		if err == nil {
-			return nil, StExists
-		}
+	if err = s.vacant(stage.Parent, stage.Name); err != nil {
 		return nil, err
 	}
-	root, _, err := s.getDir(stage.Ino)
+	root, err := s.getDir(stage.Ino)
 	if err != nil {
 		return nil, err
 	}
@@ -197,12 +183,12 @@ func (s *Service) publish(id, raw, token string) ([]lmp.Value, error) {
 		if node.IsDir() {
 			return nil
 		}
-		_, err := s.kv.Get(shardOf(node.Ino), leaseKey(node.Ino))
-		if err == nil {
-			return StBusy
-		}
-		if !errors.Is(err, kv.ErrNotFound) {
+		leased, err := s.leased(node.Ino)
+		if err != nil {
 			return err
+		}
+		if leased {
+			return StBusy
 		}
 		if expected, ok := manifest[path]; ok {
 			total++
@@ -218,26 +204,23 @@ func (s *Service) publish(id, raw, token string) ([]lmp.Value, error) {
 	if invalid || total != len(manifest) {
 		return nil, StInval
 	}
+	now := nowNs()
 	root.Parent, root.CtimeNs = parent.Ino, now
-	parent.Nlink++
-	parent.MtimeNs = now
-	_, err = s.kv.Txn(shardOf(parent.Ino), nil, []kv.Mutation{
-		put(inodeKey(parent.Ino), parent), put(dentryKey(parent.Ino, stage.Name), Dentry{Ino: root.Ino, Type: "d"}),
-	})
-	if err != nil {
+	if err = s.write(shardOf(root.Ino), put(inodeKey(root.Ino), root)); err != nil {
 		return nil, err
 	}
-	_, err = s.kv.Txn(shardOf(root.Ino), nil, []kv.Mutation{put(inodeKey(root.Ino), root)})
+	parent.Nlink++
+	parent.MtimeNs = now
+	entry := Dentry{Ino: root.Ino, Type: "d"}
+	err = s.write(shardOf(parent.Ino), put(inodeKey(parent.Ino), parent), put(dentryKey(parent.Ino, stage.Name), entry))
 	if err != nil {
 		return nil, err
 	}
 	stage.Token, stage.PublishedNs = token, now
-	_, err = s.kv.Txn(0, nil, []kv.Mutation{put(stageKey(id), stage)})
-	if err != nil {
+	if err = s.write(0, put(stageKey(id), stage)); err != nil {
 		return nil, err
 	}
-	_, err = s.kv.Txn(sessionShard(stage.Owner), nil, []kv.Mutation{del(stageOwnerKey(stage.Owner, id))})
-	return nil, err
+	return nil, s.write(hashShard(stage.Owner), del(stageOwnerKey(stage.Owner, id)))
 }
 
 func (s *Service) removeStage(id string, recursively bool) error {
@@ -255,26 +238,23 @@ func (s *Service) removeStage(id string, recursively bool) error {
 	if !empty && !recursively {
 		return StNotEmpty
 	}
-	err = s.pruneStage(stage.Ino)
-	if err != nil {
+	if err = s.pruneStage(stage.Ino); err != nil {
 		return err
 	}
-	_, err = s.kv.Txn(0, nil, []kv.Mutation{del(stageKey(id))})
-	if err != nil {
+	if err = s.write(0, del(stageKey(id))); err != nil {
 		return err
 	}
-	_, err = s.kv.Txn(sessionShard(stage.Owner), nil, []kv.Mutation{del(stageOwnerKey(stage.Owner, id))})
-	return err
+	return s.write(hashShard(stage.Owner), del(stageOwnerKey(stage.Owner, id)))
 }
 
+// pruneStage removes a directory of a stage with everything below it.
 func (s *Service) pruneStage(ino uint64) error {
-	prefix := dentryPrefix(ino)
 	shard := shardOf(ino)
-	rows, err := s.scanAll(shard, prefix)
+	rows, err := s.scanAll(shard, dentryPrefix(ino))
 	if err != nil {
 		return err
 	}
-	deletions := []kv.Mutation{del(inodeKey(ino))}
+	removed := []kv.Mutation{del(inodeKey(ino))}
 	for _, row := range rows {
 		var entry Dentry
 		if err = json.Unmarshal(row.Value, &entry); err != nil {
@@ -288,8 +268,7 @@ func (s *Service) pruneStage(ino uint64) error {
 		if err != nil {
 			return err
 		}
-		deletions = append(deletions, del(row.Key))
+		removed = append(removed, del(row.Key))
 	}
-	_, err = s.kv.Txn(shard, nil, deletions)
-	return err
+	return s.write(shard, removed...)
 }

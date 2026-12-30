@@ -16,6 +16,7 @@ import (
 
 	"f2ref"
 	"f2ref/internal/params"
+	"f2ref/internal/shared"
 )
 
 func testParams(t testing.TB) *params.Params {
@@ -27,9 +28,9 @@ func testParams(t testing.TB) *params.Params {
 	return p
 }
 
-func render(m *Metrics) string {
+func render(m *Metrics, replicas shared.Figures) string {
 	var b bytes.Buffer
-	m.Write(&b)
+	m.Write(&b, replicas)
 	return b.String()
 }
 
@@ -97,19 +98,19 @@ llm_tpot_seconds_bucket{le="120"} 0
 llm_tpot_seconds_bucket{le="+Inf"} 0
 llm_tpot_seconds_sum 0
 llm_tpot_seconds_count 0
-# HELP llm_tokens_generated_total Tokens that the device returned to the server for client requests.
+# HELP llm_tokens_generated_total Tokens that the devices returned to the server for client requests.
 # TYPE llm_tokens_generated_total counter
 llm_tokens_generated_total{model="sim-7b-v1"} 0
 # HELP llm_queue_depth Chat completion requests in flight that no Step has included yet.
 # TYPE llm_queue_depth gauge
 llm_queue_depth 0
-# HELP llm_kv_blocks_used KV blocks that the server holds allocated on the device, reserve included.
+# HELP llm_kv_blocks_used KV blocks that the server holds allocated on the devices, reserves included.
 # TYPE llm_kv_blocks_used gauge
 llm_kv_blocks_used 0
 # HELP llm_preemptions_total Preemptions whose KV recomputation has begun on the device.
 # TYPE llm_preemptions_total counter
 llm_preemptions_total 0
-# HELP llm_prefix_cache_hit_tokens_total Prompt tokens reused from the replica prefix cache.
+# HELP llm_prefix_cache_hit_tokens_total Prompt tokens whose KV came from a prefix cache instead of a prefill.
 # TYPE llm_prefix_cache_hit_tokens_total counter
 llm_prefix_cache_hit_tokens_total 0
 `
@@ -163,21 +164,21 @@ llm_tpot_seconds_bucket{le="120"} 2
 llm_tpot_seconds_bucket{le="+Inf"} 2
 llm_tpot_seconds_sum 0.078125
 llm_tpot_seconds_count 2
-# HELP llm_tokens_generated_total Tokens that the device returned to the server for client requests.
+# HELP llm_tokens_generated_total Tokens that the devices returned to the server for client requests.
 # TYPE llm_tokens_generated_total counter
 llm_tokens_generated_total{model="sim-7b-v1"} 12
 # HELP llm_queue_depth Chat completion requests in flight that no Step has included yet.
 # TYPE llm_queue_depth gauge
 llm_queue_depth 3
-# HELP llm_kv_blocks_used KV blocks that the server holds allocated on the device, reserve included.
+# HELP llm_kv_blocks_used KV blocks that the server holds allocated on the devices, reserves included.
 # TYPE llm_kv_blocks_used gauge
 llm_kv_blocks_used 336
 # HELP llm_preemptions_total Preemptions whose KV recomputation has begun on the device.
 # TYPE llm_preemptions_total counter
 llm_preemptions_total 1
-# HELP llm_prefix_cache_hit_tokens_total Prompt tokens reused from the replica prefix cache.
+# HELP llm_prefix_cache_hit_tokens_total Prompt tokens whose KV came from a prefix cache instead of a prefill.
 # TYPE llm_prefix_cache_hit_tokens_total counter
-llm_prefix_cache_hit_tokens_total 0
+llm_prefix_cache_hit_tokens_total 1024
 `
 
 // goldenVariant is a variant that renames the prefix and both labels: only the values of the parameters change.
@@ -226,26 +227,26 @@ x_tpot_seconds_bucket{le="120"} 0
 x_tpot_seconds_bucket{le="+Inf"} 0
 x_tpot_seconds_sum 0
 x_tpot_seconds_count 0
-# HELP x_tokens_generated_total Tokens that the device returned to the server for client requests.
+# HELP x_tokens_generated_total Tokens that the devices returned to the server for client requests.
 # TYPE x_tokens_generated_total counter
 x_tokens_generated_total{m="sim-7b-v1"} 0
 # HELP x_queue_depth Chat completion requests in flight that no Step has included yet.
 # TYPE x_queue_depth gauge
 x_queue_depth 0
-# HELP x_kv_blocks_used KV blocks that the server holds allocated on the device, reserve included.
+# HELP x_kv_blocks_used KV blocks that the server holds allocated on the devices, reserves included.
 # TYPE x_kv_blocks_used gauge
 x_kv_blocks_used 0
 # HELP x_preemptions_total Preemptions whose KV recomputation has begun on the device.
 # TYPE x_preemptions_total counter
 x_preemptions_total 0
-# HELP x_prefix_cache_hit_tokens_total Prompt tokens reused from the replica prefix cache.
+# HELP x_prefix_cache_hit_tokens_total Prompt tokens whose KV came from a prefix cache instead of a prefill.
 # TYPE x_prefix_cache_hit_tokens_total counter
 x_prefix_cache_hit_tokens_total 0
 `
 
 func TestGoldenFresh(t *testing.T) {
 	m := NewMetrics(testParams(t))
-	if d := diff(render(m), goldenFresh); d != "" {
+	if d := diff(render(m, shared.Figures{}), goldenFresh); d != "" {
 		t.Fatalf("fresh exposition differs from the golden text: %s", d)
 	}
 }
@@ -264,21 +265,30 @@ func TestGoldenUsed(t *testing.T) {
 	}
 	m.TPOT(15625 * time.Microsecond)
 	m.TPOT(62500 * time.Microsecond)
-	m.TokensGenerated(5)
-	m.TokensGenerated(0)
-	m.TokensGenerated(-3) // ignored
-	m.TokensGenerated(7)
-	m.SetQueueDepth(3)
-	m.SetKVBlocksUsed(336)
-	m.Preempted()
-	if d := diff(render(m), goldenUsed); d != "" {
+	replicas := shared.Figures{TokensGenerated: 12, Preemptions: 1, PrefixHitTokens: 1024, QueueDepth: 3, KVBlocksUsed: 336, CacheBlocks: 64}
+	if d := diff(render(m, replicas), goldenUsed); d != "" {
 		t.Fatalf("exposition differs from the golden text: %s", d)
 	}
-	m.SetQueueDepth(0)
-	m.SetKVBlocksUsed(0)
-	got := render(m)
-	if !strings.Contains(got, "\nllm_queue_depth 0\n") || !strings.Contains(got, "\nllm_kv_blocks_used 0\n") {
-		t.Fatalf("a gauge that was set back to 0 does not read 0:\n%s", got)
+}
+
+// The figures of an engine are what it has told its observer, and those of the replicas add up.
+func TestEngineMetrics(t *testing.T) {
+	var a, b EngineMetrics
+	a.TokensGenerated(5)
+	a.TokensGenerated(7)
+	a.SetQueueDepth(9)
+	a.SetQueueDepth(3)
+	a.SetKVBlocksUsed(336)
+	a.Preempted()
+	a.PrefixHit(1024)
+	b.TokensGenerated(1)
+	b.SetKVBlocksUsed(7)
+	b.SetKVBlocksUsed(0)
+	sum := a.Figures()
+	sum.Add(b.Figures())
+	want := shared.Figures{TokensGenerated: 13, Preemptions: 1, PrefixHitTokens: 1024, QueueDepth: 3, KVBlocksUsed: 336}
+	if sum != want {
+		t.Fatalf("the figures add up to %+v, want %+v", sum, want)
 	}
 }
 
@@ -291,7 +301,7 @@ func TestNamesFromParams(t *testing.T) {
 	q.Observability.Labels = map[string]string{"model": "m", "code": "c", "tenant": "tenant", "state": "state"}
 	m := NewMetrics(&q)
 	m.Response("sim-7b-v1", 200)
-	if d := diff(render(m), goldenVariant); d != "" {
+	if d := diff(render(m, shared.Figures{}), goldenVariant); d != "" {
 		t.Fatalf("exposition of a renamed variant differs from the golden text: %s", d)
 	}
 }
@@ -301,7 +311,7 @@ func TestLabelValueEscaping(t *testing.T) {
 	m := NewMetrics(testParams(t))
 	m.Response("a\"b\\c\nd", 200)
 	want := "llm_requests_total{model=\"a\\\"b\\\\c\\nd\",code=\"200\"} 1\n"
-	if got := render(m); !strings.Contains(got, want) {
+	if got := render(m, shared.Figures{}); !strings.Contains(got, want) {
 		t.Fatalf("escaped series %q not in:\n%s", want, got)
 	}
 }
@@ -400,9 +410,8 @@ func TestStructure(t *testing.T) {
 		m.Response([]string{"sim-7b-v1", "unknown"}[i%2], []int{200, 400, 503}[i%3])
 		m.TTFT(time.Duration(i*i) * time.Millisecond)
 		m.TPOT(time.Duration(i) * time.Millisecond)
-		m.TokensGenerated(i % 7)
 	}
-	e := parseExposition(t, render(m))
+	e := parseExposition(t, render(m, shared.Figures{TokensGenerated: 1500, Preemptions: 2, PrefixHitTokens: 4096, QueueDepth: 5, KVBlocksUsed: 1344}))
 	want := map[string]string{
 		"llm_requests_total": "counter", "llm_ttft_seconds": "histogram", "llm_tpot_seconds": "histogram",
 		"llm_tokens_generated_total": "counter", "llm_queue_depth": "gauge", "llm_kv_blocks_used": "gauge", "llm_preemptions_total": "counter",
@@ -476,7 +485,7 @@ func TestObservationsAreSeconds(t *testing.T) {
 	m := NewMetrics(testParams(t))
 	m.TTFT(1500 * time.Millisecond)
 	m.TPOT(40 * time.Millisecond)
-	e := parseExposition(t, render(m))
+	e := parseExposition(t, render(m, shared.Figures{}))
 	if v, _ := e.get("llm_ttft_seconds_sum"); v != 1.5 {
 		t.Errorf("llm_ttft_seconds_sum = %v, want 1.5", v)
 	}
@@ -496,7 +505,7 @@ func TestOddDurations(t *testing.T) {
 	m := NewMetrics(testParams(t))
 	m.TTFT(-5 * time.Second)
 	m.TTFT(time.Duration(math.MaxInt64))
-	e := parseExposition(t, render(m))
+	e := parseExposition(t, render(m, shared.Figures{}))
 	if v, _ := e.get("llm_ttft_seconds_count"); v != 2 {
 		t.Errorf("count = %v, want 2", v)
 	}
@@ -512,6 +521,7 @@ func TestOddDurations(t *testing.T) {
 // Concurrent observation and rendering under -race; the totals add up and every rendering is self-consistent.
 func TestConcurrent(t *testing.T) {
 	m := NewMetrics(testParams(t))
+	var engine EngineMetrics
 	const workers, each = 8, 2000
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -525,7 +535,7 @@ func TestConcurrent(t *testing.T) {
 				return
 			default:
 			}
-			e := parseExposition(t, render(m))
+			e := parseExposition(t, render(m, engine.Figures()))
 			inf, _ := e.get("llm_ttft_seconds_bucket", "le", "+Inf")
 			cnt, _ := e.get("llm_ttft_seconds_count")
 			if inf != cnt {
@@ -542,16 +552,16 @@ func TestConcurrent(t *testing.T) {
 				m.Response("sim-7b-v1", 200)
 				m.TTFT(time.Duration(i) * time.Millisecond)
 				m.TPOT(time.Duration(i) * time.Microsecond)
-				m.TokensGenerated(2)
-				m.SetQueueDepth(i)
-				m.SetKVBlocksUsed(w)
+				engine.TokensGenerated(2)
+				engine.SetQueueDepth(i)
+				engine.SetKVBlocksUsed(w)
 			}
 		}(w)
 	}
 	wg.Wait()
 	close(stop)
 	readers.Wait()
-	e := parseExposition(t, render(m))
+	e := parseExposition(t, render(m, engine.Figures()))
 	if v, _ := e.get("llm_requests_total", "model", "sim-7b-v1", "code", "200"); v != workers*each {
 		t.Errorf("requests = %v, want %d", v, workers*each)
 	}

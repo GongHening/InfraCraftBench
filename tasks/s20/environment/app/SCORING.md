@@ -40,6 +40,9 @@ sockets, or device files; such a tree scores 0.
   published plan, the worker error contract, worker metrics, lineage endpoints
   with valid and invalid requests, `wrenctl lineage` and the rejection of a
   worker started with a different vocabulary.
+* Publications of a corpus revision on fresh deployments: competing proposals,
+  SIGKILL of the coordinator at several moments of a publication, and a loader
+  probe that waits for B at its boundary.
 * Immutable loader probes at world sizes 1, 2 and 4 with 4, 2 and 1 active
   workers, from fresh state and from states near source-epoch wraps, mixture
   phase boundaries and distant positions, plus mutated states that must be
@@ -47,14 +50,17 @@ sockets, or device files; such a tree scores 0.
 * W=4 training jobs of 300 steps with a two-phase mixture, healthy and under each
   fault class of `task/faults/plans.json`, and a 60-step job after a coordinator
   restart during plan construction. The files of the retained checkpoints are
-  part of the result.
-* Two additional gates, S20-REV-001 and S20-REV-002, apply to the fixed evaluation seed.
-  The revision case publishes B while the A job is live, restarts the
+  part of the result. The origin of every consumed sample and the state that the
+  coordinator reports for each worker are compared with the observed traffic.
+* A W=4 job of 40 steps that is killed twice and whose checkpoints are all damaged
+  after the first kill.
+* A revision job that publishes B while the A job is live, restarts the
   coordinator, injects old-plan fetches with valid CRCs, rolls back across
-  the first source transition with W changing from 4 to 2, and stops every
-  worker during cold recovery. It checks versioned lineage, v3 state,
-  trainer-to-worker fetches, frozen-worker progress and separate two-store
-  numerical replay. See `task/interfaces/revision.md` for the exact sequence.
+  the first source transition with W changing from 4 to 2, and stops the
+  coordinator and every worker during cold recovery. It checks versioned
+  lineage, v3 state, trainer-to-worker fetches, progress without coordinator and
+  workers, and separate two-store numerical replay. See
+  `task/interfaces/revision.md` for the exact sequence.
 
 **Evidence and oracles.** The evaluator independently computes the reference
 plan, sample order, loader states and packed tokens from the specification and
@@ -70,7 +76,8 @@ The single-host dataset uses the `dev` size and a separate fixed corpus seed.
 supervisor compares each cost in `task/interfaces/measurements.md` with that
 of the reference on the same machine and configuration. Performance must reach
 at least 95% of the reference, so each cost must satisfy
-`0.95 * candidate <= reference`. Every functional gate still applies, including
+`0.95 * candidate <= reference`. That card also lists a floor for each cost,
+below which differences do not count. Every functional gate still applies, including
 resource limits and the 512-sample prefetch bound. Fault durations and sampling
 windows specify what is observed. The evaluator stops a training attempt when no
 new step is completed by every rank for five minutes. The other time limits are in

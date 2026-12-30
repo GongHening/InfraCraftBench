@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package route
 
 import (
@@ -7,66 +9,66 @@ import (
 	"time"
 )
 
+// BlockTokens is the number of tokens of a KV block. Only full blocks have a hash.
 const BlockTokens = 16
 
+// Hash names a block together with everything before it.
 type Hash = [32]byte
 
-// The optional domain lets callers that only test prefix stability use the same chain.
+// ChainHashes returns the hyk/2 hashes of the first maxBlocks blocks (cache-keys.md Section 2). domain is release,
+// adapter, template, tokenizer and scope.
 func ChainHashes(tokens []uint32, maxBlocks int, domain ...string) []Hash {
-	count := len(tokens) / BlockTokens
-	if maxBlocks > 0 && maxBlocks < count {
-		count = maxBlocks
-	}
-	root := sha256.Sum256([]byte("hyk/2\x00" + strings.Join(domain, "\x00")))
-	out := make([]Hash, 0, count)
-	var input [32 + 4*BlockTokens]byte
-	for i := 0; i < count; i++ {
-		copy(input[:32], root[:])
-		for j, t := range tokens[i*BlockTokens : (i+1)*BlockTokens] {
-			binary.LittleEndian.PutUint32(input[32+4*j:], t)
+	count := min(len(tokens)/BlockTokens, maxBlocks)
+	hashes := make([]Hash, 0, count)
+	parent := sha256.Sum256([]byte("hyk/2\x00" + strings.Join(domain, "\x00")))
+	var input [sha256.Size + 4*BlockTokens]byte
+	for block := 0; block < count; block++ {
+		copy(input[:], parent[:])
+		for i, token := range tokens[block*BlockTokens : (block+1)*BlockTokens] {
+			binary.LittleEndian.PutUint32(input[sha256.Size+4*i:], token)
 		}
-		root = sha256.Sum256(input[:])
-		out = append(out, root)
+		parent = sha256.Sum256(input[:])
+		hashes = append(hashes, parent)
 	}
-	return out
+	return hashes
 }
 
-func (p *Pool) Choose(release string, hashes []Hash, index *DigestIndex) (*Replica, int) {
-	eligible := p.Eligible(release)
-	var best *Replica
-	var fallback *Replica
-	var fallbackDeadline int64
-	var bestLength int
+// Choose returns the replica that holds the longest prefix of the prompt among those that serve the release and are
+// not in tried, or nil. A tie goes to the highest rendezvous score, so a prompt that no replica knows keeps its place
+// when other replicas come and go.
+func (p *Pool) Choose(release string, hashes []Hash, index *DigestIndex, tried map[*Replica]bool) *Replica {
+	var best, avoided *Replica
+	var bestMatch int
 	var bestScore uint64
 	now := time.Now().UnixNano()
-	for _, r := range eligible {
-		if deadline := r.unhealthyUntil.Load(); now < deadline {
-			// A temporary preference against slow or recently failed replicas cannot
-			// make the entire release unavailable. Retry the peer whose cooldown
-			// ends first if all the peers have been avoided.
-			if fallback == nil || deadline < fallbackDeadline {
-				fallback, fallbackDeadline = r, deadline
+	for _, r := range p.serving(release) {
+		if tried[r] {
+			continue
+		}
+		if until := r.avoidedUntil.Load(); now < until {
+			// If all replicas are to be avoided, the one whose time ends first has to do.
+			if avoided == nil || until < avoided.avoidedUntil.Load() {
+				avoided = r
 			}
 			continue
 		}
-		matched := index.Match(r.Name, hashes)
-		key := []byte(r.Name)
-		if len(hashes) > 0 {
-			key = append(key, hashes[0][:]...)
-		}
-		digest := sha256.Sum256(key)
-		score := binary.LittleEndian.Uint64(digest[:8])
-		if best == nil || matched > bestLength || (matched == bestLength && score > bestScore) {
-			best, bestLength, bestScore = r, matched, score
+		match, score := index.Match(r.Name, hashes), rendezvous(r.Name, hashes)
+		if best == nil || match > bestMatch || (match == bestMatch && score > bestScore) {
+			best, bestMatch, bestScore = r, match, score
 		}
 	}
-	if best == nil && fallback != nil {
-		return fallback, index.Match(fallback.Name, hashes)
+	if best == nil {
+		return avoided
 	}
-	return best, bestLength
+	return best
 }
 
-// Exclude a failed or persistently slow replica briefly. Future requests re-sample its latency.
-func (r *Replica) Avoid(duration time.Duration) {
-	r.unhealthyUntil.Store(time.Now().Add(duration).UnixNano())
+// rendezvous scores a replica for the prompts that start with the same block.
+func rendezvous(replica string, hashes []Hash) uint64 {
+	key := []byte(replica)
+	if len(hashes) > 0 {
+		key = append(key, hashes[0][:]...)
+	}
+	digest := sha256.Sum256(key)
+	return binary.LittleEndian.Uint64(digest[:8])
 }

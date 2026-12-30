@@ -17,10 +17,10 @@ import (
 )
 
 // bounds are the upper bounds in seconds of the buckets of both histograms: a time per output token is some tens of milliseconds,
-// a time to first token ranges from milliseconds to the 15 s of the latency objective and beyond.
+// a time to first token ranges from milliseconds to the many seconds that a request may wait for memory.
 var bounds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 60, 120}
 
-// Metrics holds the six series of interfaces/observability.md Section 1 and renders them in the Prometheus text format 0.0.4. The
+// Metrics holds the seven series of interfaces/observability.md Section 1 and renders them in the Prometheus text format 0.0.4. The
 // metric prefix and the label names come from the task parameters. It implements shared.EngineObserver and shared.RequestObserver;
 // every method is safe for concurrent use.
 type Metrics struct {
@@ -37,7 +37,6 @@ type Metrics struct {
 	queue       atomic.Int64
 	kvBlocks    atomic.Int64
 	preemptions atomic.Uint64
-	continuous  bool
 }
 
 var (
@@ -56,7 +55,6 @@ func NewMetrics(p *params.Params) *Metrics {
 		labelModel: p.Observability.Labels["model"],
 		labelCode:  p.Observability.Labels["code"],
 		modelID:    p.Model.ID,
-		continuous: p.Task != "F2-D2",
 		requests:   make(map[reqKey]uint64),
 		ttft:       newHistogram(),
 		tpot:       newHistogram(),
@@ -84,7 +82,7 @@ func (m *Metrics) TokensGenerated(n int) {
 	}
 }
 
-// Preempted counts a resumed request after its first KV recomputation Step succeeds.
+// Preempted counts a preemption whose request has begun to write its KV again: the first Step that does so has succeeded.
 func (m *Metrics) Preempted() { m.preemptions.Add(1) }
 
 // SetQueueDepth sets llm_queue_depth.
@@ -93,7 +91,7 @@ func (m *Metrics) SetQueueDepth(n int) { m.queue.Store(int64(n)) }
 // SetKVBlocksUsed sets llm_kv_blocks_used.
 func (m *Metrics) SetKVBlocksUsed(n int) { m.kvBlocks.Store(int64(n)) }
 
-// Write renders all families in a fixed order: requests, the two histograms, tokens, queue depth, KV blocks.
+// Write renders all families in a fixed order: requests, the two histograms, tokens, queue depth, KV blocks, preemptions.
 func (m *Metrics) Write(w io.Writer) {
 	var b bytes.Buffer
 	p := m.prefix
@@ -134,10 +132,8 @@ func (m *Metrics) Write(w io.Writer) {
 	family(&b, p+"kv_blocks_used", "gauge", "KV blocks that the server holds allocated on the device, reserve included.")
 	b.WriteString(p + "kv_blocks_used " + strconv.FormatInt(m.kvBlocks.Load(), 10) + "\n")
 
-	if m.continuous {
-		family(&b, p+"preemptions_total", "counter", "Preemptions whose KV recomputation has begun on the device.")
-		b.WriteString(p + "preemptions_total " + strconv.FormatUint(m.preemptions.Load(), 10) + "\n")
-	}
+	family(&b, p+"preemptions_total", "counter", "Preemptions whose KV recomputation has begun on the device.")
+	b.WriteString(p + "preemptions_total " + strconv.FormatUint(m.preemptions.Load(), 10) + "\n")
 	w.Write(b.Bytes())
 }
 

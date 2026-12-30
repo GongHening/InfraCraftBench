@@ -35,12 +35,13 @@ requirement; a metric is only checked against the device records it claims to co
 ## Coverage the evaluator needs
 
 Some checks need a minimum of observed events (for example, client closes that fall during a KV
-transfer, text held back across a device boundary, requests in flight during a fault). The evaluator
-provides the load for them; if a run does not produce enough of them, the check does not pass.
+transfer, text held back across a device boundary, requests in flight during a fault, streams that
+have resumed when the next device fails). The evaluator provides the load for them; if a run does not
+produce enough of them, the check does not pass.
 
-The live migration gate requires its own workload and device evidence. The evaluator joins controller
-effects to device transfer times, the per-tag Step and token history, and the raw SSE arrival
-times. Neither a correct response alone nor a recorded slowdown alone demonstrates handoff.
+The two checks of live migration require their own workload and device evidence. The evaluator joins
+controller effects to device transfer times, the per-tag Step and token history, and the raw SSE
+arrival times. Neither a correct response alone nor a recorded slowdown alone demonstrates handoff.
 The migration run does not count toward the minimum of 20 held-text boundaries.
 
 ## Timing comparisons

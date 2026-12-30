@@ -1,4 +1,4 @@
-"""Retention, buffer bound, purge and require_terminal: a compliant record passes and each deviation fails."""
+"""Success, retention, buffer bound, purge and the workload behind a check: a compliant record passes and each deviation fails."""
 import base64
 import json
 from pathlib import Path
@@ -16,6 +16,36 @@ from evidence import Case, source_digest
 from model import Incomplete, Violation
 
 JOB, TOTAL = "j-1", 16
+
+
+class Success(unittest.TestCase):
+    """The first poll that shows SUCCEEDED comes at 50, after the trainer, the final version and the final checkpoint."""
+
+    def setUp(self):
+        self.attempt = Row(node="x3-trainer", pid=7, start_ns=1, end_ns=40)
+        self.written = {"version": 20, "checkpoint": 30}
+
+    def check(self):
+        view = Row(job_id=JOB, initial=0, total=TOTAL, generations=[Row(begin_ns=5)], attempts={"t-1": self.attempt},
+                   final_attempt=lambda: self.attempt)
+        log = Row(latest_history=lambda *_: [{"value": {"version": TOTAL}, "end_ns": self.written["version"]}],
+                  checkpoints=lambda *_: [{"version": TOTAL, "end_ns": self.written["checkpoint"]}])
+        context = Mock(jobs=lambda _: [{"job_id": JOB, "tenant": "orchid"}], view=lambda *_: view,
+                       polls=lambda *_: [(9, {"state": "RUNNING"}), (50, {"state": "SUCCEEDED"})],
+                       state_times=lambda *_: {"SUCCEEDED": 50})
+        with patch.object(checks_platform, "ObjectLog", return_value=log), \
+                patch.object(checks_platform, "_exit_ns", return_value=60), \
+                patch.object(checks_platform, "_job_probes"), patch.object(checks_platform, "_pending_job_operations"):
+            return checks_platform.job_lifecycle(context, 29)
+
+    def test_order(self):
+        self.assertEqual(self.check()["job_drain_s"], 10 / checks_platform.SECOND)
+        for change in (lambda: setattr(self.attempt, "end_ns", 51), lambda: setattr(self.attempt, "end_ns", None),
+                       lambda: self.written.update(version=51), lambda: self.written.update(checkpoint=51)):
+            self.setUp()
+            change()
+            with self.assertRaises(Violation):
+                self.check()
 
 
 class Retention(unittest.TestCase):
@@ -116,24 +146,40 @@ class SubmissionTree(unittest.TestCase):
                         source_digest(root)
 
 
-class EndedJobs(unittest.TestCase):
-    def test_a_check_over_the_whole_case_needs_the_end_of_the_job(self):
-        """A record without any violation must not pass when the job stopped half way."""
+class Workload(unittest.TestCase):
+    """A record without any violation must not pass when the jobs behind it did no work."""
+
+    def setUp(self):
+        self.context = Context(None, None, None, None)
+
+    def test_the_clean_job_has_to_end(self):
         case = Mock(spec=Case, family="clean", key="clean:29")
-        context = Context(None, None, None, None)
         checks = (checks_rl.version_tags, checks_rl.publish_atomicity, checks_rl.load_consistency, checks_rl.memory,
-                  checks_platform.isolation, checks_platform.secret_hygiene)
+                  checks_platform.isolation)
         for state, error in (("FAILED", Violation), (None, Incomplete)):
             final = patch.object(Context, "final_job", return_value=({"state": state}, b"")) if state else \
                 patch.object(Context, "final_job", side_effect=Incomplete("not recorded"))
             with final, patch.object(Context, "case", return_value=case), patch.object(Context, "view", return_value=Mock()), \
-                    patch.object(Context, "jobs", return_value=[{"job_id": JOB, "tenant": "orchid", "symbol": s}
-                                                                for s in context.plan.TENANCY_JOBS]):
+                    patch.object(Context, "jobs", return_value=[{"job_id": JOB, "tenant": "orchid"}]):
                 for check in checks:
-                    if check is checks_platform.secret_hygiene:
-                        case.family = "tenancy"
                     with self.subTest(check.__name__, state=state), self.assertRaises(error):
-                        check(context, 29)
+                        check(self.context, 29)
+
+    def test_a_job_of_every_tenant_has_to_train(self):
+        committed = {"A": 3, "B": 1, "CO1": 1}
+        case = Case(None, "tenancy:29", {"family": "tenancy", "seed": 29, "status": "completed", "ended_ns": 9,
+                                         "jobs": [{"job_id": "j-" + symbol, "symbol": symbol} for symbol in committed]})
+        with patch.object(Context, "view", side_effect=lambda _, job: Row(committed_before=lambda _: committed[job["symbol"]])), \
+                patch.object(Context, "case", return_value=case):
+            self.context.require_workload(case)
+            committed["CO1"] = 0
+            self.context.require_workload(case, ("A", "B"))
+            for call in (self.context.require_workload, lambda _: checks_platform.secret_hygiene(self.context, 29)):
+                with self.assertRaisesRegex(Violation, "committed no update"):
+                    call(case)
+            case.jobs().pop()
+            with self.assertRaises(Incomplete):
+                self.context.require_workload(case)
 
 
 if __name__ == "__main__":

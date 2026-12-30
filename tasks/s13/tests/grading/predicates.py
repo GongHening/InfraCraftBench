@@ -12,8 +12,8 @@ from base64 import b64decode
 from collections import defaultdict
 
 import simtok_ref
-from common import Violation, check, parse_prometheus, require, split_tolerance
-from evidence import ALIASES, TRANSITIONS, WEIGHTS, parse_body
+from common import Violation, check, latency, parse_prometheus, require, split_tolerance
+from evidence import ALIASES, ENDING, TRANSITIONS, WEIGHTS, observation, parse_body
 
 V1, V2 = "sim-7b-v1", "sim-7b-v2"
 BLOCK = 16
@@ -492,13 +492,6 @@ def rollback(v):
             "rollback_150_calls_ms": sample[-1]["finished_ms"] - t, "inflight_v2": len(inflight)}
 
 
-def _sequence_end(v, seq):
-    if seq["closed_ms"] is not None:
-        return seq["closed_ms"]
-    later = [e["at_ms"] for e in v.run["device_epochs"] if e["device"] == seq["device"] and e["at_ms"] > seq["opened_ms"]]
-    return min(later, default=v.run["capture_end_ms"])
-
-
 def drain_order(v):
     starts = defaultdict(list)
     for row in v.run["engine_starts"]:
@@ -522,8 +515,9 @@ def drain_order(v):
             if event["event"] not in ("load_start", "unload"):
                 continue
             loads += 1
-            open_seqs = [s["tag"] for s in v.by_device[device] if s["tag"] in by_tag
-                         and s["opened_ms"] < event["at_ms"] < _sequence_end(v, s)]
+            # A Reset ends the sequences of its epoch. The capture gives them no closing time.
+            open_seqs = [s["tag"] for s in v.by_device[device] if s["tag"] in by_tag and s["epoch"] == event["epoch"]
+                         and s["opened_ms"] < event["at_ms"] and (s["closed_ms"] is None or event["at_ms"] < s["closed_ms"])]
             check(not open_seqs, "%s on %s at %.0f ms with open client sequences %s" % (event["event"], device, event["at_ms"], open_seqs[:3]))
     for sample in v.run["placement"]:
         draining = [r.get("name") for r in (sample["body"] or {}).get("replicas") or [] if r.get("state") == "draining"]
@@ -556,7 +550,7 @@ def restart(v):
           "placement reports %s resident on %s, the device holds %s" % (entry.get("resident"), replica, sorted(device)))
     failed = [c for c in v.main_calls() if kill < c["started_ms"] and not v.exempt(c) and not v.success(c)]
     check(not failed, "%d calls failed after the engine kill, e.g. %s" % (len(failed), first_failures(failed)))
-    return {"engine_rejoin_ms": first - kill, "resident": sorted(device),
+    return {"engine_rejoin_ms": latency(first - kill), "observed_rejoin_ms": first - kill, "resident": sorted(device),
             "exempt_calls": sum(v.exempt(c) for c in v.main_calls())}
 
 
@@ -574,10 +568,15 @@ def slow_device(v):
     return {"slow_replica": slow, "slow_replica_max_share": worst}
 
 
+def recovery_call(call):
+    """Calls of the recovery subtrial are judged by the checks of recovery.py."""
+    return call["phase"].startswith("rec-")
+
+
 def memory_budget(v):
     failed = []
     for call in v.run["calls"]:
-        if call["transport"] != SDK_CALL or v.exempt(call) or v.success(call):
+        if call["transport"] != SDK_CALL or recovery_call(call) or v.exempt(call) or v.success(call):
             continue
         leg = v.final(call)
         parsed = v.parsed(leg) if leg else {"status": 0, "error": None}
@@ -622,17 +621,19 @@ def unload(v):
     cutoff = min((r["ended_ms"] for r in control(v, "status") if t <= r["sent_ms"] and r["ended_ms"] <= end
                   and r["status"] == 200 and isinstance(r["response_body"], dict)
                   and r["response_body"].get("state") == terminal), default=end)
-    return {"retired": list(retired), "unload_ms": retirement(v, retired, t, cutoff, end)}
+    observed = retirement(v, retired, t, cutoff, end)
+    return {"retired": list(retired), "unload_ms": latency(observed), "observed_unload_ms": observed}
 
 
 # ---------------------------------------------------------------------------------------- BIL
-def _unit_bounds(v, calls):
+def unit_bounds(v, calls):
     """Expected charge of one billing unit from device observations: (low, high) per column."""
     first_admission = min(c["started_ms"] for c in calls)
     winners = [c for c in calls if v.success(c)]
     if winners:
         call = min(winners, key=lambda c: c["started_ms"])
-        release, adapter, _ = v.served(call)
+        release, adapter, _ = v.served(call) or (None, None, None)
+        check(release in v.catalog.releases, "%s: complete response without a canonical release" % call["id"])
         prompt = len(v.prompt(call, release))
         completion = len(v.oracle(call, release, adapter)["token_ids"])
         return {"requests": (1, 1), "prompt_tokens": (prompt, prompt), "completion_tokens": (completion, completion),
@@ -658,11 +659,13 @@ def _unit_bounds(v, calls):
 
 
 def billing(v):
-    units = defaultdict(list)
+    units, elsewhere = defaultdict(list), set()
     for call in v.run["calls"]:
-        if call["transport"] == SDK_CALL:
+        if observation(call["phase"]) == "edge-recovery":
+            elsewhere.add((call["tenant"], call["key"]))  # S13-BIL-003 judges the units of the calls around the router kills.
+        elif call["transport"] == SDK_CALL:
             units[(call["tenant"], call["key"])].append(call)
-    bounds = {key: _unit_bounds(v, calls) for key, calls in units.items()}
+    bounds = {key: unit_bounds(v, calls) for key, calls in units.items()}
     replay_groups = sum(1 for calls in units.values()
                         if sum(c["phase"] == "billing-retry" for c in calls) >= 2)
     interrupted = sum(1 for c in v.run["calls"] if c["abort_after_events"])
@@ -676,8 +679,8 @@ def billing(v):
     rows = defaultdict(list)
     for row in snapshots[0]["rows"]:
         check(isinstance(row.get("admitted_ms"), int), "ledger row without integer admitted_ms")
-        if row["admitted_ms"] < epoch or row.get("unit_key") in probes:
-            continue  # selftest traffic before the trial, and requests judged by the checks that made them
+        if row["admitted_ms"] < epoch or row.get("unit_key") in probes or (row.get("tenant"), row.get("unit_key")) in elsewhere:
+            continue  # selftest traffic before the trial, and units judged by other checks
         rows[(row.get("tenant"), row.get("unit_key"))].append(row)
     unknown = sorted(set(rows) - set(bounds))
     check(not unknown, "ledger charges units the evaluator never observed: %s" % unknown[:3])
@@ -843,7 +846,8 @@ TERMINAL = {"canary-rollback": ("rolling_back", "rolled_back"), "full-rollout-sl
 
 
 def placement_shape(v):
-    """Every placement answer has the documented fields, and the last one names the stable release."""
+    """Every placement answer has the documented fields, and the last one before the recovery subtrial
+    ends its rollout names the stable release."""
     samples = [p for p in v.run["placement"] if p["status"] == 200]
     require(samples, "no placement answer")
     for sample in samples:
@@ -857,7 +861,10 @@ def placement_shape(v):
                   and all(isinstance(row.get(field), list) for field in ("resident", "adapters", "serving")),
                   "placement entry %r" % (row,))
     stable = V1 if v.plan == "canary-rollback" else V2
-    check(samples[-1]["body"]["stable"] == stable, "placement ends with stable=%r" % samples[-1]["body"]["stable"])
+    ending = min((row["sent_ms"] for row in control(v, ENDING[v.plan])), default=float("inf"))
+    last = [sample for sample in samples if sample["at_ms"] < ending][-1:]
+    require(last, "no placement answer before the recovery subtrial")
+    check(last[0]["body"]["stable"] == stable, "placement ends with stable=%r" % last[0]["body"]["stable"])
 
 
 def control_api(v):

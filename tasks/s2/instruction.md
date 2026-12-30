@@ -15,16 +15,24 @@ interfaces. Read `SCORING.md` before interpreting a local selftest result. Funct
 checks must pass. Each scored performance metric must reach 95% of the
 reference measured on the same machine with the same configuration.
 
-The evaluator skips rejection latency only when every measured reference burst
-admitted all 4,320 requests without rejection.
-When the reference reports a value, the submission must report one too.
-
 A second failure mode affects a long stream. The current engine can lose all
 network access while its accelerator, process and local clock remain live.
 Both clients must complete handoff without two engines continuing to
 sample. Read the live-continuation limits in `task/spec.md` and the accounting
 rules in `task/interfaces/s2.md`. A successful SIGKILL recovery alone does
 not establish safe handoff.
+
+The incident review lists four more problems:
+
+* Callers repeat a request with the same idempotency key while it is still running,
+  for example after a short timeout of their own. Each of these calls is executed and
+  charged.
+* Completed calls are missing from the usage report when billing was unreachable and
+  the gateway restarted in the meantime.
+* When the network of an engine fails in only one direction, calls keep going to that
+  engine and run into their deadlines.
+* The ledger of the running release contains repeated charges. Your release takes this
+  ledger over and has to turn it into correct billing units.
 
 The supplied system is intentionally incomplete with respect to the new incident
 requirements. The incident narrative gives symptoms and effects; the code is the

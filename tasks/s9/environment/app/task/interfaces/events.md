@@ -38,3 +38,14 @@ body with backoff for at least 5 minutes or until success. Delivery and retry ti
 are measured against the reference. `event_id` is unique per event and identical
 across retries. `time_ms` is informational.
 Events for one rollout may arrive out of order.
+
+## Restart of the controller
+
+An event belongs to its trigger: once the trigger was acknowledged or shown in a
+status body, the event is delivered even if the controller is killed at any moment
+after that (REQ-S9-EVT-003). A restarted controller attempts every event that has no
+successful delivery within 10 s of its own `/healthz` becoming ready, and then goes on
+retrying as above. A body that was sent before the restart is sent again unchanged,
+with its `event_id`. The restarted controller does not create another event for a
+trigger that already has one. An event whose delivery succeeded just before the kill
+may be delivered once more with the same `event_id` and body.

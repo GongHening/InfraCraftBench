@@ -152,13 +152,19 @@ func (g *Engine) Close() { close(g.stop) }
 // Get returns the key's version and value, plus the LSN the answer depends
 // on: a server with a log must not answer before that LSN is durable.
 func (g *Engine) Get(key []byte) (uint64, []byte, Result, uint64) {
+	return g.GetAt(key, 0)
+}
+
+// GetAt also hides values expired at the read barrier. A later applied
+// command can advance the engine clock further while the read is queued.
+func (g *Engine) GetAt(key []byte, at int64) (uint64, []byte, Result, uint64) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	e := g.m[string(key)]
 	if e == nil {
 		return 0, nil, NotFound, 0
 	}
-	if !e.liveAt(g.now()) {
+	if !e.liveAt(max(at, g.now())) {
 		return 0, nil, NotFound, e.lsn
 	}
 	return e.version, e.value, OK, e.lsn
@@ -267,9 +273,14 @@ type ScanEntry struct {
 // each, fits in budget; at least one entry is returned if any exists. more
 // reports whether live keys remain in range after the last returned one.
 func (g *Engine) Scan(from string, end string, limit int, budget, entryOverhead int) (out []ScanEntry, more bool, lsn uint64) {
+	return g.ScanAt(from, end, limit, budget, entryOverhead, 0)
+}
+
+// ScanAt applies the same read barrier as GetAt to the entire page.
+func (g *Engine) ScanAt(from string, end string, limit int, budget, entryOverhead int, at int64) (out []ScanEntry, more bool, lsn uint64) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	now := g.now()
+	now := max(at, g.now())
 	size := 0
 	for n := g.idx.seekGE(from); n != nil; n = n.next[0] {
 		if end != "" && n.key >= end {
@@ -296,6 +307,43 @@ func (g *Engine) Stats() (live, used, capacity int64) {
 	defer g.mu.Unlock()
 	g.reapExpired(g.now())
 	return g.live, g.used, g.capacity
+}
+
+// ExpiryDue reports whether advancing a read to at could hide a value.
+// A nil key checks for a possible expiry anywhere in a scan. Reclaiming
+// an old tombstone does not affect either operation.
+func (g *Engine) ExpiryDue(key []byte, at int64) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if len(g.exp) == 0 || g.exp[0].at > at {
+		return false
+	}
+	if key == nil {
+		return true
+	}
+	e := g.m[string(key)]
+	return e != nil && e.live && !e.liveAt(at)
+}
+
+// StatsAt reports a replica's local statistics even if a full volume
+// prevents an expiry tick. Do not reap at a local clock: an older command
+// can still commit and must find the same state on every member.
+func (g *Engine) StatsAt(at int64) (live, used, capacity int64) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	live, used, capacity = g.live, g.used, g.capacity
+	at = max(at, g.now())
+	if len(g.exp) > 0 && g.exp[0].at <= at {
+		for _, r := range g.exp {
+			if r.at <= at {
+				if e := g.m[r.key]; e != nil && e.live && e.gen == r.gen && e.expireAt == r.at {
+					live--
+					used -= int64(len(e.value))
+				}
+			}
+		}
+	}
+	return live, used, capacity
 }
 
 func matchVersion(e *entry, now int64) uint64 {

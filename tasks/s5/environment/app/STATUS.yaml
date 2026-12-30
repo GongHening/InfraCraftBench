@@ -1,5 +1,4 @@
 task: S5
-variant: p000
 claims:
 - req: REQ-S5-COD-001
   status: not_done
@@ -73,6 +72,14 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S5-MDS-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S5-MDS-005
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S5-SLO-001
   status: not_done
   p_pass: 0.0
@@ -113,11 +120,19 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S5-RBK-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S5-SPC-001
   status: not_done
   p_pass: 0.0
   evidence: []
 - req: REQ-S5-SPC-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S5-SPC-003
   status: not_done
   p_pass: 0.0
   evidence: []

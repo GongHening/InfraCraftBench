@@ -33,6 +33,17 @@ def stats(clock, device):
             ("epoch", "kv_blocks_total", "kv_blocks_allocated", "seqs_open", "exports_open", "imports_in_flight")}}
 
 
+def drawn_seeds(devices):
+    """{tag: seed of its first sequence on any device}, signed as in a request body."""
+    first = {}
+    for device in devices:
+        for sequence in device["sequences"]:
+            tag = device["tags"][str(sequence["tag_id"])]
+            if tag not in first or sequence["opened_ms"] < first[tag][0]:
+                first[tag] = (sequence["opened_ms"], int(sequence["seed"]))
+    return {tag: (seed + 2**63) % 2**64 - 2**63 for tag, (_, seed) in first.items()}
+
+
 def read_binary(path, kind, expected_records):
     magic, version, record = LAYOUTS[kind]
     with path.open("rb") as stream:

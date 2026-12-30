@@ -30,14 +30,11 @@ def traverse(http, identifier, target, credential, cursor, next_field):
 CONDITION_LIMIT_S = 1200
 
 
-class JobSucceeded(RuntimeError):
-    """A probe's running job completed before this request could be sent."""
-
-
 class Probes:
-    def __init__(self, http, deadline):
+    def __init__(self, http, deadline, held=None):
         self.http = http
         self.deadline = deadline
+        self.held = held  # (fault, probes) -> whether this fault holds its job now
         self.jobs = {}
         self.completed = {}
         self.faults = {}
@@ -45,10 +42,19 @@ class Probes:
         self.skipped = {}
         self.unreached = {}  # job symbol -> why no later probe can wait for it
 
+    def wait_until_ready(self, identifier):
+        limit = min(self.deadline, time.monotonic() + CONDITION_LIMIT_S)
+        while time.monotonic() < limit:
+            self.waits += 1
+            status, _ = self.http.request(f'probe.ready.{identifier}.{self.waits}', 'GET', '/readyz', 'none',
+                                          timeout=10, decode_json=False)
+            if status == 200:
+                return
+            time.sleep(0.25)
+        raise TimeoutError(f'control service did not recover before {identifier}')
+
     def wait(self, probe):
         conditions = probe.get('when') or {}
-        if not conditions:
-            return
         for field, retained in (('after_probe', self.completed), ('after_fault', self.faults)):
             if field in conditions:
                 marker = conditions[field]
@@ -56,22 +62,18 @@ class Probes:
                     raise RuntimeError(f'{probe["id"]} requires an observed {field} marker {marker}')
                 earliest = retained[marker] + conditions.get('delay_s', 0)
                 time.sleep(max(0, earliest - time.monotonic()))
-        if probe['id'] == 'ten.quota.get':
-            # The scripted fault delay is not a recovery deadline. Wait for a
-            # reachable control service, then make the actual quota GET once.
-            limit = min(self.deadline, time.monotonic() + CONDITION_LIMIT_S)
-            while time.monotonic() < limit:
-                self.waits += 1
-                status, _ = self.http.request(f'probe.ready.quota.{self.waits}', 'GET', '/readyz', 'none',
-                                              timeout=10, decode_json=False)
-                if status == 200:
-                    break
-                time.sleep(0.25)
-            else:
-                raise TimeoutError('control service did not recover before collection ended')
+        if conditions.get('ready'):
+            # A fault delay is not a recovery deadline. Wait for a reachable control service,
+            # then send the actual request once.
+            self.wait_until_ready(probe['id'])
+        self.wait_for_jobs(probe, conditions)
+        time.sleep(conditions.get('settle_s', 0))
+
+    def wait_for_jobs(self, probe, conditions):
         running = conditions.get('running', [])
         terminal = conditions.get('terminal', [])
         published = conditions.get('published_at_least', {})
+        held = conditions.get('held')  # always with its running job, whose end also ends the wait
         symbols = set(running) | set(terminal) | set(published)
         # Another tenant's job is NOT_FOUND in every state, so such a probe needs no running job.
         foreign = probe['expect'].get('code') == 'NOT_FOUND'
@@ -92,13 +94,13 @@ class Probes:
             if (known.keys() == symbols and all(known[s].get('state') == 'RUNNING' for s in running)
                     and all(known[s].get('state') in TERMINAL for s in terminal)
                     and all(type(known[s].get('latest_published_version')) is int
-                            and known[s]['latest_published_version'] >= version for s, version in published.items())):
+                            and known[s]['latest_published_version'] >= version for s, version in published.items())
+                    and (held is None or self.held(held, self))):
                 return
-            stopped = {known[s]['state'] for s in running if s in known and known[s].get('state') in TERMINAL}
+            stopped = [s for s in running if known.get(s, {}).get('state') in TERMINAL]
             if stopped:
-                error = JobSucceeded if stopped == {'SUCCEEDED'} else RuntimeError
-                error = error(f'job exited before the running condition for {probe["id"]}')
-                self.unreached.update((s, error) for s in running if known.get(s, {}).get('state') in TERMINAL)
+                error = RuntimeError(f'job exited before the running condition for {probe["id"]}')
+                self.unreached.update(dict.fromkeys(stopped, error))
                 if foreign:
                     return
                 raise error
@@ -110,21 +112,32 @@ class Probes:
                 return
             raise error
 
-    def run(self, probes, on_probe=None, before_probe=None):
-        """Send every probe that can be sent. The reasons for the others are kept in self.skipped."""
+    def run(self, probes, before_probe=None, on_probe=None):
+        """Send every probe that can be sent. The reasons for the others are kept in self.skipped.
+
+        `before_probe` runs once the conditions of the probe hold or can no longer be awaited, `on_probe`
+        after its turn. Both also run around a probe that is not sent: later probes depend on their effects.
+        """
         for probe in probes:
-            identifier = probe['id']
             try:
-                if before_probe:
-                    before_probe(identifier, self)
-                self.wait(probe)
+                try:
+                    self.wait(probe)
+                finally:
+                    if before_probe:
+                        before_probe(probe, self)
                 self.send(probe)
-                self.completed[identifier] = time.monotonic()
-                if on_probe:
-                    on_probe(identifier, self)
+                self.completed[probe['id']] = time.monotonic()
             except Exception as error:
-                self.skipped[identifier] = f'{type(error).__name__}: {error}'
+                self.skip(probe, error)
+            try:
+                if on_probe:
+                    on_probe(probe, self)
+            except Exception as error:
+                self.skip(probe, error)
         return list(self.jobs.values())
+
+    def skip(self, probe, error):
+        self.skipped.setdefault(probe['id'], f'{type(error).__name__}: {error}')
 
     def send(self, probe):
         target = JOB.sub(lambda m: quote(self.jobs[m[1]]['job_id'], safe=''), probe['path'])
@@ -133,8 +146,7 @@ class Probes:
         if 'pages' in probe['expect']:
             resource = probe['expect']['pages']
             cursor, next_field = {
-                'jobs': ('cursor', 'next_cursor'), 'jobs-basalt': ('cursor', 'next_cursor'),
-                'events': ('after_seq', 'next_after_seq'),
+                'jobs': ('cursor', 'next_cursor'), 'events': ('after_seq', 'next_after_seq'),
                 'versions': ('after', 'next_after'), 'checkpoints': ('after', 'next_after')
             }[resource]
             traverse(self.http, identifier, target, credential, cursor, next_field)
@@ -160,39 +172,3 @@ class Probes:
                 raise RuntimeError(f'{identifier} did not create its bound job')
             self.jobs[probe['bind']] = {'job_id': body['job_id'], 'tenant': credential,
                                         'symbol': probe['bind'], 'spec': json.loads(probe['body_text'])}
-
-
-def hotswap(http, plan, job, deadline):
-    clients = {}
-    for probe in plan['probes']:
-        clients.setdefault(probe['client'], []).append(probe)
-    spec = plan['jobs'][0]['spec']
-    initial = spec['initial_version']
-    updates = spec['total_updates']
-    interval = spec['weight_sync']['publish_every_updates']
-    # Train through the final quarter without scheduling new requests.
-    # This leaves time to finish the final batch while the job is still running.
-    publications = range(initial, initial + 3 * updates // 4, interval)
-
-    def run_client(script):
-        client = Probes(http, deadline)
-        client.jobs['H'] = job
-        # Reserve requests for real publication progress throughout the running job.
-        spaced = []
-        for index, probe in enumerate(script):
-            version = publications[index * len(publications) // len(script)]
-            conditions = dict(probe['when'])
-            minimums = dict(conditions.get('published_at_least', {}))
-            minimums['H'] = max(version, minimums.get('H', version))
-            spaced.append(probe | {'when': conditions | {'published_at_least': minimums}})
-        client.run(spaced)
-        # The grader validates the exchanges actually captured and requires
-        # enough successful Generate responses to score the hotswap check.
-        for reason in client.skipped.values():
-            if not reason.startswith(JobSucceeded.__name__):
-                raise RuntimeError(reason)
-
-    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        futures = [pool.submit(run_client, script) for script in clients.values()]
-        for future in futures:
-            future.result()

@@ -2,9 +2,9 @@
 
 package engine
 
-// Integration tests: the engine on a real SimAccel daemon. They start the daemon binary named by $F2REF_DAEMON,
-// pinned to the CPUs of S3_TASKSET and niced, with the public dev
-// salt and no adapter slots, the socket under $S3_HOME/t/, and stop it by PID. They are skipped with -short and when the
+// Integration tests: the engine on a real SimAccel daemon. They start the daemon binary named by $F2REF_DAEMON with the model store
+// $F2REF_STORE, pinned to the CPUs $F2REF_CPUS and niced, with the public dev salt and no adapter slots, the socket under
+// $F2REF_HOME/t/, and stop it by PID; $F2_TASK is the directory of the task documents. They are skipped with -short and when the
 // environment is missing. Run them with:   go test -count=1 -run Integration ./internal/engine
 
 import (
@@ -47,9 +47,9 @@ func needLive(t *testing.T) liveEnv {
 	if testing.Short() {
 		t.Skip("integration test: skipped with -short")
 	}
-	e := liveEnv{os.Getenv("F2REF_DAEMON"), os.Getenv("F2REF_STORE"), os.Getenv("F2_TASK"), os.Getenv("S3_HOME"), os.Getenv("S3_TASKSET")}
+	e := liveEnv{os.Getenv("F2REF_DAEMON"), os.Getenv("F2REF_STORE"), os.Getenv("F2_TASK"), os.Getenv("F2REF_HOME"), os.Getenv("F2REF_CPUS")}
 	if e.daemon == "" || e.store == "" || e.task == "" || e.home == "" || e.cpus == "" {
-		t.Skip("integration test: F2REF_DAEMON, F2REF_STORE, F2_TASK, S3_HOME or S3_TASKSET is not set")
+		t.Skip("integration test: F2REF_DAEMON, F2REF_STORE, F2_TASK, F2REF_HOME or F2REF_CPUS is not set")
 	}
 	for _, p := range []string{e.daemon, e.store, filepath.Join(e.task, "interfaces", "simtok-v0.merges")} {
 		if _, err := os.Stat(p); err != nil {

@@ -8,9 +8,26 @@ from model import Incomplete, Violation, require, strict_json
 
 SAMPLE = re.compile(r'^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(\{(?P<labels>.*)\})?\s+(?P<value>\S+)(\s+\S+)?$')
 LABEL = re.compile(r'\s*([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"\s*(,|$)')
-EVENT_FIELDS = {"job_state": {"from", "to", "reason"}, "version_published": {"version", "manifest_sha256"},
-                "checkpoint_committed": {"version", "updates_applied"}, "group_dropped": {"position", "version", "reason"},
-                "worker_lost": {"worker_id"}, "trainer_restarted": {"attempt_id", "restored_updates"}}
+STATES = ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED")
+
+
+def _int64(value):
+    return type(value) is int and 0 <= value < 1 << 63
+
+
+def _text(value):
+    return isinstance(value, str)
+
+
+# The fields of event.schema.json besides seq, at_ms and type, each with a test of its value.
+EVENT_FIELDS = {
+    "job_state": {"from": (*STATES, None).__contains__, "to": STATES.__contains__,
+                  "reason": lambda value: value is None or _text(value)},
+    "version_published": {"version": _int64, "manifest_sha256": _text},
+    "checkpoint_committed": {"version": _int64, "updates_applied": _int64},
+    "group_dropped": {"position": _int64, "version": _int64, "reason": ("stale", "superseded", "cancelled").__contains__},
+    "worker_lost": {"worker_id": _text},
+    "trainer_restarted": {"attempt_id": _text, "restored_updates": _int64}}
 
 
 def parse_prometheus(text: str) -> dict:
@@ -116,15 +133,17 @@ def _unquote(target):
     return unquote(target)
 
 
-def check_events(items, job_states=None) -> dict:
-    """Shape, gap-free sequence and per-type field sets of one job's events."""
+def check_events(items) -> dict:
+    """Shape, gap-free sequence and fields of one job's events."""
     require(items, "event stream is empty")
     for expected, event in enumerate(items, start=1):
         require(isinstance(event, dict) and event.get("seq") == expected, "event seq not gap-free at position %d" % expected)
         require(type(event.get("at_ms")) is int, "event at_ms is not an integer")
         kind = event.get("type")
-        require(kind in EVENT_FIELDS, "unknown event type %r" % kind)
-        require(set(event) == EVENT_FIELDS[kind] | {"seq", "at_ms", "type"}, "event %d fields differ from event.schema.json" % expected)
+        require(_text(kind) and kind in EVENT_FIELDS, "unknown event type %r" % (kind,))
+        fields = EVENT_FIELDS[kind]
+        require(set(event) == {"seq", "at_ms", "type", *fields} and all(valid(event[name]) for name, valid in fields.items()),
+                "event %d differs from event.schema.json" % expected)
     by_type = {}
     for event in items:
         by_type.setdefault(event["type"], []).append(event)

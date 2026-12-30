@@ -90,6 +90,13 @@ class PerformanceTests(unittest.TestCase):
             samples[0]["detail"]["deploy_s"] = invalid
             self.assertEqual(collect(rows, seeds, manifest), expected)
 
+    def test_durations_below_the_resolution_are_equal(self):
+        rule = {"lease_close_s": {"check": "S9-LDR-002", "direction": "lower"}}
+        for measured, exported in ((0, 2.0), (0.004, 2.0), (1.99, 2.0), (2.01, 2.01)):
+            sample = {"seed": 1, "status": "PASS", "detail": {"lease_close_s": measured}}
+            rows = {"S9-LDR-002": {"gate": True, "status": "PASS", "seeds": [sample]}}
+            self.assertEqual(collect(rows, [1], rule), {"lease_close_s": exported})
+
     def test_eviction_and_restart(self):
         published = {"first_t": 123, "verified": True}
         obs = {"probes": {"evict": {"node": "n", "t_close": 3, "lru_node": "m", "lru_open": {"close": {"ok": True}}}},
@@ -98,7 +105,9 @@ class PerformanceTests(unittest.TestCase):
                "rollouts": [{"label": "r2", "status": 201, "t_ack": 1, "terminal": "completed"}],
                "releases": {"r1": {"root": "old"}, "r2": {"root": "new", "chunks": ["d"], "total_bytes": 100},
                             "r4": {"root": "opened"}}}
-        ctx = SimpleNamespace(local={(1, "evict"): obs, (1, "crash"): obs})
+        damaged = {"node": "m", "root": "new", "kill": {"listener_down": True, "t": 0}, "restart": {"t_launch": 3, "t_ready": 4},
+                   "status": 200, "releases": [], "intact": False}
+        ctx = SimpleNamespace(local={(1, "evict"): obs, (1, "crash"): obs, (1, "basic"): {"probes": {"damaged_restart": damaged}}})
         self.assertEqual(eviction_progress(ctx, 1), {"eviction_s": 30, "eviction_publish_s": 120})
         # Evicting by publication order removes the release that was opened last.
         obs["dirs"]["m"]["opened"]["gone_t"] = 19
@@ -112,6 +121,11 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(resume_local(ctx, 1)["resume_request_s"], 50)
         obs["egress"][0]["t0"] = 10  # Transfer preceded the first positive readiness poll.
         self.assertEqual(resume_local(ctx, 1)["resume_request_s"], 0)
+        # A byte of a published file has changed on the disk of another node before its daemon starts again.
+        for state, intact, expected in (("failed", False, "PASS"), ("published", True, "PASS"), ("published", False, "FAIL")):
+            damaged.update(releases=[{"root": "old", "state": "published"}, {"root": "new", "state": state}], intact=intact)
+            self.assertEqual(run_predicate(resume_local, ctx, 1)[0], expected)
+        damaged.update(releases=[])
         obs["egress"][0]["t0"] = 6  # Prior to process launch.
         self.assertEqual(run_predicate(resume_local, ctx, 1)[0], "FAIL")
         obs["egress"].clear()
@@ -134,7 +148,12 @@ class PerformanceTests(unittest.TestCase):
                        {"restarts": []}, {"restarts": [dict(proof["restarts"][0], t_launch=2)]}):
             detail["resume_evidence"] = dict(proof, **change)
             self.assertEqual(exemptions(rows, result, "reference"), {})
-        detail["resume_evidence"] = proof
+        # The readiness that is compared has the resolution as its minimum.
+        detail.update(resume_evidence=dict(proof, restarts=[dict(proof["restarts"][0], t_launch=59.5)]), restart_ready_s=0.5)
+        for exported, exempt in ((2.0, {"resume_request_s"}), (0.5, set())):
+            quick = dict(result, performance_metrics={"restart_ready_s": exported})
+            self.assertEqual(set(exemptions(rows, quick, "reference")), exempt)
+        detail.update(resume_evidence=proof, restart_ready_s=53)
         for value in (0, None):
             detail["resume_request_s"] = value
             self.assertEqual(exemptions(rows, result, "reference"), {})

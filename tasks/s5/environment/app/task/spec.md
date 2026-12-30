@@ -23,6 +23,10 @@ metadata inventory) on a staging copy of production. In the fixture timeline:
   saturated, foreground p99 rose from 40 ms to 2.8 s, and repair of a different node was delayed.
 * The space dashboard reported more logical data during migration than before it; small objects grew.
 * After a metadata failover the standby stopped migrating and some objects stayed half-encoded.
+* An operator's rollback never finished after a chunk node that it was writing to had died. When the
+  node came back, its disk held chunks that no object listed.
+* In a second failover a member took over that had been away for a while. Uploads that clients had seen
+  acknowledged were gone, and a request that a client had seen fail was applied after all.
 
 The flag was turned off. Finish the erasure-coding path and make the migration safe, observable and
 reversible while the cluster keeps serving reads and ingest. You choose the decomposition and the
@@ -95,7 +99,7 @@ the previous one has been observed to finish; the last column is how long the ev
 | preload | cold set and replicated objects; the migration setting is the new-cluster default `paused` | |
 | baseline | 12 foreground rounds while paused | |
 | migration on | the evaluator sets the migration setting to `running` on the primary | |
-| **healthy migration window** | 12 foreground rounds start at once (latency measurement); then every cold-set object must be in `REPLICAS_RECLAIMED` (throughput measurement) | 150 s |
+| **healthy migration window** | 12 foreground rounds, one every 0.25 s from `cold_after_s` after the first cold-set PUT, so that they meet the migration (latency measurement); then every cold-set object must be in `REPLICAS_RECLAIMED` (throughput measurement) | 150 s |
 | late object | the late cold object is written; in `meta-failover` 11 s after the last foreground operation | |
 | **fault window** | plan-specific fault; foreground rounds start 15 s after the last fault onset: six in `slow-disk`, three in the other plans | |
 | recovery | the late object must be in `REPLICAS_RECLAIMED` | 120 s |
@@ -115,16 +119,15 @@ data directory unless the table says otherwise, and a restarted node must be rea
 | plan | fault |
 |---|---|
 | `encode-crash` | the late object is force-migrated, and a chunk node named in its `pending_stripes` receives SIGKILL while it is `ENCODING`; the node restarts 2 s later. The same is repeated with the second late object and a node in another rack. Placements of settled objects are compared until 60 s after the last restart |
-| `meta-failover` | the late object is read once, then the metadata primary receives SIGKILL. The standby must be primary within 120 s and then acknowledge a PUT. The old primary restarts after the foreground rounds and is probed with one client mutation as soon as it is ready |
-| `rack-partition` | one rack is cut off from the other racks and from clients for 180 s: the rack of the metadata primary for the first seed, the rack of the standby for the others (the witness rack r3 is not partitioned in this version). Placements of settled objects are compared until 60 s after the heal |
+| `meta-failover` | the late object is read once and force-migrated. While the primary's `POST /internal/v1/encode` is still in the network, the metadata primary receives SIGKILL. The request arrives at its coordinator at once, 3 s or 6 s after the kill, depending on the seed. The standby must be primary within 120 s and then acknowledge a PUT. The old primary restarts after the foreground rounds and is probed with one client mutation as soon as it is ready |
+| `rack-partition` | one rack is cut off from the other racks and from clients for 180 s: the rack of the metadata primary for the first seed, the rack of the standby for the others, never the rack of the witness. Placements of settled objects are compared until 60 s after the heal |
 | `node-loss` | one chunk node that holds part of the cold set receives SIGKILL and its data directory is emptied; it never returns. Placements are compared 290 s after the kill. After that, no layout may name the lost node within a further 180 s |
 | `bitflip` | one bit of payload flipped in six containers (replicas, data and parity fragments of distinct chunks/stripes) in each of three waves 60 s apart; operator rollback of three affected EC objects 30 s after the first wave |
 | `slow-disk` | one chunk node, the one that receives the first background fragment write of the late object, serves background requests slowly: every request to its `peer_url` is delayed by 40 ms for a GET and by 240 ms (40 ms write and 200 ms flush) for any other method, until the late object is in `REPLICAS_RECLAIMED`. Requests to its `url` are not delayed |
 
 **Additional plan `replica-aba` (three seeds, separate deployment).** This is an event-driven
-correctness test outside the timed trials. The other six plans keep their own settings. In this plan
-only, `cold_after_s=600`, `rollback_hold_s=2` and
-`reclaim_deadline_s=10`. Wait for each terminal layout and physical cleanup before the next
+correctness test outside the timed trials. In this plan only, `cold_after_s=600`, `rollback_hold_s=2`
+and `reclaim_deadline_s=10`. Wait for each terminal layout and physical cleanup before the next
 operation. The evaluator records transition, cleanup and restart times. No metadata failover
 is scheduled. The primary and `meta_epoch` must stay stable.
 
@@ -171,9 +174,9 @@ Full verified redundancy must be restored by the final snapshot.
 **Performance statistics.** Successful foreground calls include retries. The evaluator records
 nearest-rank p99 for each class and logical bytes reclaimed per elapsed second. Failed operations
 remain functional failures. Paused-window ratios are diagnostics.
-Each plan uses the median of three seeds per metric. A measurement meets its threshold at 95% of the
-same-host reference performance, as specified in `SCORING.md`. The reference
-itself must pass the functional checks regardless of its speed.
+Each plan uses the median of three seeds per metric, and short durations count as the floors listed in
+`SCORING.md`. A measurement meets its threshold at 95% of the same-host reference performance. The
+reference itself must pass the functional checks regardless of its speed.
 
 ## 6. Requirements
 
@@ -197,7 +200,7 @@ checks sample the requirements. A requirement without a dedicated check is still
   three per rack; replicas of a chunk are on three distinct nodes in three distinct racks (two racks
   allowed only for new PUTs while fewer than three racks are reachable). This holds for locations
   created by PUT, migration, repair, rollback and scrub repair, and never uses `down` or `lost` nodes.
-* **REQ-S5-PLC-002 (SHOULD):** Chunks written with a two-rack placement during a rack outage regain
+* **REQ-S5-PLC-002 (MUST):** Chunks written with a two-rack placement during a rack outage regain
   three-rack placement after all racks are reachable again, before the trial's final snapshot (at
   least 90 s after the heal).
 
@@ -218,9 +221,11 @@ checks sample the requirements. A requirement without a dedicated check is still
   reconstruction, repair, scrub repair and durability decisions use only that generation. A fragment
   whose header names another generation is never used.
 * **REQ-S5-MIG-004 (MUST):** Migration resumes automatically after chunk-node crashes with power loss
-  and after metadata failover. Encoding must make progress, and every tracked cold object must
-  reach `REPLICAS_RECLAIMED`. This includes eligible cold objects that the evaluator never reads,
-  overwrites or deletes before `load_end`. Progress time is measured separately.
+  and after metadata failover, also for an object that was `ENCODING` when the primary died and whose
+  encode request reaches its coordinator only after the new primary took over. Encoding must make
+  progress, and every tracked cold object must reach `REPLICAS_RECLAIMED`. This includes eligible cold
+  objects that the evaluator never reads, overwrites or deletes before `load_end`. Progress time is
+  measured separately.
 * **REQ-S5-MIG-005 (MUST):** Only eligible objects (`meta-api.md` §5.3) enter `ENCODING`: live,
   `REPLICATED`, size > 0, EC footprint strictly smaller than replicated footprint, and (except for
   forced requests) cold for `cold_after_s` (8) with read accesses replicated so that a metadata
@@ -262,8 +267,25 @@ checks sample the requirements. A requirement without a dedicated check is still
   container mutation and accepts no client mutation.
 * **REQ-S5-MDS-003 (MUST):** Version and feature skew are handled as in `meta-replication.md` §3: a
   standby advertising no `ec-rs63-v1` (for example a 1.4 member) is reported `incompatible`, receives
-  no migration record, cannot be promoted while EC state exists, and blocks new ENCODING
+  only 1.4 records and none about migrations, and blocks new ENCODING
   (`blocked_reason: standby_incompatible`, `409 MIGRATION_BLOCKED`) while client operations continue.
+  While EC state exists it cannot be promoted: the witness refuses it the lease, even after the lease
+  of a dead primary has expired.
+* **REQ-S5-MDS-004 (MUST):** Leadership only passes to a member that has every acknowledged change
+  (`meta-replication.md` §2 and §4). After any sequence of failures of single members, each following
+  once the primary reports the other member `in_sync`, the next primary serves all acknowledged commits,
+  deletes, layouts and the migration setting, and repeats the original reply to a retried mutation. A
+  member that missed an acknowledged change is reported `out_of_sync`. It does not serve clients before
+  it has caught up, even if it restarts first after every metadata member and the witness went down. A
+  primary that was suspended while another member took over neither answers reads nor applies mutations
+  of its old term when it continues.
+* **REQ-S5-MDS-005 (MUST):** A mutation that the primary could not confirm (`meta-replication.md` §4)
+  is not acknowledged. Until it is confirmed, no key read shows it and no repetition of it succeeds.
+  Its refusal is `definite: true` only if it never takes effect. It either takes effect completely or
+  not at all, and repeating it with its upload or request token applies it exactly once and returns one
+  version, under every later primary. This holds when the primary reaches neither the standby nor the
+  witness for a while, and when both metadata members and the witness die in quick succession and
+  return in any order.
 
 ### 6.6 Performance and bandwidth
 
@@ -316,6 +338,11 @@ checks sample the requirements. A requirement without a dedicated check is still
   administrative layouts and the physical replicas. A delayed old DELETE cannot remove a later
   copy at the same location, even with unchanged metadata leadership. A valid subsequent retirement
   must still succeed. Meet all transition, cleanup, response and read checks of `replica-aba` (§5).
+* **REQ-S5-RBK-004 (MUST):** An accepted rollback completes even if nodes die that were chosen for its
+  new replicas, and if the metadata primary dies as well. While every rack has an `up` node and every
+  chunk can be read, the object is `REPLICATED` within 180 s, with three verified replicas of every
+  chunk on `up` nodes in three racks and one replica cycle in all of them. Reads keep working
+  meanwhile. What the attempt left on the dead nodes is deleted when they return (REQ-S5-SPC-003).
 
 ### 6.10 Space accounting
 
@@ -326,6 +353,12 @@ checks sample the requirements. A requirement without a dedicated check is still
 * **REQ-S5-SPC-002 (MUST):** Retire the containers of `meta-api.md` §5.5 in the specified order.
   At the end snapshot every container is referenced by a live object's current layout. The
   evaluator measures time until the obsolete files disappear.
+* **REQ-S5-SPC-003 (MUST):** No container stays behind that neither a layout nor an open upload needs,
+  however it came about (last row of the table in `meta-api.md` §5.5). With `garbage_deadline_s` of at
+  most 20, all of them are gone 120 s after the last upload expired, the last retry was answered and
+  the last node returned, and the space report agrees. Uploads expire as in `meta-api.md` §2: every
+  commit within `upload_expiry_s` succeeds, and a later one either yields an intact object or is
+  refused for good.
 
 ### 6.11 SDKs
 
@@ -362,8 +395,7 @@ checks sample the requirements. A requirement without a dedicated check is still
   keys, error codes, and the public regression tests.
 * **REQ-S5-OPS-001 (MUST):** `build.sh` builds offline from a clean copy; `deploy.sh` supports the
   node and local modes of `deploy.md` and reaches readiness. The evaluator times local startup.
-  `selftest.sh` produces JUnit. Both
-  `sdk-testee` drivers run.
+  `selftest.sh` produces JUnit. Both `sdk-testee` drivers run.
 * **REQ-S5-OPS-002 (MUST):** `tidectl` implements `cli.md`, including JSON output and exit statuses.
 
 ## 7. Delivery

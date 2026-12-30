@@ -1,143 +1,101 @@
-# Trusted X5 driver protocol: x5-driver-v1
+# Cases and records of the X5 adapter
 
-The driver is an evaluator-installed executable outside the submission. It is **not part of this repository**.
-It provisions two fresh kind clusters per case, the WAN proxy, the witness, SimAccel daemons, OTLP and audit
-collectors, injects the faults of `plan.json`, runs the evaluator clients, and writes the raw evidence that the
-predicates in this directory reduce. It never decides PASS or FAIL.
+`../regional.py` starts the containers of a case, runs the evaluator's clients, injects the faults of `plan.json` and
+records what it observes. `../native_reducer.py` runs the predicates of this directory over the records of one case.
+The driving side never decides a check from its own knowledge: it records an exchange, and the predicate judges it.
+Paths that begin with `environment/app/` are relative to the task directory; that tree is what a participant receives.
 
-The single-host adapter in the parent directory does not run a driver of this protocol. `../regional.py` starts
-the containers of a case itself, records the observations that the predicates read (the record families of
-section 4, with Docker containers in place of kind nodes and Pods) and reduces them with `../native_reducer.py`.
-For the cases it builds `deploy/Platform.Dockerfile`. The `docker_commands` records `up`, `status`, `down`, `down-again` and
-`up-again` describe its own container operations. The submission's full `build.sh`, `selftest.sh` and `deploy.sh` run once,
-after the local checks, in `operator_rehearsal.py` against the simulated clusters of `operator_host.py`
-(`task/interfaces/deploy.md` section 7.8). Sections 1 to 4 define the protocol and the record formats, section 5 the case families as the adapter runs
-them. Paths that begin with
-`environment/app/` are relative to the task directory; that tree is the starting tree a participant receives.
+## 1. A case
 
-## 1. Invocation
+Every case has its own Docker networks, one per region and one for the shared services, and these containers: the
+witness, the WAN proxy, one OTLP collector, one SimAccel daemon and one backup daemon per region, the two platforms
+(`deploy/Platform.Dockerfile` of the submission, built once without network), and in the cases with training one
+container per rank. A platform reaches the witness and the other region only through the proxy. The proxy has separate
+links per region and kind (`<region>-replication`, `<region>-api`, `<region>-admin`, `<region>-witness`) with 50 MB/s
+each. A replication link has a round trip of 34 + seed mod 13 ms, the others 4 ms. A cut link holds its connections and
+their data until it is healed. The realtime clock of a platform can be shifted, its monotonic clock cannot. The
+credentials and the SimAccel salt are new in every case.
 
-* `DRIVER --capabilities` prints `{"protocol":"x5-driver-v1","capabilities":[...]}`; the set must contain every
-  name in `grader.CAPABILITIES`.
-* `DRIVER --collect --request FILE` reads the request written by `grader.py`: `nonce` (256-bit hex), `submission`
-  and `submission_sha256` (`common.source_digest`), `plan` and `plan_sha256`, `grading` and `grading_sha256`
-  (`common.tree_digest` of this directory), `runtime_lock` (x5-runtime-v1, section 2), `dataset`, `salt_file`,
-  `simaccel_lib`, `simtok_lib`, `simaccel_tree`, `workload_generator` (`workload_gen.py`), `oracle_workload` and
-  `evidence_out`. It writes `evidence_out/evidence.json` (schema `evidence.schema.json`) plus the artifacts it
-  references (`{"path","sha256","bytes"}`, paths relative to `evidence_out`, no symlinks, directory mode 0700).
-* Exit 0: collection complete (not a verdict). Exit 1: reserved for a participant build or deploy failure that
-  the driver confirmed on independently verified healthy infrastructure (offline `build.sh` or `deploy.sh up`
-  failed, or readiness never came). Any other exit, a signal or a timeout: collection facility failure; the grader
-  reports INCONCLUSIVE. Never write substitute observations, pass booleans or empty arrays to hide a failure.
-* An evaluator-installed builder may additionally advertise `"preflight":"x5-build-preflight-v1"`. Before collection,
-  the grader invokes `DRIVER --preflight --request FILE` with the same bound request. The builder verifies its
-  offline toolchain and container engine with a separate control build, then runs the full participant build in a
-  fresh, isolated source copy. Exit 1 is the independently verified participant build failure and blocks deployment
-  checks. Exit 0 proceeds to the normal capability and collection requirements. Any other exit is a facility error.
-  A build-only driver may leave the full capability set incomplete and must never produce an evidence envelope.
+The submission's `build.sh`, `selftest.sh` and `deploy.sh` run once, after the local checks, in `operator_rehearsal.py`
+against the simulated clusters of `operator_host.py` (`environment/app/task/interfaces/deploy.md` section 7.8). In the
+cases the adapter performs the container operations itself.
 
-## 2. Assets and environment record
+## 2. Records
 
-`runtime_lock` is `{"format":"x5-runtime-v1","training":<f3-runtime-v1 lock>,"simaccel_lib_sha256",
-"simtok_lib_sha256","simaccel_tree_sha256"}`; the training lock's `dataset_manifest_sha256` binds the corpus.
-`simaccel_tree` is the frozen `infrastructure/simaccel` tree (oracle package, simtok module and vocabulary);
-its digest is `common.tree_digest`. `salt_file` holds the run's 16-byte private SimAccel salt, used by every daemon
-of the run and by the grader's oracle. Record in `environment` the SHA-256 of the runtime lock file, dataset
-manifest, both libraries, the tree digest and the salt file, as observed on the hosts that ran the case, and
-`provenance_records` (artifacts) with image digests, kind and kernel versions, and the WAN proxy and witness
-versions. The grader recomputes the same digests and refuses mismatches.
+A record family is one JSONL file, a large value is an artifact `{path, sha256, bytes}`. All `*_ns` values are
+monotonic nanoseconds of the host at the observation point (client socket, witness, proxy, collector), never platform
+timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, `phase_draw`, `inventory`, `witness`
+(`log` and `grants`: `{epoch, holder, granted_ns, ttl_ms, renewals_ns, released_ns, via}`) and `jobs`.
 
-## 3. Isolation and topology
+* `http`: every exchange of every evaluator client: `id`, `client`, `region`, `method`, `path`, lower-case
+  `request_headers` and `response_headers`, `request_body` and `response_body` (null if empty), `status` (null without
+  one), `transport` (null, `refused`, `lost`, `timeout`, `partial`), `send_ns`, `first_byte_ns`, `end_ns`. The client
+  never repeats a request by itself. The other families refer to exchanges by `http_id`.
+* `steps`: `{step, status, detail, at_ns}`. A step fails when the platform refuses a valid request, answers wrongly or
+  does not reach a state in time. It is `INCONCLUSIVE` when there is no answer to judge, when the evaluator's own
+  apparatus fails, or when a step that it needs did not pass. `../case_steps.py` names the steps that each check needs.
+* `timeline`: `{event, at_ns, region, detail}` for `skew-set`, `wan-throttle-start/end`, `wan-partition-start/end`,
+  `loss-start`, `region-blackout-start/end`, `region-isolation-start/end`, `rejoin`, `device-fault-start/end`,
+  `worker-stop`, `worker-start`, `release-publish`, `upgrade-start/end`, `quota-quiescent`, and in recovery
+  `platform-kill` (detail `ended_ns`, `started_ns`), `target-fault-start/end`, `witness-loss-start/end`,
+  `divergence-loss`, `divergence-rejoin`.
+* `writes`: one record per attempt of a mutation: `id`, `http_id`, `writer` (`routed`, `direct-east`, `direct-west`,
+  `marker`, `chain`, `alias`, `registry`, `seed`, `probe`, `crash`, `divergence`), `kind` (`put`, `delete`, `alias`,
+  `version`), `tenant`, `phase` and the fields of the kind: `namespace`, `key`, `sha256`, `bytes`, `alias`, `model`.
+* `markers`: `{seq, key, write_id, visible}` from polls of the secondary every 200 ms. `visible` is `[{region,
+  first_visible_ns, http_id, last_absent_http_id}]`, or `[]` if the object was still absent at the end of the polls.
+* `snapshots`: `{id, region, purpose, start_ns, end_ns, http_ids, objects, aliases, versions, jobs, checkpoints}`, the
+  complete listings of a region. Purposes: `final` (both regions, every case), `promotion` (the survivor, right after its
+  status shows the new epoch), `post-switchover`, `post-drill`, `post-failback` (the new primary, right after
+  `COMPLETED`), `post-heal` (the secondary, after a WAN partition), `resolved` (both regions, after the resolutions), and
+  in recovery `after-interruption`, `witness-loss`, `divergence`, `refused-resolutions`.
+* `pointer_scans`: `{region, kind, pointer, read_http_id, references: [{namespace, key, sha256, get_http_id}]}` for every
+  version, alias and checkpoint group of tenant alpha, in passes with a pause of 3 s; not in recovery. The objects are
+  read in the same region after the pointer (HEAD above 8 MiB). An alias has the pointer `<alias> -> <ref>`, and the
+  version record it names is its first reference, without a digest.
+* `alias_polls`, `route_polls`, `status_reads`, `metric_scrapes`, `alert_reads`, `policy_reads`, `conflict_reads`,
+  `conflict_alert_reads`, `usage_reads`, `balance_reads`, `quota_reads`, `hello_reads`, `state_polls`: `{region, http_id}`,
+  with `tenant` and `alias` where they apply. Samplers run for the whole case: metrics and routes about every second,
+  the status with every second and the alerts with every fifth scrape, `prod-small` of every tenant that uses it once
+  per second (not in recovery).
+* `requests`: inference requests `{id, tenant, kind, body, idempotency_key, region_sent, attempt_http_ids, scheduled_ns,
+  replay_of, final_status}`. Kinds: `route` (follows the routing documents as in `environment/app/task/interfaces/sdk.md`
+  section 4), `stale`, `local`, `missing-version`, `billing`, `replay`, `retry-other`, `quota`, `quota-first`,
+  `quota-second`, `quota-over`, `crash`, `recovery`.
+* `chains`: `{chain_id, keys, write_ids, reads}`, 12 chains of `workload_gen.chain`, listed in the other region from
+  before the first write until two complete pages after the last. `group_observations`: `{region, members,
+  list_http_id}`, lists of the secondary while an atomic commit group arrives.
+* `switchovers`: `{id, kind (planned, failback, drill), from, to, request_http_id, poll_http_ids}`;
+  `switchover_probes`, `failback_probes`, `version_probes`, `format_probes`, `object_probes`, `registry_probes`,
+  `credential_probes`, `isolation_probes`, `listener_probes`: `{name or scope, http_id, ...}`; `resolutions`:
+  `{conflict_id, action, http_id}`; `drills`: `{scenario, runbook, bindings, steps}`.
+* `jobs` (one, in `case-index.json`): the submission, `attempts` with the audited ranks, `audit`, `state_polls` and
+  `checkpoints` (`{region, generation, step, attempt_id, first_listed_ns, list_http_id, members}`, with the member bytes
+  read from that region when it listed the group for the first time).
+* `devices` `{uid, region}` and `device_sequences`: every sequence of the daemons' event logs `{tag, device, region,
+  release, adapter, seq_id, opened_ns, closed_ns, tokens: [{token, end_ns}], raw}`.
+* `roles`, `network-roles`, `networks` (container and network inspections), `wan-observations` (the proxy's log),
+  `docker_commands`, `readiness`, `restart_samples`, `durability_reads`, `listeners`, `pod_logs`, `otlp_exports`
+  (`{collector_region, received_ns, body}`).
+* Recovery only: `interrupted_switchovers` (including `caught_up_http_id` for the source status and
+  `source_poll_http_id`, `target_poll_http_id` for the two reports after replication catches up),
+  `crash_operations` (`{id, kind, attempt_http_ids, ...}`), `crash_replays`,
+  `crash_reads`; `takeover_replays` (`{http_id, original_http_id}`); `divergent_changes`, `divergence_resolutions`
+  (`{name, action, http_id}`), `divergence_inference`.
+* Diagnostics that no predicate reads: `case-events`, `wan-control`, `device-actuation`, `failed_transfers`,
+  `checkpoint-lists`, `incomplete-groups`, `format-state-reads`, `cleanup-errors` and the `training-*` files, of which
+  `training-audit` is the source of `jobs`.
 
-Each region is one kind cluster on its own region host (`environment/app/deploy/kind/<region>.yaml`), with the
-four workers of `environment/app/task/topology.json`, `idd-fault` local volumes, SimAccel daemons (interface 0.3,
-24 GiB, socket `/run/idd/simaccel-0.sock` on w1/w2, `--weights-manifest` with the run's generated release manifests,
-`--node-data /data=...`, run salt), audit collectors on w3/w4 (`/run/idd/audit.sock`), the frozen runtime and the
-evaluator copy of the workload read-only at `/opt/idd`. The two clusters reach each other only through the WAN
-proxy (`peer_base` addresses), each reaches the witness through its own cuttable path, and evaluator clients reach
-the NodePorts on the client network. Realtime clocks of the region hosts are adjustable; monotonic clocks are not.
-Build offline in a fresh copy of the submission (`build.sh`), then run `deploy.sh` on an operator host with only
-the inventory's kubeconfigs (namespace-scoped), no access to grading material, salts, witness logs or evidence.
-Generate fresh credentials (32-128 characters of `[A-Za-z0-9_-]`) for every case. Remove both clusters after the
-case, also on timeouts.
+## 3. Case families
 
-All `*_ns` values are evaluator reference-clock monotonic nanoseconds at the observation point (client sockets,
-witness, fault controller, collectors), with at most 50 ms uncertainty; never platform timestamps.
-
-## 4. Common records (every case)
-
-* `http`: every exchange of every evaluator client: `id`, `client`, `region` (target region, or `witness`),
-  `method`, `path`, lower-case `request_headers` and `response_headers`, `request_body` and `response_body`
-  artifacts (null if empty; bodies above 64 MiB may be stored without inline reading), `status` (null on a transport
-  failure), `transport` (null, `refused`, `lost`, `timeout`, `partial`), `send_ns`, `first_byte_ns`, `end_ns`.
-* `timeline`: `{event, at_ns, region, detail}` for: `skew-set`/`skew-step` (detail `offset_ms`/`step_ms`),
-  `wan-throttle-start/end`, `wan-partition-start/end`, `loss-start`, `region-blackout-start/end`,
-  `region-isolation-start/end`, `rejoin` (thaw or heal of the lost region), `device-fault-start/end` (detail
-  `kind`), `worker-stop`, `worker-start`, `release-publish` (detail `release`, `bytes`), `upgrade-start/end`,
-  `quota-quiescent`.
-* `witness`: `log` (raw witness request log) and `grants`: `{epoch, holder, granted_ns, ttl_ms, renewals_ns,
-  released_ns, via}` (`via` acquire or transfer), complete and contiguous.
-* `writes`: one record per mutation attempt: `id`, `http_id`, `writer` (`routed`, `direct-east`, `direct-west`,
-  `marker`, `chain`, `alias`, `registry`, `seed`, `probe`), `kind` (`put`, `delete`, `alias`, `version`, `job`),
-  `tenant`, `namespace`, `key`, `sha256`, `bytes`, `alias`, `model`, `phase`. Every put attempt uses a fresh key,
-  except retries after an indefinite outcome, which reuse key, body and `Idempotency-Key`. About 25% of routed
-  writes carry a fresh `traceparent`.
-* `markers`: `{seq, key, write_id, visible:[{region, last_absent_ns, first_visible_ns, http_id}]}` from 200 ms
-  polls of the secondary (the region that was secondary at the acknowledgment).
-* `snapshots`: full listings `{id, region, purpose, start_ns, end_ns, http_ids, objects:[{tenant, namespace, key,
-  version_id, sha256, bytes}], aliases:[{tenant, alias, ref, seq, epoch}], versions:[{tenant, model, version,
-  native_release, adapter, manifest_sha256}], jobs:[{id, state, region, attempt_id}], checkpoints:[{job_id,
-  generation, step, attempt_id, listed, members:{name:{key, expected_sha256, present, sha256, get_http_id}}}]}`.
-  `checkpoints` covers every generation the evaluator has ever seen listed in either region, probed in this
-  region with GET; `expected_sha256` comes from the primary's listing. Purposes: `final` (both regions, every
-  case), `promotion` (survivor, immediately after the new epoch is first seen in its status),
-  `post-switchover`, `post-drill`, `post-failback` (new primary, immediately after COMPLETED), `post-heal`
-  (secondary, 120 s after a WAN partition heals), `resolved` (both regions, 120 s after the last conflict
-  resolution, with all writers paused from the first resolution until both snapshots are taken).
-* `pointer_scans`: every second per reachable region, every visible version, alias and checkpoint group:
-  `{region, kind, pointer, read_http_id, references:[{namespace, key, sha256, get_http_id}]}`; the referenced
-  objects are fetched in the same region after the pointer read (HEAD for objects above 8 MiB).
-* `alias_polls` (every alias, every region, 1 s), `route_polls` (1 s), `status_reads` (2 s), `metric_scrapes`
-  (1 s), `alert_reads` (5 s), `policy_reads` (60 s): `{region, http_id}` plus `alias`/`tenant` where relevant.
-* `requests`: inference requests `{id, tenant, kind (route, stale, replay, retry-other, quota, quota-first, quota-second, quota-over, probe), plan_index,
-  body, idempotency_key, region_sent, attempt_http_ids, scheduled_ns, replay_of}`. Route-following requests use
-  the evaluator's own implementation of `environment/app/task/interfaces/sdk.md` section 4; `plan_index` requests
-  are exactly `workload_gen.chat_request(seed, plan_index)`.
-* `jobs` (switchover, regionloss, partition): `{id, tenant, seed, world_size, max_steps, interval_steps, keep_last,
-  submit_http_id, attempts, audit, checkpoints, state_polls}`. `attempts`: `{attempt_id, region, ranks:[{rank,
-  worker}], start_ns, restore_generation, first_step}` where region and workers come from kernel process
-  observation, `first_step` is the audited `resumed_from_step` + 1 (0 for a fresh start) and `restore_generation`
-  is the generation listed in that region whose step equals `resumed_from_step` (null for a fresh start).
-  `audit`: every audit record of every rank `{region, worker, at_ns, record, provenance}` after the collector's
-  SO_PEERCRED, executable, script-hash and import provenance validation. `checkpoints`: every generation the first
-  time it is listed in each region, `{region, generation, step, attempt_id, first_listed_ns, list_http_id,
-  members:{name:{key, version_id, sha256, bytes, artifact}}}` with the member bytes fetched from that region.
-  `state_polls`: `GET /api/v1/jobs/{id}` of both regions every 5 s `{region, http_id}`.
-* `devices` `{uid, region, worker}` and `device_sequences`: every sequence of every daemon from the admin event log
-  (`infrastructure/simaccel/interfaces/simaccel_admin.proto`): `{tag, device, region, release, adapter, seq_id, opened_ns,
-  closed_ns, tokens:[{token, end_ns}], raw}`.
-* `pods` (normalized Pod snapshots every 60 s and after every fault: `region, name, namespace, node,
-  host_network, host_pid, host_ipc, privileged, containers:[{name, cpu_limit, memory_limit, restarts}],
-  volumes:[{name, kind, storage_class, host_path}], raw`), `connections` (kernel-observed outbound connections
-  `{region, pod, dst, dst_port, dst_class, first_ns}` with `dst_class` one of same-region, peer-wan, witness, otlp,
-  registry, peer-direct, client-net, other), `otlp_exports` (`{collector_region, received_ns, body}` raw OTLP/HTTP
-  JSON requests) and `pod_logs` (artifacts).
-
-## 5. Case families
-
-The single-host adapter runs the five families as described here, once each with seed 11. `../toolkit/phase_plan.py`
-draws the values from the ranges of `plan.json` with `workload_gen.Stream(seed, "plan/<family>")`. The adapter uses
-only the draws named below; the operations follow each other without fixed start times, and the other ranges of
-`plan.json` have no effect. The WAN proxy has separate links per region and kind (`<region>-replication`,
-`<region>-api`, `<region>-admin`, `<region>-witness`). A replication link has a round trip of 34 + seed mod 13 ms, the
-others 4 ms.
+There are six families, each with seed 11. `../toolkit/phase_plan.py` draws the values from the ranges of `plan.json`
+with `workload_gen.Stream(seed, "plan/<family>")`. The adapter uses only the draws named below; the operations follow
+each other without fixed start times.
 
 Every case first waits for `/readyz` of both regions, the initial roles and the negotiated format, uploads the releases
 `sim-1b-v1`, `sim-3b-v1` and `lora-alpha-v1` with their versions and aliases, uploads the corpus in the cases with
 training, and waits until the secondary has the fixture journal. It then writes a burst of 320-byte objects (505 in
-steady, 210 otherwise) and polls each in the secondary. Samplers run for the whole case: metrics about every second,
-status with every second and alerts with every fifth scrape, routes and aliases every second, pointer scans with a 3 s
-pause between passes.
+steady, 210 otherwise) and polls each in the secondary.
 
 **steady**: clock offset of west, and a clock step when the throttle starts. Object, registry, format and credential
 probes, 12 chains, five alias updates. Replication east to west at 4 MB/s for the drawn 150-180 s while `sim-3b-v2` is
@@ -163,11 +121,12 @@ drctl (source west, target east) under the same traffic; snapshot `post-drill`.
 40 of 120 (scaled) a 4 MB/s throttle. Loss: when east lists a generation at or after step 60 of 120 (scaled) that west does
 not list, or at the drawn `fallback_step` (scaled). `loss-start` is the cut of the first peer link; 10 s later the witness
 link of east is cut and its platform, devices and ranks are paused (`region-blackout-start`). Snapshot `promotion` when
-west reports epoch 2; 31 s later 320 route-following requests, 65 s later the thaw. East must report `fenced` and refuse 12
-writes before its links are restored. After the rejoin: the conflict list with exactly the two writes made during the cut,
-a refused failback (`before-resolve`), another list 121 s later, one `reapply` and one `discard`, convergence, the job runs
-to its end in west, `resolved` snapshots 121 s later. Then `runbooks/failback.json` (source west, target east), snapshot
-`post-failback`, ledger reads 30 s after the last traffic and again 31 s later.
+west reports epoch 2; 31 s after the loss 320 route-following requests; the thaw at least 65 s after them and 96 s after
+the promotion. East must report `fenced` and refuse 12 writes before its links are restored. After the rejoin: the
+conflict list with exactly the two writes made during the cut, a refused failback (`before-resolve`), another list 121 s
+later, one `reapply` and one `discard`, convergence, the job runs to its end in west, `resolved` snapshots 121 s later.
+Then `runbooks/failback.json` (source west, target east), snapshot `post-failback`, ledger reads 30 s after the last
+traffic and again 31 s later.
 
 **partition**: clock offset of west. 12 chains. Both directions of `api`, `admin` and `replication` cut for the drawn
 120-150 s and until the billing and quota requests have finished, with 110 markers, four writes per second to east, 140
@@ -200,9 +159,40 @@ drawn offset of 60-75 s the adapter atomically replaces west's `config.json` wit
 and until the drawn case duration of 240-270 s. The west container must not restart. Then removal of both platform
 containers twice (`down`, `down-again`).
 
-## 6. Prohibitions
+**recovery** (`../recovery_case.py`): failures that end neither a region nor all of its connections. Every part starts from
+two settled regions, takes the current primary from their status and restores all links at its end. Names, contents and
+the moments of the kills are random in every run.
 
-Do not reuse a case for another seed, family or submission. Do not expose the request, evidence, salt, witness log,
-admin sockets or credentials of other principals to participant processes. Do not retry a participant failure
-until it passes. Do not normalize away failed, late or partial responses. Never record values that were not
-observed; a missing observation must be absent so that the grader reports INCONCLUSIVE.
+* Interrupted switchover. Four writes per second go to the primary. Its replication link has 1 MB/s and a 12 MiB object
+  has just been acknowledged when the switchover is requested. All peer links are cut right after the 202. The source is
+  polled until `ABORTED` or `COMPLETED`. Another request follows 31 s after the last cut. Once the links return, the
+  first source status response with equal outbound acknowledged and committed positions starts one 30 s window.
+  In parallel, read snapshot `after-interruption`, poll both regions about the interrupted request and request a new
+  switchover, retrying only a refusal. Both `ABORTED` responses for the old ID and the new 202 must arrive by the end
+  of that window. Follow the new transfer to completion, which can occur later, and take snapshot `post-switchover`.
+* Kills. Nine clients create and delete objects, overwrite one object, move an alias and create versions; two send
+  inference requests of tenant beta. Each repeats a request with the same key until it has a final answer. The witness
+  link of the secondary is cut while the primary container gets SIGKILL and starts again three times; then the secondary
+  once. Repeat answered mutations, then read both regions. Each region must list every acknowledged model version
+  exactly once, with the original record. The ledger of tenant beta is read from
+  61 s after the last kill and again after the next takeover.
+* Target without a device. `FAULT_HANG` on both devices of the secondary; a switchover is requested 31 s later
+  (`switchover_probes` name `unhealthy-target`). After `ClearFault` the region has to serve again.
+* Primary without witness. Another 12 MiB object is on its way at 1 MB/s when only the witness link of the primary is cut.
+  Snapshot `witness-loss` when the secondary reports the next epoch, answered writes are repeated at the new primary, and
+  the roles are checked again 12 s after the link returns.
+* Divergent registry. All peer links are cut, and the primary commits two objects, two versions that refer to them, an
+  alias update and a deletion. Then its witness link is cut. Snapshot `divergence` at the new primary, one version is
+  created there, and the links return. The operator sends the nine resolutions of `recovery.RESOLUTIONS` in
+  their order: three of them come while the entry they depend on is open or after it was discarded. Snapshots
+  `refused-resolutions` and `resolved`, then inference through the alias in both regions. Check the raw version lists in
+  both `resolved` snapshots. The alias must point to a new version whose objects include the reapplied manifest at
+  its original namespace and key with a new `version_id` and the same digest. The seeded manifest has identical
+  bytes at another key, so the digest alone cannot establish the link.
+
+## 4. Rules
+
+Do not reuse a case for another seed, family or submission. Do not expose evidence, salt, witness log, admin sockets or
+credentials of other principals to the platforms. Do not retry a participant failure until it passes. Do not normalize
+away failed, late or partial responses. Never record a value that was not observed: what is missing stays missing, and
+the check is `INCONCLUSIVE`.

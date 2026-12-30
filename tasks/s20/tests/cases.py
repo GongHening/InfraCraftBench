@@ -1,4 +1,5 @@
-"""Operations and training cases driven by the retained Wren request."""
+"""Runs the cases of a grading request: operations, and training under faults."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -179,8 +180,8 @@ class CaseRunner:
         elapsed = time.monotonic_ns() - started
         self.silent[kind] = 0 if status else self.silent.get(kind, 0) + 1
         body_file = self.obs.store("probes/" + action["id"] + ".body", response)
-        self.obs.add("probes", id=action["id"], kind="http", target=target, method=method, path=path,
-                     status=status, headers=headers, body_file=body_file, elapsed_ns=elapsed)
+        return self.obs.add("probes", id=action["id"], kind="http", target=target, method=method, path=path,
+                            status=status, headers=headers, body_file=body_file, elapsed_ns=elapsed)
 
     def observe(self, action):
         self.obs.lifecycle("observe_begin")
@@ -221,14 +222,15 @@ class CaseRunner:
         return dict(WREN_PYTHON="/opt/s20/bin/python3", WREN_ATTEMPT=attempt,
                     WREN_ENDPOINTS="/run/wren/endpoints.json", IDD_CKPT_ROOT="/shared/ckpt", WREN_NODE=node, **values)
 
-    def exec_probe(self, action):
+    def exec_probe(self, action, output=None):
+        """Run a program on a node. With `output`, a launched program writes its stdout to that path meanwhile."""
         node, probe = action["node"], action["id"]
         for path, data in action["files"].items():
             self.t.run_file(node, path, data)
         values = self.variables(action["env"], probe, node) if action["launch"] else action["env"]
         command = self.t.ssh_cmd(node, action["argv"], values)
         for attempt in range(2):
-            status, out, err, identity = self.launch_probe(command, action)
+            status, out, err, identity = self.launch_probe(command, action, output)
             # SSH reports its own failures with 255. Nothing was launched then, so the evaluator connects again.
             if status != 255 or identity:
                 break
@@ -244,12 +246,13 @@ class CaseRunner:
         self.obs.add("probes", id=probe, kind="exec", node=node, exit_code=status,
                      stdout_file=stdout_file, stderr_file=stderr_file)
 
-    def launch_probe(self, command, action):
+    def launch_probe(self, command, action, output=None):
         """Return (exit status, stdout, stderr, identity of the evaluator script)."""
         node, probe = action["node"], action["id"]
         identity = None
         if action["launch"]:
-            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            with (output.open("w+b") if output else tempfile.TemporaryFile()) as stdout, \
+                    tempfile.TemporaryFile() as stderr:
                 child = subprocess.Popen(command, stdout=stdout, stderr=stderr)
                 deadline = time.monotonic() + action["timeout_s"]
                 try:
@@ -373,6 +376,155 @@ class CaseRunner:
             ready.append(self.request("coord", "GET", "/readyz", timeout=10)[0])
         self.obs.lifecycle("coordinator_without_workers", ["coord"], exit_code=result.returncode, plan=plan, ready=ready)
 
+    def publication(self, action):
+        """Publish B on fresh deployments and SIGKILL the coordinator of each one at another moment."""
+        self.expose_revision(action["proposals"][0]["manifest_sha256"])
+        elapsed = self.competing_publication(action)
+        if elapsed is not None:
+            moments = {"gate": dict(after_s=elapsed * action["kill_permille"] / 1000)}
+            moments.update((f"change-{number}", dict(change=number)) for number in range(1, action["kill_changes"] + 1))
+            moments["answer"] = dict(after_answer=True)
+            for label, moment in moments.items():
+                if self.abort.is_set():
+                    raise RuntimeError("evaluation interrupted")
+                self.interrupted_publication(label, action, 60 + 10 * elapsed, moment)
+        self.deployment("down", require=False)
+
+    def competing_publication(self, action):
+        """Send every copy of every proposal at once. Return the seconds that the accepted one took, or None."""
+        rows, killed, deployed = [], False, self.fresh_deployment()
+        if deployed:
+            rivals = [(f"rival-{index}-{copy}", proposal) for copy in range(action["copies"])
+                      for index, proposal in enumerate(action["proposals"])]
+            rows = parallel(lambda rival: self.publish(*rival), rivals)
+            killed = self.kill_coordinator()
+        self.recovered("rival", action, deployed, killed)
+        return min((row["elapsed_ns"] / 1e9 for row in rows if row["status"] == 200), default=None)
+
+    def interrupted_publication(self, label, action, limit, moment):
+        """SIGKILL the coordinator of a fresh deployment while it publishes. In the gate round a loader waits for B."""
+        proposal, loader, killed = action["proposals"][0], None, False
+        with ThreadPoolExecutor(1) as pool:
+            deployed = self.fresh_deployment()
+            if deployed:
+                if label == "gate":
+                    loader = self.waiting_loader(pool, action["gate"])
+                killed = self.publish_and_kill(label + "-publish", proposal, limit, moment)
+            published = self.recovered(label, action, deployed, killed, **moment)
+            if published is not None:
+                # Where nothing is published another proposal must be accepted too. The waiting loader needs its own.
+                self.publish(label + "-retry", proposal if published or loader else action["proposals"][1], limit)
+                self.published(label + "-after", action["revised"])
+            if loader:
+                loader.result()
+
+    def waiting_loader(self, pool, gate):
+        """Start a loader that needs B from its boundary on. Return some time after it delivered everything before."""
+        action, output = gate["loader"], self.t.work / "gate-loader.stdout"
+        output.touch()
+
+        def delivered():
+            events = [submitted_json(line) for line in output.read_bytes().splitlines()]
+            names = [event.get("event") for event in events if isinstance(event, dict)]
+            return dict(batches=names.count("batch"), states=names.count("state"))
+
+        loader = pool.submit(self.exec_probe, action, output)
+        until = time.monotonic() + gate["timeout_s"]
+        while not loader.done() and time.monotonic() < until and any(
+                count < gate[name] for name, count in delivered().items()):
+            time.sleep(.1)
+        if not loader.done():
+            self.abort.wait(gate["hold_s"])
+        self.obs.lifecycle("loader_gate", [action["node"]], **delivered())
+        return loader
+
+    def publish_and_kill(self, identity, proposal, limit, moment):
+        """SIGKILL the coordinator at this moment of a publication, or when it has answered."""
+        target, known, changes = self.t.serve_pid("coord"), self.coordinator_files(), 0
+        with ThreadPoolExecutor(1) as pool:
+            post = pool.submit(self.publish, identity, proposal, limit)
+            started = time.monotonic()
+            while not post.done():
+                if "after_s" in moment and time.monotonic() - started >= moment["after_s"]:
+                    break
+                if "change" in moment and (found := self.coordinator_files()) != known:
+                    known, changes = found, changes + 1
+                    if changes == moment["change"]:
+                        break
+                time.sleep(.001)
+            killed = self.kill_coordinator(target)
+            post.result()
+        return killed
+
+    def publish(self, identity, proposal, timeout=SERVICE_WATCHDOG_S):
+        return self.probe(dict(id=identity, target="coord", method="POST", path="/v1/revision", timeout_s=timeout,
+                               body_hex=json.dumps(proposal).encode().hex()))
+
+    def recovered(self, label, action, deployed, killed, **moment):
+        """Start the killed coordinator again and read what is left of the publication. Return whether there is a
+        receipt, or None when the coordinator does not come back."""
+        started = deployed and self.start_coordinator(action["timeout_s"])
+        self.obs.lifecycle("publication_round", ["coord"], id=label, deployed=deployed, killed=killed,
+                           recovered=started, **moment)
+        return self.published(label, action["revised"]) if started else None
+
+    def published(self, label, plan_id):
+        """Read the receipt and both plans. Return whether there is a receipt."""
+        receipt, *_ = [self.probe(dict(id=f"{label}-{name}", target="coord", method="GET", path=path, timeout_s=60))
+                       for name, path in (("receipt", "/v1/revision"), ("A", "/v1/plan?include=keepers"),
+                                          ("B", f"/v1/plan?include=keepers&plan={plan_id}"))]
+        return receipt["status"] == 200
+
+    def fresh_deployment(self):
+        """Replace the deployment by one without any state. Return whether it came up."""
+        self.deployment("down", require=False)
+        try:
+            if not all([self.wipe(node) for node in NODES[:5]]):
+                return False
+            self.up()
+        except CandidateFailure:
+            return False
+        finally:
+            self.live = False
+            self.silent.clear()
+        return True
+
+    def start_coordinator(self, timeout):
+        """Return whether the coordinator started and answered with a complete plan A in time."""
+        started = self.deployment("start-coord", require=False).returncode == 0
+        self.silent.clear()
+        until = time.monotonic() + timeout
+        while started and time.monotonic() < until:
+            if self.request("coord", "GET", "/v1/plan", timeout=30)[0] == 200:
+                return True
+            time.sleep(.05)
+        return False
+
+    def kill_coordinator(self, pid=None):
+        """SIGKILL the coordinator and wait until it has left its node. Return whether there was a live one."""
+        pid = pid or self.t.serve_pid("coord")
+        if pid is None or not self.t.signal_process("coord", pid, signal.SIGKILL):
+            return False
+        until = time.monotonic() + 30
+        while pid in self.t.processes("coord"):
+            if time.monotonic() >= until:
+                raise RuntimeError("the killed coordinator did not leave its node")
+            time.sleep(.005)
+        return True
+
+    def coordinator_files(self):
+        """What identifies the version of every file that the coordinator stores, apart from its log and PID file."""
+        found = {}
+        for directory, _, names in os.walk(self.t.root("coord") / "data"):
+            for name in names:
+                if not name.endswith((".log", ".pid")):
+                    try:
+                        status = os.lstat(os.path.join(directory, name))
+                    except OSError:
+                        continue  # It was removed or renamed in the meantime.
+                    found[directory, name] = status.st_ino, status.st_size, status.st_mtime_ns
+        return found
+
     def actions(self):
         """Without its action a check misses that evidence. The other checks of the case keep theirs."""
         for action in self.spec["actions"]:
@@ -417,6 +569,8 @@ class CaseRunner:
             self.without_plan(action)
         elif operation == "without_workers":
             self.without_workers(action)
+        elif operation == "publication":
+            self.publication(action)
         elif operation in ("worker_stop", "worker_start"):
             node = action["node"]
             params = {name: action.get(name) for name in ("threads", "dataset", "wipe_state")}
@@ -469,19 +623,21 @@ class CaseRunner:
         except Exception as error:
             self.obs.damaged(f"sampling failed: {error}", "scrapes", "resources")
 
-    def publish_revision(self):
-        params = self.spec["params"]
+    def expose_revision(self, digest):
         source = self.t.work.parent / "revisions" / str(self.spec["seed"])
-        digest = self.spec["job"]["data"]["revision"]["manifest_sha256"]
         if sha(source / "dataset.json") != digest:
             raise RuntimeError("evaluator revision fixture differs from its commitment")
         # Stage outside the bind mounts. Each /run/wren/revision appears
-        # atomically, with all files present, while training is in progress.
+        # atomically, with all files present, while the services are running.
         for node in NODES:
             stage = self.t.work / node / "pending-revision"
             shutil.copytree(source, stage)
             stage.rename(self.t.work / node / "run" / "revision")
         self.obs.lifecycle("revision_visible", NODES, manifest_sha256=digest)
+
+    def publish_revision(self):
+        params = self.spec["params"]
+        self.expose_revision(self.spec["job"]["data"]["revision"]["manifest_sha256"])
         for probe in params["publish"]:
             self.probe(probe)
         # Retain the first response only in the evaluator's evidence. The
@@ -524,6 +680,8 @@ class CaseRunner:
                     raise CandidateFailure(f"{node}: worker disappeared during {action}")
         elif action in ("transport_on", "transport_off"):
             self.proxy.impairments = spec if action == "transport_on" else None
+        elif action in ("slow_path_on", "slow_path_off"):
+            self.proxy.slow_path = spec if action == "slow_path_on" else None
         else:
             raise ValueError(f"unsupported fault {action}")
 
@@ -579,12 +737,17 @@ class CaseRunner:
         except OSError:
             return set()
         receipts = set()
-        with Directory(directory):
+        with Descriptor(directory):
             names = os.listdir(directory)
-            for name in [name for name in names if name.isdecimal() and name not in self.copied]:
-                self.copied.add(name)
+            for name in filter(str.isdecimal, names):
+                # A directory with another manifest file than the captured one is a new commit of the same step.
+                captured, identity = self.copied.setdefault(name, []), self.manifest_identity(directory, name)
+                if captured and identity in (None, captured[-1]):
+                    continue
+                captured.append(identity)
+                prefix = f"checkpoints/{name}" + (f"-{len(captured)}" if len(captured) > 1 else "")
                 try:
-                    world_size, artifact = self.copy_checkpoint(directory, name)
+                    world_size, artifact = self.copy_checkpoint(directory, name, prefix)
                 except (CandidateFailure, OSError, ValueError, LookupError, TypeError) as error:
                     if name not in os.listdir(directory):
                         continue  # Retention removed it.
@@ -593,7 +756,7 @@ class CaseRunner:
                 self.obs.add("commits", job=job, step=int(name), world_size=world_size, artifact=artifact)
                 receipts.add(int(name))
             if "final.safetensors" not in self.copied and "final.safetensors" in names:
-                self.copied.add("final.safetensors")
+                self.copied["final.safetensors"] = []
                 try:
                     data = read_artifact(directory, "final.safetensors", 128 << 20)
                 except (CandidateFailure, OSError) as error:
@@ -604,15 +767,55 @@ class CaseRunner:
                 self.obs.add("commits", job=job, step=None, world_size=None, artifact=relative)
         return receipts
 
-    def copy_checkpoint(self, directory, name):
+    @staticmethod
+    def manifest_identity(directory, name):
+        try:
+            status = os.stat(f"{name}/manifest.json", dir_fd=directory, follow_symlinks=False)
+        except OSError:
+            return None
+        return status.st_ino, status.st_size, status.st_mtime_ns
+
+    def damage_checkpoints(self, job, damages):
+        """Damage every checkpoint of a stopped job: the newest one as the first entry says, older ones as the last."""
+        try:
+            directory = os.open(self.t.shared / "ckpt" / job, os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            raise CandidateFailure(f"the stopped job has no checkpoint directory: {error}") from error
+        with Descriptor(directory):
+            names = sorted(filter(str.isdecimal, os.listdir(directory)), key=int, reverse=True)
+            for index, name in enumerate(names):
+                damage = damages[min(index, len(damages) - 1)]
+                try:
+                    self.damage(directory, name, **damage)
+                except OSError as error:
+                    raise CandidateFailure(f"checkpoint {name} is not a complete commit: {error}") from error
+                self.copied[name] = [*self.copied.get(name, [])[:-1], self.manifest_identity(directory, name)]
+                self.obs.lifecycle("checkpoint_damaged", step=int(name), **damage)
+
+    @staticmethod
+    def damage(directory, name, file, effect):
+        parent = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        with Descriptor(parent):
+            fd = os.open(file, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with Descriptor(fd):
+                middle = os.fstat(fd).st_size // 2
+                if not middle:
+                    raise CandidateFailure(f"checkpoint {name} has an empty {file}")
+                if effect == "truncate":
+                    os.ftruncate(fd, middle)
+                elif effect == "flip":
+                    os.pwrite(fd, bytes([os.pread(fd, 1, middle)[0] ^ 1]), middle)
+                else:
+                    raise ValueError(f"unknown damage {effect}")
+
+    def copy_checkpoint(self, directory, name, prefix):
         fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-        with Directory(fd):
+        with Descriptor(fd):
             files = {filename: read_artifact(fd, filename, 1 << 20 if filename == "manifest.json" else 128 << 20)
                      for filename in CHECKPOINT_FILES}
         world_size = strict_json(files["manifest.json"])["world_size"]
         if type(world_size) is not int or world_size not in (1, 2, 4):
             raise ValueError(f"manifest world_size {world_size!r}")
-        prefix = f"checkpoints/{name}"
         for filename, data in files.items():
             self.obs.artifacts.append(self.obs.store(f"{prefix}/{filename}", data))
         return world_size, f"{self.spec['id']}/{prefix}"
@@ -639,7 +842,7 @@ class CaseRunner:
                     continue
 
     def training(self):
-        self.copied = set()
+        self.copied = {}  # checkpoint directory -> the identities of its manifest file so far
         self.live = True
         if self.spec["kind"] == "coord-plan":
             self.coordinator_plan()
@@ -660,12 +863,14 @@ class CaseRunner:
             world, attempt, condition = (segment[key] for key in ("world_size", "attempt", "stop"))
             attempt = self.spec["id"] + "-" + attempt
             ranks = range(world)
-            frozen = revision and world == 2
-            if frozen:
+            outage = revision and world == 2
+            if outage:
                 self.scrape("coord", "/metrics")
                 self.proxy.inject_previous = False
                 self.fault(dict(action="freeze", nodes=list(WORKERS)))
-                fourth_step_ends = {}
+                self.fault(dict(action="coord_kill", nodes=["coord"]))
+                outage_ends = time.monotonic() + self.spec["params"]["outage_limit_s"]
+                ranks_past_outage = set()
             self.processes = {}
             try:
                 # Time the entire cold launch, including SSH and Gloo startup.
@@ -703,8 +908,8 @@ class CaseRunner:
                             reached.add(record["step"])
                             rank = record["rank"]
                             rank_steps[rank] = max(rank_steps[rank], record["step"])
-                            if frozen and record["step"] == self.spec["params"]["thaw_step"]:
-                                fourth_step_ends[record["rank"]] = item["at_ns"]
+                            if outage and record["step"] == self.spec["params"]["thaw_step"]:
+                                ranks_past_outage.add(record["rank"])
                     common_step = min(rank_steps.values())
                     if common_step > completed_step:
                         completed_step = common_step
@@ -722,10 +927,11 @@ class CaseRunner:
                     target = condition.get("step")
                     segment_steps = {item["record"]["step"] for item in recent
                                      if item["record"]["event"] == "step_end" and item["record"]["attempt_id"] == attempt}
-                    if frozen and all(rank in fourth_step_ends for rank in ranks):
+                    if outage and (ranks_past_outage == set(ranks) or time.monotonic() >= outage_ends):
                         self.fault(dict(action="thaw", nodes=list(WORKERS)))
+                        self.fault(dict(action="coord_start", nodes=["coord"]))
                         last_progress = time.monotonic()
-                        frozen = False
+                        outage = False
                     triggered = (kind == "after_step" and target in segment_steps | (reached - initial)
                                  or kind == "after_commit" and target in commits)
                     if triggered and pending_kill is None:
@@ -760,6 +966,8 @@ class CaseRunner:
                 if condition["kind"] == "completion" and any(codes.values()):
                     raise CandidateFailure(f"{attempt} exited with {codes}")
                 self.checkpoint_copies(job["name"])
+                if "damage" in segment:
+                    self.damage_checkpoints(job["name"], segment["damage"])
             finally:
                 self.kill(ranks, attempt)
                 for child in self.processes.values():
@@ -839,7 +1047,7 @@ class CaseRunner:
         return self.obs.finish(outcome, reason)
 
 
-class Directory:
+class Descriptor:
     def __init__(self, fd):
         self.fd = fd
 

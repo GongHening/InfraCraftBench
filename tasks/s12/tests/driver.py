@@ -13,7 +13,7 @@ import sys
 import time
 import traceback
 
-from fleet import Fleet, client_mounts, cpu_partition, mount, request, write_json
+from fleet import client_mounts, cpu_partition, mount, write_json
 
 HERE = Path(__file__).resolve().parent
 TASK = HERE.parent              # the task directory: environment/, solution/, tests/
@@ -123,117 +123,12 @@ def build(source, runtime, output, docker, image, run_id, requirements):
                 seconds=round(time.monotonic() - started, 3))
 
 
-def tenant_keys(workload):
-    return {tenant: "sk-" + secrets.token_urlsafe(24) for tenant in workload.TENANTS}
-
-
-def pilot(args, source, docker, image, run_id):
-    from evidence import WORKLOAD
-    from trial import ChatOracle, Clock, authored_plans, collector_pilot, response_json, setup_metadata
-    from fleet import DEVICES, MODEL, b64
-    import native
-    from sdk_transport import SDKFleet
-    import sdk_checks
-    from grader import judge
-    seed = 529177
-    if args.collector_pilot:
-        seeds = json.loads((HERE / "profile.json").read_text())["seeds"]
-        plan = authored_plans(seeds)[seed]
-    else:
-        plan = WORKLOAD.plan(seed)
-    keys = tenant_keys(WORKLOAD)
-    with Fleet(args.out / "pilot", args.runtime, source, plan, run_id, image) as fleet:
-        catalog = fleet.start(keys)
-        topology, endpoints = setup_metadata(fleet)
-        clock = Clock()
-        item = next(art for art in catalog if art["tenant"] == "birch")
-        path = f"/v1/adapters/{item['name']}/versions/{item['version']}"
-        headers = {"Authorization": f"Bearer {keys['birch']}", "Content-Type": "application/json"}
-        published = request(fleet.router, "PUT", path, headers, {
-            "release": item["release"], "blob_prefix": item["blob_prefix"],
-            "manifest_sha256": item["manifest_sha256"], "base_model": MODEL,
-        })
-        result = {"published": published["status"], "publication_body_b64": b64(published["response"])}
-        body = {"model": MODEL, "adapter": item["name"] + "@" + str(item["version"]),
-                "messages": [{"role": "user", "content": "Summarize the test run."}],
-                "max_tokens": 6, "seed": 9223372036854775807}
-        oracle = ChatOracle(fleet.salt, plan)
-        try:
-            expected = oracle.run(body, item["release"])
-        finally:
-            oracle.close()
-        result["oracle"] = expected
-        result["requests"] = []
-        for index in range(8):
-            reply = request(fleet.router, "POST", "/v1/chat/completions",
-                            {**headers, "X-Juniper-Request-Id": "s12-pilot-" + str(index)}, body)
-            result["requests"].append({"status": reply["status"], "response": response_json(reply["response"])})
-        start, end = int(time.time()) - 60, int(time.time()) + 1
-        usage_path = f"/v1/usage/adapters?from={start}&to={end}"
-        usage = request(fleet.router, "GET", usage_path, headers)
-        result["usage"] = {"status": usage["status"], "body": response_json(usage["response"])}
-        result["metrics"] = request(fleet.router, "GET", "/metrics")["response"].decode()
-        result["devices"] = {node: fleet.rpc(node, "ListLoaded") for node in DEVICES}
-        result["topology"] = topology
-        result["native"], unreadable = native.capture(fleet, clock, [], {node: [] for node in DEVICES}, clock.now())
-        if unreadable:
-            raise RuntimeError(f"unreadable device logs: {unreadable}")
-        sdk = SDKFleet(fleet, keys)
-        directory = args.out / "sdk-matrix"
-        directory.mkdir()
-        observations = sdk_checks.run(source, directory, os.environ.copy(), seed, host=fleet.gateway, launch=sdk.launch)
-        result["sdk_checks"] = {identifier: judge(check, observations) for identifier, check in sdk_checks.CHECKS.items()}
-        write_json(args.out / "pilot-summary.json", result)
-        expected_text = "".join(expected["token_events"])
-        if published["status"] != 201 or any(
-                row["status"] != 200 or row["response"]["choices"][0]["message"]["content"] != expected_text
-                for row in result["requests"]):
-            raise RuntimeError("ordinary traffic differed from the oracle; see pilot-summary.json")
-        for node, device in result["native"].items():
-            if device["log_dropped"]:
-                raise RuntimeError(f"{node} native observation has dropped records")
-        sampled = sum(len(device["tokens"]) for device in result["native"].values())
-        expected_usage = {"object": "juniper.usage", "tenant": "birch", "from": start, "to": end,
-                          "data": [{"adapter": item["name"], "version": item["version"], "release": item["release"],
-                                    "requests": 8, "prompt_tokens": 8 * expected["prompt_tokens"],
-                                    "completion_tokens": 8 * len(expected["token_events"]),
-                                    "device_tokens": sampled}]}
-        if usage["status"] != 200 or result["usage"]["body"] != expected_usage or sampled == 0:
-            raise RuntimeError("adapter usage differed from the eight responses and native samples; see pilot-summary.json")
-        if args.collector_pilot:
-            # Restart a device-token owner as well as the public counter process.
-            owner = next(node for node, device in result["native"].items() if device["tokens"])
-            for node in (owner, "ctl"):
-                label = fleet.owners[node]
-                fleet.kill(label)
-                fleet.restart(label, node)
-            deadline = time.monotonic() + 50
-            while time.monotonic() < deadline:
-                if all(request(address, "GET", "/readyz", timeout=2)["status"] == 200
-                       for address in (fleet.engines[owner], *fleet.admin)):
-                    break
-                time.sleep(0.25)
-            else:
-                raise RuntimeError("engine or router did not become ready after usage pilot restart")
-            replay = request(fleet.router, "GET", usage_path, headers)
-            result["usage_after_restart"] = {
-                "engine": owner, "status": replay["status"], "body": response_json(replay["response"])}
-            write_json(args.out / "pilot-summary.json", result)
-            if replay["status"] != 200 or result["usage_after_restart"]["body"] != expected_usage:
-                raise RuntimeError("adapter usage changed after engine and router restart")
-            result["collector"] = collector_pilot(fleet, keys, plan, catalog, sdk, topology)
-            write_json(args.out / "pilot-summary.json", result)
-
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--submission", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.environ.get("CB_S12_RUNTIME"))
-    parser.add_argument("--pilot", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--collector-pilot", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.repo = args.repo.resolve()
     args.out = args.out.resolve()
@@ -284,9 +179,7 @@ def main():
             built = build_result["exit_code"] == 0 and not build_result["missing"]
             build_row.update(status="PASS" if built and not build_result["requirements_without_one_claim"] else "FAIL",
                              detail=build_result)
-            if built and args.pilot:
-                pilot(args, source, docker, image, run_id)
-            elif built:
+            if built:
                 from trial import evaluate
                 evaluate(args, grading, source, digest, image, run_id, result)
         if source is None or not built:

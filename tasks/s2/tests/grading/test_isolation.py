@@ -17,8 +17,10 @@ import jsonschema
 
 import evidence
 import grader
+from performance import FLOORS
 import predicates
 import seal_evidence
+from synthetic import ORACLE
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS / 'grading/driver'))
@@ -42,7 +44,7 @@ def empty_run(**gaps):
                   hbm_bytes=25769803776) for name in ('gw', 'n1', 'n2', 'n3', 'n4', 'n5')]
     run = dict(plan=PLAN, seed=SEED, duration_ms=600000, clock_offset_error_ms=0, topology=nodes, capture_begin_ms=0,
                capture_end_ms=700000, gaps=gaps, fault_samples=[], device_steps=[], device_errors=[], retry_after_pairs=[],
-               settlement_replays=[], device_counters=[
+               settlement_replays=[], legacy_ledger=[], device_counters=[
                    dict(device=f'n{i}', generated_start=0, generated_end=0, opened_start=0, opened_end=0, log_dropped=0)
                    for i in range(1, 6)])
     run['channel_seals'] = {}
@@ -80,7 +82,8 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(set(gaps), {'engine-continuation', 'incident', 'slowdown', 'billing-kill'})
         with patch.dict(predicates.PREDICATES, {name: lambda view: {'seen': 1} for name in predicates.PREDICATES}):
             passed = {name for name in predicates.PREDICATES if predicates.judge(name, None, gaps)[0] == 'PASS'}
-            self.assertEqual(passed, {'S2-REG-001', 'S2-LIM-001', 'S2-FENCE-001', 'S2-DIAG-001'})
+            self.assertEqual(passed, {'S2-REG-001', 'S2-KEY-001', 'S2-SET-001', 'S2-MIG-001', 'S2-LIM-001', 'S2-FENCE-001',
+                                      'S2-ISO-001', 'S2-DIAG-001'})
             status, detail = predicates.judge('S2-RES-001', None, gaps)
         self.assertEqual((status, detail), ('INCONCLUSIVE', 'not observed: engine-continuation: TimeoutError'))
 
@@ -88,6 +91,9 @@ class ScopeTest(unittest.TestCase):
         parts = {'incident', 'slowdown', 'billing-kill', 'selftest', 'status-and-down', *probes_run.PHASES}
         self.assertEqual(predicates.NEEDS.keys(), predicates.PREDICATES.keys())
         self.assertLessEqual({part for needs in predicates.NEEDS.values() for part in needs}, parts)
+
+    def test_the_plan_names_the_subtrials_in_their_order(self):
+        self.assertEqual(evidence.PLAN_DOCUMENT['mandatory_subtrials'], list(probes_run.PHASES))
 
     def test_a_broken_channel_stays_a_defect_of_all(self):
         run = empty_run()
@@ -189,6 +195,8 @@ class RoundTripTest(unittest.TestCase):
             (self.out / 'subtrials' / phase).mkdir(parents=True)
             (self.out / 'subtrials' / phase / 'logical-calls.json').write_text('[]')
             phases[phase] = dict(started_ms=600000 + index)
+        facility.write(self.out / 'legacy-ledger.json', [dict(
+            tenant='legacy-python', key='job-0', request_id='r', model='sim-7b-v1', admitted_ms=1, prompt_tokens=2, completion_tokens=3)])
         phases['engine-continuation']['collection_error'] = 'TimeoutError: x'
         wire = dict(records=1, dropped=1, errors=[dict(at_ms=600000.5, detail='lost')])
         run = topology.from_capture(platform, self.out, SEED, PLAN, 10**9, 0, 700000, 0.1, 1.0, 600000, [], [], wire, devices,
@@ -197,7 +205,7 @@ class RoundTripTest(unittest.TestCase):
         self.assertEqual(records['S2-RES-001'], ('INCONCLUSIVE', 'not observed: engine-continuation: TimeoutError: x'))
         self.assertIn('expired-backlog: lost', records['S2-DL-001'][1])
         # Observed parts reach their own predicate, which here misses its calls.
-        for name in ('S2-REG-001', 'S2-LIM-001', 'S2-FENCE-001'):
+        for name in ('S2-REG-001', 'S2-KEY-001', 'S2-SET-001', 'S2-MIG-001', 'S2-LIM-001', 'S2-FENCE-001', 'S2-ISO-001'):
             self.assertNotIn('not observed', records[name][1])
             self.assertNotIn('capture', records[name][1])
 
@@ -273,7 +281,7 @@ class NormalizeTest(unittest.TestCase):
             self.assertNotIn('performance_exemptions', self.normalize(0, 'reference')[0])
         row['detail'] = dict(good, accepted=4319, rejected=1, rejected_p99_ms=0)
         report, _ = self.normalize(0, 'reference')
-        self.assertEqual(report['performance_metrics'][metric], 0)
+        self.assertEqual(report['performance_metrics'][metric], FLOORS[metric])
         self.assertNotIn('performance_exemptions', report)
         row['detail'] = good
         path = self.trial / 'evidence/incident-facts.json'
@@ -318,6 +326,39 @@ class NormalizeTest(unittest.TestCase):
 
 
 class CollectorTest(unittest.TestCase):
+    def test_schedules_are_in_order_and_use_known_tenants(self):
+        known = {'bench', 'acme', *(tenant['id'] for tenant in probes_run.extra_tenants(probes_run.PHASES))}
+        for name, rows in (
+                ('quota', probes_run.limiter.quota_rows(SEED, 0)),
+                ('shared keys', probes_run.shared_keys.shared_rows(SEED, b'key', ORACLE, 0)),
+                ('outage', probes_run.outage.unit_rows(SEED, 'first', 0)),
+                ('isolation', probes_run.cutoff.round_rows(SEED, b'key', ORACLE, 'outbound', 0)),
+                ('upgrade', probes_run.legacy.Predecessor(b'key', ORACLE).live_rows('billing-replay-and-restart', 0))):
+            with self.subTest(name):
+                rows = list(rows)
+                times = [row['at_ms'] for row in rows]
+                self.assertEqual(times, sorted(times))
+                self.assertEqual(len({row['id'] for row in rows}), len(rows))
+                self.assertLessEqual({row['tenant'] for row in rows}, known)
+
+    def test_a_partition_cuts_the_chosen_direction(self):
+        commands = []
+
+        def shell(*command, **_):
+            commands.append(command)
+            outputs = {'inspect': b'42', '-L': b'Chain\nnum pkts bytes target\n1 5 300 DROP all\n'}
+            return SimpleNamespace(stdout=next((text for word, text in outputs.items() if word in command), b''))
+
+        platform = SimpleNamespace(name='t', gateway='127.0.0.1',
+                                   agent=lambda *_, **__: dict(state='running', pid=7, started_at_ms=5))
+        with tempfile.TemporaryDirectory() as directory, patch.object(partition, 'shell', shell):
+            fault = partition.isolate(platform, dict(name='n1', address='127.0.0.1'), Path(directory), 0,
+                                      direction='outbound', duration_ms=1)
+        self.assertEqual((fault['direction'], fault['ingress_drops'], fault['egress_drops']), ('outbound', 0, 5))
+        for action in ('-I', '-D'):
+            self.assertEqual([command[command.index(action) + 1] for command in commands if 'iptables' in command and action in command],
+                             ['OUTPUT'])
+
     def test_ledger_export_rows(self):
         row = dict(unit_id='1', tenant='a', key='k', model='m', admitted_ms=5, requests=1, prompt_tokens=2, completion_tokens=3)
         self.assertEqual(ledger_rows(json.dumps(row).encode() + b'\n'), [row])

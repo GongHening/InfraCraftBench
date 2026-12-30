@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from common import Failure, Missing
-from context import Context
+from context import FLOORS, Context
 from measure import Attempt
 from plan import DATA_NODES, SEEDS
 from prometheus import Exposition
@@ -24,18 +24,18 @@ class PerformanceTests(unittest.TestCase):
     def test_registry_and_complete_seeds(self):
         checks = {row["id"]: row for row in json.loads((HERE / "checks.json").read_text())}
         metrics = json.loads((HERE.parent / "performance.json").read_text())
-        self.assertTrue(metrics)
+        self.assertEqual(set(metrics), set(FLOORS))
         for name, spec in metrics.items():
-            check = checks[spec["check"]]
+            check, floor = checks[spec["check"]], FLOORS[name]
             self.assertTrue(check["gate"])
             self.assertEqual(spec["direction"], "lower")
-            for seed in check["seeds"]:
-                self.ctx.record_metric(name, seed, float("nan"))
-                self.ctx.record_metric(name, seed, -1)
-                self.assertNotIn(name, self.ctx.performance_metrics)
-                self.ctx.record_metric(name, seed, 4)
-                self.ctx.record_metric(name, seed, 3)
-            self.assertEqual(self.ctx.performance_metrics[name], 4)
+            for values, expected in (((float("nan"), -1), None), ((floor / 2,), floor),
+                                     ((4 * floor, 3 * floor), 4 * floor)):
+                for seed in check["seeds"]:
+                    for value in values:
+                        self.ctx.record_metric(name, seed, value)
+                self.assertEqual(self.ctx.performance_metrics.get(name), expected)
+            self.assertEqual(self.ctx.observed_costs[name], 4 * floor)
 
     def test_build_elapsed_is_observed_but_exit_and_artifacts_are_required(self):
         paths = ["build/bin/wren-coord", "build/bin/wren-worker", "bin/wren-trainer"]

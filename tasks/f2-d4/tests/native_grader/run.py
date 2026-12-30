@@ -1,23 +1,9 @@
-"""Grade one submission against a materialized task package on an isolated Linux grading host.
+"""Run F2-D4 checks against one materialized task package.
 
-    python -m native_grader.run --task PACKAGE --submission DIR --out runs/X
-        [--suites leaf,comp] [--tests ID,ID] [--quick] [--sut-cpus 0-3] [--grader-cpus 4-11] [--build docker]
-
-The grader re-executes itself inside a private user + network + mount
-namespace: the build and every test run without any outside network, node
-addresses are loopback IPs private to the run, and concurrent runs cannot
-collide. Stages follow spec §10.2: 0 static, 2 build, 3 provision,
-4 deploy + readiness gate, 5 suites, 7 summary (6 STM and 8/9 are not part of
-the P1a slice).
-
-With --backend containers the grader instead runs as root on the grading host, and every node is a
-container (cbtools.runtime.containers), with a locally available Docker daemon.
-
-With --build docker, stage 2 runs before
-the namespace is entered, in a fresh container of the agent image (spec §19.2)
-on the grading host: unprivileged, read-only root, empty caches and offline by default.
-CB_BUILD_IMAGE selects the build image; CB_BUILD_NETWORK can select a separately
-configured registry allowlist network. VM provisioning and agent orchestration are external.
+The task adapter calls the container-backed Grader in grade.py. It prepares
+the offline build, creates a deployment per check and collects native results.
+The check registry is local to this package. The supervisor owns the final
+score and the paired speed comparison.
 """
 
 from __future__ import annotations
@@ -152,9 +138,7 @@ CLEANUP_S = 120   # after the first alarm a test's cleanup (its finally blocks) 
 
 
 def run_limit(t: dict[str, Any]) -> float:
-    """Wall-clock limit of one run of a test. Generous against tests.yaml timeout_s, which nothing
-    enforced before P1b: it stops hung or runaway tests (a P1b test once ran 19 h), it does not grade
-    speed. The slowest normal run seen so far took 1.6 x timeout_s."""
+    """Bound a stalled run separately from the public latency and recovery deadlines."""
     s = float(t.get("timeout_s") or 1200)
     return max(3 * s, s + 600)
 
@@ -458,6 +442,17 @@ class Grader:
         outcome = results.PASS
         msgs: list[str] = []
         notes: list[dict[str, Any]] = []
+        interrupted: list[dict[str, Any]] = []
+
+        def keep_events(ctx, seed, attempt, error):
+            # A retry is not a second case. Keep its observations out of the
+            # scored notes and per-requirement vote counts.
+            if ctx is None:
+                return
+            observations = {key: ctx.notes[key] for key in ("node_events", "rss_peak_bytes") if key in ctx.notes}
+            if observations:
+                interrupted.append({"seed": seed, "attempt": attempt, "error": str(error), **observations})
+
         limit = run_limit(t)
         t0 = time.monotonic()
         for i, seed in seeds:
@@ -524,6 +519,7 @@ class Grader:
                     break
                 except (InfraError, DeployFailed) as e:
                     attempt += 1
+                    keep_events(ctx, seed, attempt, e)
                     if isinstance(e, DeployFailed) and t.get("reset", "none") != "none":
                         msgs.append(f"run {i + 1}: redeploy failed: {e}")
                         break
@@ -534,6 +530,7 @@ class Grader:
                     log(self.logf, f"  infra error, retrying: {e}")
                     self.shared = False
                 except Exception as e:  # noqa: BLE001 - a grader bug must not pass a test
+                    keep_events(ctx, seed, attempt + 1, e)
                     msgs.append(f"run {i + 1}: verifier error: {type(e).__name__}: {e}")
                     (self.out / "tests" / t["id"]).mkdir(parents=True, exist_ok=True)
                     (self.out / "tests" / t["id"] / f"traceback-{i + 1}.txt").write_text(traceback.format_exc())
@@ -553,6 +550,8 @@ class Grader:
         rec.update({"status": outcome, "runs": runs, "passes": passes, "need": need,
                     "seconds": round(time.monotonic() - t0, 1), "limit_s": round(limit), "messages": msgs,
                     "notes": notes})
+        if interrupted:
+            rec["interrupted_node_observations"] = interrupted
         rec["weight"] = rec.get("weight") or 1
         rec["traps"] = rec.get("traps") or []
         rec["prereqs"] = rec.get("prereqs") or []
@@ -795,8 +794,7 @@ def http_status(url: str) -> int:
 
 
 def raise_nofile() -> None:
-    """Connection tests hold thousands of sockets open in this process; a sudo session in the grading VM
-    starts with the 1024-descriptor default (the P1a host had 1048576)."""
+    """Allow enough open descriptors for concurrent clients, within the host hard limit."""
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1 << 20, 1 << 20))

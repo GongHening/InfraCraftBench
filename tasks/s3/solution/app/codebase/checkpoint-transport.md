@@ -1,49 +1,65 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
-Juniper v2 uses HTTP/1.1 on the topology's io_address. The Go controller activates
-one attempt with POST /v2/JOB/switch and fences it with a null attempt. Each rank
-declares exact file lengths at /v2/JOB/ATTEMPT/STEP/RANK/declare. Transfer begins
-after all four declarations fit the job's decimal byte quota. The ready reply
-includes the journaled file list so a retry can resume the same snapshot.
-Repeated identical declarations reuse the existing reservation. PUT at the sibling
-file name streams precisely Content-Length bytes. Rank, step and attempt travel in
-the URL, independent of byte length. Python's detached tensors own their storage
-through acknowledgment. The immutable padding memoryview remains pinned by the
-writer until the PUT returns. Each transfer uses an independent connection.
-Each rank can send its padding while it uploads the three smaller files in
-order. It joins both transfers before requesting or waiting for publication.
+# Juniper checkpoint transport v2
 
-After its transfers, rank zero authorizes publication via POST .../STEP/publish.
-The I/O node waits for sixteen synced shard records before acting on that
-authorization. Other ranks use GET .../STEP/progress to wait for the commit.
-The declaration, publication and progress requests can wait up to two seconds
-for their respective journal transitions. An incomplete reply triggers a new
-request. Waiters release the journal lock while blocked and recheck the active
-attempt on wake. A switch wakes them before draining the old writer leases.
+The I/O node serves HTTP/1.1 on the topology's `io_address`. Rank, step and attempt travel in
+the URL, so no reply depends on the byte length of a request.
 
-The node streams each shard to local staging and versioned BlobStore in 1 MiB
-chunks (64 KiB in the scaled profile). A shard becomes eligible for publication
-after networking acknowledges the exact bytes and the local file and its
-directory have been synced. The node
-syncs the local manifest, checks cohort liveness, mirrors the manifest, renames
-the staging directory and fsyncs its parent before cataloging the step.
-POST .../ATTEMPT/final publishes the terminal rank-zero model. HTTP 409 fences a
-stale attempt. Temporary transport/storage errors have non-2xx responses. The
-worker's job policy controls retry of the same captured bytes or gang failure.
+| Request | Sender | Meaning |
+| --- | --- | --- |
+| `POST /v2/JOB/switch` | controller | `{"attempt_id":ID,"spec":SPEC}` hands the job to a new cohort and returns `resume_step` and the `rejected` generations. After `end`, `{"attempt_id":null}` settles a job without a successor. |
+| `POST /v2/JOB/end` | controller | Revokes the write authority of the last cohort. |
+| `GET /v2/JOB/catalog` | controller | Steps of the valid committed generations. |
+| `POST /v2/JOB/ATTEMPT/STEP/RANK/declare` | each rank | Exact length of each of the rank's four files. |
+| `PUT /v2/JOB/ATTEMPT/STEP/RANK/FILE` | each rank | Content of one declared file. |
+| `POST /v2/JOB/ATTEMPT/STEP/publish` | rank zero | Authorizes the manifest. |
+| `GET /v2/JOB/ATTEMPT/STEP/progress` | other ranks | Waits for the commit. |
+| `POST /v2/JOB/ATTEMPT/final` | rank zero | Publishes the terminal model as the final model. |
 
-Before admitting a new attempt or removing its predecessor's files, the I/O
-node posts {"attempt_id":"ATTEMPT"} to BlobStore v2 at /epochs/JOB. The
-controller reuses the attempt ID on a switch retry. The node persists the
-returned epoch with the active attempt so a restarted service can resume it.
-Each writer takes its epoch at admission and sends X-Write-Epoch on every
-PUT and DELETE, including retention cleanup and final model publication.
-An old PUT can outlive the I/O process, but BlobStore rejects it with HTTP
-409 if its epoch has expired by the time it would change the object.
+HTTP 409 means that the attempt lost its authority and must stop. Other errors are temporary, and
+the job's policy decides whether the rank sends the same captured bytes again or the job fails.
 
-With the old writer fenced, the node reconciles each outstanding transaction
-before choosing a resume step. It reconstructs the expected manifest from
-the original attempt's durable shard records and checks the manifest and
-sixteen files against local sizes and SHA-256 digests and remote HEAD sizes
-and ETags. An absent remote manifest leaves the generation incomplete. The
-node removes its remnants and falls back to the newest valid checkpoint.
-If both copies are complete, the node finishes any pending directory rename
-and catalog update, preserving the original attempt and object versions.
+## Writing a generation
+
+A rank copies its mutable state before `checkpoint` returns. The immutable padding is borrowed
+until its PUT returns. A single writer thread per rank sends the files, with the padding on a second
+connection, so at most one generation is in flight and one snapshot is held in memory.
+
+The I/O node reserves the space of a generation once all four ranks have declared it. If the quota
+has no room, the declaration waits. Declare, publish and progress requests wait up to two seconds for
+their journal transition and then return an incomplete reply, which the client answers with the same
+request. A repeated declaration returns the files that are already durable, so a retry resumes the
+same snapshot. A repeated PUT must carry the same bytes and changes nothing.
+
+Each shard streams to a staging directory and to BlobStore in 64 KiB blocks. Its record enters the
+journal after BlobStore has confirmed it and the local file and its directory are synced. For the
+commit, the node syncs the local manifest, checks with the worker agents that all four ranks are
+alive, mirrors the manifest, renames the staging directory and records the commit.
+
+## Reservations, retention and readers
+
+The journal of a job counts the committed generations and those being erased against the quota. A
+background thread, the janitor, erases a generation if `keep_last` newer valid ones exist, if the
+generation in flight does not fit, or if it is damaged beyond repair and the job has ended. It never
+erases the newest valid one. A removal is recorded before the first file goes, leaves the catalog at
+that moment and is finished by the next service if this one dies. No checkpoint request waits for an
+erasure, except a declaration that needs its space.
+
+A reader holds a shared flock on the generation directory. The janitor needs the exclusive lock and
+never waits for it. It looks again after 0.25 seconds, because a reader closes without notice.
+
+## Changing the cohort
+
+The I/O node first takes a new write epoch at BlobStore, then records it and drains the requests of
+the old cohort. A PUT that outlives the I/O process keeps its original epoch and gets HTTP 409. The
+controller repeats a switch with the same attempt ID, which returns the same epoch. If a job ends,
+`end` takes an epoch under a new ID before the terminal state is reported, and the last removals use it.
+
+The node then settles the generation in flight. Without its remote manifest it is incomplete and is
+erased. With it, the generation is adopted from the inventory that the journal recorded. Before the
+node returns a resume step, it reads both copies of all 17 files of that generation, because a HEAD
+request only repeats the digest of the upload. It rebuilds a damaged or missing copy from the other
+tier and leaves intact copies alone. A generation is rejected if one of its files has no intact copy,
+and the next older one is checked.
+
+The catalog applies the same rule. It compares inode, size and modification time of the local files
+with the values recorded at the commit and reads only files that changed.

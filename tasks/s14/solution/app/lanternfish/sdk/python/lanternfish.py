@@ -1,5 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Lanternfish Python SDK (lf-api-1).
+"""Lanternfish Python SDK (lf-api-2).
 
     client = Client(["http://10.88.0.11:8080", "http://10.88.0.12:8080"], api_key="lf-...")
     reply = client.chat([{"role": "user", "content": "Hello"}], max_tokens=16)
@@ -33,7 +33,7 @@ def classify(status, server_code=None):
 
 
 def fingerprint(text):
-    """FNV-1a 32 of the leading message; lets the gateway keep a conversation on one replica."""
+    """FNV-1a 32 of a text. No request carries it, because it would tell what the prompt is."""
     h = 0x811C9DC5
     for byte in text.encode("utf-8"):
         h ^= byte
@@ -212,7 +212,6 @@ class Client:
         body = self._json(response, attempts)
         body["attempts"] = attempts
         return body
-
 
     def shared_hits(self, from_ms, to_ms, tenant_id=None):
         query = {"from_ms": int(from_ms), "to_ms": int(to_ms)}

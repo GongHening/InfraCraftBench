@@ -70,6 +70,13 @@ ends. Retries must therefore move on to another worker or to a different request
 (for example another grouping of the sids). `/healthz` and `/metrics` are not
 affected.
 
+On a slow path the relay holds every fetch response of one worker for 1.5 s, for
+all trainer nodes alike. The worker cannot notice this: its CPU share, its
+heartbeats, `/healthz` and `/metrics` are those of a healthy worker.
+
+The relay drops a response when the trainer has closed the connection before it
+can be sent. Such a response does not count as received (`measurements.md`).
+
 ## GET /metrics
 
 Prometheus text format 0.0.4. Required worker families: `metrics.md`.

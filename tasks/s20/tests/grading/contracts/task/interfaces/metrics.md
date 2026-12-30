@@ -39,7 +39,9 @@ including retries, under a non-standard label.
 
 * `wren_worker_up{worker=X}` reaches 0 when X is killed or frozen.
 * `wren_shard_reassignments_total{reason="worker_lost"}` increases after a worker
-  loss; `{reason="worker_slow"}` increases while a worker is
-  throttled and **stays unchanged in healthy runs**.
-* `wren_fallback_samples_total` is unchanged in healthy runs and increases when
-  trainers fall back.
+  loss; `{reason="worker_slow"}` increases while a worker is throttled or behind
+  a slow path and **stays unchanged in healthy runs**.
+* `wren_fallback_samples_total` includes every sample that a trainer consumes
+  without having received it from a worker, also during an outage of the
+  coordinator (`measurements.md`). It is unchanged in healthy runs and increases
+  when trainers fall back.

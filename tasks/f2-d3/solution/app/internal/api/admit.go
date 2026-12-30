@@ -6,7 +6,7 @@ import "sync/atomic"
 
 // admit counts the chat completion requests that are in flight and enforces the in-flight limit.
 // It is a bare compare-and-swap counter: deciding about the limit takes tens of microseconds and never waits for the engine,
-// the tokenizer or the device, so a burst of 512 concurrent requests is answered at once.
+// the tokenizer or the device, so a burst far above the limit is answered at once.
 type admit struct {
 	limit int64
 	n     atomic.Int64

@@ -1,7 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 //! Harborstone v0 storage bridge. RocksDB owns WAL recovery and atomic batches.
-//! This library intentionally exposes cumulative timing, inherited from v0's
-//! dashboard API. A slow device is not represented in the heartbeat path.
+//! The calls and their total time are counted for the dashboard.
 use std::ffi::{c_char, c_int, c_uchar, c_void, CStr};
 use std::ptr;
 use std::slice;
@@ -140,8 +139,6 @@ pub unsafe extern "C" fn s1_put_pair(handle: *mut c_void, key: *const u8, klen: 
     let start = Instant::now();
     let mut err = ptr::null_mut();
     rocksdb_write(engine.db, engine.write, batch, &mut err);
-    // The dashboard historically counted sync write duration as BOTH write
-    // and fsync duration. This is not per-IO read/write/flush instrumentation.
     engine.record(1, start);
     engine.record(2, start);
     rocksdb_writebatch_destroy(batch);

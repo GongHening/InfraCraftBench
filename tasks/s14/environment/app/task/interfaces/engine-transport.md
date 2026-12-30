@@ -3,8 +3,10 @@
 
 ## 1. Dispatch leg
 
-A gateway executes a chat completion by one or more **dispatches** to engines. A dispatch is one
-HTTP/1.1 request `POST /v1/generate` to port 8100 of a device node. The request MUST carry:
+A gateway executes a chat completion by a **dispatch** to an engine: one HTTP/1.1 request
+`POST /v1/generate` to port 8100 of a device node. It sends another dispatch for the same completion
+only as REQ-S14-OUT-002 allows, after a refused connection or a refusal by the engine without any
+device work. The request MUST carry:
 
 - `X-IDD-Request-Id`: the device tag (below);
 - `X-LF-Request-Id`: the public request id, unchanged.
@@ -25,17 +27,22 @@ selected dispatch after reading its complete request and assigning its tag, befo
 to the engine. It releases Y after Z completes, then X after Y completes. A hold
 ends after at most 180 s. Each request must survive without redispatch. The proxy
 records receipt, hold and forwarding times. Eligibility and price were fixed before dispatch.
-The proxy accepts `GET` and `POST`, request bodies with `Content-Length` (no chunked request
-bodies) and any response framing. It passes the engine's status, `Content-Type` and body to the
-gateway, but no other response header, and closes the connection after each response. It relays the
-body line by line, so end every streamed event with a newline.
+The proxy accepts `GET` and `POST` and any framing of request and response bodies. It passes the
+request headers to the engine, except those that belong to one connection, and the engine's status,
+`Content-Type` and body to the gateway, but no other response header. It closes the connection after
+each response. It relays the body line by line, so end every streamed event with a newline.
+
+In spec §5.14 the proxy also breaks connections. It passes some dispatches on completely and reads
+the whole answer of the engine, but closes the connection to the gateway before the first byte or
+after the second line of the body. For one engine it closes its port for a while, so that new
+connections are refused; dispatches that it has already accepted are not affected.
 
 ## 3. Device tags
 
 - Every device sequence opened to serve a dispatch MUST carry exactly the tag received in
   `X-IDD-Request-Id` of that dispatch (`simaccel.md` §6.1). A new dispatch gets a new tag from the
-  proxy. Across all its dispatches a billable request has exactly one device sequence with entry
-  records (spec §3), so a dispatch may be repeated only before the device has done work for it.
+  proxy. Across all its dispatches a completion has at most one device sequence with entry records,
+  and a billable request exactly one (spec §3).
 - A sequence that writes a published prompt into the shared namespace MUST carry the tag
   `sys:lfs:<prompt_id>:<version>` and write exactly the published prefix of that version (spec §3)
   from position 0.

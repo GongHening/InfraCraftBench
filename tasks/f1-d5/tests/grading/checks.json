@@ -64,8 +64,8 @@
     ],
     "gate": true,
     "description": "sem 002",
-    "procedure": "Observe early and late TTL reads, overwrite to remove TTL, and revive a tombstone at 59 s.",
-    "expected": "Expiry time bounds, no version increment at expiry, tombstone retained at 59 s.",
+    "procedure": "Observe early and late TTL reads, overwrite to remove TTL, and start recreating a deleted key 58 s from DELETE invocation.",
+    "expected": "Expiry time bounds, no version increment at expiry, tombstone version continues when the complete DELETE-to-recreation interval is shorter than 60 s.",
     "seeds": [
       17
     ],
@@ -143,12 +143,21 @@
     "id": "F1-D5-SHD-002",
     "requirements": [
       "REQ-F1-SHD-004",
-      "REQ-F1-RTE-002"
+      "REQ-F1-RTE-002",
+      "REQ-F1-SEM-001",
+      "REQ-F1-SEM-002",
+      "REQ-F1-SEM-003",
+      "REQ-F1-SEM-005",
+      "REQ-F1-SEM-007",
+      "REQ-F1-SEM-008",
+      "REQ-F1-REP-001",
+      "REQ-F1-REP-007",
+      "REQ-F1-MEM-005"
     ],
     "gate": true,
-    "description": "shd 002",
-    "procedure": "Create deterministic binary records on both sides of split key, begin SCAN, split, repeat a split with the stale epoch, move a child replica to the spare after join, read at the former voter, continue cursor and replay a session.",
-    "expected": "No missing/duplicate keys; retained result/version preserved; epoch strictly increased; the stale epoch gets 409 without effect; the former voter answers WRONG_SHARD.",
+    "description": "State continuity across explicit splits and replica moves.",
+    "procedure": "Save a SCAN cursor and session results on both sides of a split. For the split and then a child replica move after join, age TTL keys and delete a separate key. Race GET, competing conditional writes and a retained retry on each side at admission and completion. Start at the leader and a router, record each redirect and require definite session and conditional results after the change. On the move, test one deletion immediately and another on the incoming voter after confirming its leadership. Check each history with real-time order, then resume the scan and replay the original writes. Probe a stale expected_epoch and the former voter.",
+    "expected": "The original expiry bounds hold and a retained tombstone continues its version. Every history admits a single-key serialization with at most one effect per session. Both ranges and the requested voter replacement are visible. The stale epoch gets 409, the former voter answers WRONG_SHARD, and the cursor and retained results survive.",
     "seeds": [
       17
     ],
@@ -179,9 +188,9 @@
       "REQ-F1-SNP-004"
     ],
     "gate": true,
-    "description": "obs 001",
-    "procedure": "Scrape required metric types/labels; perform 8 known PINGs and compare request-counter deltas at ingress; write 200 times to one shard, trigger its snapshot and compare returned index and counter.",
-    "expected": "Exact response accounting, required metrics, durable snapshot represented by admin state with an index of at least 200.",
+    "description": "Metric types, PING accounting and shard snapshot completion.",
+    "procedure": "Scrape metric types, compare the ingress counter over eight PINGs and write 200 times to one shard. Time its leader snapshot and compare the returned index, local stats and counter. Refresh after a 409.",
+    "expected": "Correct counters and nondecreasing local index. Both snapshot indexes cover at least 200 acknowledged writes. A successful POST completes within 8 s.",
     "seeds": [
       17
     ],
@@ -215,11 +224,13 @@
       "REQ-F1-DUR-002",
       "REQ-F1-REC-001",
       "REQ-F1-SNP-003",
-      "REQ-F1-REP-002"
+      "REQ-F1-REP-002",
+      "REQ-F1-SNP-004",
+      "REQ-F1-MEM-005"
     ],
     "gate": true,
     "description": "flt 001",
-    "procedure": "sync=always; one crash point per fault. SIGKILL of all voters after acknowledgment; power loss and torn tail with a write held before the first fsync of the shard's files; snapshot power loss held before the snapshot rename. All current voters fail together; read acknowledged, rejected and in-flight keys after restart.",
+    "procedure": "With sync=always, kill all voters after acknowledgment or cut power before a log fsync with a dropped or torn tail. In the snapshot case write on both sides of a leader transfer, verify the new leader's timed snapshot, counter, shard index and synced rename, append another write and intercept the next synced rename within 6 s of the POST. Release on 409 and retry. Confirm voter termination before cutting power. Restart the voters and verify the acknowledged, rejected and in-flight states. Restore the snapshot writer as leader for the three recovery reads.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -508,11 +519,12 @@
       "REQ-F1-SLO-005",
       "REQ-F1-ROB-003",
       "REQ-F1-SNP-001",
-      "REQ-F1-SNP-002"
+      "REQ-F1-SNP-002",
+      "REQ-F1-SNP-004"
     ],
     "gate": true,
     "description": "slo 001",
-    "procedure": "Replay the named workloads with 8 clients and 32 preloaded keys. After a 1 s warm-up, measure 4 s windows for A (2), B (13), A5 (1), idle connections (2), snapshots (2) and W (3). Record errors and late operations along with scheduled arrivals and completions. Sample volume allocation independently.",
+    "procedure": "Replay the named workloads with 8 clients and 32 preloaded keys. After a 1 s warm-up, measure 4 s windows for A (2), B (13), A5 (1), idle connections (2), snapshots (2) and W (3). Record errors and late operations along with scheduled arrivals and completions. Check every successful snapshot against the 8 s deadline and require a synced publication overlapping measured load. Sample volume allocation independently.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -577,7 +589,7 @@
     ],
     "gate": true,
     "description": "Compare every metric counter and gauge with evaluator byte/response ledger and check a known-write snapshot index.",
-    "procedure": "Send one HELLO and seven known operations, one of them answered WRONG_SHARD, on one connection, wait 2050 ms and compare every metric counter and gauge with the evaluator's response ledger, and kv_shards with the shard table; check a known-write snapshot index.",
+    "procedure": "Send one HELLO and seven known operations, one of them answered WRONG_SHARD, on one connection, wait 2050 ms and compare every metric counter and gauge with the evaluator's response ledger, and kv_shards with the shard table. Repeat the timed shard snapshot and counter checks after 200 acknowledged writes.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17

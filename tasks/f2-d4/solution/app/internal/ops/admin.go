@@ -16,35 +16,40 @@ import (
 	"f2ref/internal/shared"
 )
 
-// flushTimeout is how long a flush may take before the answer is a 503: the card allows 5000 ms from the moment the request is
-// completely sent while the server is ready.
-const flushTimeout = 4500 * time.Millisecond
+const (
+	flushTimeout   = 4500 * time.Millisecond // the card allows 5000 ms from the moment the request is completely sent while the server is ready
+	figuresTimeout = time.Second             // a replica that does not say how it is within this time counts as down
+)
 
-// Admin serves the admin API of interfaces/admin.yaml (/healthz, /readyz and the KV flush) and GET /metrics of
-// interfaces/observability.md. It is a plain handler without state of its own: readiness and the flush belong to the engine.
+// Replicas is what the admin API needs from the fleet (implemented by fleet.Fleet).
+type Replicas interface {
+	Started() bool
+	BlockTokens() int // the size of a KV block; 0 before the first replica has started
+	Flush(ctx context.Context) (kvBlocksUsed int, err error)
+	Figures(ctx context.Context) (sum shared.Figures, up bool) // up: at least one replica has answered
+}
+
+// Admin serves the admin API of interfaces/admin.yaml (/healthz, /readyz, the KV view and flush) and GET /metrics of
+// interfaces/observability.md, each for the whole deployment. It is a plain handler without state of its own.
 type Admin struct {
-	flushPath    string // admin.prefix + "/kv/flush"
+	kvPath       string // admin.prefix + "/kv"
 	overloaded   string // errors.overloaded: the type of every 503
-	eng          shared.Engine
+	replicas     Replicas
 	m            *Metrics
 	ready        func() bool
 	log          *slog.Logger
 	flushTimeout time.Duration
 }
 
-// NewAdmin returns the admin handler. ready reports whether /readyz answers 200 (the caller: the model is loaded, the device is not
-// faulted and the server is not shutting down); nil means the engine's Loaded.
-func NewAdmin(p *params.Params, eng shared.Engine, m *Metrics, ready func() bool, log *slog.Logger) *Admin {
-	if ready == nil {
-		ready = eng.Loaded
-	}
+// NewAdmin returns the admin handler. ready reports whether /readyz answers 200.
+func NewAdmin(p *params.Params, replicas Replicas, m *Metrics, ready func() bool, log *slog.Logger) *Admin {
 	if log == nil {
-		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	return &Admin{
-		flushPath:    strings.TrimSuffix(p.Admin.Prefix, "/") + "/kv/flush",
+		kvPath:       strings.TrimSuffix(p.Admin.Prefix, "/") + "/kv",
 		overloaded:   p.Errors.Overloaded,
-		eng:          eng,
+		replicas:     replicas,
 		m:            m,
 		ready:        ready,
 		log:          log,
@@ -72,16 +77,17 @@ func (a *Admin) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/metrics":
 		if allowed(w, r, http.MethodGet, http.MethodHead) {
+			figures, _ := a.figures(r)
 			var b bytes.Buffer
-			a.m.Write(&b)
+			a.m.Write(&b, figures)
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 			w.Write(b.Bytes())
 		}
-	case "/internal/route":
-		a.routeState(w, r)
-	case strings.TrimSuffix(a.flushPath, "/flush"):
-		a.cacheView(w, r)
-	case a.flushPath:
+	case a.kvPath:
+		if allowed(w, r, http.MethodGet) {
+			a.view(w, r)
+		}
+	case a.kvPath + "/flush":
 		if allowed(w, r, http.MethodPost) {
 			a.flush(w)
 		}
@@ -90,37 +96,43 @@ func (a *Admin) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// flush releases every block that no request needs and answers with the number of blocks still held. While the engine has not
-// started, or when it does not answer within flushTimeout, the answer is a 503 (admin.yaml: while the server is not ready it MAY).
+func (a *Admin) figures(r *http.Request) (shared.Figures, bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), figuresTimeout)
+	defer cancel()
+	return a.replicas.Figures(ctx)
+}
+
+// view answers with the blocks that the prefix caches of the replicas hold, all blocks, and the size of a block once it is known.
+func (a *Admin) view(w http.ResponseWriter, r *http.Request) {
+	figures, up := a.figures(r)
+	if !up {
+		a.unavailable(w, "no replica is up")
+		return
+	}
+	view := map[string]int{"prefix_cache_blocks": figures.CacheBlocks, "kv_blocks_used": figures.KVBlocksUsed}
+	if n := a.replicas.BlockTokens(); n > 0 {
+		view["block_tokens"] = n
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// flush releases every block that no request needs and answers with the number of blocks still held. While no replica has a model, or
+// when one does not answer within flushTimeout, the answer is a 503 (admin.yaml: while the server is not ready it MAY).
 func (a *Admin) flush(w http.ResponseWriter) {
-	if !a.eng.Started() {
+	if !a.replicas.Started() {
 		a.unavailable(w, "model not loaded yet")
 		return
 	}
-	// The engine is asked on a context of its own: a client that goes away must not leave the flush half done.
+	// The replicas are asked on a context of its own: a client that goes away must not leave the flush half done.
 	ctx, cancel := context.WithTimeout(context.Background(), a.flushTimeout)
 	defer cancel()
-	type result struct {
-		used int
-		err  error
+	used, err := a.replicas.Flush(ctx)
+	if err != nil {
+		a.log.Warn("kv flush failed", "error", err.Error())
+		a.unavailable(w, "the flush did not complete")
+		return
 	}
-	done := make(chan result, 1)
-	go func() {
-		used, err := a.eng.Flush(ctx)
-		done <- result{used, err}
-	}()
-	select {
-	case res := <-done:
-		if res.err != nil {
-			a.log.Warn("kv flush failed", "error", res.err.Error())
-			a.unavailable(w, "flush failed: "+res.err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]int{"kv_blocks_used": res.used})
-	case <-ctx.Done():
-		a.log.Warn("kv flush timed out", "timeout_ms", a.flushTimeout.Milliseconds())
-		a.unavailable(w, "flush did not complete in time")
-	}
+	writeJSON(w, http.StatusOK, map[string]int{"kv_blocks_used": used})
 }
 
 func (a *Admin) unavailable(w http.ResponseWriter, msg string) {

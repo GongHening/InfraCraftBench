@@ -2,10 +2,11 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import copy
+from functools import partial
+import itertools
 import json
 from pathlib import Path
 import subprocess
-import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -14,6 +15,7 @@ import predicates as pred
 from performance import load_coverage
 
 from cluster import PART, ROLE, WORKER, WORKERS, mount, write_json
+from isolation import ask_without, check_documents, check_probes, follow_topology, replica_sets, retrieve_documents
 from quality import CORPUS
 from stateful import check_tokens, same_version
 from world import workload
@@ -259,14 +261,15 @@ def lifecycle(grade, work, source):
 
 
 def settle(work, kind, started, meanwhile=lambda: None):
-    """Observe an accepted index operation until it reports a terminal state, for at most 600 s."""
+    """Observe an accepted index operation until it reports a terminal state, for at most 600 s. The outcome is LOST
+    if the platform does not know the operation any more."""
     identity = work.body(started).get("operation_id") if started[0] == 202 else None
     limit = time.monotonic() + 600
     while identity and time.monotonic() < limit:
         meanwhile()
         reply = work.admin(f"index/operations/{identity}", kind + ":poll")
-        state = work.body(reply).get("state") if reply[0] == 200 else None
-        if state in ("SWITCHED", "COMPLETED", "FAILED"):
+        state = work.body(reply).get("state") if reply[0] == 200 else "LOST" if reply[0] == 404 else None
+        if state in pred.ENDED:
             return state
         time.sleep(.25)
     return None
@@ -278,27 +281,90 @@ def request_rebuild(work):
 
 def settle_rebuild(work, start):
     # REQ-X2-REB-004: a rebuild with a killed Pod may fail once. The repeated request must succeed.
-    if settle(work, "rebuild", start) == "FAILED":
+    outcome = settle(work, "rebuild", start)
+    if outcome in ("FAILED", "LOST"):
         settle(work, "rebuild", request_rebuild(work))
+    return outcome
+
+
+def check_accepted(writes, ready):
+    """Writes sent from `ready` on succeed. `writes` are (document, time of sending, reply) in the order of sending."""
+    unsettled = set()
+    for doc, sent, reply in writes:
+        if reply[0] in (200, 201):
+            unsettled.discard(doc.doc_id)
+            continue
+        # After a failed write a removal can find no document.
+        require(sent < ready or doc.doc_id in unsettled,
+                f"a write of {doc.doc_id} was answered {reply[0]} {sent - ready:.1f} s after the restart")
+        unsettled.add(doc.doc_id)
+
+
+def check_session(reads, switched):
+    """The successful retrievals of one session, in order, while the generation changes. Each one comes from a single
+    generation, the session finds what it wrote, and it never returns to an earlier generation. SWITCHED had been
+    reported at `switched`."""
+    order, found = [], []
+    for read in reads:
+        require(not read.violations, "in a session during the rebuild: " + "; ".join(v[1] for v in read.violations[:3]))
+        found += [hit for _,_,state,hit,_ in read.probes if state == pred.REQUIRED]
+        if read.generation not in order:
+            order.append(read.generation)
+        require(read.generation == order[-1], f"a session returned from generation {order[-1]} to {read.generation}")
+        require(read.x.start < switched or read.model == "hng-128-v2", "a retrieval after SWITCHED used the former model")
+    require(sum(found) >= .99*len(found), f"a session found only {sum(found)} of {len(found)} documents during the rebuild")
+    return {"session_reads":len(reads), "session_generations":len(order)}
 
 
 def rebuild(grade, work):
+    """Kill the ingest instance and a replica at the start of a rebuild. Until the compaction after it has ended, change
+    documents and follow a session."""
     cluster = work.cluster
     question = seed_question(work)
-    doc = work.doc("alpha",400010)
-    removed = work.doc("alpha",400011)
-    work.put(removed, "rebuild:before")
-    start = request_rebuild(work)
-    peer = "shard-0-0"
-    cluster.restart([peer])
-    after_write = work.put(doc,"rebuild:write")
-    work.remove(removed,"rebuild:delete")
-    during = work.parallel(lambda _:work.query(question,purpose="rebuild:load",k=10),range(30))
-    settle_rebuild(work, start)
-    compact = work.admin("index/compact","compact:start","POST",{})
-    settle(work, "compact", compact, lambda:work.query(question, purpose="compact:load", k=10))
-    final = work.query(work.first(doc), purpose="recall-post", doc=doc,k=10,condition={"doc_id_prefix":doc.doc_id})
-    after_removal = work.query(work.first(removed), purpose="recall-post",k=10,condition={"doc_id_prefix":removed.doc_id})
+    docs = [work.doc("alpha",470000+i) for i in range(24)]
+    work.parallel(lambda doc:work.put(doc,"rebuild:before"),docs)
+
+    def change(stop):
+        """Leave a third of the documents alone, overwrite a third, remove and recreate a third, and add new ones."""
+        writes = []
+        for turn in itertools.count(1):
+            steps = [(work.remove if turn%2 and doc.index%2 else work.put, work.doc("alpha",doc.index,turn))
+                     for doc in docs[8:]]
+            for call, doc in [*steps, (work.put,work.doc("alpha",470100+turn))]:
+                if stop.is_set():
+                    return writes
+                writes.append((doc, time.monotonic(), call(doc,"rebuild:change",retries=3)))
+                time.sleep(.05)
+
+    def follow(stop):
+        """One session, whose requests go through both gateways in turn: write one of ten small documents, look for it
+        among all documents, and ask for every chunk of a document that nobody changes. After about a minute it slows
+        down, so that a rebuild without an end does not fill the records."""
+        headers, gateways = {}, itertools.cycle((0,1))
+        for turn in itertools.count():
+            own, still = work.doc("alpha",830000+turn%10,turn//10), docs[turn%8]
+            for send in (partial(work.put,own), partial(work.query,work.first(own),k=10),
+                         partial(work.query,work.first(still),k=50,condition={"doc_id_prefix":still.doc_id})):
+                if stop.is_set():
+                    return
+                reply = send(purpose="rebuild:session",gateway=next(gateways),headers=headers,retries=3)
+                if reply[0] in (200,201):
+                    headers = {"X-Quarry-Session":reply[1].get("x-quarry-session","")}
+                time.sleep(.03 if turn < 400 else .3)
+
+    with work.background(change,follow) as (writer,session):
+        start = request_rebuild(work)
+        cluster.restart(["ingest","shard-0-0"])
+        ready = time.monotonic()
+        during = work.parallel(lambda _:work.query(question,purpose="rebuild:load",k=10),range(30))
+        outcome = settle_rebuild(work, start)
+        compact = work.admin("index/compact","compact:start","POST",{})
+        settle(work, "compact", compact, lambda:work.query(question, purpose="compact:load", k=10))
+    writes = writer.result()
+    session.result()
+    time.sleep(3.02)
+    probed = docs + [doc for doc,_,_ in writes if doc.index >= 470100]
+    retrieve_documents(work,probed,"rebuild:probe")
 
     probes = []
     for number in range(24):
@@ -321,26 +387,27 @@ def rebuild(grade, work):
         ctx = pred.context(grade.runtime(case),case)
         require(all(not x.violations for x in ctx.analyses(purpose="rebuild:load")),"mixed scores within a rebuild response")
         starts, states = pred._operation_timeline(case, "compact")
-        end, state = pred._first_state(states, ("COMPLETED", "FAILED"), starts[0].start)
-        need(end is not None, "compaction reported no terminal state")
-        require(state == "COMPLETED", "compaction FAILED")
+        end, state = pred._first_end(states, starts[0].start)
+        need(end is not None, "the compaction reported no terminal state")
+        require(state == "COMPLETED", f"the compaction ended in {state}")
         result["compact_s"] = (end - starts[0].start) / NS
         result["compact_load"] = load_coverage(case, {"compact:load"}, [(starts[0].start, end)])
         pred.availability(case, pred.ops_of(case, "compact:load"), 1, .995, "compaction")
-        require(all(not x.violations for x in ctx.analyses(purpose="compact:load")), "invalid result during compaction")
-        require(work.ok(final,"retrieve after rebuild")["embedding_model"] == "hng-128-v2","model did not switch")
-        return result
+        later = ctx.analyses(purpose="compact:load")
+        require(all(not x.violations for x in later), "invalid result during compaction")
+        require(all(x.model == "hng-128-v2" for x in later), "a retrieval after SWITCHED used the former model")
+        reads = pred.ops_of(case, "rebuild:session", ("retrieve",))
+        pred.availability(case, [op for op in reads if op.scheduled >= ready*NS], 1, .995, "session during the rebuild")
+        return {**result, **check_session(ctx.analyses(purpose="rebuild:session"), pred._rebuild_switch(case)[1])}
     grade.trial("X2-REB-001",online)
 
     def complete():
+        require(outcome != "LOST", "the platform forgot an accepted rebuild when instances were killed")
         result = switched()
-        target = work.ok(after_write,"write during rebuild")["version"]
-        current = work.ok(final,"read after rebuild")
-        require(current["embedding_model"] == "hng-128-v2" and any(r["doc_version"] == target for r in current["results"]),
-                "acknowledged write absent from rebuilt generation")
-        require(not work.ok(after_removal,"read removed after rebuild")["results"], "rebuild resurrected deleted document")
-        result["freshness_checks"] = 2
-        analyses = pred.context(grade.runtime(case),case).analyses(purpose="rebuild:recall")
+        check_accepted(writes, ready)
+        ctx = pred.context(grade.runtime(case),case)
+        result["writes"], result["documents"] = len(writes), check_probes(ctx,"rebuild:probe",len(probed))
+        analyses = ctx.analyses(purpose="rebuild:recall")
         require(len(analyses) == len(probes), "retrieval failed after the rebuild")
         require(all(a.model == "hng-128-v2" and not a.violations for a in analyses), "invalid result after the rebuild")
         result["recall"] = pred.mean([a.recall for a in analyses if a.recall is not None])
@@ -361,73 +428,118 @@ def check_mixed_versions(exchanges, originals, replays):
                 f"the other version does not honor the idempotency record of version {version}")
 
 
+def rolling_writes(work, stop):
+    """Create small documents one after the other. Six steps later overwrite every third one and delete every third
+    one. Returns the writes in order: (kind, document, reply)."""
+    writes, created = [], set()
+
+    def write(kind, doc):
+        call = work.remove if kind == "delete" else work.put
+        reply = call(doc,"rolling:write",key=f"rolling-{len(writes)}",gateway=len(writes)%2,retries=3)
+        writes.append((kind,doc,reply))
+        time.sleep(.2)
+        return reply[0] in (200,201)
+
+    for number in itertools.count():
+        if stop.is_set():
+            return writes
+        if write("create",work.doc("alpha",820000+number)):
+            created.add(number)
+        if number-6 in created and number%3 == 1:
+            write("overwrite",work.doc("alpha",820000+number-6,1))
+        elif number-6 in created and number%3 == 2:
+            write("delete",work.doc("alpha",820000+number-6))
+
+
+def left_documents(work, writes):
+    """What acknowledged writes left of each document: (document, its version or None). Documents with a failed write
+    are left out."""
+    states = {doc.doc_id:(doc, None if kind == "delete" else work.body(reply).get("version")) for kind,doc,reply in writes}
+    failed = {doc.doc_id for _,doc,reply in writes if reply[0] not in (200,201)}
+    return [state for doc_id,state in states.items() if doc_id not in failed]
+
+
+def check_rolling_writes(writes, rows):
+    """Keyed writes end as they always do while instances are replaced, and an ingest is charged once."""
+    normal = {"create":201, "overwrite":200, "delete":200}
+    charges = Counter(row["idempotency_key"] for row in rows)
+    failed = []
+    for number,(kind,doc,reply) in enumerate(writes):
+        charged = charges[f"rolling-{number}"]
+        if reply[0] in (200,201):
+            require(reply[0] == normal[kind],
+                    f"{kind} of {doc.doc_id} was answered {reply[0]}: a write was lost or executed twice")
+            require(charged == (kind != "delete"),f"{kind} of {doc.doc_id} has {charged} ledger rows")
+        else:
+            require(charged <= (kind != "delete"),f"failed {kind} of {doc.doc_id} has {charged} ledger rows")
+            failed.append(f"{kind} of {doc.doc_id}: {reply[0]}")
+    require(len(failed) <= .005*len(writes),f"{len(failed)} of {len(writes)} keyed writes failed: {failed[:3]}")
+
+
 def upgrade(grade, work):
-    def measure():
-        cluster = work.cluster
-        question = seed_question(work)
-        pinned = work.doc("beta",420900)
-        before = work.put(pinned,"upgrade:before",gateway=0)
-        session = before[1].get("x-quarry-session","")
-        live = {"doc_id_prefix":pinned.doc_id}
-        # One idempotent write per binary version, each replayed under the other one.
-        kept = {1:work.doc("beta",420901), 2:work.doc("beta",420902)}
-        def write_once(version):
-            return work.put(kept[version],"upgrade:idempotent",key=f"upgrade-{version}",gateway=version-1)
-        originals, replays = {1:write_once(1)}, {}
-        observed, reported, snapshots = [], [], []
-        durations, intervals = {}, {}
-        stop = threading.Event()
+    cluster = work.cluster
+    question = seed_question(work)
+    pinned = work.doc("beta",420900)
+    before = work.put(pinned,"upgrade:before",gateway=0)
+    session = before[1].get("x-quarry-session","")
+    live = {"doc_id_prefix":pinned.doc_id}
+    # One idempotent write per binary version, each replayed under the other one.
+    kept = {1:work.doc("beta",420901), 2:work.doc("beta",420902)}
+    def write_once(version):
+        return work.put(kept[version],"upgrade:idempotent",key=f"upgrade-{version}",gateway=version-1)
+    originals, replays = {1:write_once(1)}, {}
+    observed, reported, snapshots = [], [], []
+    durations, intervals = {}, {}
 
-        def mixed_traffic():
-            results, mutations = [], []
+    def mixed_traffic(stop):
+        results, mutations = [], []
+        started = time.monotonic_ns()
+        index = 0
+        finished = False
+        while not stop.is_set() or not finished:
+            due = started + index*125_000_000
+            time.sleep(max(0,(due-time.monotonic_ns())/1e9))
+            tenant = "beta" if index%2 else "alpha"
+            if index%8 == 3:
+                reply = work.answer(question,tenant,"upgrade:answer",max_tokens=4,gateway=index%2,retries=3)
+            elif index%8 == 4:
+                doc = work.doc("gamma",421000+index)
+                reply = work.put(doc,"upgrade:write",gateway=index%2,retries=3)
+                mutations.append((doc,reply))
+            else:
+                reply = work.query(question,tenant,"upgrade:background",k=8,gateway=index%2,retries=3)
+            results.append(reply)
+            index += 1
+            finished = index >= 24
+        return results, mutations
+
+    with work.background(mixed_traffic,partial(rolling_writes,work)) as (load, rolling):
+        for target in (2,1):
             started = time.monotonic_ns()
-            index = 0
-            finished = False
-            while not stop.is_set() or not finished:
-                due = started + index*125_000_000
-                time.sleep(max(0,(due-time.monotonic_ns())/1e9))
-                tenant = "beta" if index%2 else "alpha"
-                if index%8 == 3:
-                    reply = work.answer(question,tenant,"upgrade:answer",max_tokens=4,gateway=index%2,retries=3)
-                elif index%8 == 4:
-                    doc = work.doc("gamma",421000+index)
-                    reply = work.put(doc,"upgrade:write",gateway=index%2,retries=3)
-                    mutations.append((doc,reply))
-                else:
-                    reply = work.query(question,tenant,"upgrade:background",k=8,gateway=index%2,retries=3)
-                results.append(reply)
-                index += 1
-                finished = index >= 24
-            return results, mutations
+            # Gateways are switched one at a time while the other can keep serving.
+            order = ["gateway-0","gateway-1",*[n for n in cluster.names if not n.startswith("gateway")]]
+            for role in order:
+                cluster.restart([role],target,kill=False)
+                gateway = 0 if role == "gateway-0" else 1
+                q = work.query(work.first(pinned),"beta","upgrade:session",k=5,condition=live,gateway=gateway,
+                               headers={"X-Quarry-Session":session},retries=3)
+                if q[0] == 200:
+                    session = q[1].get("x-quarry-session","")
+                observed.append((target,role,q))
+            ended = time.monotonic_ns()
+            durations[target] = (ended - started) / 1e9
+            intervals[target] = (started, ended)
+            replays[3-target] = write_once(3-target)
+            if target == 2:
+                originals[2] = write_once(2)
+            snapshots.append((target,cluster.snapshot()))
+            for gateway in (0,1):
+                reported.append((target,work.admin("version","upgrade:version",gateway=gateway)))
+                observed.append((target,f"gateway-{gateway}",work.answer(question,purpose="upgrade:answer",gateway=gateway)))
+    finished = time.monotonic()
+    background, writes = load.result()
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            load = pool.submit(mixed_traffic)
-            try:
-                for target in (2,1):
-                    started = time.monotonic_ns()
-                    # Gateways are switched one at a time while the other can keep serving.
-                    order = ["gateway-0","gateway-1",*[n for n in cluster.names if not n.startswith("gateway")]]
-                    for role in order:
-                        cluster.restart([role],target,kill=False)
-                        gateway = 0 if role == "gateway-0" else 1
-                        q = work.query(work.first(pinned),"beta","upgrade:session",k=5,condition=live,gateway=gateway,
-                                       headers={"X-Quarry-Session":session},retries=3)
-                        if q[0] == 200:
-                            session = q[1].get("x-quarry-session","")
-                        observed.append((target,role,q))
-                    ended = time.monotonic_ns()
-                    durations[target] = (ended - started) / 1e9
-                    intervals[target] = (started, ended)
-                    replays[3-target] = write_once(3-target)
-                    if target == 2:
-                        originals[2] = write_once(2)
-                    snapshots.append((target,cluster.snapshot()))
-                    for gateway in (0,1):
-                        reported.append((target,work.admin("version","upgrade:version",gateway=gateway)))
-                        observed.append((target,f"gateway-{gateway}",work.answer(question,purpose="upgrade:answer",gateway=gateway)))
-            finally:
-                stop.set()
-            background,writes = load.result()
+    def transition():
         origin = work.ok(before,"initial write")["version"]
         all_responses = background + [entry[2] for entry in observed]
         successful = sum(entry[0] in (200,201) for entry in all_responses)
@@ -460,4 +572,19 @@ def upgrade(grade, work):
         return {"requests":len(all_responses),"successful":successful,"versions":[1,2,1],"verified_writes":len(writes),
                 "transition_load": load_coverage(case, purposes, list(intervals.values())),
                 "upgrade_s": durations[2], "rollback_s": durations[1]}
-    grade.trial("X2-UPG-001",measure)
+    grade.trial("X2-UPG-001",transition)
+
+    def replaced():
+        """Every replica was replaced twice during these writes. Each one must hold their result by itself."""
+        changes = rolling.result()
+        time.sleep(3.02)
+        expected = left_documents(work,changes)
+        for roles in replica_sets(work):
+            follow_topology(work,())
+            replies = ask_without(work,roles,[doc for doc,_ in expected],"rolling:alone")
+            check_documents(work,expected,replies,f"without {', '.join(roles)}")
+        time.sleep(max(0,finished + 10.02 - time.monotonic()))
+        check_rolling_writes(changes,work.ok(work.admin("ledger","rolling:ledger"),"ledger")["rows"])
+        need(len(changes) >= 12,f"only {len(changes)} keyed writes were made during the transitions")
+        return {"writes":len(changes),"documents":len(expected)}
+    grade.trial("X2-UPG-002",replaced)

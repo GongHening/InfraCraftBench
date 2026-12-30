@@ -54,6 +54,13 @@ the document's packed sequence `encode(N)[0:2048] ++ [EOS]`; the counts plus
 worker's `reason` is `TOKENIZER_MISMATCH` when its tokenizer identity (vocab
 digest, normalization id or manifest digest) differs from the coordinator's.
 
+`slow` describes the effect on trainers. A worker is `slow` while its CPU is
+throttled, and also while its fetch responses reach the trainers late although
+the worker itself looks healthy. It is `up` again when neither holds any more.
+Trainers that are short of CPU themselves receive every response late. This is
+no evidence against any worker: all of them stay `up`. `measurements.md` states
+what is observed and when.
+
 ## GET /v1/events?after=<seq>
 
 `200 {"events":[{"seq":n,"at_unix_ms":t,"kind":K,"worker":id|null,"source":i|null,

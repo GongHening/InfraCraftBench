@@ -1,19 +1,17 @@
 """Independent release oracle: synthetic content, v1/v2 manifests and Merkle roots.
 
 This is evaluator code written from the interface cards; it never imports the
-submission. Content construction matches base/task/workload/generate.py but the
+submission. Content construction matches task/workload/generate.py but the
 keys are evaluator secrets.
 """
 import hashlib
 import json
-import os
 import re
 import struct
 
 from common import CHUNK, canonical
 
 LABEL = b"bramble-s9-content-v1"
-HERE = os.path.dirname(os.path.abspath(__file__))
 HEX64 = re.compile(r"[0-9a-f]{64}")
 MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
@@ -23,7 +21,8 @@ FILE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
 def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
-# Copied from base/task/workload/releases.json (local scope); asserted at import.
+
+# The local releases of task/workload/releases.json.
 LOCAL_LAYOUT = {
     "r0": [("config.json", 611), ("layers-00.bin", 6291579)],
     "r1": [("config.json", 777), ("layers-00.bin", 8388608), ("layers-01.bin", 8388607)],
@@ -31,10 +30,6 @@ LOCAL_LAYOUT = {
            ("layers-02.bin", 7340035), ("tok_embeddings.bin", 18874373)],
     "r3": [("config.json", 333), ("layers-00.bin", 5242880)],
 }
-GRADED_LAYOUT = [("config.json", 1413)] + [("layers-{:02d}.bin".format(i), 134217728) for i in range(14)] + \
-    [("tok_embeddings.bin", 2415919104)]
-GRADED_TOTAL = 4294968709
-assert sum(size for _, size in GRADED_LAYOUT) == GRADED_TOTAL
 
 
 def derive_key(*parts):

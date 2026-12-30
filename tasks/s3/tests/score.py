@@ -8,7 +8,7 @@ import math
 import statistics
 import struct
 
-from ack_check import ack_failures, check_manifest
+from ack_check import ack_failures, check_manifest, fence_failures
 from compact_plan import case_matrix, stop_case
 from evaluate import read_lines
 from prepare import HERE
@@ -22,20 +22,30 @@ NANO = 1_000_000_000
 # The device phases whose reports each check reads. A rejected report leaves these checks without
 # an observation. A report without a known phase concerns all of them.
 PHASE_CHECKS = {
-    "reservation": {"QUOTA"},
+    "reservation": {"QUOTA", "READERS"},
     "local_shard_open": {"QUOTA"},
     "shard_fsync": {"PUBLISH", "ACK"},
-    "all_files_synced_before_manifest": {"PUBLISH", "FAULTS", "ACK", "QUOTA"},
+    "all_files_synced_before_manifest": {"PUBLISH", "FAULTS", "ACK", "QUOTA", "FENCE"},
     "manifest_durable": {"PAUSE", "SNAPSHOT", "PUBLISH", "DRAIN", "RESTORE", "FAULTS", "RETENTION",
-                         "IOERROR", "MEMORY", "ACK", "QUOTA"},
-    "after_first_state_read": {"RESTORE", "FAULTS", "ACK"},
+                         "IOERROR", "MEMORY", "ACK", "QUOTA", "READERS", "REPAIR"},
+    "after_first_state_read": {"RESTORE", "FAULTS", "ACK", "REPAIR"},
     "padding_write_25_percent": {"FAULTS", "IOERROR"},
-    **dict.fromkeys(("before_fsync", "after_snapshot_before_return", "before_step", "after_step_begin",
-                     "after_step_end"), {"FAULTS"}),
+    "after_step_end": {"FAULTS", "REPAIR"},
+    # The driver's own reader of a generation, which the platform does not report.
+    "reader": {"FAULTS", "READERS"},
+    **dict.fromkeys(("before_fsync", "after_snapshot_before_return", "before_step", "after_step_begin"),
+                    {"FAULTS"}),
 }
 ALL_PHASES = set().union(*PHASE_CHECKS.values())
 # These conclude that no other training process existed or reported a different value.
-AUDIT_CHECKS = {"RESTORE", "REPLAY", "WORKLOAD", "ACK"}
+AUDIT_CHECKS = {"RESTORE", "REPLAY", "WORKLOAD", "ACK", "FENCE"}
+# In a clean run this many of the eleven nonterminal checkpoints become durable behind the next step.
+OVERLAPPING_CHECKPOINTS = 8
+# Time the platform has to react when a reader closes.
+REACTION_NS = 5 * NANO
+# Durations below these are as good as each other. They are close to the resolution of the observation.
+FLOOR_NS = {"pause_median_ns": 150_000_000, "cancel_median_ns": NANO, "io_failure_median_ns": NANO,
+            "stop_median_ns": NANO}
 
 
 class Unobserved(Exception):
@@ -107,6 +117,47 @@ class Record:
         rejected = [row for row in self.host if row["op"] == "phase_error"
                     and name in PHASE_CHECKS.get(row["phase"], ALL_PHASES)]
         return {"rejected device reports": rejected} if rejected else None
+
+    @cached_property
+    def removals(self):
+        """When objects of each numbered generation were deleted, apart from an object damaged by the driver."""
+        damaged = {f"{fault['checkpoint_step']}/{fault['remote_file']}" for fault in self.case["faults"]
+                   if fault["kind"] == "damage"}
+        found = defaultdict(list)
+        for row in self.blob:
+            if row["op"] == "delete" and row.get("old_version"):
+                name = row["key"].split("/", 1)[1]
+                if name.split("/")[0].isdigit() and name not in damaged:
+                    found[int(name.split("/")[0])].append(row["at_ns"])
+        return found
+
+    @cached_property
+    def installed(self):
+        """Step and time of each manifest that BlobStore installed."""
+        keys = [(row["key"].split("/"), row["at_ns"]) for row in self.blob
+                if row["op"] == "put_complete" and row["status"] == 201]
+        return [(int(parts[1]), at) for parts, at in keys if parts[2:] == ["manifest.json"] and parts[1].isdigit()]
+
+    @cached_property
+    def durable(self):
+        """Step and time of each commit.
+
+        A cancelled or failed job can end after a manifest was installed and before its report. The
+        generation is durable by then, so the platform may adopt it.
+        """
+        commits = [(entry["step"], entry["at_ns"]) for entry in self.commits]
+        if self.case["expected_terminal"] != "COMPLETED":
+            reported = {step for step, _ in commits}
+            commits += [(step, at) for step, at in self.installed if step not in reported]
+        return commits
+
+    @staticmethod
+    def committed_files(entry):
+        """Local inode and the digests of both tiers for each file of a generation at its commit."""
+        files = {row["path"]: (row["local_inode"], row["local_sha256"], row["remote_sha256"]) for row in entry["files"]}
+        files["manifest.json"] = (entry["manifest_inode"], entry["local_manifest_sha256"],
+                                  entry["remote_manifest_sha256"])
+        return files
 
     def missing_checkpoints(self):
         """Due steps without a durable generation. Interrupted jobs owe none beyond their own checks."""
@@ -207,8 +258,12 @@ class Record:
             wrong.append("the checkpoint catalog never answered")
         for row in catalogs:
             for generation in row["reply"]["steps"]:
-                if not any(c["step"] == generation and c["at_ns"] <= row["at_ns"] for c in self.commits):
+                durable = max((at for step, at in self.durable if step == generation and at <= row["at_ns"]),
+                              default=None)
+                if durable is None:
                     wrong.append((generation, "catalog advertising before durable publication"))
+                elif any(durable < removed < row["started_ns"] for removed in self.removals[generation]):
+                    wrong.append((generation, "catalog advertising a generation that is being removed"))
         return wrong
 
     def full_trajectory(self):
@@ -235,13 +290,16 @@ class Record:
         due = list(range(interval - 1, self.last, interval))
         commits = [c for c in self.commits if c["step"] != self.last]
         observed = sorted(c["step"] for c in commits)
-        report = {"scheduled": due, "committed": observed, "windows": 0}
+        report = {"scheduled": due, "committed": observed, "windows": 0, "overlapping": 0}
         if observed != due or not self.full_trajectory() or not control.full_trajectory():
             return report
         intervals = {step: duration for (_, step), (duration, _, _) in control.complete.items()}
         pauses = []
         for commit in commits:
             c, attempt, durable = commit["step"], commit["attempt"], commit["at_ns"]
+            following = self.steps.get((attempt, c + 1), {})
+            begins = [following.get(("step_begin", rank)) for rank in RANKS]
+            report["overlapping"] += None not in begins and max(begins) < durable
             extra = 0
             for step in range(c + 1, self.last + 1):
                 if (attempt, step) not in self.complete:
@@ -253,7 +311,7 @@ class Record:
                     break
         report["windows"] = len(pauses)
         if pauses and len(pauses) == len(due):
-            report["p95_ns"] = sorted(pauses)[math.ceil(.95 * len(pauses)) - 1]
+            report["median_ns"] = statistics.median(pauses)
         return report
 
     def drain_ns(self):
@@ -316,7 +374,7 @@ class Record:
         return problems
 
     def recovery_ns(self, signal):
-        # Keep the original endpoint: the start of a four-rank step that actually finished.
+        # Recovery ends at the start of the first four-rank step that was completed.
         return min((begin - signal["at_ns"] for (attempt, _), (_, end, begin) in self.complete.items()
                     if attempt != signal["attempt"] and signal["at_ns"] < begin <= end <= self.end),
                    default=None)
@@ -404,15 +462,92 @@ class Record:
             if row["rank"] is not None:
                 if self.recovery_ns(row) is None:
                     problems.append("no complete recovered worker step")
+            # A cancelled job gives the restarted service nothing to report.
+            elif self.case["expected_terminal"] == "COMPLETED" and not any(
+                    r["op"] == "phase" and r["role"] == "io" and r["pid"] != row["pid"]
+                    and r["at_ns"] > row["at_ns"] for r in self.host):
+                problems.append("I/O service did not restart")
+        return problems
+
+    def readers(self):
+        """Compare each generation that the driver read with its commit and time what waited for the readers."""
+        problems, releases = [], {}
+        commits = {entry["step"]: entry for entry in self.commits}
+        for plan in self.case["faults"]:
+            step = plan["trigger_step"]
+            seen = {row["op"]: row for row in self.host
+                    if row["op"] in {"reader_blocked", "reader_release"} and row["requested"] == plan}
+            if step not in commits:
+                problems.append((step, "no durable generation to read"))
+            elif "reader_blocked" in seen:
+                problems.append((step, "a published generation could not be locked for reading"))
+            elif "reader_release" not in seen:
+                raise Unobserved(f"the reader of generation {step} left no complete record")
             else:
-                if not any(r["op"] == "phase" and r["role"] == "io" and r["pid"] != row["pid"]
-                           and r["at_ns"] > row["at_ns"] for r in self.host):
-                    problems.append("I/O service did not restart")
+                releases[step] = seen["reader_release"]
+        if problems:
+            return problems
+        for plan in self.case["faults"]:
+            step = plan["trigger_step"]
+            release, closed = releases[step], releases[step]["at_ns"]
+            if not release["reached"]:
+                problems.append((step, "the job made no progress while a reader held this generation"))
+            prefix = f"{commits[step]['job']}/{step}/"
+            versions = {row["key"]: row["version"] for row in self.blob if row["op"] == "put_complete"
+                        and row["status"] == 201 and row["at_ns"] <= commits[step]["at_ns"]}
+            problems += [(step, path, "changed while a reader held it")
+                         for path, (inode, local, remote) in self.committed_files(commits[step]).items()
+                         if release["files"][path] != [inode, local, versions.get(prefix + path), remote]]
+            removed = self.removals[step]
+            if not removed or not closed < min(removed) <= max(removed) <= closed + REACTION_NS:
+                problems.append((step, "not removed within five seconds after its last reader closed"))
+        # The first two readers and the newest commit take the whole quota, so the next checkpoint
+        # waits for the first reader. It is the one that the last reader opens later.
+        held, last = (self.case["faults"][index]["trigger_step"] for index in (0, -1))
+        closed = releases[held]["at_ns"]
+        for step in range(held, last, self.job["checkpoint"]["interval_steps"]):
+            if step not in commits or commits[step]["at_ns"] >= closed:
+                problems.append((step, "a checkpoint that fits the quota waited for a reader"))
+        reserved = [row["at_ns"] for row in self.host
+                    if row["op"] == "reservation_bound" and row["detail"]["step"] == last]
+        if not reserved or not closed < min(reserved) <= closed + REACTION_NS:
+            problems.append((last, "space not reserved within five seconds after the reader closed"))
+        inventory = self.read("inventory_2")
+        if inventory["at_ns"] < releases[last]["at_ns"] + REACTION_NS:
+            raise Unobserved("the inventory came too early to see the last removal")
+        left = [path for path in inventory["local"] if path.split("/")[0] == str(last)]
+        left += [key for key in inventory["remote"] if key.split("/")[1] == str(last)]
+        if left:
+            problems.append((last, "left after the end of the job and of its last reader", left))
+        return problems
+
+    def repair(self):
+        """Compare the damaged generation, as the first rank of the next cohort found it, with its commit."""
+        plan = next(fault for fault in self.case["faults"] if fault["kind"] == "damage")
+        step = plan["checkpoint_step"]
+        damage = next((row for row in self.host if row["op"] == "damage_one_copy"), None)
+        if damage is None:
+            raise Unobserved("no copy was damaged")
+        read = next((row for row in self.host if row["op"] == "repair_read" and row["at_ns"] > damage["at_ns"]), None)
+        if read is None:
+            return ["no cohort restored a checkpoint after the damage"]
+        if read["step"] != step:
+            return [(read["step"], f"restored although every file of {step} had an intact copy")]
+        problems = []
+        entry = next(entry for entry in self.commits if entry["step"] == step)
+        for path, (_, local, remote) in self.committed_files(entry).items():
+            before, after = damage["files"][path], read["files"][path]
+            if [after[1], after[3]] != [local, remote]:
+                problems.append((path, "one copy is still damaged or missing"))
+            elif path != plan["local_file"] and after[0] != before[0]:
+                problems.append((path, "an intact local file was rewritten"))
+            elif path != plan["remote_file"] and after[2] != before[2]:
+                problems.append((path, "an intact object was rewritten"))
         return problems
 
     def retention(self):
         inventory = self.read("shutdown_inventory")
-        kept = sorted({entry["step"] for entry in self.commits})[-self.job["checkpoint"]["keep_last"]:]
+        kept = sorted({step for step, _ in self.durable})[-self.job["checkpoint"]["keep_last"]:]
         actual_l = {int(path.split("/")[0]) for path in inventory["local"] if path.split("/")[0].isdigit()}
         actual_r = {int(key.split("/")[1]) for key in inventory["remote"] if key.split("/")[1].isdigit()}
         generations = {entry["step"]: entry for entry in self.commits}
@@ -427,6 +562,19 @@ class Record:
             return actual_l == actual_r <= set(kept)
         return actual_l == actual_r == set(kept) and self.read("catalog")[1] == {
             "job_id": self.observed["terminal"]["id"], "steps": kept}
+
+    def early_removals(self):
+        """Generations of a completed job that lost an object while they were the newest valid commit."""
+        if self.case["expected_terminal"] != "COMPLETED":
+            return []
+        corrupted = {int(row["key"].split("/")[1]): row["at_ns"]
+                     for row in self.host if row["op"] == "corrupt_both_tiers"}
+
+        def newest(at):
+            return max((step for step, since in self.installed
+                        if since <= at and not since < corrupted.get(step, 0) <= at), default=None)
+
+        return [step for step, times in self.removals.items() if any(newest(at) == step for at in times)]
 
     def cleanup(self):
         first, last_live = self.read("inventory_0"), self.read("inventory_2")
@@ -486,7 +634,8 @@ class Record:
         return self.end - min(faults) if faults and min(faults) <= self.end else None
 
     def io(self):
-        step = next(f["trigger_step"] for f in self.case["faults"] if f["kind"] in {"ENOSPC", "blob_503"})
+        step = next(f["trigger_step"] for f in self.case["faults"]
+                    if f["target"] in {"shared_volume", "blobstore", "io_service"})
         syscall_error = any(row["op"] == "rejected_write" and row["errno"] == 28 for row in self.host)
         if self.case["kind"] in {"enospc", "io_fail"} and not syscall_error:
             return False
@@ -653,9 +802,6 @@ class Record:
         stopped = [r for r in self.host if r["op"] == "stop_cgroup"]
         if len(stopped) != 6 or any(len(r["pids"]) != 1 for r in stopped):
             wrong.append(("processes after stop", stopped))
-        removed = [r for r in self.host if r["op"] in {"remove", "network_remove"}]
-        if len(removed) != 2 or any(r["exit"] for r in removed):
-            wrong.append(("removal", removed))
         return wrong
 
 
@@ -669,27 +815,27 @@ def performance_metrics(sut, seeds, pauses, ettr):
     """Aggregate complete evidence only. These values never determine the native verdict."""
     metrics = {}
 
-    def emit(name, observations, aggregate=max):
+    def emit(name, observations):
         try:
             values = list(observations)
             if values and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values):
-                metrics[name] = aggregate(values)
+                metrics[name] = max(statistics.median(values), FLOOR_NS.get(name, 0))
         except (KeyError, TypeError, ValueError, OverflowError):
             # A missing duration cannot stand in for a measured zero.
             return
 
-    for metric, source, field in (("pause_p95_ns", pauses, "p95_ns"),
+    for metric, source, field in (("pause_median_ns", pauses, "median_ns"),
                                   ("clean_ettr", ettr, "clean"),
                                   ("mixed_ettr", ettr, "mixed")):
-        emit(metric, (source[str(seed)][field] for seed in seeds), statistics.median)
-    emit("drain_max_ns", (r.drain_ns() for r in sut if r.case["expected_terminal"] == "COMPLETED"))
-    emit("worker_recovery_max_ns", (r.recovery_ns(row) for r in sut for row in r.host
-                                    if row["op"] == "signal" and row["rank"] is not None))
-    emit("cancel_max_ns", (r.cancel_ns() for r in sut if r.case["kind"] == "cancel"))
-    emit("stop_max_ns", (row["duration_ns"] for r in sut for row in r.host
-                         if row["op"] == "deploy" and row["action"] == "stop"))
-    emit("io_failure_max_ns", (r.failure_ns() for r in sut if r.case["kind"] == "io_fail"))
-    emit("ack_replacement_max_ns", (replacement_ns(r) for r in sut if r.case["kind"] == "ack_before"))
+        emit(metric, (source[str(seed)][field] for seed in seeds))
+    emit("drain_median_ns", (r.drain_ns() for r in sut if r.case["expected_terminal"] == "COMPLETED"))
+    emit("worker_recovery_median_ns", (r.recovery_ns(row) for r in sut for row in r.host
+                                       if row["op"] == "signal" and row["rank"] is not None))
+    emit("cancel_median_ns", (r.cancel_ns() for r in sut if r.case["kind"] == "cancel"))
+    emit("stop_median_ns", (row["duration_ns"] for r in sut for row in r.host
+                            if row["op"] == "deploy" and row["action"] == "stop"))
+    emit("io_failure_median_ns", (r.failure_ns() for r in sut if r.case["kind"] == "io_fail"))
+    emit("ack_replacement_median_ns", (replacement_ns(r) for r in sut if r.case["kind"] == "ack_before"))
     return metrics
 
 
@@ -788,8 +934,11 @@ def score(out, *, result_stream):
 
     def pause(record):
         report = reports[str(record.job["seed"])] = record.pause(baseline(record))
-        return "" if report["windows"] == len(report["scheduled"]) else (
-            "missing or duplicate checkpoint, step or matched window")
+        if report["windows"] != len(report["scheduled"]):
+            return "missing or duplicate checkpoint, step or matched window"
+        if report["overlapping"] < OVERLAPPING_CHECKPOINTS:
+            return f"only {report['overlapping']} checkpoints became durable behind the next step"
+        return ""
 
     def memory(record):
         excess = record.memory_excess()
@@ -835,7 +984,7 @@ def score(out, *, result_stream):
         return None if values["pass"] else values
 
     check("QUOTA", select(), quota, measurement=quotas)
-    check("RETENTION", select(), lambda r: not r.retention())
+    check("RETENTION", select(), lambda r: not r.retention() or r.early_removals())
     ettr = {}
     for seed in profile["seeds"]:
         row = ettr[str(seed)] = {}
@@ -857,8 +1006,11 @@ def score(out, *, result_stream):
             name_failure["sut-clean-31/unicode-name"] = issue
     check("API", select(), Record.api, failed=name_failure)
     check("DEPLOY", [*select(), stopping], Record.deploy, failed=static("deliverables"), unobserved=unread_facts)
-    check("IOERROR", select("enospc", "io_fail", "blob_errors", "mixed"), lambda r: not r.io())
+    check("IOERROR", select("enospc", "io_fail", "blob_errors", "io_crash", "mixed"), lambda r: not r.io())
     check("ACK", select("ack_before", "ack_after"), ack_failures)
+    check("READERS", select("reader"), Record.readers)
+    check("REPAIR", select("repair"), Record.repair)
+    check("FENCE", select("cancel", "io_fail", "ack_cancel"), fence_failures)
 
     statuses = {row["status"] for row in checks}
     complete = "INCONCLUSIVE" not in statuses

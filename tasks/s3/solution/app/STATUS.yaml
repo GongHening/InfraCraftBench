@@ -42,7 +42,7 @@ claims:
 - req: REQ-S3-OPS-001
   status: done
   p_pass: 0.8
-  evidence: ["deploy.sh", "codebase/node.py"]
+  evidence: ["deploy.sh", "codebase/node.py", "codebase/controller/main.go"]
 - req: REQ-S3-OPS-002
   status: done
   p_pass: 0.8
@@ -55,3 +55,15 @@ claims:
   status: done
   p_pass: 0.8
   evidence: ["codebase/juniper_store.py", "codebase/checkpoint-transport.md"]
+- req: REQ-S3-STO-002
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/juniper_store.py", "codebase/tests/test_store.py"]
+- req: REQ-S3-REC-003
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/juniper_store.py", "codebase/tests/test_store.py"]
+- req: REQ-S3-OPS-004
+  status: done
+  p_pass: 0.8
+  evidence: ["codebase/controller/main.go", "codebase/juniper_store.py"]

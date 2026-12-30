@@ -3,9 +3,12 @@
 # The fault primitives of this task, by name:
 #   signal      {op: signal, target: service:any, signal: SIGTERM}               SIGTERM to every process of every service on every node
 #   kill        {op: signal, target: process:<service>@<node>, signal: SIGKILL}  SIGKILL to the main process of a service on one node (its pid in the node agent)
+#   kill node   {op: signal, target: process:any@<node>, signal: SIGKILL}        SIGKILL to the main processes of all services of one node
+#   pause       {op: signal, target: service:any@<node>, signal: SIGSTOP, duration: 15s}  every process of every service of one node, then SIGCONT
+#   restart     {op: restart, target: node:<node>}                               SIGTERM to every service of one node, then deploy.sh up
 #   device      {op: device, target: device:<node>/0, kind: DEVICE_ERROR}        a fault of the SimAccel device of one node
-#   slow        {op: device, target: device:<node>/0, kind: SLOW, factor: 4, duration: 120s}
-#   node        {op: node, target: node:<node>, kind: down, duration: 60s}        one of n1, n2, n3 goes down and comes back; connections to it are refused while it is down
+#   slow        {op: device, target: device:<node>/0, kind: SLOW, factor: 4, duration: 18s}
+#   node        {op: node, target: node:<node>, kind: down, duration: 20s}        one of n1, n2, n3 goes down and comes back; connections to it are refused while it is down
 #   disconnect  {op: disconnect, ...}                                            client side: the load generator closes connections
 # The nodes of this task: n1, n2 and n3, each with its device 0, and n4 without a device.
 plan_id: FP-EXAMPLE-01

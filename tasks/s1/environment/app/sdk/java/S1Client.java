@@ -9,7 +9,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Legacy Java client, predating the Python defaults. */
+/** Harborstone's original dependency-free Java client. */
 public final class S1Client {
     private final String base;
     private final int timeoutMs;

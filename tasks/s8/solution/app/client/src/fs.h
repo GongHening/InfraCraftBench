@@ -18,15 +18,11 @@
 
 namespace lattice {
 
-constexpr uint64_t kRootIno = 1;
-constexpr uint32_t kTypeFile = 1;
-constexpr uint32_t kTypeDir = 2;
 constexpr uint64_t kChunkSize = 4194304;
 
+// Access modes of lattice.h. The metadata server evaluates the other open flags.
 constexpr int kOWrite = 0x1;
 constexpr int kORdwr = 0x2;
-constexpr int kOCreat = 0x40;
-constexpr int kOTrunc = 0x200;
 
 struct Attr {
     uint64_t ino = 0;
@@ -95,7 +91,9 @@ public:
     int ftruncate(int fd, uint64_t size);
 
     int64_t deadline_ms() const { return meta_->deadline_ms(); }
+    // A handle that buffers more than this is flushed before it takes the next write.
     static constexpr uint64_t kDirtyLimit = 64ull << 20;
+    static constexpr size_t kDirtyChunks = 32;
 
 private:
     FileSystem(std::vector<std::string> meta, std::map<std::string, std::string> chunk_addrs, std::string client, int64_t deadline);
@@ -105,13 +103,12 @@ private:
     void keepalive_loop();
 
     int path_call(uint16_t op, const std::string& path, const std::vector<Value>& extra, Value& result);
-    int getattr(uint64_t ino, Attr& out);
     int make_entry(const std::string& path, uint32_t mode, uint64_t* ino, uint16_t op);
 
     std::shared_ptr<OpenFile> file(int fd);
     int validate(OpenFile& file, Attr* out = nullptr);
-    int dirty_chunk(OpenFile& f, uint64_t idx, std::string*& out);
     int read_chunk(const ChunkRef& ref, uint64_t within, uint64_t n, char* dst);
+    int read_range(const OpenFile& f, uint64_t offset, uint64_t end, char* out);
     int allocate_chunks(const OpenFile& f, const std::vector<Value>& indexes, Value& result);
     int upload_chunk(uint64_t idx, const std::string& data, const Value& placement, ChunkRef& ref, int64_t deadline);
     int store_chunk(const OpenFile& f, uint64_t idx, const std::string& data, ChunkRef& ref);

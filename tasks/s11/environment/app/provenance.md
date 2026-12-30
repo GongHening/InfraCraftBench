@@ -13,10 +13,11 @@ reproduced, and the task has no affiliation with their authors.
 
 The SimAccel device, its fabric and the simtok tokenizer are the benchmark's own simulators; the
 files in `task/interfaces/` named `simaccel.*`, `simaccel_core.h`, `sac_pow.c`, `simtok.h` and
-`tokenizer.md` are exact copies of the shared F2 interface cards.
+`tokenizer.md` match the SimAccel interface cards apart from the benchmark canary.
 
 Realism limits, stated plainly:
 
 - The compact starter includes deliberate defects and an incomplete pilot.
 - Synthetic prompts have predictable token counts. The workloads contain no production traces.
-- Latency and deadline parameters are workload settings without independent calibration.
+- Simulated accelerator timings follow a cost model without independent hardware calibration.
+  Latency targets compare the service with the reference solution on the same host.

@@ -21,12 +21,13 @@ The grader compares every completed training attempt against independent
 deterministic replay, inspects committed tensor and JSON files, reconstructs the
 last successful record for each step, and verifies the final model and evaluation
 loss using real multi-process Gloo replay. It samples process kills during compute,
-during a checkpoint write and after commit, ranks that lose each other, corruption
-fallback with and without an intact checkpoint, checkpoint
-publication and retention, both disk-full policies, metric replacement,
-cancellation and explicit resume. Further checks cover gang startup deadlines,
-rank uniqueness, normative sharding across epoch boundaries, all-rank checkpoint
-commit, complete worker-group restart, and per-rank/job throughput metrics.
+during a checkpoint write, during and after publication, during completion and while a
+cohort is being replaced, a rank that stops responding, ranks that lose each other,
+losses of power on all nodes, corruption fallback with and without an intact
+checkpoint, checkpoint publication and retention, both disk-full policies, metric
+replacement, cancellation and explicit resume. Further checks cover gang startup
+deadlines, rank uniqueness, normative sharding across epoch boundaries, all-rank
+checkpoint commit, complete worker-group restart, and per-rank/job throughput metrics.
 Checkpoint and process observations come from a privileged evaluator outside the
 submission's namespace. See the interface cards for all thresholds and time
 definitions.

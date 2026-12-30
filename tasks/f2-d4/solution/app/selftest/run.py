@@ -5,13 +5,16 @@
     ./selftest.sh --endpoints FILE --out DIR [--time-limit SEC]        (interfaces/selftest.md)
     python3 selftest/run.py --list                                     print the test IDs (classname.name) and exit
 
-What it uses: the HTTP endpoints of the endpoints file (llm, admin, metrics) and, when it is installed, the oracle
-(simaccel-oracle on PATH, or the program named by $SIMACCEL_ORACLE). It does not read the device: the accounting of the device is not
-reachable from here (selftest.md). During the grader's evaluation the device uses the public dev salt, so some cases compare with the
-worked examples of openai-subset.md Sections 8.4 and 18, which were computed with that salt; the oracle cases use the dev salt too.
+The two cluster.Continuity tests skip without an external injector. See observe_recovery for the optional
+F2REF_OBSERVE protocol. They check client traffic only. The injector must target one device node, leaving the gateway up.
 
-The requests are sent one after the other by a small HTTP/1.1 client over plain sockets (the cases need to send an empty header, a
-header with a non-ASCII byte, a body that the server answers before it has read it, and a response that is read as it comes).
+The client uses the llm, admin and metrics addresses from the endpoints file. Set F2REF_INVENTORY for
+deployments with keys other than the dev keys in /task/tenants.yaml. Device records are unavailable.
+The examples in openai-subset.md Sections 8.4 and 18 assume the dev salt. The optional oracle tests use
+the same salt with simaccel-oracle on PATH or the executable named by SIMACCEL_ORACLE.
+
+The raw HTTP/1.1 client supports malformed headers and early replies. Live records token arrival
+times on concurrent streams.
 """
 import argparse
 import json
@@ -26,6 +29,7 @@ import threading
 import time
 import traceback
 import xml.etree.ElementTree as ET
+from http.client import HTTPConnection
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -42,6 +46,7 @@ LABEL_MODEL = PARAMS["observability"]["labels"]["model"]
 LABEL_CODE = PARAMS["observability"]["labels"]["code"]
 ADMIN_PREFIX = PARAMS["admin"]["prefix"]
 CONTEXT_LIMIT = min(PARAMS["model"]["max_context"], PARAMS["device"]["kv_capacity_tokens"])  # models.yaml: context_limit_tokens
+DEVICES = 3  # of the deployment (topology.yaml)
 FFFD = chr(0xFFFD)
 
 CASES = []  # (classname, name, function) in the order of definition
@@ -209,10 +214,12 @@ def http(addr, method, path, headers=(), body=None, timeout=120.0):
         head.append(b"Connection: close")
         data = b"\r\n".join(head) + b"\r\n\r\n" + (body or b"")
         send_error = []
+        sent = []
 
         def send():  # in a thread: the server may answer (and reset) before it has read a large body
             try:
                 sock.sendall(data)
+                sent.append(time.monotonic())
             except OSError as e:
                 send_error.append(e)
 
@@ -224,6 +231,8 @@ def http(addr, method, path, headers=(), body=None, timeout=120.0):
             sender.join(1.0)
             raise HttpError(f"{e}" + (f" (sending failed first: {send_error[0]})" if send_error else "")) from None
         sender.join(2.0)
+        if sent:
+            resp.elapsed = max(0.0, resp.elapsed - (sent[0] - started))
         return resp
     finally:
         sock.close()
@@ -399,7 +408,8 @@ def check_completion(c, label, resp):
         return None, None, None
     c(isinstance(o.get("id"), str) and o["id"] != "", f"{label}: id {o.get('id')!r}")
     c(o.get("object") == "chat.completion", f"{label}: object {o.get('object')!r}")
-    c(isinstance(o.get("created"), int) and abs(o["created"] - time.time()) <= 5, f"{label}: created {o.get('created')!r}")
+    received = time.time() - resp.elapsed
+    c(type(o.get("created")) is int and abs(o["created"] - received) <= 5, f"{label}: created {o.get('created')!r}")
     c(o.get("model") == MODEL, f"{label}: model {o.get('model')!r}")
     ch = o.get("choices")
     if not c(isinstance(ch, list) and len(ch) == 1 and isinstance(ch[0], dict), f"{label}: choices {ch!r}"):
@@ -498,9 +508,30 @@ def run_oracle(messages, max_tokens=None, temperature=None, top_p=None, seed=Non
 # The environment of a run
 # ---------------------------------------------------------------------------------------------------------------------------------
 
+def load_tenants():
+    """The tenants of the deployment under test (selftest.md), each with id, status and api_key."""
+    inventory = os.environ.get("F2REF_INVENTORY")
+    if inventory:
+        return json.loads(Path(inventory).read_text(encoding="utf-8"))["config"]["tenants"]
+    # The standard library reads no YAML; in this file every tenant has the three members one after the other.
+    for root in (Path("/task"), HERE.parent / "task", HERE.parent.parent.parent / "environment" / "task"):
+        path = root / "tenants.yaml"
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            break
+    else:
+        raise Skip("No dev tenants.yaml available. Set F2REF_INVENTORY to the deployment inventory.")
+    return [dict(zip(("id", "status", "api_key"), m)) for m in re.findall(r"- id: (\S+).*?\bstatus: (\S+).*?\bapi_key: (\S+)", text, re.S)]
+
+
 class Env:
-    def __init__(self, eps):
+    def __init__(self, eps, tenants):
         self.eps = eps
+        self.keys = {status: [t["api_key"] for t in tenants if t["status"] == status] for status in ("active", "suspended")}
+        if not self.keys["active"]:
+            raise Skip("No active tenant for the deployment")
+        self.live = []
+        self.key = self.keys["active"][0]
         self.n = 0
 
     def addr(self, svc):
@@ -510,16 +541,17 @@ class Env:
         self.n += 1
         return f"st-{RUN_ID}-{what}-{self.n}"[:64]
 
-    def post_raw(self, raw, tag=None, extra_headers=(), timeout=60.0):
+    def post_raw(self, raw, tag=None, extra_headers=(), timeout=60.0, addr=None, auth=None):
         """POST /v1/chat/completions with the given body bytes. tag: the X-IDD-Request-Id value (default: a fresh valid one;
-        False: no such header)."""
+        False: no such header). auth: the values of the Authorization headers (default: one, with the key of an active tenant)."""
         hdrs = [("Content-Type", "application/json")]
+        hdrs += [("Authorization", v) for v in (["Bearer " + self.key] if auth is None else auth)]
         if tag is None:
             tag = self.tag()
         if tag is not False:
             hdrs.append((REQUEST_ID, tag))
         hdrs.extend(extra_headers)
-        return http(self.addr("llm"), "POST", "/v1/chat/completions", hdrs, raw, timeout)
+        return http(addr or self.addr("llm"), "POST", "/v1/chat/completions", hdrs, raw, timeout)
 
     def post(self, body, **kw):
         return self.post_raw(json.dumps(body, ensure_ascii=False).encode("utf-8"), **kw)
@@ -530,11 +562,28 @@ class Env:
     def flush(self):
         return http(self.addr("admin"), "POST", ADMIN_PREFIX + "/kv/flush", (), b"", 10.0)
 
+    def cached_blocks(self):
+        """prefix_cache_blocks of GET /admin/v1/kv (admin.yaml)."""
+        r = self.get("admin", ADMIN_PREFIX + "/kv")
+        blocks = r.json().get("prefix_cache_blocks") if r.status == 200 else None
+        if not isinstance(blocks, int) or isinstance(blocks, bool) or blocks < 0:
+            raise AssertionError(f"GET {ADMIN_PREFIX}/kv: {r.brief()}")
+        return blocks
+
     def metrics(self):
-        r = self.get("metrics", "/metrics")
-        if r.status != 200:
-            raise AssertionError(f"GET /metrics: {r.brief()}")
-        return r, parse_metrics(r.body.decode("utf-8"))
+        """The metrics of the deployment: the samples of all addresses, added up (observability.md Section 1)."""
+        types, total = {}, {}
+        for addr in self.eps["metrics"]:
+            r = http(addr, "GET", "/metrics", (), None, 10.0)
+            if r.status != 200:
+                raise AssertionError(f"GET /metrics: {r.brief()}")
+            more, samples = parse_metrics(r.body.decode("utf-8"))
+            types.update(more)
+            for name, series in samples.items():
+                for labels, value in series.items():
+                    total.setdefault(name, {}).setdefault(labels, 0.0)
+                    total[name][labels] += value
+        return r, (types, total)
 
 
 def req(**over):
@@ -678,12 +727,9 @@ def _(e):
            ("with a non-ASCII byte", b"ab\xc3\xa9cd"), ("with an angle bracket", b"ab<cd"), ("with a semicolon", b"ab;cd"),
            ("sys: prefix", b"sys:probe"), ("spec: prefix", b"spec:x"), ("sys: only", b"sys:")]
     for label, value in bad:
-        r = http(e.addr("llm"), "POST", "/v1/chat/completions", [("Content-Type", "application/json"), (REQUEST_ID, value)],
-                 json.dumps(req()).encode())
-        check_error(c, f"{REQUEST_ID} {label}", r, 400)
+        check_error(c, f"{REQUEST_ID} {label}", e.post(req(), tag=False, extra_headers=[(REQUEST_ID, value)]), 400)
     # the header is checked before the body is parsed
-    r = http(e.addr("llm"), "POST", "/v1/chat/completions", [("Content-Type", "application/json"), (REQUEST_ID, b"sys:x")], b"not json")
-    check_error(c, "bad header and bad JSON", r, 400)
+    check_error(c, "bad header and bad JSON", e.post_raw(b"not json", tag="sys:x"), 400)
     c.done()
 
 
@@ -697,6 +743,53 @@ def _(e):
     # the size is checked first: a bad header on a body that is too large is still a 413
     check_error(c, "too large and a bad header", e.post_raw(big, tag="sys:x"), 413)
     check_error(c, "too large and not JSON", e.post_raw(b"x" * (MAX_BODY + 1)), 413)
+    c.done()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# auth: the API keys (REQ-F2-SEC-001)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+def check_unauthorized(c, label, r):
+    check_error(c, label, r, 401, code="invalid_api_key")
+    c((r.header("www-authenticate") or "").split(" ")[0] == "Bearer", f"{label}: WWW-Authenticate {r.header('www-authenticate')!r}")
+
+
+@case("auth.Keys", "refused")
+def _(e):
+    c = Checks()
+    good = "Bearer " + e.key
+    known = set(e.keys["active"] + e.keys["suspended"])
+    unknown = next(key for n in range(len(known) + 1) if (key := f"sk-{n:032x}") not in known)
+    for label, values in (("no header", []), ("two headers", [good, good]), ("no scheme", [e.key]), ("another scheme", ["Basic " + e.key]),
+                          ("no key", ["Bearer"]), ("two spaces", ["Bearer  " + e.key]), ("a key that is too long", [good + "0"]),
+                          ("a key that is too short", [good[:-1]]), ("the key in another case", ["Bearer " + e.key.swapcase()]),
+                          ("an unknown key", ["Bearer " + unknown]), ("two keys in one header", [good + ", " + good])):
+        check_unauthorized(c, label, e.post(req(), auth=values))
+    for key in e.keys["suspended"]:
+        check_error(c, "a suspended tenant", e.post(req(), auth=["Bearer " + key]), 403, code="tenant_suspended", etype="permission_error")
+    c.done()
+
+
+@case("auth.Keys", "checked_first")
+def _(e):
+    c = Checks()
+    suspended = ["Bearer " + key for key in e.keys["suspended"][:1]]
+    for label, raw, tag in (("a body that is not JSON", b"not json", None), ("a bad request id", json.dumps(req()).encode(), "sys:x"),
+                            ("an unknown model", json.dumps(req(model="sim-7b-v2")).encode(), None), ("a body that is too large", b"x" * (MAX_BODY + 1), None)):
+        check_unauthorized(c, f"no key and {label}", e.post_raw(raw, tag=tag, auth=[]))
+        if suspended:
+            check_error(c, f"a suspended tenant and {label}", e.post_raw(raw, tag=tag, auth=suspended), 403, code="tenant_suspended", etype="permission_error")
+    c.done()
+
+
+@case("auth.Keys", "accepted")
+def _(e):
+    c = Checks()
+    for i, key in enumerate(e.keys["active"]):
+        check_completion(c, f"active tenant {i}", e.post(req(), auth=["Bearer " + key]))
+    for scheme in ("bearer", "BEARER"):
+        check_completion(c, scheme, e.post(req(), auth=[f"{scheme} {e.key}"]))
     c.done()
 
 
@@ -792,9 +885,7 @@ def _(e):
         assert 1 <= len(tag) <= 64, (label, len(tag))
         check_completion(c, f"tag {label}", e.post(req(), tag=tag))
     # a header name is case-insensitive
-    r = http(e.addr("llm"), "POST", "/v1/chat/completions", [("content-type", "application/json"), (REQUEST_ID.lower(), e.tag("lc"))],
-             json.dumps(req()).encode())
-    check_completion(c, "lower-case header name", r)
+    check_completion(c, "lower-case header name", e.post(req(), tag=False, extra_headers=[(REQUEST_ID.lower(), e.tag("lc"))]))
     c.done()
 
 
@@ -879,14 +970,14 @@ def _(e):
 
 @case("context.Limit", "default_max_tokens")
 def _(e):
-    # max_tokens absent or null counts as 256 (openai-subset.md Section 4): a prompt of 7936 tokens is served, one of 7937 is not
+    # max_tokens absent or null counts as 256 (openai-subset.md Section 4): the longest prompt that is served leaves room for 256 tokens
     c = Checks()
     default = PARAMS["limits"]["max_tokens_default"]
     n = CONTEXT_LIMIT - default - 4
-    check_error(c, "absent max_tokens, 7937 tokens", e.post(req(messages=the_prompt(n + 1), max_tokens=MISSING)), 400, code="context_length_exceeded")
-    check_error(c, "null max_tokens, 7937 tokens", e.post(req(messages=the_prompt(n + 1), max_tokens=None)), 400, code="context_length_exceeded")
+    check_error(c, "absent max_tokens, one token over", e.post(req(messages=the_prompt(n + 1), max_tokens=MISSING)), 400, code="context_length_exceeded")
+    check_error(c, "null max_tokens, one token over", e.post(req(messages=the_prompt(n + 1), max_tokens=None)), 400, code="context_length_exceeded")
     r = e.post(req(messages=the_prompt(n), max_tokens=MISSING))
-    _, _, usage = check_completion(c, "absent max_tokens, 7936 tokens", r)
+    _, _, usage = check_completion(c, "absent max_tokens, at the limit", r)
     if usage is not None:
         c(usage["prompt_tokens"] == n + 4, f"prompt_tokens {usage['prompt_tokens']}, want {n + 4}")
         c(0 < usage["completion_tokens"] <= default, f"completion_tokens {usage['completion_tokens']} with the default max_tokens {default}")
@@ -1099,11 +1190,12 @@ def _(e):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
-# metrics, flush, readiness (REQ-F2-OBS-001, REQ-F2-OBS-003, REQ-F2-KV-003, REQ-F2-DEP-001)
+# metrics, flush, readiness, addresses (REQ-F2-OBS-001, REQ-F2-OBS-003, REQ-F2-KV-003, REQ-F2-PFX-003, REQ-F2-DEP-001, REQ-F2-RTR-001)
 # ---------------------------------------------------------------------------------------------------------------------------------
 
 METRICS = (("requests_total", "counter"), ("ttft_seconds", "histogram"), ("tpot_seconds", "histogram"), ("tokens_generated_total", "counter"),
-           ("queue_depth", "gauge"), ("kv_blocks_used", "gauge"))
+           ("queue_depth", "gauge"), ("kv_blocks_used", "gauge"), ("preemptions_total", "counter"),
+           ("prefix_cache_hit_tokens_total", "counter"))
 
 
 @case("metrics.Names", "present")
@@ -1140,7 +1232,8 @@ def snapshot(e):
         "tokens": total("tokens_generated_total"),
         "ttft": total("ttft_seconds_count"), "tpot": total("tpot_seconds_count"),
         "ttft_sum": total("ttft_seconds_sum"), "tpot_sum": total("tpot_seconds_sum"),
-        "queue": total("queue_depth"), "kv": total("kv_blocks_used"),
+        "queue": total("queue_depth"), "kv": total("kv_blocks_used"), "preemptions": total("preemptions_total"),
+        "hits": total("prefix_cache_hit_tokens_total"),
     }
 
 
@@ -1188,11 +1281,11 @@ def _(e):
 @case("admin.Flush", "schema")
 def _(e):
     c = Checks()
-    e.post(req(max_tokens=3))
-    time.sleep(1.0)
-    t0 = time.monotonic()
+    e.post(req(messages=the_prompt(100), max_tokens=3))
+    held, cached = snapshot(e)["kv"], e.cached_blocks()
+    c(held == cached, f"{held} blocks are held after the last response, before any flush, and the prefix cache has {cached}")
     r = e.flush()
-    c(time.monotonic() - t0 < 5.0, f"flush took {time.monotonic() - t0:.2f} s")
+    c(r.elapsed <= 5.0, f"flush took {r.elapsed:.2f} s")
     if c(r.status == 200, f"flush: {r.brief()}"):
         c(r.media_type() == "application/json", f"flush Content-Type {r.header('content-type')!r}")
         try:
@@ -1203,6 +1296,7 @@ def _(e):
         c(used == 0, f"kv_blocks_used {used!r} after a flush with no request in flight")
     s = snapshot(e)
     c(s["kv"] == 0, f"{PREFIX}kv_blocks_used {s['kv']} after the flush")
+    c(e.cached_blocks() == 0, "the prefix cache has blocks after the flush")
     c(s["queue"] == 0, f"{PREFIX}queue_depth {s['queue']}")
     # the server still serves after a flush
     check_completion(c, "request after the flush", e.post(req(max_tokens=3)))
@@ -1215,6 +1309,457 @@ def _(e):
     c(e.get("admin", "/readyz").status == 200, "GET /readyz is not 200 on an idle, loaded server")
     c(e.get("admin", "/healthz").status == 200, "GET /healthz is not 200")
     c.done()
+
+
+@case("cluster.Endpoints", "every_address")
+def _(e):
+    c = Checks()
+    answers = {check_completion(c, f"llm {addr} tenant {i}",
+                                e.post(req(max_tokens=6), addr=addr, auth=["Bearer " + key]))[0]
+               for addr in e.eps["llm"] for i, key in enumerate(e.keys["active"])}
+    c(len(answers) == 1, f"the addresses give different answers to one greedy request: {answers}")
+    for svc, path in (("admin", "/readyz"), ("admin", ADMIN_PREFIX + "/kv"), ("metrics", "/metrics")):
+        for addr in e.eps[svc]:
+            r = http(addr, "GET", path, (), None, 10.0)
+            c(r.status == 200, f"{svc} {addr}: GET {path}: {r.brief()}")
+    c.done()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# together: several requests in flight (REQ-F2-BAT-001, REQ-F2-PRE-001, REQ-F2-PRE-003, REQ-F2-OBS-004, REQ-F2-ERR-001, REQ-F2-CAN-001)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+def remaining(deadline):
+    """Bound every wait by both its own deadline and the self-test budget."""
+    return max(0.0, min(deadline, HARD_DEADLINE[0] or deadline) - time.monotonic())
+
+
+class Live(threading.Thread):
+    """Time each complete SSE event and retain the response for the same checks as a sequential stream."""
+
+    def __init__(self, e, body, addr=None):
+        super().__init__(daemon=True)
+        self.deadline = time.monotonic() + 120
+        self.conn = HTTPConnection(addr or e.addr("llm"), timeout=remaining(self.deadline))
+        self.headers = {"Content-Type": "application/json", "Authorization": "Bearer " + e.key, REQUEST_ID: e.tag("live")}
+        self.body = json.dumps(dict(body, stream=True, stream_options={"include_usage": True})).encode()
+        self.sent = self.ended = self.completed = self.error = None
+        self.times = []
+        e.live.append(self)
+        self.start()
+
+    def run(self):
+        try:
+            self.conn.request("POST", "/v1/chat/completions", self.body, self.headers)
+            self.sent = time.monotonic()
+            with self.conn.getresponse() as resp:
+                if resp.status != 200:
+                    raise HttpError(f"HTTP {resp.status} {resp.read(160)!r}")
+                raw, event = bytearray(), bytearray()
+                for line in resp:
+                    raw.extend(line)
+                    event.extend(line)
+                    if line not in (b"\n", b"\r\n"):
+                        continue
+                    now = time.monotonic()
+                    payloads, problems = parse_sse(event)
+                    event.clear()
+                    if problems:
+                        raise HttpError(str(problems))
+                    for payload in payloads:
+                        if payload == "[DONE]":
+                            continue
+                        obj = json.loads(payload)
+                        if obj.get("choices"):
+                            choice = obj["choices"][0]
+                            if choice.get("finish_reason") is not None:
+                                self.ended = now
+                            elif "role" not in choice["delta"]:
+                                self.times.append(now)
+                self.completed = time.monotonic()
+                headers = [(k.lower(), v) for k, v in resp.getheaders()]
+                response = Resp(resp.status, resp.reason, headers, bytes(raw), self.sent)
+            c = Checks()
+            self.tokens, self.finish, self.usage, _ = check_stream(c, "stream", response, include_usage=True)
+            c(len(self.times) == len(self.tokens) > 0, "missing or mismatched token events")
+            check_usage(c, "stream", self.usage, completion=len(self.times))
+            c.done()
+        except Exception as ex:
+            self.error = f"{type(ex).__name__}: {ex}"
+        finally:
+            self.conn.close()
+
+    def wait(self, tokens=0):
+        """Wait for the complete request to leave the client, then for the requested number of tokens."""
+        while self.sent is None or len(self.times) < tokens:
+            if not self.is_alive() or not remaining(self.deadline):
+                raise AssertionError(f"received {len(self.times)} events: {self.error or 'stream ended early or timed out'}")
+            self.join(0.005)
+
+    def disconnect(self):
+        sock = self.conn.sock
+        if sock:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+                return time.monotonic()
+            except OSError:
+                pass
+        return None
+
+    def leave(self):
+        self.wait()
+        closed = self.disconnect()
+        if closed is None or (self.ended is not None and self.ended <= closed):
+            raise AssertionError(f"could not disconnect an active stream: {self.error or 'already finished'}")
+        return closed
+
+
+def check_live(c, label, live):
+    live.join(remaining(live.deadline))
+    return c(not live.is_alive() and live.error is None and live.completed is not None,
+             f"{label}: {live.error or 'stream timed out'} ({len(live.times)} token events)")
+
+
+def check_first_token(c, label, live, limit):
+    if check_live(c, label, live):
+        elapsed = live.times[0] - live.sent
+        c(elapsed <= limit, f"{label}: first token after {elapsed:.3f} s, limit {limit} s")
+        return True
+    return False
+
+
+def isolated(e, c, body):
+    """A comparison stream on an idle deployment. This detects divergence, not an incorrect common answer."""
+    response = e.post(dict(body, stream=True, stream_options={"include_usage": True}))
+    texts, finish, usage, _ = check_stream(c, "isolated stream", response, include_usage=True)
+    check_usage(c, "isolated stream", usage, completion=len(texts))
+    c.done()
+    return texts, finish, usage
+
+
+def check_replay(c, label, live, baseline):
+    c((live.tokens, live.finish, live.usage) == baseline,
+      f"{label}: token sequence, finish reason or usage differs from the isolated stream")
+
+
+@case("together.Batching", "late_request_joins")
+def _(e):
+    c = Checks()
+    longs = [Live(e, req(messages=the_prompt(124), max_tokens=512)) for _ in range(9)]
+    for live in longs:
+        live.wait(1)
+    short = Live(e, req(messages=the_prompt(124), max_tokens=8))
+    if check_live(c, "short", short) and all([check_live(c, f"long {i}", live) for i, live in enumerate(longs)]):
+        c(short.times[0] < min(live.ended for live in longs), "the short request had to wait for the end of a long one")
+    c.done()
+
+
+@case("together.Memory", "output_survives_preemption")
+def _(e):
+    # The prompts fit across three devices. If generations run to length, their combined KV does not.
+    # Compare the newest requests, the ones most likely to be evicted, with isolated streams.
+    c = Checks()
+    bodies = [req(messages=msgs(("user", str(i) + " the" * 2090)), max_tokens=512, temperature=1.0, seed=i) for i in range(9 * DEVICES)]
+    late = range(len(bodies) - DEVICES, len(bodies))
+    alone = {i: isolated(e, c, bodies[i]) for i in late}
+    before = snapshot(e)["preemptions"]
+    for i, live in enumerate([Live(e, b) for b in bodies]):
+        if check_live(c, f"request {i} beside the others", live) and i in alone:
+            check_replay(c, f"request {i}", live, alone[i])
+    c(snapshot(e)["preemptions"] > before, f"{PREFIX}preemptions_total did not increase")
+    c.done()
+
+
+def empty_cache(e):
+    result = e.flush()
+    if result.status != 200 or result.elapsed > 5 or e.cached_blocks() != 0:
+        raise AssertionError(f"could not establish a cold cache: {result.brief()}")
+
+
+def large_request(i, tokens):
+    # Different first blocks prevent sharing. Three of these prompts exceed a single device's KV capacity.
+    return req(messages=msgs(("user", str(i) + " the" * 7400)), max_tokens=tokens)
+
+
+@case("together.Memory", "small_request_passes_large_ones")
+def _(e):
+    c = Checks()
+    empty_cache(e)
+    large = [Live(e, large_request(i, 192)) for i in range(10)]
+    for live in large:
+        live.wait()
+    time.sleep(0.15)
+    small = [Live(e, req(max_tokens=8)) for _ in range(6)]
+    for i, live in enumerate(small):
+        if check_first_token(c, f"small {i}", live, 2):
+            c(live.usage["prompt_tokens"] + 8 <= 128, "small prompt exceeded the test budget")
+    for i, live in enumerate(large):
+        if check_live(c, f"large {i}", live):
+            c(live.usage["prompt_tokens"] > 7168, "large prompt fell below the pressure threshold")
+    c.done()
+    if sum(live.completed > max(x.sent for x in small) for live in large) <= 2 * DEVICES:
+        raise Skip("too few large requests still in flight when the short streams arrived")
+
+
+@case("together.Memory", "older_request_finishes_under_load")
+def _(e):
+    c = Checks()
+    body = large_request(6, 128)
+    baseline = isolated(e, c, body)
+    empty_cache(e)
+    older = [Live(e, large_request(i, 192)) for i in range(6)]
+    for live in older:
+        live.wait(1)
+    target = Live(e, body)
+    target.wait()
+    # Section 6.7 counts anything sent less than 100 ms later as a predecessor. Leave that window empty.
+    time.sleep(0.12)
+
+    def arrival():
+        return Live(e, req(messages=msgs(("user", e.tag("later") + " the" * 2400)), max_tokens=128))
+
+    later = [arrival() for _ in range(12)]
+    for live in later:
+        live.wait()
+    first_later = min(live.sent for live in later)
+    while target.is_alive() and remaining(target.deadline):
+        if all(live.completed is not None for live in older):
+            if time.monotonic() > max(live.completed for live in older) + 30 and target.completed is None:
+                raise AssertionError("target still running 30 s after the final predecessor ended")
+        for i, live in enumerate(later):
+            if not live.is_alive():
+                check_live(c, f"later {i}", live)
+                c.done()
+                later[i] = arrival()
+        target.join(0.02)
+    for i, live in enumerate(older):
+        check_live(c, f"predecessor {i}", live)
+    check_live(c, "target", target)
+    for i, live in enumerate(later):
+        check_live(c, f"later {i}", live)
+    c.done()
+    check_replay(c, "target", target, baseline)
+    elapsed = target.completed - max(live.completed for live in older)
+    c(elapsed <= 30, f"target completed {elapsed:.3f} s after the final predecessor")
+    c.done()
+    if target.completed <= first_later:
+        raise Skip("target finished before competing requests arrived")
+
+
+@case("together.Overload", "refused_at_once")
+def _(e):
+    c = Checks()
+    recovery = req(max_tokens=8)
+    baseline = isolated(e, c, recovery)
+    lives = [Live(e, req(messages=the_prompt(20), max_tokens=400)) for _ in range(PARAMS["limits"]["max_in_flight"])]
+    for live in lives:
+        live.wait(1)
+    r = e.post(req())
+    check_error(c, "a request over the in-flight limit", r, 503, etype=PARAMS["errors"]["overloaded"])
+    retry = r.header("retry-after") or ""
+    c(re.fullmatch(r"[0-9]+", retry) and int(retry) >= 1, f"Retry-After {retry!r}")
+    c(r.elapsed <= 0.1, f"the refusal took {r.elapsed:.3f} s")
+    for i, live in enumerate(lives):
+        check_live(c, f"request {i} within the limit", live)
+    c.done()
+    follow = Live(e, recovery)
+    if check_live(c, "recovery after the burst", follow):
+        check_replay(c, "recovery after the burst", follow, baseline)
+        c(follow.completed - max(live.completed for live in lives) <= 15, "recovery exceeded 15 s")
+    c.done()
+
+
+@case("together.Disconnect", "memory_comes_back")
+def _(e):
+    c = Checks()
+    lives = [Live(e, req(messages=the_prompt(500 + i), max_tokens=500)) for i in range(4)]
+    for live in lives:
+        live.wait(2)
+    closed = [live.leave() for live in lives]
+    if closed[-1] - closed[0] > 0.1:
+        raise Skip("disconnects spanned more than 100 ms")
+    time.sleep(1)
+    s, cached = snapshot(e), e.cached_blocks()
+    c(s["kv"] == cached and s["queue"] == 0, f"1 s after every client has left: {PREFIX}kv_blocks_used {s['kv']} with {cached} blocks in the "
+      f"prefix cache, {PREFIX}queue_depth {s['queue']}")
+    empty_cache(e)
+    c(snapshot(e)["kv"] == 0, "KV blocks still held after disconnection and a flush")
+    c.done()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# prefix: requests whose prompts begin alike (REQ-F2-PFX-001, REQ-F2-PFX-003, REQ-F2-PFX-004, REQ-F2-OBS-005)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+def with_prefix(n, own, **over):
+    """A request with a system message of more than n tokens that no earlier run has sent, and a user message of its own."""
+    return req(messages=msgs(("system", RUN_ID + " the" * n), ("user", own)), **over)
+
+
+@case("prefix.Cache", "reused_by_the_next_request")
+def _(e):
+    c = Checks()
+    n = 2048
+    body = with_prefix(n, "What is the first word?", max_tokens=16)
+    empty_cache(e)
+    cold = check_completion(c, "with an empty cache", e.post(body))[0]
+    empty_cache(e)
+    check_completion(c, "another request with the same beginning", e.post(with_prefix(n, "Hi", max_tokens=16)))
+    c(e.cached_blocks() > 0, "the prefix cache is empty after a request")
+    before = snapshot(e)["hits"]
+    warm = check_completion(c, "with a filled cache", e.post(body))[0]
+    hits = snapshot(e)["hits"] - before
+    c(0.75 * n <= hits <= n + 64, f"{PREFIX}prefix_cache_hit_tokens_total: +{hits} for a common beginning of about {n} tokens")
+    c(warm == cold, f"the answer with a filled cache is {warm!r}, with an empty one {cold!r}")
+    c.done()
+
+
+def prefix_burst(e, cancel):
+    c = Checks()
+    n, count = 4096, 24
+    variants = [with_prefix(n, f"Question {i}", max_tokens=32, temperature=0.7, seed=i) for i in range(4)]
+    baseline = [isolated(e, c, body) for body in variants]
+    empty_cache(e)
+    before = snapshot(e)["hits"] if not cancel else None
+    clients = [Live(e, variants[i % len(variants)]) for i in range(count)]
+    for live in clients:
+        live.wait()
+    # Disconnect the first group immediately and the second after its first token.
+    # The exact device phase of the first group is invisible to an HTTP client.
+    if cancel:
+        for i in (0, 1, 2):
+            clients[i].leave()
+        for i in (3, 4, 5):
+            clients[i].wait(1)
+            clients[i].leave()
+    first = 6 if cancel else 0
+    staying = clients[first:]
+    for i, live in enumerate(staying, first):
+        if check_first_token(c, f"request {i}", live, 5):
+            check_replay(c, f"request {i}", live, baseline[i % len(variants)])
+            c(live.usage["prompt_tokens"] >= n, "prompt shorter than the common prefix")
+    c.done()
+    if min(live.completed for live in staying) <= max(live.sent for live in clients):
+        raise Skip("the clients did not overlap in a single burst")
+    if not cancel:
+        # Only a complete, fault-free burst permits this comparison with the server's hit counter.
+        # Device prefill accounting, especially for disconnected clients, remains private to the grader.
+        hits = snapshot(e)["hits"] - before
+        minimum = (count - 4) * n - 16 * count
+        c(hits >= minimum, f"reported cache hits increased by {hits}, expected at least {minimum}")
+    c.done()
+
+
+@case("prefix.Together", "cold_shared_prefix")
+def _(e):
+    prefix_burst(e, cancel=False)
+
+
+@case("prefix.Together", "early_and_midstream_disconnects")
+def _(e):
+    prefix_burst(e, cancel=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Client observations during an externally injected fault (REQ-F2-RTR-005, REQ-F2-RTR-006)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+def observe_recovery(e, kind):
+    """Use only with an external injector on the client's monotonic clock.
+
+    With F2REF_OBSERVE=pause or restart, the selected case writes the active request tags to stdout.
+    After the operation, the injector supplies one JSON line on stdin with kind, start and end.
+    The times are seconds on time.monotonic() at the last signal and at SIGCONT or the return of up.
+    The injector owns fault confirmation. Only stream continuity is observable at these endpoints.
+    """
+    if os.environ.get("F2REF_OBSERVE") != kind:
+        raise Skip(f"requires an external {kind} injector (F2REF_OBSERVE={kind})")
+    import select
+
+    c = Checks()
+    long_body = req(messages=the_prompt(124), max_tokens=1024, temperature=0.7, seed=91)
+    short_body = req(max_tokens=8)
+    expected = isolated(e, c, long_body)
+    short_expected = isolated(e, c, short_body)
+    addresses = e.eps["llm"]
+    streams = [Live(e, long_body, addresses[i % len(addresses)]) for i in range(6)]
+    for live in streams:
+        live.wait(2)
+    ready = time.monotonic()
+    print(json.dumps({"kind": kind, "active": [x.headers[REQUEST_ID] for x in streams]}), flush=True)
+    probes = []
+
+    def probe():
+        # Keep new work arriving throughout the disruption, well below the overload limit.
+        if sum(live.is_alive() for live in probes) < 6:
+            probes.append(Live(e, short_body, addresses[len(probes) % len(addresses)]))
+
+    deadline = ready + (45 if kind == "pause" else 640)
+    while True:
+        if not remaining(deadline):
+            raise Skip("no complete external fault window within the test budget")
+        probe()
+        if select.select([sys.stdin], [], [], min(0.25, remaining(deadline)))[0]:
+            line = sys.stdin.readline()
+            if not line:
+                raise Skip("external injector closed without providing a fault window")
+            window = json.loads(line)
+            start, end = window["start"], window["end"]
+            if window["kind"] != kind or not ready <= start < end <= time.monotonic():
+                raise AssertionError("invalid external fault window")
+            if kind == "pause" and not 10 <= end - start <= 20:
+                raise Skip("pause duration outside the fault model")
+            break
+
+    if kind == "pause":
+        while time.monotonic() < end + 30:
+            if not remaining(deadline + 30):
+                raise Skip("insufficient time to observe the 30 s after resume")
+            probe()
+            time.sleep(0.25)
+    else:
+        while not all(http(addr, "GET", "/readyz", timeout=5).status == 200 for addr in e.eps["admin"]):
+            if not remaining(deadline):
+                raise AssertionError("deployment did not become ready after restart")
+            probe()
+            time.sleep(0.25)
+        end = time.monotonic()
+
+    overlapping = arrivals = 0
+    for i, live in enumerate(streams + probes):
+        label = f"{kind} stream {i}"
+        if not check_live(c, label, live):
+            continue
+        check_replay(c, label, live, expected if i < len(streams) else short_expected)
+        if start <= live.sent < end:
+            arrivals += 1
+            if kind == "pause":
+                c(live.times[0] - live.sent <= 5, f"{label}: first token exceeded 5 s while paused")
+        if live.times[0] < start < live.times[-1]:
+            if i < len(streams):
+                overlapping += 1
+            if kind == "pause":
+                following = next(t for t in live.times if t >= start)
+                c(following - start <= 5, f"{label}: no token within 5 s of the pause")
+        if kind == "restart":
+            for a, b in zip(live.times, live.times[1:]):
+                if a <= end and b >= start:
+                    c(b - a <= 5, f"{label}: token gap {b - a:.3f} s during restart")
+    c.done()
+    if not overlapping or not arrivals:
+        raise Skip("need both an original stream spanning the disruption and a new request during it")
+    if kind == "pause" and not any(end <= live.sent < end + 30 for live in probes):
+        raise Skip("no request observed during the 30 s after resume")
+
+
+@case("cluster.Continuity", "paused_worker")
+def _(e):
+    observe_recovery(e, "pause")
+
+
+@case("cluster.Continuity", "rolling_restart")
+def _(e):
+    observe_recovery(e, "restart")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -1236,7 +1781,10 @@ def main():
     if not a.endpoints or not a.out:
         ap.error("--endpoints and --out are required")
     eps = json.loads(Path(a.endpoints).read_text(encoding="utf-8"))["services"]
-    env = Env(eps)
+    try:
+        env = Env(eps, load_tenants())
+    except Skip as ex:
+        env, missing = None, str(ex)
     suite = ET.Element("testsuite", name="f2ref-selftest")
     t_start = time.monotonic()
     deadline = t_start + a.time_limit * 0.9
@@ -1261,6 +1809,8 @@ def main():
             continue
         t0 = time.monotonic()
         try:
+            if env is None:
+                raise Skip(missing)
             fn(env)
             counts["passed"] += 1
         except Skip as ex:
@@ -1270,6 +1820,12 @@ def main():
             f = ET.SubElement(tc, "failure", message=xml_safe(f"{type(ex).__name__}: {ex}"[:1500]))
             f.text = xml_safe(traceback.format_exc())
             counts["failed"] += 1
+        finally:
+            if env:
+                for live in env.live:
+                    if live.is_alive():
+                        live.disconnect()
+                env.live.clear()
         tc.set("time", f"{time.monotonic() - t0:.3f}")
         print(f"{classname}.{name}: {'ok' if tc.find('failure') is None and tc.find('skipped') is None else 'SKIPPED' if tc.find('skipped') is not None else 'FAILED'}"
               f" ({time.monotonic() - t0:.1f} s)", file=sys.stderr, flush=True)

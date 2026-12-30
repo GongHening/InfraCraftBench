@@ -16,11 +16,11 @@ SPEC.loader.exec_module(telemetry)
 
 class PeerAlertTests(unittest.TestCase):
     def setUp(self):
-        self.replica = SimpleNamespace()
+        self.replica = SimpleNamespace(last_contact=0.0)
         self.status = {"peer": {"reachable": True}, "conflicts_open": 0, "rpo_bound_ms": 15000,
                        "replication": {"inbound": {"lag_ms": 0}}}
         app = SimpleNamespace(region="east", peer="west", replica=self.replica, status=lambda: self.status,
-                              lease=SimpleNamespace(last_contact=0.0, detection_ms=3000))
+                              lease=SimpleNamespace(detection_ms=3000))
         self.service = telemetry.Telemetry(app, None)
 
     def alerts(self, at):

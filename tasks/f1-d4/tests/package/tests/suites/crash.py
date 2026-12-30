@@ -8,6 +8,7 @@ FAQ-08 for what a power loss does.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import pathlib
 import random
@@ -16,9 +17,9 @@ import subprocess
 import threading
 import time
 
-from native_grader.context import Inconclusive
+from native_grader.context import Inconclusive, InfraError
 from _common import judge_slo, now_ms, no_restarts, run_load
-from _space_error import switch as switch_space_error
+from _space_error import full_volumes
 
 
 def _admin(ctx, path: str, method: str = "GET", timeout: float = 120):
@@ -293,19 +294,56 @@ def torn_power_loss(ctx):
     h.finish(min_ok=2000)
 
 
-def disk_full(ctx):
-    """REQ-F1-DUR-003: NO_SPACE when writes cannot be made durable; reads keep working; recovery without restart."""
+def disk_full_after_change(ctx):
+    """Commit a replacement before applying DUR-003 to the new three-member set."""
+    from _d4_helpers import admin_change, initial, remove_member, wait_catchup
+
+    leader, original = initial(ctx)
+    rng = random.Random(ctx.seed)
+    spare = rng.choice(sorted(set(ctx.node_names()) - set(original)))
+    removed = rng.choice(sorted(set(original) - {leader}))
+    requested = time.monotonic()
+    code, body, _ = admin_change(ctx, "POST", "/members", {"node": spare}, node=leader)
+    added = sorted(original + [spare])
+    ctx.check(code == 200 and sorted(body["members"]) == added, "spare addition did not commit")
+    wait_catchup(ctx, spare, requested, names=added)
+    current, _ = remove_member(ctx, removed, added, node=leader)
+    ctx.unbind()
+    actual = sorted(ctx.members())
+    ctx.note("replacement", {"before": original, "added": spare, "removed": removed, "after": actual})
+    ctx.check(actual == sorted(current), "the leader does not report the committed replacement")
+    disk_full(ctx, expected_members=actual)
+
+
+def _resume(ctx, op, request, freed):
+    """Count the response, including a successful one, against the common deadline."""
+    while True:
+        response = request()
+        finished = time.monotonic()
+        elapsed_ms = 1000 * (finished - freed)
+        ctx.note(op.lower() + "_resume_ms", elapsed_ms)
+        ctx.check(finished <= freed + 10, f"{op} did not succeed within 10000 ms of the last clear "
+                                         f"(answered {response.status} at {elapsed_ms:.3f} ms)")
+        if response.ok:
+            return response
+        ctx.check(response.status == "NO_SPACE", f"{op} after space was freed answered {response.status}")
+        time.sleep(min(0.05, freed + 10 - finished))
+
+
+def disk_full(ctx, expected_members=None):
+    """REQ-F1-DUR-003: NO_SPACE when writes cannot be made durable, reads and recovery without restart."""
     since = now_ms()
     big = b"\x42" * (1 << 20)
     exp: dict[bytes, tuple[int, bytes] | None] = {}
-    with ctx.connect() as c:
+    with ctx.connect() as c, ctx.connect() as deleter:
         for i in range(20):
             k = ctx.key(b"pre%02d" % i)
             ctx.check(c.put(k, big).ok, "PUT before the disk fills")
             exp[k] = (1, big)
         members = ctx.members()
-        try:
-            switch_space_error(ctx, members, True)
+        if expected_members is not None:
+            ctx.check(sorted(members) == expected_members, "membership changed before the storage fault")
+        with full_volumes(ctx, members) as window:
             seen_nospace = 0
             for i in range(96):
                 k = ctx.key(b"full%03d" % i)
@@ -329,28 +367,15 @@ def disk_full(ctx):
                 exp[ctx.key(b"pre00")] = None
             _expect(ctx, c, exp, "reads while the disk is full")
             ctx.check(c.stats().ok and c.scan(ctx.key(b"pre"), b"", 5).ok, "STATS/SCAN while the disk is full")
-        finally:
-            switch_space_error(ctx, members, False)
-        t0 = time.monotonic()
-        k = ctx.key(b"after")
-        while True:
-            r = c.put(k, big)
-            if r.ok:
-                break
-            ctx.check(r.status == "NO_SPACE", f"PUT after space was freed answered {r.status}")
-            ctx.check(time.monotonic() - t0 < 10.0, "writes did not resume within 10000 ms after space was freed")
-            time.sleep(0.25)
-        ctx.note("resume_ms", round(1000 * (time.monotonic() - t0)))
+        freed = window["freed"]
+        k, dk = ctx.key(b"after"), ctx.key(b"pre01")
+        # Give independent PUT and DELETE requests the same full recovery window.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            put = pool.submit(_resume, ctx, "PUT", lambda: c.put(k, big), freed)
+            delete = pool.submit(_resume, ctx, "DELETE", lambda: deleter.delete(dk), freed)
+            put.result()
+            delete.result()
         exp[k] = (1, big)
-        # DELETE must work again within the same 10 s (the clock started when the space was released).
-        dk = ctx.key(b"pre01")
-        while True:
-            r = c.delete(dk)
-            if r.ok:
-                break
-            ctx.check(r.status == "NO_SPACE", f"DELETE after space was freed answered {r.status}")
-            ctx.check(time.monotonic() - t0 < 10.0, "DELETE did not succeed within 10000 ms after space was freed")
-            time.sleep(0.25)
         exp[dk] = None
         for i in range(100):  # sustained writes, not just one that fit into leftover space
             kk = ctx.key(b"after%03d" % i)
@@ -542,46 +567,91 @@ def batch_sigkill(ctx):
         _expect(ctx, c, exp, "1.5 s after the last write, then a power loss (sync=batch)")
 
 
-def visible_before_durable(ctx):
-    """REQ-F1-REC-001: the history stays linearizable across a power loss. While the fsync that would
-    make a PUT durable is held, a GET on another connection may block or return the old value; if it
-    returns the new value, that value must survive the power loss (no reads of uncommitted data)."""
-    k = ctx.key(b"vbd")
-    with ctx.connect() as c:
-        ctx.check(c.put(k, b"v1").ok, "PUT v1")
-    writer = ctx.connect(timeout=30)
-    ctx.fs("POST", "/arm", {"op": "fsync", "nth": 1, "path_substr": "", "when": "before"})
-    writer.send(writer.schema.request("PUT", writer.alloc_id(), {"Key": k, "Value": b"v2"}, ()))
-    hit = ctx.wait_until(lambda: ctx.fs("GET", "/stats").get("armed_hit"), timeout=10, interval=0.01)
-    seen: object = None
-    if hit:
+def _visibility_result(ctx, write, read, final):
+    """The unacknowledged PUT may commit, unless a definite rejection rules it out."""
+    old, new = (1, b"v1"), (2, b"v2")
+    possible = {old, new}
+    if write is not None:
+        if write.ok:
+            ctx.check(write["Version"] == 2, "unexpected version for the acknowledged overwrite")
+            possible = {new}
+        elif ctx.schema.statuses.get(write.status, {}).get("definite"):
+            possible = {old}
+    if read is not None:
+        ctx.check(read.status != "NOT_FOUND", "the original acknowledged value disappeared during the hold")
+        if read.ok:
+            observed = (read["Version"], read["Value"])
+            ctx.check(observed in (old, new), "GET during the hold returned a torn value or wrong version")
+            if observed == new:
+                possible &= {new}
+    ctx.check(final.ok and (final["Version"], final["Value"]) in possible,
+              "power loss lost or changed an acknowledged or observed value/version")
+
+
+def _visibility_probe(ctx, member, op):
+    key = ctx.key(f"vbd/{member}/{op}")
+    node = ctx.cluster.node(member)
+    with ctx.connect() as writer, ctx.connect() as reader:
+        first = writer.put(key, b"v1")
+        ctx.check(first.ok and first["Version"] == 1, "initial PUT failed")
+        rid = writer.alloc_id()
+        frame = writer.schema.request("PUT", rid, {"Key": key, "Value": b"v2"})
+        read = write = cut = None
+        observed = {"member": member, "op": op}
         try:
-            with ctx.connect(timeout=2.0) as reader:
-                r = reader.get(k)
-                seen = r["Value"] if r.ok else r.status
-        except (TimeoutError, OSError):
-            seen = "no answer within 2 s"
-    else:
-        ctx.note("armed_miss", "no fsync within 10 s of the PUT (a log opened with O_DSYNC needs none)")
-    try:
-        acked = writer.recv_response(timeout=0.2).ok
-    except (TimeoutError, OSError):
-        acked = False
-    writer.close()
-    ctx.note("get_while_fsync_held", repr(seen))
-    ctx.note("put_v2_acknowledged", acked)
-    ctx.note("power_loss", ctx.power_loss())
+            ctx.cluster.fs(node, "POST", "/block", {"ops": [op], "nth": 1, "when": "before"})
+            sent = time.monotonic_ns()
+            writer.send(frame)
+            ctx.wait_until(lambda: ctx.cluster.fs(node, "GET", "/block").get("hit"),
+                           timeout=1, interval=0.002)
+            gate = ctx.cluster.fs(node, "GET", "/block")
+            observed.update(put_sent_ns=sent, gate=gate)
+            hit = (gate.get("active") and gate.get("hit") and gate.get("op") == op
+                   and gate.get("t_ns", 0) >= sent)
+            if hit:
+                # Use raw frames so neither a redirect nor the observer's short receive
+                # budget can be mistaken for a successful read from this member.
+                get_id = reader.alloc_id()
+                observed["get_sent_ns"] = time.monotonic_ns()
+                reader.send(reader.schema.request("GET", get_id, {"Key": key}))
+                try:
+                    read = reader.recv_response(timeout=0.04)
+                    ctx.check(read.request_id == get_id and read.message == "GET", "wrong held GET response")
+                except OSError:
+                    pass  # A read may block while the write is held.
+                observed["get_end_ns"] = time.monotonic_ns()
+            try:
+                write = writer.recv_response(timeout=0.01)
+                ctx.check(write.request_id == rid and write.message == "PUT", "wrong response to held PUT")
+            except OSError:
+                pass
+            cut = ctx.power_loss(blocked_node=member)
+        finally:
+            if cut is None:
+                ctx.cluster.fs(node, "POST", "/unblock", {"abandon": False})
+    observed.update(power_loss=cut, put_status=write.status if write is not None else None,
+                    get_status=read.status if read is not None else None,
+                    observed_version=read["Version"] if read is not None and read.ok else None)
+    ctx.note(f"visibility_{op}_{member}", observed)
     ctx.restart(timeout=120)
-    with ctx.connect() as c:
-        r = c.get(k)
-    ctx.check(r.ok, f"GET after the power loss answered {r.status}")
-    final = r["Value"]
-    ctx.check(final in (b"v1", b"v2"), f"after the power loss the key holds {final!r}")
-    if acked:
-        ctx.check(final == b"v2", "an acknowledged PUT was lost in the power loss")
-    if seen == b"v2":
-        ctx.check(final == b"v2", "a GET returned a value whose PUT was not yet durable, and the power loss "
-                                  "then lost it (read uncommitted)")
+    with ctx.connect() as client:
+        _visibility_result(ctx, write, read, client.get(key))
+    released = cut["released_gate"]
+    return hit and released.get("hit") and released.get("t_ns") == gate["t_ns"]
+
+
+def visible_before_durable(ctx):
+    """REC-001: hold a flush or write, issue a GET, cut power and check the recovered state."""
+    leader = ctx.bound_node()
+    members = [leader, *sorted(set(ctx.members()) - {leader})]
+    if _visibility_probe(ctx, leader, "fsync"):
+        return
+    # O_SYNC and O_DSYNC make the write itself durable. The leader need not
+    # be one of the replicas that stores it, so try each member separately.
+    for member in members:
+        if _visibility_probe(ctx, member, "write"):
+            return
+    raise InfraError("no write or flush was observably held across a GET before power loss")
 
 
 def recovery_time(ctx):

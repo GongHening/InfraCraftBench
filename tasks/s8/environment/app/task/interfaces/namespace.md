@@ -85,7 +85,13 @@ serializable transaction over the whole namespace):
    or failover described in `task/spec.md`. An operation that returned a
    definite error (every errno except `ETIMEDOUT`) has not taken effect.
    `ETIMEDOUT` means the outcome is unknown; see `errno.md`.
+5. A metadata process that stops for any time and then continues does not break
+   these rules. Nothing it still holds takes effect a second time or undoes a later
+   operation, and every reply it sends reflects all operations that completed
+   through other metadata processes before the request was made.
 
 Directory listings are part of this guarantee: a `readdir` returns the exact
 entry set of one linearization point, including when the listing needs more
-than one internal page.
+than one internal page. This holds for directories with several thousand entries
+that other clients change during the call. A listing also completes within the
+operation deadline when such changes never stop.

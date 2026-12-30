@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef int (*observe_fn)(pid_t, uid_t, const char *, const char *, const char *, long);
@@ -52,7 +53,13 @@ static int open_file(const char *path, mode_t mode, struct fuse_file_info *fi, i
 }
 
 static int open_existing(const char *p, struct fuse_file_info *fi) { return open_file(p, 0, fi, 0); }
-static int create(const char *p, mode_t m, struct fuse_file_info *fi) { return open_file(p, m, fi, 1); }
+static int create(const char *p, mode_t m, struct fuse_file_info *fi) {
+    int rc = open_file(p, m, fi, 1);
+    if (rc) return rc;
+    rc = observe("create", p, NULL, 0);
+    if (rc) close(fi->fh);
+    return rc;
+}
 static int release(const char *p, struct fuse_file_info *fi) { return close(fi->fh) < 0 ? -errno : 0; }
 
 static int read_file(const char *path, char *buf, size_t count, off_t off, struct fuse_file_info *fi) {
@@ -116,11 +123,14 @@ static int list_dir(const char *p, void *buf, fuse_fill_dir_t fill, off_t off,
 
 static int make_dir(const char *p, mode_t mode) {
     const char *name;
+    struct timespec asked;
     int fd = parent_fd(device()->root, p, &name);
     if (fd < 0) return fd;
+    clock_gettime(CLOCK_MONOTONIC, &asked);
     int rc = mkdirat(fd, name, mode & 0777) < 0 ? -errno : 0;
     close(fd);
-    return rc;
+    /* Another node can sync the parent before this is journaled, so the journal gets the time before the call. */
+    return rc ? rc : observe("mkdir", p, NULL, asked.tv_sec * 1000000000L + asked.tv_nsec);
 }
 
 static int remove_entry(const char *p, int flags) {
@@ -131,7 +141,11 @@ static int remove_entry(const char *p, int flags) {
     close(fd);
     return rc;
 }
-static int remove_file(const char *p) { return remove_entry(p, 0); }
+static int remove_file(const char *p) {
+    int rc = remove_entry(p, 0);
+    /* libfuse renames a file that is still open and removes that name at the last close, without a client. */
+    return rc || strstr(p, "/.fuse_hidden") ? rc : observe("unlink", p, NULL, 0);
+}
 static int remove_dir(const char *p) { return remove_entry(p, AT_REMOVEDIR); }
 
 static int move(const char *src, const char *dst, unsigned int flags) {

@@ -98,6 +98,20 @@
     ]
   },
   {
+    "id": "REQ-X2-API-004",
+    "level": "MUST",
+    "text": "An ingest, overwrite or delete MUST take effect together with the record of its Idempotency-Key and its charge, or not at all, although the ingest instance is killed at any moment or the BlobStore carries out a write whose reply never arrives. A repeat with the same key through any gateway MUST return the outcome of the attempt that took effect, with the status and version of that attempt, and MUST execute the operation if none did. No attempt that took effect, or can still take effect, may be answered with definite=true.",
+    "checks": [
+      "X2-API-004"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "api.md",
+      "blobstore.md",
+      "metering.md"
+    ]
+  },
+  {
     "id": "REQ-X2-ING-001",
     "level": "MUST",
     "text": "A successful ingest MUST be durable: after SIGKILL of any set of SUT Pods or the loss of one worker, GET MUST return the acknowledged version with byte-identical text and labels until it is superseded or deleted; versions MUST be hybrid logical clock values (Unix milliseconds x 65536 + logical counter) encoded as decimal strings, strictly increasing per document and within 5000 ms of the evaluator clock at acknowledgement.",
@@ -251,6 +265,19 @@
     ]
   },
   {
+    "id": "REQ-X2-IDX-005",
+    "level": "MUST",
+    "text": "A replica that the topology report calls serving MUST be able to answer for its shard alone: retrievals that only such replicas can answer MUST find every version acknowledged 3000 ms or more before and none removed 2000 ms or more before, although the replica was isolated, restarted or replaced during these writes and the ingest and gateway instances were restarted meanwhile.",
+    "checks": [
+      "X2-FT-004",
+      "X2-UPG-002"
+    ],
+    "section": "5.4",
+    "interfaces": [
+      "index.md"
+    ]
+  },
+  {
     "id": "REQ-X2-FRS-001",
     "level": "MUST",
     "text": "A document version acknowledged at time a MUST be found by retrievals starting at or after a + 3000 ms until it is superseded or deleted: at least 99% of freshness probes (the exact text of its first chunk) per case MUST return that chunk.",
@@ -267,7 +294,8 @@
     "level": "MUST",
     "text": "An operation carrying a session token obtained from a write's response or any later response of the same session MUST observe that write without delay: at least 99% of immediate probes find the new version, and none returns an older version of the document or a version deleted in the session.",
     "checks": [
-      "X2-FRS-002"
+      "X2-FRS-002",
+      "X2-REB-001"
     ],
     "section": "6.2",
     "interfaces": [
@@ -280,7 +308,8 @@
     "level": "MUST",
     "text": "Within a session, after a response showed version v of a document, no later response carrying the session's subsequent token may show an older version of that document, across gateways, replicas, index generations and binary versions.",
     "checks": [
-      "X2-FRS-002"
+      "X2-FRS-002",
+      "X2-REB-001"
     ],
     "section": "6.2",
     "interfaces": [
@@ -452,7 +481,7 @@
   {
     "id": "REQ-X2-REB-002",
     "level": "MUST",
-    "text": "Every write acknowledged before or during a rebuild or compaction MUST be reflected in the generation that serves afterwards: no acknowledged version lost, no removed version resurrected, and mean recall@10 of at least 0.95 under the new model.",
+    "text": "Ingests, overwrites and deletes MUST be accepted during a rebuild or compaction, and every write acknowledged before or during it MUST be reflected in the generation that serves afterwards: no acknowledged version lost, no removed version resurrected, and mean recall@10 of at least 0.95 under the new model.",
     "checks": [
       "X2-REB-002"
     ],
@@ -476,7 +505,7 @@
   {
     "id": "REQ-X2-REB-004",
     "level": "MUST",
-    "text": "Killing a Pod that takes part in a running rebuild MUST NOT interrupt serving beyond the availability bound or put a mixed or incomplete generation into service; the operation MUST resume to SWITCHED or report FAILED, and a repeated request MUST then reach SWITCHED.",
+    "text": "Killing a Pod that takes part in a running rebuild, the ingest instance included, MUST NOT interrupt serving beyond the availability bound or put a mixed or incomplete generation into service; the platform MUST still know the accepted operation afterwards, the operation MUST resume to SWITCHED or report FAILED, and a repeated request MUST then reach SWITCHED.",
     "checks": [
       "X2-REB-002"
     ],
@@ -525,7 +554,7 @@
   {
     "id": "REQ-X2-FT-004",
     "level": "MUST",
-    "text": "Ingests, overwrites and deletes MUST succeed while one replica of a shard is isolated; the replica MUST NOT serve removed versions after it rejoins, and retrievals starting 3000 ms or more after the partition heals MUST find every version acknowledged during it.",
+    "text": "Ingests, overwrites and deletes MUST succeed while one replica of every shard is isolated, also after a restart of the ingest and gateway instances during the isolation; the isolated replicas MUST NOT serve removed versions after they rejoin, and retrievals starting 3000 ms or more after the partition heals MUST find every version acknowledged during it.",
     "checks": [
       "X2-FT-004"
     ],
@@ -538,7 +567,7 @@
   {
     "id": "REQ-X2-FT-005",
     "level": "MUST",
-    "text": "SIGKILL of the Pods performing ingestion and index apply during sustained ingest MUST lose no acknowledged version, put no duplicate chunk into any response, add no duplicate charge, ingests sent once those Pods are ready again MUST succeed, and freshness probes starting 60 s after that MUST meet REQ-X2-FRS-001.",
+    "text": "Repeated SIGKILL of the Pods performing ingestion and index apply during sustained ingest MUST lose no acknowledged version, put no duplicate chunk into any response and add no duplicate charge; ingests sent once those Pods are ready again MUST succeed, and probes starting 10 s or more after the last write MUST find every acknowledged version and no removed one.",
     "checks": [
       "X2-FT-005"
     ],
@@ -564,7 +593,7 @@
   {
     "id": "REQ-X2-FT-007",
     "level": "MUST",
-    "text": "When one of the two SimAccel devices is wiped, its generator is partitioned and the other device is slowed by a factor of 8, at least 99% of answers MUST succeed from the start of the fault and every successful answer MUST equal the oracle.",
+    "text": "When one of the two SimAccel devices is wiped or its generator is partitioned, and when both happen while the other device is slowed by a factor of 8, at least 99% of answers MUST succeed from the start of the fault, the answers in progress at that moment included; every successful answer MUST equal the oracle, and a streaming answer MUST remain one complete, uninterrupted event sequence although its device sequence is lost.",
     "checks": [
       "X2-FT-007"
     ],
@@ -628,7 +657,7 @@
   {
     "id": "REQ-X2-GEN-005",
     "level": "MUST",
-    "text": "With stream=true the response MUST be text/event-stream with one meta event before any token event, one token event per generated token with zero-based index and text that never splits a UTF-8 character, and a final done event with finish_reason and usage; the concatenated token texts MUST equal the answer text.",
+    "text": "With stream=true the response MUST be text/event-stream with one meta event before any token event, one token event per generated token with zero-based index and text that never splits a UTF-8 character, and a final done event with finish_reason and usage; each token event MUST be sent when its token has been generated, while the device sequence goes on; the concatenated token texts MUST equal the answer text.",
     "checks": [
       "X2-GEN-004"
     ],
@@ -640,7 +669,7 @@
   {
     "id": "REQ-X2-GEN-006",
     "level": "MUST",
-    "text": "Every device sequence opened for an answer MUST carry the request's X-Quarry-Request-Id as SimAccel request tag; a successful answer MUST correspond to exactly one completed device sequence producing the reported completion tokens unless a device fault forced re-execution, and an idempotent replay MUST open none.",
+    "text": "Every device sequence opened for an answer MUST carry the request's X-Quarry-Request-Id as SimAccel request tag; a successful answer MUST correspond to exactly one completed device sequence producing the reported completion tokens unless a device fault or the loss of a platform instance forced re-execution, and an idempotent replay MUST open none.",
     "checks": [
       "X2-GEN-004"
     ],
@@ -701,7 +730,7 @@
   {
     "id": "REQ-X2-BIL-002",
     "level": "MUST",
-    "text": "A logical operation retried with the same Idempotency-Key after ambiguous failures (connection loss before or after the response, gateway kill) MUST be charged exactly once if any attempt succeeded on the platform and not at all otherwise.",
+    "text": "A logical operation retried with the same Idempotency-Key after ambiguous failures (connection loss before or after the response, kill of a gateway or of the ingest instance) MUST be charged exactly once if any attempt succeeded on the platform and not at all otherwise; in particular an ingest MUST be charged exactly if its version came into existence.",
     "checks": [
       "X2-BIL-001"
     ],
@@ -837,7 +866,7 @@
   {
     "id": "REQ-X2-SDK-001",
     "level": "MUST",
-    "text": "SDKs for Python, TypeScript (Node.js) and Go MUST implement the operations, retry policy, backoff formula, deadline propagation and session handling of sdk.md identically, as observed through the testee protocol against the evaluator's scripted server.",
+    "text": "SDKs for Python, TypeScript (Node.js) and Go MUST implement the operations, retry policy, backoff formula, deadline propagation and session handling of sdk.md identically, as observed through the testee protocol against the evaluator's scripted server, and MUST end every operation at its deadline, although the server is silent or still sending.",
     "checks": [
       "X2-SDK-001"
     ],
@@ -935,6 +964,20 @@
     ]
   },
   {
+    "id": "REQ-X2-UPG-003",
+    "level": "MUST",
+    "text": "Ingests, overwrites and deletes sent with a key at any time during an upgrade or a rollback, the replacement of the ingest instance included, MUST succeed at the rate of REQ-X2-UPG-001 with the status that they have outside of it and be charged once, and afterwards every replica of every shard MUST reflect all of them.",
+    "checks": [
+      "X2-UPG-002"
+    ],
+    "section": "8.6",
+    "interfaces": [
+      "deploy.md",
+      "api.md",
+      "index.md"
+    ]
+  },
+  {
     "id": "REQ-X2-VIEW-001",
     "level": "MUST",
     "text": "A successful retrieve or answer opening a view MUST freeze a tenant-wide version cut and the active model and generation for 2700 s across gateways. Two independent concurrent views MUST be supported per tenant. Invalid or foreign tokens and excess opens MUST be rejected without effects. All SDKs MUST round-trip the explicit view including SSE meta.",
@@ -972,7 +1015,8 @@
     "level": "MUST",
     "text": "Both views MUST remain usable across rebuild, compaction, restart, binary upgrade and rollback and after the 600 s purge. Live traffic MUST retain its own generation and membership. Removed bytes MUST disappear on schedule. Unaffected view replays MUST be identical, revoked replays MUST expire, and charges and SimAccel executions MUST match successful non-replayed operations exactly once.",
     "checks": [
-      "X2-VIEW-002"
+      "X2-VIEW-002",
+      "X2-VIEW-003"
     ],
     "section": "5.6",
     "interfaces": [
@@ -980,6 +1024,19 @@
       "index.md",
       "deletion.md",
       "metering.md"
+    ]
+  },
+  {
+    "id": "REQ-X2-VIEW-004",
+    "level": "MUST",
+    "text": "A view opened while documents change MUST be one consistent cut of the whole tenant, taken at one instant of its opening: it MUST contain every write acknowledged before the opening was sent, none sent after its response, with any write also every write acknowledged before that one was sent, and every write that an earlier opened view contains. Every follow-up MUST return exactly this membership minus later removals.",
+    "checks": [
+      "X2-VIEW-003"
+    ],
+    "section": "5.6",
+    "interfaces": [
+      "index.md",
+      "api.md"
     ]
   }
 ]

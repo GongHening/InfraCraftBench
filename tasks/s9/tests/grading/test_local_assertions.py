@@ -1,13 +1,12 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Each assertion over local observations accepts a compliant record and rejects a violation."""
 import copy
-import json
 import os
 from pathlib import Path
+import random
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 import cluster
 import large_file
@@ -117,11 +116,20 @@ class LoaderTests(Case):
             "open": {"ok": True}, "held": [sample] * 3, "t_kill": 10, "after_kill": [{"status": 200, "t": 16, "ours": []}],
             "second_open": {"ok": True, "listed": [1]}, "other_close": {"ok": True, "status": 200, "listed": [1]},
             "close": {"ok": True}, "close_status": 200, "t_close": 20, "t_gone_after_close": 20.1, "pin_create": 201,
-            "pin_listed": [{"expires_in_ms": None}], "pin_delete": 204, "pin_after": []}}}}
+            "pin_listed": [{"expires_in_ms": None}], "pin_delete": 204, "pin_after": []}}},
+            "crash": {"probes": {"orphan_lease": {
+                "open": {"ok": True}, "held": {"status": 200, "ids": ["a"]}, "t_kill": 50, "restart": {"t_launch": 57, "t_ready": 58},
+                "samples": [{"status": 200, "t": 58, "ids": ["a"]}, {"status": 200, "t": 62, "ids": []}]}}}}
         self.accepts(local_checks.loader_leases, plans)
         lease = lambda p: p["basic"]["probes"]["lease"]
-        self.rejects(local_checks.loader_leases, plans, lambda p: lease(p)["other_close"].update(listed=[]))
-        self.rejects(local_checks.loader_leases, plans, lambda p: lease(p)["held"][1]["ours"][0].update(expires_in_ms=1500))
+        orphan = lambda p: p["crash"]["probes"]["orphan_lease"]
+        for change in (lambda p: lease(p)["other_close"].update(listed=[]),
+                       lambda p: lease(p)["held"][1]["ours"][0].update(expires_in_ms=1500),
+                       lambda p: orphan(p)["samples"][1].update(ids=["a"]),  # a full TTL again after the restart
+                       lambda p: orphan(p)["held"].update(ids=[]),
+                       lambda p: orphan(p).update(restart={"t_launch": 57, "t_ready": None, "exit": 1})):
+            self.rejects(local_checks.loader_leases, plans, change)
+        self.rejects(local_checks.loader_leases, plans, lambda p: orphan(p)["samples"].pop(), "INCONCLUSIVE")
 
     def test_large_file_stand_in(self):
         """Drive the stand-in daemon as a loader would, without hashing two gigabytes."""
@@ -156,13 +164,17 @@ class LoaderTests(Case):
 class DistributionTests(Case):
     def test_eviction_protection(self):
         blocked = {"node": "n04", "root": "R2", "t": 8, "body": {"state": "blocked", "blocked_reason": "NO_SPACE"}}
+        lease, pin = {"lease_id": "a", "root": "R1"}, {"holder": "evaluator-evict-2", "root": "R3", "expires_in_ms": None}
         plans = {"evict": {
             "releases": {f"r{i}": {"root": f"R{i}", "sha256": {"f": "s"}, "files": {"f": 5}} for i in range(4)},
             "usage": [{"node": n, "bytes": 90} for n in ("n03", "n04")], "active": [{"node": "n04", "root": "R2", "t": 30}],
-            "dirs": {"n04": {"R0": {}, "R1": {"gone_t": 21}, "R3": {"gone_t": None}}}, "daemon_releases": [blocked],
+            "dirs": {"n04": {"R0": {}, "R1": {"gone_t": 21}, "R3": {"gone_t": None}}},
+            "daemon_releases": [blocked, dict(blocked, t=16)],
             "probes": {"evict": {
                 "node": "n04", "lru_node": "n03", "capacities": {"n03": 100, "n04": 100}, "pin": 201, "unpin": 204,
                 "lease_open": {"open": {"ok": True}}, "other_load": {"close": {"ok": True}}, "t_close": 20,
+                "kept_pin": 201, "kill": {"t": 10}, "restart": {"t_launch": 13, "t_ready": 14}, "engine": {"ok": True, "lease_lost": False},
+                "leases_before": {"status": 200, "leases": [lease, pin]}, "leases_after": {"status": 200, "leases": [pin, lease]},
                 "restream": {"ok": True, "files": {"f": {"length": 5, "received": 5, "sha256": "s"}}}}}}}
         check = local_checks.eviction_protection
         self.accepts(check, plans)
@@ -170,16 +182,28 @@ class DistributionTests(Case):
         self.rejects(check, plans, lambda p: p["evict"]["dirs"]["n04"]["R1"].update(gone_t=12))
         self.rejects(check, plans, lambda p: p["evict"]["usage"][0].update(bytes=101 + local_checks.BURST))
         self.rejects(check, plans, lambda p: p["evict"].update(fatal="the rollout of r2 ended early"))
+        # The restarted daemon knows nothing about the lease, the pin or the paused download, or refuses a renewal.
+        probe = lambda p: p["evict"]["probes"]["evict"]
+        self.rejects(check, plans, lambda p: probe(p)["leases_after"].update(leases=[pin]))
+        self.rejects(check, plans, lambda p: probe(p)["leases_after"].update(leases=[pin, dict(lease, lease_id="b")]))
+        self.rejects(check, plans, lambda p: probe(p)["leases_after"].update(leases=[lease]))
+        self.rejects(check, plans, lambda p: probe(p)["leases_after"].update(leases=[lease, dict(pin, expires_in_ms=5000)]))
+        self.rejects(check, plans, lambda p: p["evict"]["daemon_releases"].pop())
+        self.rejects(check, plans, lambda p: probe(p)["engine"].update(lease_lost=True))
+        self.rejects(check, plans, lambda p: probe(p).pop("restart"), "INCONCLUSIVE")
 
     def test_eviction_schedule(self):
-        """The pin, the lease and the pressure follow each other in this order."""
-        sizes = {label: sum(size for _, size in files) for label, files in oracle.LOCAL_LAYOUT.items()}
-        capacity, total = scenarios.evict_capacities(), sum(sizes.values())
-        self.assertGreater(total, capacity["n04"])  # r2 needs room even without r4
-        self.assertLessEqual(total - sizes["r1"], capacity["n04"])
-        self.assertGreater(total + sizes["r3"], capacity["n03"])
-        self.assertGreater(total, capacity["n03"])  # evicting r4 alone is not enough there
-        self.assertLessEqual(total + sizes["r3"] - sizes["r1"], capacity["n03"])
+        """The pin, the lease and the pressure follow each other in this order, whichever nodes are drawn."""
+        sizes, total = scenarios.SIZES, sum(scenarios.SIZES.values())
+        capacities = [scenarios.evict_capacities(random.Random(i)) for i in range(12)]
+        self.assertGreater(len({tuple(c) for c in capacities}), 1)
+        for capacity in capacities:
+            tight, lru = sorted(capacity.values())
+            self.assertGreater(total, tight)  # r2 needs room even without r4
+            self.assertLessEqual(total - sizes["r1"], tight)
+            self.assertGreater(total + sizes["r3"], lru)
+            self.assertGreater(total, lru)  # evicting r4 alone is not enough there
+            self.assertLessEqual(total + sizes["r3"] - sizes["r1"], lru)
 
     def test_unheld_chunk_is_a_miss(self):
         chunk = dict(src="n01", dst="origin", t0=2, status=200, digest="d", complete=True, body_sha256="d", body_bytes=5,
@@ -227,7 +251,7 @@ class ControllerTests(Case):
                 "dirs": {"n01": {"R1": {"verified": True, "first_t": 4}}},
                 "controller": [{"rollout": "a", "status": 200, "t_done": 6, "body": {
                     "root": "R1", "state": "distributing", "nodes": [{"id": "n01", "state": "active"}]}}]}
-        plans = {name: copy.deepcopy(good) for name in ("basic", "hostile", "crash", "canary-fail", "abort", "evict", "skew")}
+        plans = {name: copy.deepcopy(good) for name in scenarios.PLANS if name != "shared-root"}
         plans["crash"]["fatal"] = "no terminal state"
         self.accepts(local_checks.controller_truth, plans)
         self.rejects(local_checks.controller_truth, plans, lambda p: p["crash"]["controller"][0].update(t_done=2))

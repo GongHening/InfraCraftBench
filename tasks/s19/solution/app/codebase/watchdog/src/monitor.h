@@ -22,7 +22,7 @@ class Monitor {
   using Clock = std::chrono::steady_clock;
 
   explicit Monitor(Clock::duration stall_timeout,
-                   Clock::duration report_every = std::chrono::seconds(15));
+                   Clock::duration report_every = std::chrono::seconds(2));
 
   Verdict Observe(const BeaconSample& sample, Clock::time_point now);
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Inner {
-    requests: BTreeMap<String, u64>,
+    requests: BTreeMap<&'static str, u64>,
     hit_tokens: BTreeMap<(u64, &'static str), u64>,
     owner_entries: BTreeMap<u64, u64>,
     shared_entries: u64,
@@ -47,10 +47,8 @@ impl Metrics {
         inner.block_tokens = block_tokens;
     }
 
-    pub fn inc_request(&self, outcome: &str) {
-        let mut inner = self.lock();
-        let outcome = if outcome == "cancelled" { "error" } else { outcome };
-        *inner.requests.entry(outcome.to_string()).or_insert(0) += 1;
+    pub fn inc_request(&self, outcome: &'static str) {
+        *self.lock().requests.entry(outcome).or_insert(0) += 1;
     }
 
     pub fn cache_lookup(&self, tenant: u64, private_tokens: usize, shared_tokens: usize) {
@@ -60,14 +58,12 @@ impl Metrics {
         *inner.hit_tokens.entry((tenant, "shared")).or_default() += shared_tokens as u64;
     }
 
-    pub fn set_cache(&self, owners: BTreeMap<u64, u64>, evicted_blocks: u64) {
+    /// The unreferenced blocks of each tenant and of the shared namespace, and the blocks evicted so far.
+    pub fn set_cache(&self, owners: BTreeMap<u64, u64>, shared: usize, evicted_blocks: u64) {
         let mut inner = self.lock();
         inner.owner_entries = owners;
+        inner.shared_entries = shared as u64;
         inner.evicted_blocks = evicted_blocks;
-    }
-
-    pub fn set_shared_cache(&self, unreferenced: usize) {
-        self.lock().shared_entries = unreferenced as u64;
     }
 
     pub fn observe_step(&self, elapsed: Duration, entries: usize) {

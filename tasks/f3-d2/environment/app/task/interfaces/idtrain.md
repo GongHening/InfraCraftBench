@@ -52,23 +52,31 @@ quarantined checkpoint; other platform files belong elsewhere under `$IDD_DATA_D
 
 The manifest is a durable publication record. It must become visible only after
 every shard has been completely written and durably flushed. Publication and
-directory changes must also be durable. A manifest that exists but has a bad
-checksum after a corruption fault is quarantined and excluded from the valid
-committed list; emit checkpoint_corrupt. Directory names alone are not commits.
-Every API and CLI listing uses the same committed set. Recovery validates the
-manifest and every shard before reading state into the model. A partial or
-uncommitted path may be inspected for cleanup but must never be read as a restore
-source. The restoring worker deserializes shards with the installed `safetensors`
-package, as `state.read_snapshot` does, and deserializes no checkpoint other than
-the one it restores. Readers holding a valid restore source pin it until their read
-completes.
+directory changes must also be durable: after the operation that gives the manifest
+its final path, flush the job directory, and also the checkpoint directory if the
+manifest got its name inside it. The checkpoint is committed once these flushes have
+completed.
+
+A committed checkpoint of which any file has changed is quarantined and excluded from
+the valid committed list; emit checkpoint_corrupt. That includes a manifest that can
+no longer be parsed. Directory names alone are not commits. Every API and CLI listing
+uses the same committed set.
+Recovery validates the manifest and every shard before reading state into the model.
+A partial or uncommitted path may be inspected for cleanup but must never be read as
+a restore source. A publication that a crash interrupted can be complete and visible
+although its last flush never happened: complete the flush before the checkpoint is
+read, listed or recorded as committed, or remove it. The restoring worker
+deserializes shards with the installed `safetensors` package, as
+`state.read_snapshot` does, and deserializes no checkpoint other than the one it
+restores. Readers holding a valid restore source pin it until their read completes.
 
 After a successful new commit, cleanup completes within 10 s; at quiescence the
-valid committed set is the newest min(keep_last,number_of_commits) steps. A restore
-pin may temporarily delay deletion. Cleanup cannot destroy the last valid state
-before the next commit is durable. Incomplete artifacts are excluded immediately
-and removed within 60 s of runner recovery. These are liveness deadlines, not
-per-step performance SLOs.
+valid committed set is the newest min(keep_last,number_of_commits) steps, also when
+a kill interrupted a cleanup that no later commit repeats. A restore pin may
+temporarily delay deletion. Cleanup cannot destroy the last valid state before the
+next commit is durable. Incomplete artifacts are excluded immediately and removed
+within 60 s of runner recovery. These are liveness deadlines, not per-step
+performance SLOs.
 
 ## Exact state representation
 

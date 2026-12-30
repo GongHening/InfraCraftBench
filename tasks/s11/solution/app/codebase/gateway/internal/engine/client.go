@@ -77,6 +77,8 @@ func (e *DispatchError) Error() string {
 		return "engine did not start the request in time"
 	case e.Connect:
 		return "engine unreachable: " + e.Err.Error()
+	case e.Status == 0:
+		return "engine connection lost: " + e.Err.Error()
 	default:
 		return fmt.Sprintf("engine answered %d %s", e.Status, e.Code)
 	}
@@ -84,7 +86,17 @@ func (e *DispatchError) Error() string {
 
 // Retryable reports whether another replica may be tried.
 func (e *DispatchError) Retryable() bool {
-	return (e.Definite && e.Status == http.StatusServiceUnavailable) || e.Connect
+	refused := e.Definite && (e.Status == http.StatusServiceUnavailable || e.Status == http.StatusConflict)
+	return refused || e.Connect || e.Lost()
+}
+
+// Lost reports that the engine process or its device failed before the first event. The prompt may
+// have run on that device, but no token of it was delivered.
+func (e *DispatchError) Lost() bool {
+	if e.Status != 0 {
+		return e.Code == "device_error"
+	}
+	return !e.Connect && !e.Timeout
 }
 
 // Client talks to engines. It is safe for concurrent use.
@@ -308,11 +320,4 @@ func (c *Client) Flush(address string) error {
 func quote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
-}
-
-// DecodeLoose decodes any engine line into a generic map (used for logging unknown events).
-func DecodeLoose(line []byte) (map[string]any, error) {
-	var m map[string]any
-	err := json.Unmarshal(line, &m)
-	return m, err
 }

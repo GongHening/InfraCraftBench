@@ -43,6 +43,8 @@ def workloads(seed: int) -> dict[str, dict]:
     jobs["wl-s19-perf"] = v2(seed, "perf", micro_batches=8, seq_len=256, steps=16, interval=8, keep=2)
     jobs["wl-s19-ft"] = v2(seed, "ft", micro_batches=6, steps=12, interval=2)
     jobs["wl-s19-ft-crashloop"] = v2(seed, "crashloop", "ft", micro_batches=6, steps=12, interval=8)
+    jobs["wl-s19-ft-relapse"] = {**v2(seed, "relapse", "ft", micro_batches=6, steps=12, interval=4),
+                                 "recovery_mode": "local_stage"}
     jobs["wl-s19-slowlink"] = v2(seed, "slowlink", "pp-m6", micro_batches=6)
     jobs["wl-s19-local"] = {**v2(seed, "local", micro_batches=6, steps=42, interval=16), "recovery_mode": "local_stage"}
     return jobs

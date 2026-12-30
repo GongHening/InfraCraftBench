@@ -7,11 +7,6 @@ import re
 from native_grader.context import InfraError
 
 
-def _release(response):
-    release = response.headers.get("x-idd-served-model-version", response.body["model"])
-    return release + "-v1" if release in ("sim-1b", "sim-3b", "sim-7b") else release
-
-
 def workload_digest(ctx, responses, *, plan=None):
     """Hash the complete validated schedule including warm-up, never client completion order.
 
@@ -31,7 +26,7 @@ def workload_digest(ctx, responses, *, plan=None):
     origin = rows[0].scheduled_ns
     for response in rows:
         expected = response.expected
-        add([response.scheduled_ns - origin, response.tenant, response.body, _release(response),
+        add([response.scheduled_ns - origin, response.tenant, response.body, response.body["model"],
              expected["prompt_tokens"], expected["completion_tokens"], expected["finish_reason"]])
     return digest.hexdigest()
 
@@ -47,12 +42,9 @@ def normalized_samples(ctx, responses, add_ms):
     for response in responses:
         m = response.expected["prompt_tokens"]
         n = response.expected["completion_tokens"]
-        release = _release(response)
+        # F2-D4 serves one model. Response headers cannot select a different latency allowance.
         c = ctx.params["device"]["latency_ns"]
-        for model in ctx.params.get("platform", {}).get("base_models", []):
-            if release.startswith(model["family"]):
-                c = model["latency_ns"]
-        fixed = c["c0"] + (c.get("c5", 0) if ":" in release else 0)
+        fixed = c["c0"]
         prefill = fixed + c["c1"] * m + c["c2"] * m * (m + 1) / 2
         decode = fixed + c["c3"] + c["c4"] * (m + n / 2)
         if response.body.get("stream"):
@@ -78,7 +70,7 @@ def normalized_samples(ctx, responses, add_ms):
 
 
 def record_latency(ctx, measured, add_ms, *, scheduled, plan):
-    """D2 has one joint allowance. D3 and D4 require both maxima on a zero-miss window."""
+    """Record both maxima for a full D4 measurement window."""
     samples = normalized_samples(ctx, measured, add_ms)
     allowed = [row["max_misses"] for row in ctx.cal["slo_decision"] if len(samples) >= row["min_requests"]]
     if not allowed:
@@ -87,13 +79,10 @@ def record_latency(ctx, measured, add_ms, *, scheduled, plan):
     joint = [max(a, b) if b is not None else a for a, b in samples]
     misses = sum(value > 1 for value in joint)
     tpots = [b for _, b in samples if b is not None]
-    if ctx.depth == 2:
-        metrics = {"slo_001_joint_critical": sorted(joint, reverse=True)[k]}
-    else:
-        if (ctx.depth == 3 and len(samples) != 459) or k or not tpots:
-            raise InfraError("invalid SLO sample count, allowance or empty TPOT set")
-        prefix = ctx.test["id"].split("-", 2)[2].lower().replace("-", "_")
-        metrics = {prefix + "_ttft_max": max(a for a, _ in samples), prefix + "_tpot_max": max(tpots)}
+    if k or not tpots:
+        raise InfraError("invalid SLO allowance or empty TPOT set")
+    prefix = ctx.test["id"].split("-", 2)[2].lower().replace("-", "_")
+    metrics = {prefix + "_ttft_max": max(a for a, _ in samples), prefix + "_tpot_max": max(tpots)}
     ctx.note("slo", {"requests": len(samples), "tpot_requests": len(tpots), "misses": misses,
                      "allowed": k, "absolute_pass": misses <= k})
     ctx.note("performance_metrics", metrics)

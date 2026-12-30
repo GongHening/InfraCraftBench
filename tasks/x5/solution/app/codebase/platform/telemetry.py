@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import http.client
 import json
 from queue import Empty, Full, Queue
 import secrets
@@ -56,7 +57,7 @@ class Telemetry:
         self.app = app
         self.region = app.region
         self.endpoint = endpoint.rstrip("/") + "/v1/traces" if endpoint else None
-        self.peer_alert = PeerAlert(app.lease.last_contact, app.lease.detection_ms / 1000)
+        self.peer_alert = PeerAlert(app.replica.last_contact, app.lease.detection_ms / 1000)
         app.replica.on_peer_contact = self.peer_alert.contact
         self.counts = Counter()
         self.since = {}
@@ -97,11 +98,7 @@ class Telemetry:
         sample("twl_conflicts_open", state["conflicts_open"], region=region)
         sample("twl_route_document_epoch", state["epoch"], region=region)
         with self.app.journal.lock:
-            records, record_bytes = 0, 0
-            if self.app.lease.holder == region:
-                records, record_bytes = self.app.journal.db.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(length(content)), 0) FROM events WHERE pos>?",
-                    (self.app.replica.confirmed,)).fetchone()
+            records, record_bytes = self.app.replica.backlog()
         sample("twl_replication_backlog_records", records, source=region, target=peer, stream="journal")
         sample("twl_replication_backlog_bytes", record_bytes, source=region, target=peer, stream="journal")
         if self.app.ledger is not None:
@@ -193,5 +190,5 @@ class Telemetry:
             try:
                 with urlopen(request, timeout=1.5) as reply:
                     reply.read()
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 continue

@@ -13,6 +13,5 @@
   "preload": "version 1 on all three assigned replicas; timing starts only after independent preload ledger confirms completeness",
   "seeds": [74119, 74123, 74131],
   "seed_use": "development fixture; graded runs use other fixed seeds",
-  "single_host": {"preloaded_keys": 4096, "record_bytes": 16384, "operations_per_second": 200},
-  "release_trace": "unavailable; license, source checksum and conversion provenance required"
+  "single_host": {"preloaded_keys": 4096, "record_bytes": 16384, "operations_per_second": 200}
 }

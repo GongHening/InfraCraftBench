@@ -27,7 +27,7 @@ KV-1 behavior remain in force. Replication is outside the scope of KV-2.
 - Make acknowledged writes durable: with `config.sync` = `always` they survive a crash of every server process and a power loss of the node.
 - Recover after a crash within the time bound of REQ-F1-REC-002, refusing traffic until recovery has finished, and refusing to start rather than serving damaged data.
 - Bound disk use by taking snapshots and truncating the log, without stalling writes.
-- Handle a full disk and failing fsync calls as specified.
+- Handle a full disk and fsync calls that fail or do not return as specified.
 
 **Non-goals**
 
@@ -88,27 +88,31 @@ the inventory file (`interfaces/deploy.md`); during grading `config.capacity_byt
 1073741824 (1.0 GiB) unless a test
 states otherwise in the inventory it passes to `deploy.sh up`.
 
-**Clients.** Up to 1200 concurrent client connections, each with up to 128
-requests in flight.
+**Clients and data.** Up to 1200 concurrent client connections, each with up to 128
+requests in flight. The store holds up to 1,700,000 keys, tombstones included, and up to 200,000 keys
+expire at the same moment.
 
 **Faults that MAY occur** (bounds are hard limits; nothing outside them is injected):
 
-- Everything listed for KV-1: malformed input, abrupt disconnects, slowloris clients, idle connections, slow readers, SIGTERM.
-- SIGKILL of every server process at any moment, followed by a restart through the node agent.
-- Power loss of the node at any moment: every server process is killed, and data not made durable by a successful fsync or fdatasync is lost, except that a prefix of it may survive (FAQ-08).
-- A full data volume, for up to several minutes, after which space is freed.
+- Everything listed for KV-1: malformed input, abrupt disconnects, slowloris clients, idle connections, slow readers, SIGTERM, also while clients of all these kinds are connected.
+- SIGKILL of every server process at any moment, also during a recovery, followed by a restart through the node agent.
+- Power loss of the node at any moment, also during a recovery: every server process is killed, and data not made durable by a successful fsync or fdatasync is lost, except that a prefix of it may survive (FAQ-08).
+- A data volume that is full or nearly full, for up to several minutes, after which space is freed. The server may be killed or lose power meanwhile, and is then restarted on the full volume.
 - fsync and fdatasync of files under `$IDD_DATA_DIR` failing with EIO for up to 3000 ms.
+- One fsync or fdatasync of a file under `$IDD_DATA_DIR` that does not return for up to 10 s, or not before a SIGKILL or a power loss (FAQ-16).
 - While every server process is stopped, single bits changed at random positions in the files under `$IDD_DATA_DIR`.
 
-No network faults, no clock changes, and at most one fault at a time; after a crash or power loss
-the grader restarts the server with the same command and waits for readiness.
+No network faults, no clock changes, and at most one fault at a time unless the list says otherwise; after
+a crash or power loss the grader restarts the server with the same command and waits for readiness.
 
 **Load during fault tests.** Robustness tests against faulty clients that need background load run
 workload WL-F1-A at 12000 operations per second, the rate stated in REQ-F1-SLO-001. Crash, power-loss
 and fsync-failure tests that need concurrent load run GET, PUT, DELETE and conditional writes on at
 most 300 keys, at 240 to 5000 operations per second; over such a run, restarts included, at least one
-twelfth of the offered operations must be answered with OK, NOT_FOUND or VERSION_MISMATCH. The other
-tests run with only the test's own clients connected.
+twelfth of the offered operations must be answered with OK, NOT_FOUND or VERSION_MISMATCH. The test of
+REQ-F1-SNP-005 overwrites the keys of a nearly full store over eight connections. In the test of
+REQ-F1-DUR-008, 4096 PUTs wait for one fsync while other clients read. The other tests run with only the
+test's own clients connected.
 
 ## 6. Functional requirements
 
@@ -154,17 +158,25 @@ tests run with only the test's own clients connected.
 
 **REQ-F1-SEM-010** (MUST, ubiquitous): A NextCursor MUST remain valid when it is presented on a different connection or after the server restarts, so that the server holds no per-scan state.
 
+**REQ-F1-SEM-013** (MUST, ubiquitous): Every entry that a SCAN returns MUST carry a version of its key and the value of that version, and the key MUST have been live with them at some moment between the first page request and the last page response, also if the key is written, is deleted or expires in the meantime.
+
 **REQ-F1-SEM-005** (MUST, event-driven): When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment and completes no later than t − 50 ms after the PUT was issued MUST return the key, and a GET issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write of the key intervenes; times are measured by the grader.
 
 **REQ-F1-SEM-011** (MUST, event-driven): When a PUT without the TTL flag succeeds, the key MUST NOT expire, even if an earlier PUT had set an expiry.
 
-**REQ-F1-SEM-006** (MUST, ubiquitous): Expiry MUST keep the meaning of REQ-F1-SEM-005 across server restarts, measured against the time of the original PUT.
+**REQ-F1-SEM-012** (MUST, ubiquitous): The expiry of a key MUST take effect at one instant for all operations, no earlier than t − 50 ms after the PUT with TtlMs = t was issued and no later than t + 100 ms after its response arrived. GET, SCAN, PUT and DELETE, conditional or not, MUST treat the key as live before that instant and as tombstoned from then on, so that no operation issued after a response has shown the key as expired finds it live with the expired version. An expiry MUST NOT remove or change what a later write of the key has stored.
+
+**REQ-F1-SEM-006** (MUST, ubiquitous): Expiry MUST keep the meaning of REQ-F1-SEM-005 and REQ-F1-SEM-012 across server restarts, measured against the time of the original PUT. A key whose expiry time passes while no server process is running, or before recovery has finished, MUST be a tombstone with its version after the restart, as if it had expired on a running server.
 
 ### 6.3 Resource limits
 
 **REQ-F1-RES-001** (MUST, unwanted behavior): If a PUT would make the used bytes defined in interfaces/kvp.md exceed the capacity given by `config.capacity_bytes` in the inventory, then the server MUST respond with Status NO_SPACE without effect. A PUT that keeps the used bytes at or below the capacity MUST NOT be rejected with NO_SPACE.
 
-**REQ-F1-RES-002** (MUST, ubiquitous): The resident set size of all server processes together MUST stay at or below the capacity plus 16 MiB per open connection plus 512 MiB.
+**REQ-F1-RES-005** (MUST, ubiquitous): The capacity check of a PUT and the change of the used bytes MUST be one atomic step: the statuses of PUTs and DELETEs that are in flight at the same time MUST be those of some order in which they are executed one after the other, each judged by REQ-F1-RES-001. A PUT that is answered with NO_SPACE MUST NOT take space from another one at any time.
+
+**REQ-F1-RES-002** (MUST, ubiquitous): The resident set size of all server processes together MUST stay at or below the capacity plus 16 MiB per open connection plus 512 MiB, with up to 1,700,000 keys in the store, tombstones included.
+
+**REQ-F1-RES-004** (MUST, ubiquitous): The memory of the server MUST NOT grow with the number of times that the same keys are written. Over twenty consecutive rounds that write the same 1000 keys, 450,000 writes in each round (300,000 PUTs with a TTL of one hour and 150,000 DELETEs) with `config.sync` = `batch`, with the resident set size of the server processes measured after each round, the smallest measurement of the last five rounds MUST NOT exceed the largest measurement of the first five rounds by more than 64 MiB.
 
 **REQ-F1-RES-003** (MUST, state-driven): While the request bytes received but not yet processed plus the response bytes not yet written on a connection exceed 16 MiB, the server MUST stop reading from that connection. Such a connection MUST NOT be closed or answered with an error because of the backlog, and MUST resume being served once the client reads its responses.
 
@@ -175,6 +187,8 @@ tests run with only the test's own clients connected.
 **REQ-F1-ROB-002** (MUST, event-driven): When clients disconnect, the connections gauge and the number of open file descriptors of the server processes MUST return to their previous values within 5000 ms. Over twenty consecutive cycles of opening 1000 connections, completing HELLO on each, and closing them all, with the resident set size of the server processes measured 1000 ms after each cycle, the smallest measurement of the last five cycles MUST NOT exceed the largest measurement of the first five cycles by more than 64 MiB.
 
 **REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses.
+
+**REQ-F1-ROB-004** (MUST, state-driven): While workload WL-F1-A runs at 12000 operations per second and up to 200,000 keys expire at the same moment, or their tombstones are reclaimed, or SCANs read a range that holds up to 400,000 tombstones, the server MUST in every second answer at least 99% of the GETs and at least 99% of the PUTs of other keys with OK within 100 ms. Under the same workload it MUST execute 200,000 PUTs with a TTL, sent 128 at a time over each of eight connections, within 15 s.
 
 ### 6.5 Durability
 
@@ -190,6 +204,10 @@ tests run with only the test's own clients connected.
 
 **REQ-F1-DUR-005** (SHOULD, unwanted behavior): If an fsync or fdatasync fails, then the server SHOULD exit with code 4, and after a restart it SHOULD recover every acknowledged write.
 
+**REQ-F1-DUR-007** (MUST, ubiquitous): With `config.sync` = `always`, a response on the KVP port MUST NOT depend on a write that a power loss can still undo. This covers the version, the value and the absence of a key in the responses to GET, SCAN, PUT and DELETE, the statuses VERSION_MISMATCH and NO_SPACE, and the numbers of STATS. The server MAY hold such a response back until the write is durable, or answer from the state before the write.
+
+**REQ-F1-DUR-008** (MUST, state-driven): While an fsync or fdatasync has not returned, however long it takes and however many writes wait for it, the server MUST go on answering reads that have nothing to do with these writes: a GET of a key and a SCAN of a range that no unanswered PUT or DELETE concerns, sent on a connection without an unanswered PUT or DELETE, MUST be answered within 5000 ms. The same holds for the HELLO on a new connection.
+
 ### 6.6 Recovery
 
 **REQ-F1-REC-001** (MUST, event-driven): When the deployment runs with `config.sync` = `always` and a server process restarts after a crash or a power loss, including one that tore the last write in progress, it MUST start and become ready, every acknowledged write MUST be in effect, and every write that was in flight at the crash MUST have either taken full effect or no effect, so that the whole history stays linearizable.
@@ -200,6 +218,8 @@ tests run with only the test's own clients connected.
 
 **REQ-F1-REC-004** (MUST, unwanted behavior): If bytes of the files under `$IDD_DATA_DIR` are changed while every server process is stopped, then on restart the server MUST either exit with code 3 after logging a `corruption_detected` event with the fields `file` and `offset`, or serve exactly the acknowledged data. The server MUST NOT return a value or version that differs from the acknowledged one.
 
+**REQ-F1-REC-005** (MUST, unwanted behavior): If every server process is killed or the node loses power at any moment of a recovery, then the next start MUST recover as the interrupted one would have: the server MUST become ready, and with `config.sync` = `always` every acknowledged write MUST be in effect. Every write that is in effect when the readiness endpoint answers 200 after a restart MUST survive a later power loss, with either value of `config.sync`. A data volume without free space MUST NOT prevent any of this: the server MUST become ready on it and serve as REQ-F1-DUR-003 describes.
+
 ### 6.7 Snapshots and log truncation
 
 **REQ-F1-SNP-001** (MUST, ubiquitous): After 10 minutes of workload WL-F1-A at 2000 operations per second, the files under `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, where occupied space is the allocated disk blocks (`st_blocks` × 512 bytes; a file with two or more hard links counted once).
@@ -209,6 +229,12 @@ tests run with only the test's own clients connected.
 **REQ-F1-SNP-003** (MUST, unwanted behavior): If a crash or a power loss happens at any moment while a snapshot is being written, then the server MUST NOT lose any acknowledged write.
 
 **REQ-F1-SNP-004** (MUST, event-driven): When `POST /admin/v1/snapshot` is answered with 200, a snapshot MUST have been persisted, the snapshots counter MUST have increased by at least 1 (a snapshot that the server takes on its own may add to it), and `snapshot_index` in the admin stats MUST be at least the number of writes acknowledged before the request was sent.
+
+**REQ-F1-SNP-005** (MUST, state-driven): While a snapshot is being written, the server MUST go on executing PUTs and DELETEs and MUST keep to REQ-F1-RES-002, also if the store is nearly full and clients overwrite every key during the snapshot. With `config.sync` = `always`, a power loss at any moment after the 200 to `POST /admin/v1/snapshot` MUST NOT lose a write that was acknowledged before, during or after the snapshot.
+
+**REQ-F1-SNP-006** (MUST, unwanted behavior): If a snapshot cannot be persisted because the data volume has no room for it, then `POST /admin/v1/snapshot` MUST be answered with a status from 500 to 599, the snapshots counter and `snapshot_index` MUST NOT change, no server process may exit, no acknowledged write may be lost, and what the attempt has written MUST leave the volume within 10000 ms. A later request MUST succeed once there is room for the snapshot.
+
+**REQ-F1-SNP-007** (MUST, ubiquitous): From 30000 ms after the last write on, the files under `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, however often the same keys have been overwritten, deleted or have expired, and however often the server has been killed and restarted.
 
 ## 7. Non-functional requirements
 
@@ -234,7 +260,9 @@ connection counts, response rules and resource limits remain mandatory.
 
 ## 8. Operational requirements
 
-**REQ-F1-OPS-001** (MUST, event-driven): When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response to every request frame it had fully received (that is, whose bytes the server process had read), and MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+**REQ-F1-OPS-001** (MUST, event-driven): When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response to every request frame it had fully received (that is, whose bytes the server process had read; REQ-F1-OPS-002 covers clients that do not take their responses), and MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+
+**REQ-F1-OPS-002** (MUST, event-driven): When a server process receives SIGTERM, clients that send nothing, clients that do not read their responses and clients that never stop sending MUST NOT delay its exit beyond 5000 ms and MUST NOT cost any other client a response. A client that reads its responses, or begins to read them again within 2000 ms of the SIGTERM, MUST receive the complete responses to all requests that the server process has read, even if the client is still sending when the server stops reading. Responses that a client has not taken when the process has to exit MAY be lost.
 
 **REQ-F1-OBS-001** (MUST, ubiquitous): The metrics endpoint MUST expose every metric listed for this task in interfaces/observability.md with the specified name, type and label names, in the Prometheus text exposition format.
 

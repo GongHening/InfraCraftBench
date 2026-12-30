@@ -120,6 +120,7 @@ func openWith(t testing.TB, dir string, hooks Hooks) (*Store, *engine.Engine) {
 		hooks.Fatal = failOnFatal
 	}
 	eng := engine.New(1 << 30)
+	eng.OwnValues() // as the server does
 	st, err := Open(dir, true, eng, hooks)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +143,9 @@ func waitFor(t testing.TB, what string, timeout time.Duration, cond func() bool)
 func nextSegment(w *WAL) bool { w.mu.Lock(); defer w.mu.Unlock(); return w.next != nil }
 
 func segmentCount(w *WAL) int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.segments) }
+
+// full reports whether the volume has refused the log its next segment.
+func full(w *WAL) bool { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
 
 // mustBeDurable fails the test if the record with this LSN is not durable within 3 s: the writer is stuck.
 func mustBeDurable(t testing.TB, w *WAL, lsn uint64, what string) {
@@ -269,7 +273,7 @@ func TestRecordsAfterARotationFitTheNewSegment(t *testing.T) {
 	}
 	close(gates[0])
 	<-inFsync // the writer rotated and holds the batch of b and c, written
-	waitFor(t, "the volume's refusal of the segment after the next", 5*time.Second, st.WAL.Full)
+	waitFor(t, "the volume's refusal of the segment after the next", 5*time.Second, func() bool { return full(st.WAL) })
 	// b and c are queued for the segment the log is in: 1600 of its 2048 bytes. d takes 200 more.
 	select {
 	case d := <-putAsync(eng, "d", 130):
@@ -285,7 +289,7 @@ func TestRecordsAfterARotationFitTheNewSegment(t *testing.T) {
 }
 
 // TestAppendWaitsForAPendingPreallocation: the log has used up the segment it has and the next one is being
-// preallocated, slowly. The volume has room, so the write is not refused: it waits for the segment.
+// preallocated, slowly. The volume has room, so the write is not refused: it waits for the segment. Reads do not.
 func TestAppendWaitsForAPendingPreallocation(t *testing.T) {
 	vol := newVolume(100)
 	vol.holdBack() // Open asks for the next segment at once, and the volume is slow to give it
@@ -304,6 +308,16 @@ func TestAppendWaitsForAPendingPreallocation(t *testing.T) {
 		t.Fatalf("PUT b was answered with result %d (NoSpace is %d) while the next segment was only being preallocated "+
 			"and the volume had room for %d segments more", r.res, engine.NoSpace, vol.left())
 	case <-time.After(300 * time.Millisecond):
+	}
+	read := make(chan engine.Result, 1)
+	go func() { _, _, res, _ := eng.Get([]byte("a")); read <- res }()
+	select {
+	case res := <-read:
+		if res != engine.OK {
+			t.Fatalf("GET a: result %d", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("GET a waits for the segment that only PUT b needs")
 	}
 	vol.release()
 	select {
@@ -425,7 +439,7 @@ func TestNoSpaceWhenTheVolumeRefuses(t *testing.T) {
 	useVolume(t, vol)
 	fastRetry(t)
 	st, eng := openWith(t, t.TempDir(), Hooks{})
-	waitFor(t, "the log to learn that the volume is full", 5*time.Second, st.WAL.Full)
+	waitFor(t, "the log to learn that the volume is full", 5*time.Second, func() bool { return full(st.WAL) })
 	a := putN(eng, "a", big)
 	if a.res != engine.OK {
 		t.Fatalf("PUT a: result %d", a.res)
@@ -648,6 +662,32 @@ func fillVolume(t *testing.T, seed uint64) {
 	closeStore(st2)
 }
 
+// TestWrittenRecordsReleaseTheirValues: a burst of writes leaves the queue with a long array, which the writes after it
+// use up slot by slot. A record that has been written must not keep its value there: the engine lets go of it as soon
+// as the key is written again, and the memory counts against REQ-F1-RES-002.
+func TestWrittenRecordsReleaseTheirValues(t *testing.T) {
+	st, eng := openWith(t, t.TempDir(), Hooks{})
+	w := st.WAL
+	w.mu.Lock()
+	w.queue = make([]pending, 0, 64)
+	slots := w.queue[:cap(w.queue)]
+	w.mu.Unlock()
+	const n = 10
+	for i := 0; i < n; i++ {
+		mustPut(t, eng, st, "k", 10)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if left := cap(w.queue); left != len(slots)-n {
+		t.Fatalf("the queue has %d free slots after %d records, want %d: it uses another array", left, n, len(slots)-n)
+	}
+	for i := range slots {
+		if slots[i].m.Value != nil {
+			t.Fatalf("the slot of record %d still holds its value of %d bytes after it was written", i+1, len(slots[i].m.Value))
+		}
+	}
+}
+
 // TestInterruptedPreallocationIsNotAFullVolume: a signal can interrupt the fallocate that reserves a segment (tmpfs checks
 // for signals while it allocates): the call fails with EINTR. That is not a volume that refuses the space: the log tries
 // again at once and gets its segment, and does not answer NO_SPACE with room on the volume until its next try (here an
@@ -661,8 +701,8 @@ func TestInterruptedPreallocationIsNotAFullVolume(t *testing.T) {
 	t.Cleanup(func() { retryEvery = old })
 	st, eng := openWith(t, t.TempDir(), Hooks{})
 	waitFor(t, "the next segment", 5*time.Second, func() bool { return nextSegment(st.WAL) })
-	if st.WAL.Full() {
-		t.Fatal("the log is Full because a signal interrupted the preallocation of its next segment")
+	if full(st.WAL) {
+		t.Fatal("a signal interrupted the preallocation of the next segment, and the log takes the volume for full")
 	}
 	if left := vol.left(); left != 99 {
 		t.Fatalf("the volume gave %d segments, want 1", 100-left)

@@ -5,7 +5,7 @@ import json
 import socket
 import time
 
-from case_clients import ObservationUnavailable, REGIONS
+from case_clients import ObservationUnavailable, REGIONS, expect
 
 
 class WanControl:
@@ -39,11 +39,11 @@ class Geo:
     def observe_state(self, region):
         record, response = self.invoke(region, "GET", "status")
         self.sink.append("status_reads.jsonl", {"region": region, "http_id": record["id"]})
-        if record["status"] == 200 and record["transport"] is None:
-            return record, json.loads(response)
-        raise ObservationUnavailable(f"cannot observe control state of {region}: {record['id']}")
+        expect(record, 200, f"the status of {region}")
+        return record, json.loads(response)
 
-    def move(self, source, target, epoch, *, maximum_lag_ms=None, kind="planned"):
+    def move(self, source, target, epoch, *, maximum_lag_ms=None, kind="planned", patience_s=0):
+        """Request a transfer that the platform has to accept within `patience_s` and follow it to its final state."""
         if source == target or {source, target} != set(REGIONS):
             raise ValueError("invalid transfer endpoints")
         if kind not in ("planned", "failback"):
@@ -52,11 +52,17 @@ class Geo:
         payload = {"to": target, "expected_epoch": str(epoch)}
         if kind == "planned":
             payload["max_lag_ms"] = maximum_lag_ms
-        accepted, response = self.invoke(target, "POST", opcode, payload)
-        if accepted["status"] != 202 or accepted["transport"] is not None:
+        patience = time.monotonic() + patience_s
+        while True:
+            accepted, response = self.invoke(target, "POST", opcode, payload)
+            if accepted["status"] == 202 and accepted["transport"] is None:
+                break
             self.sink.append("failed_transfers.jsonl", {"kind": kind, "request_http_id": accepted["id"],
                                                          "from": source, "to": target})
-            raise ObservationUnavailable(f"{opcode} was not accepted: {accepted['id']}")
+            # A request without an answer may have started a transfer, so only a refused one is repeated.
+            if accepted["transport"] is not None or time.monotonic() >= patience:
+                raise AssertionError(f"{opcode} was not accepted: {accepted['id']}")
+            time.sleep(1)
         protocol = json.loads(response)
         record = {"id": protocol["id"], "kind": kind, "request_http_id": accepted["id"],
                   "poll_http_ids": [], "from": source, "to": target}
@@ -73,7 +79,7 @@ class Geo:
                 time.sleep(.5)
         finally:
             self.sink.append("switchovers.jsonl", record)
-        raise ObservationUnavailable(f"{opcode} did not reach a terminal state: {accepted['id']}")
+        raise AssertionError(f"{opcode} did not reach a terminal state: {accepted['id']}")
 
     def preflight(self, target, epoch, max_lag_ms, *, observed_lag_ms=None, lag_http_id=None):
         if observed_lag_ms is not None and observed_lag_ms <= max_lag_ms:
@@ -91,17 +97,5 @@ class Geo:
     def conflicts(self, region):
         record, response = self.invoke(region, "GET", "conflicts")
         self.sink.append("conflict_reads.jsonl", {"region": region, "http_id": record["id"]})
-        if record["status"] == 200 and record["transport"] is None:
-            return json.loads(response)["conflicts"]
-        raise ObservationUnavailable(f"could not observe {region} conflicts: {record['id']}")
-
-    def resolve(self, region, conflicts, stream):
-        for conflict in conflicts:
-            if conflict["state"] != "open":
-                continue
-            identity = conflict["id"]
-            action = stream.choice(("discard", "reapply"))
-            record, response = self.invoke(region, "POST", "conflicts/" + identity + "/resolve", {"action": action})
-            self.sink.append("resolutions.jsonl", {"conflict_id": identity, "action": action, "http_id": record["id"]})
-            if record["status"] != 200 or record["transport"] is not None:
-                raise ObservationUnavailable(f"could not apply conflict resolution: {record['id']}")
+        expect(record, 200, f"the conflicts of {region}")
+        return json.loads(response)["conflicts"]

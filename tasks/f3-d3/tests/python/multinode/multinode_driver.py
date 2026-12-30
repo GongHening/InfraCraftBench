@@ -1,4 +1,4 @@
-"""Privileged F3-D3 build driver and selective development observations."""
+"""Build the submission and observe it: its self-test, a probed deployment, loader probes and every planned job."""
 from __future__ import annotations
 
 import argparse

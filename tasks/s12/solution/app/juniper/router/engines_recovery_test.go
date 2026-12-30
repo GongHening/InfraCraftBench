@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package main
 
 import (
@@ -8,10 +10,7 @@ import (
 func residentState(releases ...string) *engineState {
 	state := &engineState{Ready: true}
 	for _, release := range releases {
-		state.Adapters = append(state.Adapters, struct {
-			Release string `json:"release"`
-			Loaded  bool   `json:"loaded"`
-		}{release, true})
+		state.Adapters = append(state.Adapters, residentAdapter{release})
 	}
 	return state
 }
@@ -41,14 +40,14 @@ func TestRecoveredEngineReceivesAShareOfAdapterRequests(t *testing.T) {
 		t.Fatalf("an engine that missed one probe took %d requests", got)
 	}
 	d2.setHealthy(false)
-	d2.down.Store(time.Now().Add(-recoveryOutage).UnixNano())
+	d2.down = time.Now().Add(-recoveryOutage)
 	d2.setHealthy(true)
 	if got := count(); got != 16/recoveryShare {
 		t.Fatalf("recovered engine took %d of 16 requests, want %d", got, 16/recoveryShare)
 	}
-	d2.state.Store(&engineState{Ready: true, ColdBlocked: true})
+	d2.state.Store(&engineState{Ready: true, SlotsFrozen: true})
 	if got := count(); got != 0 {
-		t.Fatalf("a cold-blocked recovered engine took %d requests", got)
+		t.Fatalf("a recovered engine with frozen slots took %d requests", got)
 	}
 	fresh := NewPool([]EngineRef{{Node: "d3", URL: "http://d3"}})
 	fresh.engines[0].setHealthy(false)

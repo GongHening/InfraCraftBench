@@ -8,8 +8,10 @@ import random
 import time
 
 from cbtools import kvp
+from native_grader import promparse
 from native_grader.context import Inconclusive, InfraError
-from _d4_helpers import Client, initial, response_ok
+from _b_helpers import admin_stats_at, blob, probe_member, seeded_ledger
+from _d4_helpers import Client, hold_until, http_node, initial, response_ok, validate_status
 from _d4_sessions import SessionFixture
 
 
@@ -56,6 +58,24 @@ def rejected_write(ctx):
                   "a single acknowledged PUT was lost or changed")
 
 
+def _expiry_read(ctx, leader, majority, key, ttl_ms, ack_ns):
+    """The unshifted SEM-005 boundary is measured from the original PUT acknowledgment."""
+    deadline_ns = ack_ns + (ttl_ms + 100) * 1_000_000
+    with Client(ctx, names=majority, first=leader) as client:
+        hold_until(deadline_ns / 1e9)
+        result = client.get(key, deadline=3)
+    ctx.note("ttl_after_election", {"first": leader, "put_ack_ns": ack_ns, "ttl_ms": ttl_ms,
+                                   "late_from_ns": deadline_ns, **client.last,
+                                   "status": result.status if result is not None else None,
+                                   "version": result["Version"] if result is not None and result.ok else None})
+    if result is None or client.last["send_ns"] is None:
+        raise Inconclusive("no definite expiry observation during the election")
+    if client.last["send_ns"] < deadline_ns:
+        raise InfraError("GET was sent before the post-expiry observation window")
+    ctx.check(result.status == "NOT_FOUND",
+              f"REQ-F1-SEM-005: GET after the original TTL + 100 ms returned {result.status}")
+
+
 def deposed_read(ctx):
     """Read from the old leader after the new majority acknowledged a different value."""
     old, members = initial(ctx)
@@ -64,6 +84,10 @@ def deposed_read(ctx):
     with Client(ctx, first=old) as client:
         response_ok(ctx, client.put(key, b"before"), "preparing the old value")
     with kvp.connect(ctx.schema, ctx.node_addr(old), timeout=4) as direct:
+        expiring, ttl_ms = ctx.key("thaw/ttl"), 100
+        expiry = direct.put(expiring, random.Random(ctx.seed).randbytes(32), ttl_ms=ttl_ms)
+        ack_ns = time.monotonic_ns()
+        response_ok(ctx, expiry, "TTL PUT before election")
         try:
             with paused(ctx, old):
                 # The cut remains active when the node thaws. No new-term message can repair
@@ -72,6 +96,8 @@ def deposed_read(ctx):
                 replacement = ctx.leader(timeout=2, among=majority)
                 ctx.check(replacement, "the majority named no new leader within 2000 ms while the leader was paused "
                                        "and cut off")
+                # Keep the cluster idle between the TTL acknowledgment and the first post-election GET.
+                _expiry_read(ctx, replacement, majority, expiring, ttl_ms, ack_ns)
                 with kvp.connect(ctx.schema, ctx.node_addr(replacement), timeout=1) as client:
                     write = client.put(key, b"after")
                 if write.status != "OK":
@@ -130,27 +156,100 @@ def concurrent_membership(ctx):
                   "the two committed membership changes lost one another")
 
 
+def _snapshot_counter(ctx, member):
+    status, raw, _ = http_node(ctx, member, "metrics", "/metrics", timeout=5)
+    ctx.check(status == 200, f"{member} snapshot counter unavailable")
+    counter = promparse.parse(raw.decode(errors="replace")).get(ctx.metric_name("snapshots_total"))
+    ctx.check(counter is not None, f"{member} lacks snapshots_total")
+    return counter
+
+
+def _check_snapshot(ctx, member, body, minimum, before):
+    """A success concerns this member's persisted state, even if another member leads."""
+    index = body.get("snapshot_index") if isinstance(body, dict) else None
+    stats = admin_stats_at(ctx, member)
+    saved = stats.get("snapshot_index")
+    applied = validate_status(ctx, ctx.cluster_status(member), member)["applied_index"]
+    after = _snapshot_counter(ctx, member)
+    ctx.note(f"snapshot_{member}", {"minimum": minimum, "response_index": index, "stats_index": saved,
+                                   "applied_index": applied, "counter_before": before, "counter_after": after})
+    ctx.check(type(index) is int and index >= 0, f"{member} invalid snapshot response index")
+    ctx.check(type(saved) is int and saved >= minimum, f"{member} snapshot omitted acknowledged writes")
+    ctx.check(index <= saved <= applied, f"{member} inconsistent snapshot and applied indices")
+    ctx.check(after >= before + 1, f"{member} snapshots_total did not advance")
+    return saved
+
+
+def _member_snapshot(ctx, member, minimum, isolated=False):
+    before = _snapshot_counter(ctx, member)
+    started = time.monotonic()
+    deadline = started + 30  # admin.yaml, used bytes below 128 MiB
+    statuses = []
+    while True:
+        sent = time.monotonic()
+        ctx.check(sent < deadline, f"{member} gave no successful snapshot within 30 s")
+        code, body, _ = ctx.admin("POST", "/snapshot", node=member, follow=0, timeout=deadline - sent)
+        done = time.monotonic()
+        statuses.append({"sent_s": sent, "answered_s": done, "code": code})
+        ctx.note(f"snapshot_requests_{member}_{'isolated' if isolated else 'connected'}", statuses)
+        if isolated and code != 200:
+            return None  # Retry on the connected member. No availability inference from a partition.
+        ctx.check(done <= deadline, f"{member} completed the snapshot after 30 s")
+        if code == 409:
+            time.sleep(0.05)
+            continue
+        ctx.check(code == 200, f"snapshot of {member} answered {code}")
+        return _check_snapshot(ctx, member, body, minimum, before)
+
+
 def snapshot_sessions(ctx):
-    """Restart all members from snapshots containing successes and failed conditional writes."""
-    _, members = initial(ctx)
+    """Snapshot across a follower's catch-up, then cut power and replay retained session results."""
+    leader, members = initial(ctx)
+    target = random.Random(ctx.seed).choice(sorted(set(members) - {leader}))
+    ledger = seeded_ledger(ctx, count=384, value_bytes=32768)
     fixture = SessionFixture(ctx, "persisted")
     snapshots = {}
-    for member in members:
-        deadline = time.monotonic() + 30
-        while True:
-            code, body, _ = ctx.admin("POST", "/snapshot", node=member, timeout=30)
-            if code != 409:
-                break
-            if time.monotonic() >= deadline:
-                raise Inconclusive(f"{member} kept reporting a snapshot already in progress")
-            time.sleep(0.1)
-        ctx.check(code == 200, f"snapshot of {member} answered {code}")
-        snapshots[member] = body["snapshot_index"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ctx.fault("partition", [target], [name for name in ctx.node_names() if name != target])
+        try:
+            # Leave untouched data on both sides of overwritten and deleted keys.
+            # The ledger alone gives a lower bound independent of command numbering.
+            with ctx.connect() as conn:
+                for i in range(0, 384, 3):
+                    key = ledger.key(i)
+                    if i % 2 == 0 and ledger.rows[key][0] is not None:
+                        ledger.delete(conn, key)
+                    else:
+                        ledger.put(conn, key, blob(ctx.seed, f"catchup-{i}", 32768))
+            ledger.dump()
+            minimum = ledger.writes
+            lagging = validate_status(ctx, ctx.cluster_status(target), target)
+            ctx.note("isolated_follower", {"view": lagging, "acknowledged_writes": minimum})
+            snapshots[leader] = _member_snapshot(ctx, leader, minimum)
+            # The follower may wait for the quorum, reject this attempt, or be
+            # installing a snapshot when its local request resumes.
+            pending = pool.submit(_member_snapshot, ctx, target, minimum, True)
+            hold_until(time.monotonic() + 5.5)
+        finally:
+            heal_started = time.monotonic()
+            healed = ctx.fault("heal_partitions")
+            ctx.note("snapshot_heal", {"started_s": heal_started, "done_ns": healed["t_mono_ns"]})
+        snapshots[target] = pending.result()
+        if ctx.notes[f"snapshot_requests_{target}_isolated"][0]["sent_s"] >= heal_started:
+            raise InfraError("the follower snapshot request missed the partition")
+    for member in [target, *sorted(set(members) - {target})]:
+        if snapshots.get(member) is None:
+            snapshots[member] = _member_snapshot(ctx, member, minimum)
     ctx.note("persisted_snapshot_indices", snapshots)
-    ctx.power_loss()
+    ctx.note("snapshot_power_loss", ctx.power_loss())
     ctx.restart(wait_ready=False)
     if not ctx.wait_until(ctx._all_ready, timeout=120):
         raise Inconclusive("could not reach every readiness endpoint after the cluster power loss")
+    for member, index in snapshots.items():
+        saved = admin_stats_at(ctx, member).get("snapshot_index")
+        ctx.check(type(saved) is int and saved >= index, f"{member} lost a persisted snapshot after power loss")
+    ledger.verify(scan=True)
+    probe_member(ctx, target, ledger, ready=True)
     fixture.replay()
 
 

@@ -591,8 +591,8 @@ func TestFailedZeroFillLeavesAUsableSegment(t *testing.T) {
 			st, eng := openWith(t, dir, Hooks{})
 			w := st.WAL
 			waitFor(t, "the next segment", 5*time.Second, func() bool { return nextSegment(w) })
-			if failed.Load() != 1 || w.Full() || filling(w) {
-				t.Fatalf("failed %d, full %v, filling %v: want a next segment and a log that is not full", failed.Load(), w.Full(), filling(w))
+			if failed.Load() != 1 || full(w) || filling(w) {
+				t.Fatalf("failed %d, full %v, filling %v: want a next segment and a log that is not full", failed.Load(), full(w), filling(w))
 			}
 			for _, k := range []string{"a", "b", "c"} { // a, b: across the boundary
 				if r := putN(eng, k, big); r.res != engine.OK {
@@ -635,7 +635,7 @@ func TestFailedZeroFillWithAFailedSyncIsARefusedReservation(t *testing.T) {
 			dir := t.TempDir()
 			st, eng := openWith(t, dir, Hooks{})
 			w := st.WAL
-			waitFor(t, "the first attempt to fail", 5*time.Second, func() bool { return failed.Load() == 1 && !filling(w) && w.Full() })
+			waitFor(t, "the first attempt to fail", 5*time.Second, func() bool { return failed.Load() == 1 && !filling(w) && full(w) })
 			a := putN(eng, "a", big) // fits; its batch makes the log try again
 			if a.res != engine.OK {
 				t.Fatalf("PUT a: result %d", a.res)
@@ -645,8 +645,8 @@ func TestFailedZeroFillWithAFailedSyncIsARefusedReservation(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(dir, "wal-next.tmp")); !os.IsNotExist(err) {
 				t.Fatalf("the failed segment is still there: %v", err)
 			}
-			if !w.Full() || nextSegment(w) {
-				t.Fatalf("full %v, next segment %v: want a log that is full", w.Full(), nextSegment(w))
+			if !full(w) || nextSegment(w) {
+				t.Fatalf("full %v, next segment %v: want a log that is full", full(w), nextSegment(w))
 			}
 			select {
 			case r := <-putAsync(eng, "b", big):
@@ -661,7 +661,7 @@ func TestFailedZeroFillWithAFailedSyncIsARefusedReservation(t *testing.T) {
 			}
 			mustPut(t, eng, st, "c", 10) // a batch behind the quarter mark: the log tries again, and now it works
 			waitFor(t, "the next segment", 5*time.Second, func() bool { return nextSegment(w) })
-			if w.Full() {
+			if full(w) {
 				t.Fatal("the log is still full after a zero-fill worked")
 			}
 			b := putN(eng, "b", big)
@@ -759,7 +759,7 @@ func TestFirstSegmentIsZeroFilledBeforeOpenReturns(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, segName(1))); err != nil || int64(len(b)) != SegmentBytes || !isZero(b) {
 		t.Fatalf("the first segment is not zeros: %v", err)
 	}
-	if st.WAL.Full() {
+	if full(st.WAL) {
 		t.Fatal("the log is full")
 	}
 }
@@ -934,11 +934,10 @@ func TestAppendThatWaitsForRoomHurriesTheFill(t *testing.T) {
 	}
 }
 
-// TestHurryStaysOnWhileAWriteStillWaits: a write waits for room behind a fill held at its first chunk. The fill is
-// hurried and ends; the write is admitted into the segment, a second one (the engine lock lets one wait at a time) finds
-// no room for it there and waits for the segment after. The writer is held until that second write waits, so that the
-// rotation finds it waiting: the hurry stays on, the fill of the segment after ends at once, without a chunk (no token is
-// given to it), and the second write is not made to wait for it.
+// TestHurryStaysOnWhileAWriteStillWaits: two writes wait for room behind a fill held at its first chunk. The fill is
+// hurried and ends; one of them is admitted into the segment, the other finds no room for it there and waits for the
+// segment after. The writer is held until it does, so that the rotation finds it waiting: the hurry stays on, the fill of
+// the segment after ends at once, without a chunk (no token is given to it), and the write is not made to wait for it.
 func TestHurryStaysOnWhileAWriteStillWaits(t *testing.T) {
 	z := newZeroTrace()
 	z.stepNext()
@@ -974,10 +973,9 @@ func TestHurryStaysOnWhileAWriteStillWaits(t *testing.T) {
 	waitFor(t, "the fill to be held at its first chunk", 5*time.Second, func() bool { return z.count("wal-next.tmp") == 1 })
 	a := putN(eng, "a", big)
 	mustBeDurable(t, w, a.lsn, "PUT a")
-	bDone := putAsync(eng, "b", big)
-	waitFor(t, "the write to wait", 5*time.Second, func() bool { return waiting(w) == 1 })
-	cDone := putAsync(eng, "c", big) // waits for the engine lock until b is admitted
-	z.grant(1)                       // the chunk under way; the second fill gets no token, and needs none
+	bDone, cDone := putAsync(eng, "b", big), putAsync(eng, "c", big)
+	waitFor(t, "both writes to wait", 5*time.Second, func() bool { return waiting(w) == 2 })
+	z.grant(1) // the chunk under way; the second fill gets no token, and needs none
 	for i, ch := range []<-chan putResult{bDone, cDone} {
 		select {
 		case r := <-ch:

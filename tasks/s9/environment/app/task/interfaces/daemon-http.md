@@ -36,6 +36,13 @@ model and version. Version and active lookups use the requested model's labels
 and point to that same release directory when ready. The active lookup returns
 the model's own previous root. Persist these bindings across restarts.
 
+An abandoned download (REQ-S9-EVC-003) is dropped from `GET /v1/releases`, or
+listed with state `failed`.
+
+Everything these answers show survives a restart of the daemon: version bindings,
+active and previous roots, leases and pins. `expires_in_ms` keeps counting while the
+daemon is down, so a lease that ran out in the meantime is gone after the restart.
+
 The announcement and report protocol with the controller is internal.
 
 ## Peer API
@@ -47,6 +54,11 @@ The announcement and report protocol with the controller is internal.
   verified copy;
 * 404 `NOT_FOUND` when it does not; 400 `INVALID_ARGUMENT` for a malformed digest;
 * 503 `BUSY` with an integer `Retry-After` when upload capacity is exhausted.
+
+A file on disk can be damaged after its publication. A 200 response never carries
+bytes that do not match the digest. A node that holds several copies of a chunk, in
+one release or in several, answers 200 as long as one of them is intact, and 404 when
+none is.
 
 Requests carry `X-Bramble-Node: <requesting node id>` and may carry
 `X-Bramble-Root: <root>`. Any other peer endpoint (availability maps, gossip) is

@@ -4,9 +4,11 @@ import struct
 
 from ack_check import ROLES
 from compact_plan import case_matrix, invalid_matrix, stop_case
-from score import NANO, expected_padding
+from score import NANO, Record, expected_padding
 
 STEP = NANO // 10
+# The manifest upload that the store holds in an ACK case.
+HELD = {"transfer": "held", "epoch": 1}
 NODES = ("controller", "io", "worker-0", "worker-1", "worker-2", "worker-3")
 
 
@@ -32,17 +34,18 @@ def replay(steps):
 
 def cohorts(case):
     """(attempt, restored step, last step, uncommitted steps) for each cohort of the case."""
-    last, kind = case["job"]["max_steps"] - 1, case["kind"]
-    if case["role"] != "sut" or kind not in {"mixed", "corrupt", "cleanup_race", "io_fail", "cancel"} | {
-            "kill_snapshot", "kill_write", "kill_publish", "kill_after"}:
-        return [("a", None, last, ())]
-    if kind == "mixed":
-        return [("a", None, 43, ()), ("b", 39, 163, ()), ("c", 159, last, ())]
-    if kind in {"io_fail", "cancel"}:
-        return [("a", None, 16, (15,))]
-    if kind == "kill_after":
-        return [("a", None, 15, ()), ("b", 15, last, ())]
-    return [("a", None, 18 if kind == "corrupt" else 16, () if kind == "corrupt" else (15,)), ("b", 7, last, ())]
+    last = case["job"]["max_steps"] - 1
+    lost, ended = [("a", None, 16, (15,)), ("b", 7, last, ())], [("a", None, 16, (15,))]
+    interrupted = {
+        "mixed": [("a", None, 43, ()), ("b", 39, 163, ()), ("c", 159, last, ())],
+        "kill_snapshot": [("a", None, 8, (7,)), ("b", None, last, ())],
+        "kill_write": lost, "kill_publish": lost, "cleanup_race": lost,
+        "kill_after": [("a", None, 15, ()), ("b", 15, last, ())],
+        "corrupt": [("a", None, 18, ()), ("b", 7, last, ())],
+        "repair": [("a", None, 18, ()), ("b", 15, last, ())],
+        "io_fail": ended, "cancel": ended, "ack_cancel": ended}
+    whole = [("a", None, last, ())]
+    return interrupted.get(case["kind"], whole) if case["role"] == "sut" else whole
 
 
 class Run:
@@ -50,7 +53,10 @@ class Run:
         self.case, self.job, self.clock = case, case["job"], NANO
         self.steps, self.kind = self.job["max_steps"], case["kind"]
         self.host, self.blob, self.audit, self.commits, self.fsyncs = [], [], [], [], []
-        self.metrics, self.inode, self.pid = {}, 100, 1000
+        self.metrics, self.inode, self.pid, self.epoch = {}, 100, 1000, 0
+        # Commits by step until they are erased, and the generations with a reader now or later.
+        self.live = {}
+        self.pinned = {plan["trigger_step"] for plan in case["faults"] if plan["kind"] == "reader"}
 
     def tick(self, amount=1000):
         self.clock += amount
@@ -63,6 +69,35 @@ class Run:
     def phase(self, phase, attempt, step, node="io", pid=50, **fields):
         self.host.append({"op": "phase", "at_ns": self.tick(), "role": node, "pid": pid,
                           "detail": {"phase": phase, "attempt": attempt, "step": step, "job": "job", **fields}})
+
+    def grant(self, attempt):
+        self.epoch += 1
+        self.blob.append({"op": "epoch_grant", "at_ns": self.tick(), "job": "job", "attempt": attempt,
+                          "epoch": self.epoch})
+
+    def identities(self, step):
+        """Local inode and digest, and remote version and digest, of each file of a generation."""
+        return {path: [inode, local, f"{step}/{path}", remote]
+                for path, (inode, local, remote) in Record.committed_files(self.live[step]).items()}
+
+    def erase(self, step):
+        self.blob += [{"op": "delete", "at_ns": self.tick(), "key": f"job/{step}/{path}", "old_version": "x"}
+                      for path in self.identities(step)]
+        del self.live[step]
+
+    def retain(self):
+        """Erase what neither the retention rule nor a reader keeps."""
+        newest = sorted(self.live)[-self.job["checkpoint"]["keep_last"]:]
+        for step in sorted(set(self.live) - set(newest) - self.pinned):
+            self.erase(step)
+
+    def close_readers(self, event, step):
+        for plan in self.case["faults"]:
+            if plan["kind"] == "reader" and (plan["release"], plan["release_step"]) == (event, step):
+                self.host.append({"op": "reader_release", "at_ns": self.tick(), "requested": plan, "reached": True,
+                                  "files": self.identities(plan["trigger_step"])})
+                self.pinned.remove(plan["trigger_step"])
+                self.retain()
 
     def commit(self, attempt, step):
         sizes = {name: 4 << 20 if name == "padding.bin" else 1000 for name in ROLES}
@@ -77,33 +112,50 @@ class Run:
                 self.phase("local_shard_open", attempt, step, rank=rank, role=name, expected_bytes=sizes[name])
                 self.fsyncs.append({"attempt": attempt, "step": step, "rank": rank, "role": name, "inode": self.inode})
                 self.blob.append({"op": "put_complete", "at_ns": self.tick(), "key": f"job/{step}/{path}", "status": 201,
-                                  "transfer": str(self.inode), "bytes": sizes[name], "sha256": digest})
+                                  "transfer": str(self.inode), "bytes": sizes[name], "sha256": digest,
+                                  "version": f"{step}/{path}"})
                 files.append({"path": path, "rank": rank, "role": role, "local_sha256": digest, "remote_sha256": digest,
                               "manifest_sha256": digest, "local_bytes": sizes[name], "remote_bytes": sizes[name],
                               "manifest_bytes": sizes[name], "local_inode": self.inode, "state_sha256": state.get(role)})
                 manifest.append({"path": path, "rank": rank, "role": role, "pad_offset": rank * (4 << 20)})
         self.blob.append({"op": "put_complete", "at_ns": self.tick(), "key": f"job/{step}/manifest.json",
-                          "status": 201, "transfer": "manifest", "sha256": f"manifest-{step}-{attempt}"})
+                          "status": 201, "transfer": "manifest", "sha256": f"manifest-{step}-{attempt}",
+                          "version": f"{step}/manifest.json"})
         self.host.append({"op": "occupancy", "at_ns": self.tick(), "storage_bytes": 1 << 20})
-        self.commits.append({"step": step, "attempt": attempt, "job": "job", "at_ns": self.tick(), "files": files,
-                             "local_manifest_sha256": f"manifest-{step}-{attempt}",
-                             "remote_manifest_sha256": f"manifest-{step}-{attempt}",
-                             "manifest": {"format": "s3-sharded-v1", "job_id": "job", "attempt_id": attempt,
-                                          "step": step, "world_size": 4, "pad_bytes": 16 << 20, "files": manifest}})
+        self.inode += 1
+        self.live[step] = {"step": step, "attempt": attempt, "job": "job", "at_ns": self.tick(), "files": files,
+                           "manifest_inode": self.inode,
+                           "local_manifest_sha256": f"manifest-{step}-{attempt}",
+                           "remote_manifest_sha256": f"manifest-{step}-{attempt}",
+                           "manifest": {"format": "s3-sharded-v1", "job_id": "job", "attempt_id": attempt,
+                                        "step": step, "world_size": 4, "pad_bytes": 16 << 20, "files": manifest}}
+        self.commits.append(self.live[step])
+        self.retain()
+        self.reply("/api/v1/jobs/job/checkpoints", 200, {"job_id": "job", "steps": sorted(self.live)})
+        self.close_readers("commit", step)
 
     def cohort(self, attempt, resume, last, uncommitted):
         self.pid += 10
-        self.blob.append({"op": "epoch_grant", "at_ns": self.tick(), "job": "job", "attempt": attempt, "epoch": 1})
+        self.grant(attempt)
         for rank in range(4):
             if resume is not None:
                 self.phase("after_first_state_read", attempt, resume, f"worker-{rank}", self.pid + rank, rank=rank)
+        if self.kind == "repair" and resume is not None:
+            files, plan = self.identities(resume), self.case["faults"][0]
+            files[plan["local_file"]][0] = files[plan["remote_file"]][2] = "rebuilt"
+            self.host.append({"op": "repair_read", "at_ns": self.tick(), "attempt": attempt, "step": resume,
+                              "files": files})
         for rank in range(4):
             self.event(rank, attempt, "process_start", resumed_from_step=resume, backend="gloo", threads=1,
                        runtime={"python": "x"}, pad_sha256="pad")
-        interval = self.job["checkpoint"]["interval_steps"]
+        interval, pending = self.job["checkpoint"]["interval_steps"], None
         for step in range(0 if resume is None else resume + 1, last + 1):
             for rank in range(4):
                 self.event(rank, attempt, "step_begin", step=step)
+            # The writer works behind the next step. No quota of the matrix holds more than three generations.
+            if pending is not None and len(self.live) < 3:
+                self.commit(attempt, pending)
+                pending = None
             self.tick(STEP)
             metrics = {"loss_rank": float(step), "loss_global": step + .5, "lr": .1}
             if evaluated(step, self.steps):
@@ -116,7 +168,10 @@ class Run:
                 for rank in range(4):
                     self.event(rank, attempt, "checkpoint_ready", step=step, state_digest=rank_state(step, rank), pad_sha256="pad")
                 if step not in uncommitted and self.case["role"] == "sut":
-                    self.commit(attempt, step)
+                    pending = step
+            self.close_readers("step_end", step)
+        if pending is not None:
+            self.commit(attempt, pending)
         if last + 1 == self.steps:
             for rank in range(4):
                 self.event(rank, attempt, "process_end", next_step=last + 1, pad_sha256="pad")
@@ -144,18 +199,33 @@ class Run:
                 self.host.append({"op": "rejected_write", "at_ns": self.tick(), "errno": 28})
             elif kind == "corrupt":
                 self.host.append({"op": "corrupt_both_tiers", "at_ns": self.tick(), "key": "job/15/rank-0/padding.bin"})
+                self.erase(15)
+            elif kind == "damage":
+                files = self.identities(plan["checkpoint_step"])
+                files[plan["local_file"]][1] = files[plan["remote_file"]][3] = "damaged"
+                self.host.append({"op": "damage_one_copy", "at_ns": self.tick(), "files": files})
             elif kind == "cancel":
                 self.host.append({"op": "fault", "at_ns": self.tick(), "requested": plan, "received": {}})
             elif kind == "manifest_ack":
-                self.host.append({"op": "ack_cut", "at_ns": self.tick()})
-                self.blob.append({"op": "manifest_release", "at_ns": self.tick()})
+                self.blob.append({"op": "put_start", "at_ns": self.tick(), "key": "job/15/manifest.json", "size": 4,
+                                  **HELD})
+                self.host.append({"op": "ack_cut", "at_ns": self.tick(), "attempt": attempt, "received_sha256": "x",
+                                  **HELD})
+                if plan.get("cancel_job"):
+                    self.host += [{"op": "signal", "at_ns": self.tick(), "rank": None, "signal": 9, "pid": 50,
+                                   "attempt": attempt},
+                                  {"op": "pidfd_exit", "at_ns": self.tick(), "pid": 50, "observed": True}]
+                else:
+                    self.blob.append({"op": "manifest_release", "at_ns": self.tick()})
+            elif kind == "reader":
+                continue
             else:
                 self.host.append({"op": "fault_release", "at_ns": self.tick(), "requested": plan, "received": {},
                                   "pinned_before": [1], "pinned_after": [1]})
 
     def reply(self, endpoint, status, value, body=None):
-        self.host.append({"op": "http", "at_ns": self.tick(), "role": "controller", "endpoint": endpoint,
-                          "status": status, "reply": value, "body": body})
+        self.host.append({"op": "http", "started_ns": self.tick(), "at_ns": self.tick(), "role": "controller",
+                          "endpoint": endpoint, "status": status, "reply": value, "body": body})
 
     def write(self, folder):
         case, state = self.case, self.case["expected_terminal"]
@@ -165,7 +235,6 @@ class Run:
                           *({"op": "deploy", "role": role, "action": action, "exit": 0, "duration_ns": NANO}
                             for action in ("start", "stop")),
                           {"op": "stop_cgroup", "role": role, "pids": ["1"]}]
-        self.host += [{"op": "remove", "exit": 0}, {"op": "network_remove", "exit": 0}]
         if self.kind == "cancel":
             self.host.append({"op": "cli", "action": "submit", "exit": 0, "stdout": json.dumps(accepted)})
         else:
@@ -173,7 +242,14 @@ class Run:
         for index, row in enumerate(cohorts(case) if self.kind != "stop_running" else [("a", None, 3, ())]):
             self.cohort(*row)
             self.faults(index, row[0])
+        if state != "COMPLETED":
+            self.grant("job-end")
         end = self.tick(NANO)
+        self.close_readers("terminal", None)
+        if self.kind == "ack_cancel":
+            self.blob += [{"op": "manifest_release", "at_ns": self.tick(), "transfer": HELD["transfer"]},
+                          {"op": "put_complete", "at_ns": self.tick(), "key": "job/15/manifest.json", "status": 409,
+                           "bytes": 4, "sha256": "x", **HELD}]
         kept = sorted({row["step"] for row in self.commits})[-self.job["checkpoint"]["keep_last"]:]
         self.reply("/api/v1/jobs/job/checkpoints", 200, {"job_id": "job", "steps": kept})
         kinds = ["submitted", "attempt_started", state.lower()]

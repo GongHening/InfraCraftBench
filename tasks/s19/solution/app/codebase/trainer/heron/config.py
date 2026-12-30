@@ -7,7 +7,7 @@ imports torch, so the unit tests can exercise it on any interpreter.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -93,7 +93,7 @@ class StageConfig:
     runtime_lock: Path
     beacon_dir: Path
     agent_url: str
-    extra: dict = field(default_factory=dict)
+    incarnation: int = 0  # 1 for a stage process that replaces a dead one within the attempt
 
     @property
     def is_first(self) -> bool:
@@ -135,4 +135,5 @@ class StageConfig:
                    dataset=Path(env.get("HERON_DATASET", DEFAULT_DATASET)),
                    runtime_lock=Path(env.get("HERON_RUNTIME_LOCK", DEFAULT_LOCK)),
                    beacon_dir=Path(env.get("HERON_BEACON_DIR", "/dev/shm/heron/" + job_id)),
-                   agent_url=env.get("HERON_AGENT_URL", "http://127.0.0.1:7401"))
+                   agent_url=env.get("HERON_AGENT_URL", "http://127.0.0.1:7401"),
+                   incarnation=int(env.get("HERON_INCARNATION", "0")))

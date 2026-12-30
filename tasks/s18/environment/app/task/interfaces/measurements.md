@@ -22,8 +22,9 @@ duration and for throughput. Missing measurements have no numeric substitute.
 * `start_ns` and `stop_ns` cover both invocations on every node. After the
   successful stops the evaluator also inspects the nodes for leaked processes.
 * `terminal_drain_ns` runs from the last `step_end` to the first observed
-  terminal state across all training cases. Rank exit, manifest publication
-  and directory durability must precede successful completion.
+  terminal state, over all training cases that every seed runs. Rank exit,
+  manifest publication and directory durability must precede successful
+  completion.
 * `checkpoint_pause_ns` covers the five held checkpoints in the clean W=4
   case at steps 3, 7, 11, 15 and 19. Let `d_s = E_s - E_(s-1)` for s from 1
   to 23. Let m be the median of d for steps whose preceding step was not held.
@@ -35,16 +36,31 @@ duration and for throughput. Missing measurements have no numeric substitute.
   a trajectory check. Its timing ratio and the W=6 to W=4 resharding rate
   ratio after warm-up are diagnostics.
 * `writer_restart_ns` measures the time from a verified writer kill to a
-  successful ready status observation with a different live PID. This metric
-  is optional only for platforms without a separate checkpoint writer.
+  successful ready status observation with a different live PID. The evaluator
+  waives this comparison only when it verifies that the reference used no
+  separate writer on any seed. If the reference has a measured restart time,
+  the submission must have one too.
 * `rank_rejoin_ns` measures rank kill to first authenticated successor process
-  in `kill_save`, `retention` and `stripe_fallback`. No old attempt process
-  may remain at rejoin.
+  in `retention` and `stripe_fallback`.
 * `resize_ns` measures request to first full step at the new world size in
   `reshard` and `resize_inflight`. `stripe_resize_ns` measures the same
   interval in `stripe_import`.
 * `stripe_recovery_ns` measures rank kill to the first full step after
   restoring the repaired fallback in `stripe_fallback`.
+
+## Attempts and daemons
+
+The start of a rank process is the start time that the kernel records for it.
+An attempt overlaps its successor if one of its processes still exists when a
+process of the successor connects to the audit socket, or if a request of one of
+its processes to `/shared/osprey/ckpt` begins or ends more than 50 ms after the
+first process of the successor started. The same limit applies to the manifest
+renames of an attempt.
+
+The evaluator kills an agent only after `status` named a process that listens on
+the `agent_port`. The replacement time runs from the kill to the start of the
+first `status` command that reports a ready node with another live process on
+that port.
 
 ## Memory (MEM-001..003)
 
@@ -54,23 +70,23 @@ memory, tmpfs file (`/data`, `/tmp`) and page cache on the node. During each cas
 the evaluator reads `memory.current`, `memory.peak`, `memory.max` and the
 `oom_kill` count of `memory.events` of every node about every 100 ms.
 
-Footprint probe `F(node, k)`: once per evaluation, before any deployment, the
-evaluator runs its own probe process in a separate 4 GiB container on each
-worker's CPUs: it imports the frozen runtime, builds OspreyLM(k), runs one
-canonical slot forward and backward with the memory path enabled, keeps
-parameters and gradients alive for 5 s and exits. `F` is the `memory.peak` of
-that container.
+Footprint probe `F(node, k)`: once per evaluation and table size, before any
+deployment, the evaluator runs its own probe process in a separate 4 GiB
+container on each worker's CPUs: it imports the frozen runtime, builds
+OspreyLM(k), runs one canonical slot forward and backward with the memory path
+enabled, keeps parameters and gradients alive for 5 s and exits. `F` is the
+`memory.peak` of that container.
 
 `S_W` = largest canonical shard of world size W in elements (flat-layout.md).
 The windows are:
 
 * save: `[checkpoint_call(c), D_c + 2 s]` of every committed checkpoint, where
-  `checkpoint_call(c)` is the first rank's call and `D_c` is the last fsync of
-  the step directory;
+  `checkpoint_call(c)` is the first rank's call and `D_c` is the first fsync of
+  the step directory after the rename of the manifest;
 * restore: from the first `process_start` record of an attempt, or the first
   checkpoint read by one of its rank processes if that is earlier, to `E` of its
-  first step;
-* steady (clean and resharding runs): each single-step interval
+  first step. An attempt that completes no step has no such window;
+* steady (clean, resharding and large-state runs): each single-step interval
   `[E_(s-1), E_s]` of an attempt with at least five completed steps, except the
   attempt's first two and last two completed steps, that overlaps no restore
   window and no interval `[checkpoint_call(c), D_c]`.
@@ -80,7 +96,9 @@ a window, with W the world size of the window's attempt: steady
 `current - F <= 16*S_W + 384 MiB`; save and restore
 `current - F <= 28*S_W + 384 MiB` (bytes). Every window needs at least one
 sample. Hard bound on every node in every case: `memory.peak <= 4294967296` and
-no `oom_kill`.
+no `oom_kill`. At 2^12 rows the constant dominates these limits. The large-state
+run applies them to a state of 276.5 MiB per float32 copy, sharded over 6 and
+then 4 ranks.
 
 ## Restore read volume and parity
 
@@ -92,9 +110,11 @@ For v3, count parity I/O and all validation or reconstruction buffers in the
 same windows and memory limits. The single-host profile checks actual parity
 reads on restore and fsync before manifest publication at the grader's FUSE
 mount. The grader checks delivery of each scheduled per-worker fault, including
-the end of each hold. Restore holds require at least one participating reader.
-A check without its required storage observations does not pass.
-Use ordinary file I/O and explicit file and directory fsync. The
-single-host mount uses direct I/O and does not support memory mapping,
-special files or links. The import subtree is read-only. Read-only reconstruction forbids any write to the
-damaged checkpoint, including a temporary repair followed by undo.
+the end of each hold. Restore holds require at least one participating reader. A
+fault that `faults/plans.json` marks as optional depends on how the platform
+does its I/O and need not occur. A check without its required storage
+observations does not pass. Use ordinary file I/O and explicit file and
+directory fsync. The single-host mount uses direct I/O and does not support
+memory mapping, special files or links. The import subtree is read-only.
+Read-only reconstruction forbids any write to the damaged checkpoint, including
+a temporary repair followed by undo.

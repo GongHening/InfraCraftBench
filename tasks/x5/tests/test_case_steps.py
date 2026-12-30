@@ -6,7 +6,6 @@ import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import signal
-import subprocess
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -15,11 +14,20 @@ from unittest.mock import MagicMock, patch
 
 import regional
 from case_steps import ALWAYS, NEEDS, settle
+from native_reducer import PREDICATES    # makes the modules of native/ importable by their own names
+from recovery_case import Recovery
+import grader
 
 PASS = {"status": "PASS", "detail": {}}
 STATUS = {"epoch": "1", "role": "primary", "replication": {
     "outbound": {"acked_position": "4", "committed_position": "4"}, "inbound": {"lag_ms": 900},
     "negotiated_format": 2}}
+
+
+# The parts of the recovery case. test_recovery.py has the checks of what they do and record.
+PARTS = {name: lambda recovery: None for name in ("settle", "interrupted_switchover", "unhealthy_target", "ledger",
+                                                  "witness_loss", "registry_divergence")}
+PARTS["crash"] = lambda recovery: recovery.case.step("crash-inference", lambda: None)
 
 
 class Clock:
@@ -77,7 +85,7 @@ def simulated_case(family, folder, broken=()):
     (config / "config.json").write_text("{}")
     case = regional.Case(driver, names, client, folder, {"west": (config, {})}, 11, family, simulator, training, phase)
 
-    def write(region, key, body, writer=None):
+    def write(region, key, body):
         status = 421 if key.startswith(("old-writer", "split-writer")) else 503 if key.startswith("fenced") else 200
         status = 409 if body == b"unrelated" else status
         return {"id": "w", "status": status, "response_headers": {"idempotent-replay": "true"}}, None
@@ -130,7 +138,7 @@ def simulated_case(family, folder, broken=()):
     return case, rows
 
 
-def run_case(family, broken=()):
+def run_case(family, broken=(), parts=()):
     grants = [("east", "1", "acquire")]
     grants += {"switchover": [("west", "2", "transfer"), ("east", "3", "transfer")],
                "regionloss": [("west", "2", "acquire"), ("east", "3", "transfer")],
@@ -145,8 +153,9 @@ def run_case(family, broken=()):
         probes = MagicMock()
         with patch.object(regional, "time", Clock()), patch.object(regional, "ObjectProbes", probes), \
                 patch.object(regional, "RegistryProbes", probes), patch.object(regional, "FormatProbes", probes), \
-                patch.object(regional, "Traffic", return_value=MagicMock(errors=[])), \
+                patch.object(regional, "CausalChains", probes), \
                 patch.object(regional.os, "replace", case.replace), \
+                patch.multiple(Recovery, **PARTS | dict(parts)), \
                 patch("tenant_scope.implicit_inference", return_value=None), patch("tenant_scope.scope_probes"), \
                 patch("fixtures.Seed"):
             case.step("ready", lambda: None)
@@ -169,10 +178,22 @@ class StepTests(unittest.TestCase):
         self.assertEqual(outcome.row["status"], "OBSERVED")
         return {check for check, status in outcome.verdicts.items() if status != "PASS"}
 
+    def test_a_failed_part_of_the_recovery_case_leaves_the_others(self):
+        for part, lost in (("interrupted_switchover", {"X5-SWO-005"}), ("crash", {"X5-OBJ-003", "X5-BIL-005"}),
+                           ("unhealthy_target", {"X5-SWO-001"}), ("ledger", {"X5-BIL-005"}),
+                           ("witness_loss", {"X5-FOV-003"}), ("registry_divergence", {"X5-REG-003"})):
+            verdicts = run_case("recovery", parts={part: refuse}).verdicts
+            self.assertEqual({check for check, status in verdicts.items() if status != "PASS"}, lost, part)
+
     def test_every_evidence_check_names_its_steps(self):
         declared = {(family, check["id"]) for check in regional.DEFINITIONS if check["kind"] == "evidence"
                     for family in check["cases"]}
         self.assertEqual({(family, check) for family in NEEDS for check in NEEDS[family]}, declared)
+
+    def test_every_evidence_check_names_its_predicate(self):
+        named = {check["id"]: check["entrypoint"] for check in regional.DEFINITIONS if check["kind"] == "evidence"}
+        self.assertEqual({identity: f"{function.__module__}:{function.__name__}"
+                          for identity, function in PREDICATES.items()}, named)
 
     def test_a_compliant_platform_passes_every_step_a_check_names(self):
         for family in regional.FAMILIES:
@@ -214,12 +235,17 @@ class StepTests(unittest.TestCase):
         case = regional.Case.__new__(regional.Case)
         case.steps, rows = {}, []
         case.sink = SimpleNamespace(append=lambda _, row: rows.append(row))
+
+        def end(error):
+            raise error("exchange 1")
         self.assertTrue(case.step("good", lambda: None))
-        self.assertFalse(case.step("refused", refuse))
+        self.assertFalse(case.step("wrong", refuse))
+        self.assertFalse(case.step("refused", lambda: end(regional.Refused)))
+        self.assertFalse(case.step("silent", lambda: end(regional.ObservationUnavailable)))
         self.assertFalse(case.step("unseen", lambda: {}["missing"]))
         self.assertFalse(case.step("later", refuse, "good", "unseen"))
-        self.assertEqual(case.steps, {"good": "PASS", "refused": "FAIL", "unseen": "INCONCLUSIVE",
-                                      "later": "INCONCLUSIVE"})
+        self.assertEqual(case.steps, {"good": "PASS", "wrong": "FAIL", "refused": "FAIL", "silent": "INCONCLUSIVE",
+                                      "unseen": "INCONCLUSIVE", "later": "INCONCLUSIVE"})
         self.assertIn("not run, needs unseen", rows[-1]["detail"])
 
     def test_a_failed_predicate_is_never_lifted(self):
@@ -364,33 +390,66 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.run_main(submission=inside)[0], 0)
 
     def test_the_time_limit_keeps_finished_cases(self):
+        last = regional.FAMILIES[-1]
+
         def case(family):
-            if family == "upgrade":
+            if family == last:
                 os.kill(os.getpid(), signal.SIGTERM)
                 threading.Event().wait(1)
 
         class Exit(Exception):
             pass
-        with patch.object(regional.os, "_exit", side_effect=lambda code: (_ for _ in ()).throw(Exit(code))):
+        with patch.object(regional.os, "_exit", side_effect=lambda code: (_ for _ in ()).throw(Exit(code))), \
+                patch.object(regional.os, "sched_getaffinity", return_value=range(12)):    # one case after the other
             with patch.object(regional, "report", wraps=regional.report) as report:
                 with self.assertRaises(Exit) as ended:
                     self.run_main(case=case)
         self.assertEqual(ended.exception.args, (2,))
         saved = {row["family"]: row["status"] for row in report.call_args.args[4]}
-        self.assertEqual(saved, {family: "INCONCLUSIVE" if family == "upgrade" else "OBSERVED"
+        self.assertEqual(saved, {family: "INCONCLUSIVE" if family == last else "OBSERVED"
                                  for family in regional.FAMILIES})
 
-    def test_local_rows_keep_partial_verdicts(self):
+
+class LocalCheckTests(unittest.TestCase):
+    """native/grader.py with predicates that start no process, and what the adapter reads from it."""
+    LOCAL = [check["id"] for check in regional.DEFINITIONS if check["kind"] == "local"]
+
+    def judge(self, outcomes):
+        def predicate(identity):
+            def outcome(context, seed):
+                error = outcomes.get(identity)
+                if error:
+                    raise error
+                return {}
+            return outcome
         with tempfile.TemporaryDirectory() as tmp:
-            grade = Path(tmp)
-            (grade / "partial-results.json").write_text(json.dumps([
-                {"id": "X5-IMM-001", "status": "PASS", "seeds": [{"seed": 0, "status": "PASS"}]},
-                {"id": "X5-SDK-001", "status": "BLOCKED", "detail": "build failed"},
-                {"id": "X5-SDK-002", "status": "PASS", "seeds": []}]))
-            rows = regional.local_rows(grade, "timeout")
-        self.assertEqual({row["status"] for row in rows.values()}, {"PASS", "INCONCLUSIVE"})
+            predicates = SimpleNamespace(**{name.replace("-", "_"): predicate(name) for name in self.LOCAL})
+            checks = [{**check, "entrypoint": "predicates:" + check["id"].replace("-", "_")}
+                      for check in regional.DEFINITIONS if check["kind"] == "local"]
+            (Path(tmp) / "checks.json").write_text(json.dumps(checks))
+            with patch.object(grader, "HERE", Path(tmp)), patch.dict("sys.modules", predicates=predicates), \
+                    patch("sys.argv", ["grader", "--submission", tmp, "--out", tmp + "/grade"]):
+                code = grader.main()
+            rows = regional.local_rows(Path(tmp) / "grade", code)
+        self.assertEqual(sorted(rows), sorted(self.LOCAL))
+        return code, {name for name, row in rows.items() if row["status"] == "PASS"}, rows
+
+    def test_every_local_check_gets_its_own_verdict(self):
+        self.assertEqual(self.judge({})[:2], (0, set(self.LOCAL)))
+        code, passed, rows = self.judge({"X5-SDK-001": AssertionError("wrong region"), "X5-OPS-001": KeyError("x")})
+        self.assertEqual((code, set(self.LOCAL) - passed), (1, {"X5-SDK-001", "X5-OPS-001"}))
+        self.assertEqual((rows["X5-SDK-001"]["status"], rows["X5-OPS-001"]["status"]), ("FAIL", "INCONCLUSIVE"))
+
+    def test_a_failed_client_build_blocks_only_what_uses_the_clients(self):
+        code, passed, rows = self.judge({"X5-BLD-001": AssertionError("tsc failed")})
+        self.assertEqual((code, passed), (1, {"X5-IMM-001", "X5-OPS-002"}))
+        self.assertIn("not built", rows["X5-SDK-005"]["detail"])
+
+    def test_verdicts_saved_before_an_early_end_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "verdicts.json").write_text(json.dumps([{"id": "X5-IMM-001", "status": "PASS", "seeds": []}]))
+            rows = regional.local_rows(Path(tmp), "timeout")
         self.assertEqual([name for name, row in rows.items() if row["status"] == "PASS"], ["X5-IMM-001"])
-        self.assertIn("build failed", rows["X5-SDK-001"]["detail"])
         self.assertIn("timeout", rows["X5-SDK-005"]["detail"])
 
 

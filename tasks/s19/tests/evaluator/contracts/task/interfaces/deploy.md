@@ -122,10 +122,15 @@ alive for a job, and at most one per (job, stage) across the cluster.
 ## Management traffic
 
 Controller-to-agent and agent-to-controller traffic uses the node network. The
-controller launches and stops stages with HTTP/1.1 `GET` or `POST` requests to port
-7401 of the worker's `address`; a request body has a `Content-Length` and at most
-64 KiB. For these requests the controller honours `HTTP_PROXY` and `NO_PROXY` from
-the environment of `deploy.sh start`. During fault plans the evaluator may delay
-controller-to-agent requests for several seconds at such a proxy, or drop packets
-on a stage link between two workers, while leaving the evaluator's own observation
-paths intact.
+controller launches and stops stages with HTTP/1.1 `POST` requests to port 7401 of
+the worker's `address`; its other requests to an agent use `GET` or `POST`. A
+request body has a `Content-Length` and at most 64 KiB. For all these requests the
+controller honours `HTTP_PROXY` and `NO_PROXY` from the environment of
+`deploy.sh start`.
+
+During fault plans the evaluator may hold controller-to-agent requests at such a
+proxy for several seconds. A held request reaches the agent even if the controller
+has given up on it, has sent it again or has been killed in the meantime. The
+proxy may also deliver a byte-identical copy of every earlier `POST` request later
+in the job. The evaluator may further drop packets on a stage link between two
+workers. All this leaves the evaluator's own observation paths intact.

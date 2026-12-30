@@ -4,18 +4,18 @@ import base64
 from collections import Counter
 import json
 
-from evidence import ROOT, require
+from evidence import PLAN_DOCUMENT, require
 
 
 PHASE = 'live-continuation'
-PLAN = json.loads((ROOT / 'oracle/plans.json').read_bytes())[PHASE]
+PLAN = PLAN_DOCUMENT[PHASE]
 
 
 def observation(call, fault):
     require(fault['scope'] == PHASE and fault['probe_id'] == call['id'], 'wrong partition identity')
     require(PLAN['prefix_min'] <= fault['prefix_tokens'] <= PLAN['prefix_max'], 'invalid prefix draw')
     assert fault['kind'] != 'NO_CUT', 'no single active generation at the observed prefix'
-    require(fault['kind'] == PLAN['kind'] and fault['signal'] == 0, 'wrong live fault mode')
+    require(fault['kind'] == PLAN['kind'] and fault['direction'] == 'both' and fault['signal'] == 0, 'wrong live fault mode')
     require(0 <= fault['started_ms'] - fault['arming_ms'] <= 250, 'partition install delay')
     require(PLAN['partition_ms'] <= fault['ended_ms'] - fault['started_ms'] <= PLAN['partition_ms'] + 1000,
             'wrong isolation duration')
@@ -62,7 +62,7 @@ def stream(view, call, fault):
     assert parts[-1]['done_ms'] <= call['finished_ms'], 'SDK completed before the terminal event'
     prefix = times[fault['prefix_tokens'] - 1]
     assert prefix < fault['arming_ms'] <= fault['started_ms'] < times[-1], 'not an in-flight stream at the cut'
-    assert view.output_matches(call, continuation=True), 'SDK did not return exact joined stream'
+    assert view.output_matches(call), 'SDK did not return exact joined stream'
     result = view.result(call)
     assert result['value'].get('idempotency_key') == call['key']
     assert type(result.get('attempts')) is int and result['attempts'] == len(edges), 'wrong SDK attempt count'

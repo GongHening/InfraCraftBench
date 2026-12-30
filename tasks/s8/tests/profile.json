@@ -1,6 +1,6 @@
 {
   "task": "S8",
-  "profile": "single-host-v1.3",
+  "profile": "single-host-v1.4",
   "seeds": [
     8101
   ],
@@ -38,6 +38,10 @@
       "gate": true
     },
     {
+      "id": "S8-NS-006",
+      "gate": true
+    },
+    {
       "id": "S8-TXN-001",
       "gate": true
     },
@@ -50,7 +54,15 @@
       "gate": true
     },
     {
+      "id": "S8-TXN-004",
+      "gate": true
+    },
+    {
       "id": "S8-IO-001",
+      "gate": true
+    },
+    {
+      "id": "S8-IO-002",
       "gate": true
     },
     {
@@ -123,6 +135,10 @@
     },
     {
       "id": "S8-CLONE-002",
+      "gate": true
+    },
+    {
+      "id": "S8-CLONE-003",
       "gate": true
     },
     {

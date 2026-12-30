@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"sync/atomic"
-	"time"
 
 	"kvref/internal/engine"
 	"kvref/internal/raft"
@@ -19,8 +18,8 @@ import (
 //
 // ts is the leader's clock when it appended the entry (unix nanoseconds,
 // never decreasing along the log): every member applies the command at that
-// time, so expiry, tombstone reclamation and session retention are decided
-// alike everywhere, whatever the members' own clocks say.
+// time, so expiry and tombstone reclamation are decided alike everywhere,
+// whatever the members' own clocks say.
 const (
 	opPut  = 1
 	opDel  = 2
@@ -34,15 +33,10 @@ const (
 	flagQuotaRefused = 16
 )
 
-// Session retention (kvp.md 1.9): the results of the 1024 highest Seqs of a
-// client are kept; a client is forgotten 610 s after its latest session
-// write (the card allows 600 s; the margin covers clock offsets between
-// leaders).
-const (
-	sessionResults = 1024
-	sessionTTL     = int64(610 * time.Second)
-	sessionSweep   = int64(10 * time.Second)
-)
+// Client activity spans the deployment (kvp.md Sections 1.9 and 12).
+// An idle shard cannot tell whether another shard received a newer write.
+// Keep a bounded window per client here, even after 600 s of local silence.
+const sessionResults = 1024
 
 type command struct {
 	op       byte
@@ -218,6 +212,7 @@ type Outcome struct {
 	Hint    string
 	Bytes   int64
 	Index   uint64
+	ReadAt  int64 // nanoseconds, only for successful reads through the tail
 }
 
 // ---------------------------------------------------------------- sessions
@@ -252,34 +247,10 @@ func (s *session) record(seq, version uint64, res engine.Result, ts int64) {
 
 type sessions struct {
 	m     map[uint64]*session
-	swept int64
+	swept int64 // legacy snapshot field, no longer used for eviction
 }
 
 func newSessions() *sessions { return &sessions{m: map[uint64]*session{}} }
-
-// get returns a client's session, forgetting it if it has expired at now.
-func (ss *sessions) get(id uint64, now int64) *session {
-	s := ss.m[id]
-	if s != nil && now-s.last >= sessionTTL {
-		delete(ss.m, id)
-		return nil
-	}
-	return s
-}
-
-// sweep forgets expired clients, in steps of the log's clock.
-func (ss *sessions) sweep(now int64) {
-	step := now - now%sessionSweep
-	if step <= ss.swept {
-		return
-	}
-	ss.swept = step
-	for id, s := range ss.m {
-		if now-s.last >= sessionTTL {
-			delete(ss.m, id)
-		}
-	}
-}
 
 func (ss *sessions) clone() *sessions {
 	c := &sessions{m: make(map[uint64]*session, len(ss.m)), swept: ss.swept}
@@ -352,7 +323,6 @@ func (f *fsm) apply(e *raft.Entry) (Outcome, bool) {
 	}
 	now := f.clock.Load()
 	f.eng.Advance()
-	f.sess.sweep(now)
 	if c.op == opTick {
 		return Outcome{}, false
 	}
@@ -366,7 +336,7 @@ func (f *fsm) apply(e *raft.Entry) (Outcome, bool) {
 	}
 	var s *session
 	if c.session {
-		s = f.sess.get(c.clientID, now)
+		s = f.sess.m[c.clientID]
 		if s != nil && c.seq <= s.highest {
 			if r, ok := s.lookup(c.seq); ok {
 				return Outcome{Kind: Done, Result: r.res, Version: r.version}, true

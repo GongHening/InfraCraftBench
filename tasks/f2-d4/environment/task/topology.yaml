@@ -2,10 +2,11 @@
 # Grading topology of F2-D4 (agent-visible as task/topology.yaml).
 task: F2-D4
 deploy_mode: nodes
-sut_total: {cpus: 12, mem_gb: 48}      # the SUT budget of every task (spec §1); this task uses part of it (8 vCPUs, 16 GiB)
+sut_total: {cpus: 12, mem_gb: 48}      # the SUT budget of every task (spec.md Section 5); this task uses part of it (8 vCPUs, 16 GiB)
 nodes:
   # n1, n2 and n3 each have one device and are the nodes of the three replicas; n4 has no device.
-  # The grader never takes n4 down (its processes can still be killed; spec.md Section 5).
+  # The grader never takes n4 down and never pauses or restarts its services (its processes can still be
+  # killed; spec.md Section 5).
   - {name: n1, cpus: 2, mem_mb: 4096, zone: z1, rack: r1, data_volume_gib: 8, tmp_mib: 256}
   - {name: n2, cpus: 2, mem_mb: 4096, zone: z2, rack: r1, data_volume_gib: 8, tmp_mib: 256}
   - {name: n3, cpus: 2, mem_mb: 4096, zone: z1, rack: r2, data_volume_gib: 8, tmp_mib: 256}

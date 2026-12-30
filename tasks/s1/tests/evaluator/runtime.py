@@ -27,6 +27,7 @@ DOCKER = shlex.split(os.environ.get("CB_DOCKER", "docker"))
 RUN_LABEL = os.environ.get("CB_SINGLE_HOST_RUN", f"s1-{os.getpid()}")
 LABELS = ["--label", "org.infracraftbench.run=" + RUN_LABEL]
 SANDBOX = ["--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=384"]
+KINDS = {"read":1, "write":2, "flush":4}  # the bits of device.c
 EVENT = struct.Struct("=QQqIIIIQQQ")
 CREDENTIALS = struct.Struct("=iii")
 QUIET = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -112,9 +113,10 @@ class VirtualDisk:
         self.receiver = threading.Thread(target=self.capture, daemon=True)
         self.receiver.start()
 
-    def set_delay(self, enabled):
+    def set_delay(self, kinds):
+        """Slow down these kinds of operation, and no others."""
         with self.mode.open("r+b", buffering=0) as mode:
-            mode.write(b"1" if enabled else b"0")
+            mode.write(b"%d" % sum(KINDS[kind] for kind in kinds))
 
     def register_fixture(self, directory):
         for path in directory.glob("*.log"):
@@ -184,6 +186,8 @@ class Cluster:
         nodes = [dict(id=role, role="data" if role in DATA else "control" if role in CONTROLS else "gateway",
                       url=f"http://witness:{1800+int(role[1:])}" if role in DATA else f"http://{role}:8080",
                       data_dir="/data", device=f"virtual-{role}") for role in (*DATA, *CONTROLS, "g1")]
+        self.webhook = self.root / "webhook"
+        self.webhook.mkdir()
         self.inventory = self.root / "inventory.json"
         write(self.inventory, {"cluster_id":self.tag, "nodes":nodes, "alert_url":"http://witness:9099/alerts"})
         for network in sorted(set(self.role_networks.values())):
@@ -210,6 +214,7 @@ class Cluster:
     def launch(self, role):
         mounts = []
         if role == "witness":
+            mounts = ["-v", f"{self.webhook}:/webhook:ro"]
             # The log is evidence. An engine default that rotates it would drop rows.
             args = ["--log-driver", "json-file", "--log-opt", "max-size=1g",
                     "--log-opt", "mode=blocking", self.evaluator_image, "/grader/witness"]
@@ -262,16 +267,18 @@ class Cluster:
         self.info[role] = point
         self.events.append(point)
 
-    def launch_all(self):
+    def launch_all(self, absent=()):
+        """Start every participant except the absent ones, which launch() can add later."""
+        roles = [role for role in ROLES if role not in absent]
         for role, disk in self.disks.items():
             disk.register_fixture(self.path/role)
         start = time.monotonic()
         with ThreadPoolExecutor(max_workers=5) as pool:
-            list(pool.map(self.launch, ROLES))
+            list(pool.map(self.launch, roles))
         self.endpoints = dict(gateway=self.url("g1"), controls=[self.url(role) for role in CONTROLS],
-                              data={role:self.url(role) for role in DATA})
+                              data={role:self.url(role) for role in DATA if role in roles})
         deadline = start + WATCHDOG
-        for role in ROLES:
+        for role in roles:
             self.ready(role, deadline)
         return time.monotonic()-start
 
@@ -310,10 +317,28 @@ class Cluster:
         self.inspect(role, "restart")
         self.ready(role, time.monotonic() + timeout)
 
-    def record_fault(self, role, enabled):
-        self.disks[role].set_delay(enabled)
-        self.events.append(dict(role=role, action="delay-on" if enabled else "delay-off",
-                                ns=time.monotonic_ns(), read_ms=80*enabled, write_ms=80*enabled, sync_ms=250*enabled))
+    def record_fault(self, role, enabled, kinds=tuple(KINDS)):
+        """Start or end a slow disk. An incident may leave some kinds of operation at full speed."""
+        slow = kinds if enabled else ()
+        self.disks[role].set_delay(slow)
+        self.events.append(dict(role=role, action="delay-on" if enabled else "delay-off", ns=time.monotonic_ns(),
+                                read_ms=80*("read" in slow), write_ms=80*("write" in slow), sync_ms=250*("flush" in slow)))
+
+    def refuse_alerts(self, enabled):
+        """While enabled, the webhook answers every firing alert with 503."""
+        flag = self.webhook/"refuse"
+        if enabled:
+            flag.touch()
+        else:
+            flag.unlink()
+        self.events.append(dict(role="witness", action="webhook-out" if enabled else "webhook-back",
+                                ns=time.monotonic_ns()))
+
+    def witnessed(self):
+        """The rows that the witness has written so far."""
+        log = docker("logs", self.names["witness"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        complete = log[:log.rfind(b"\n")+1]
+        return [json.loads(line) for line in complete.splitlines() if line.startswith(b"{")]
 
     def discard_unsynced_wal(self):
         # Drop only unflushed WAL tails, after every participant has stopped.

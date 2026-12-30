@@ -1,15 +1,24 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Consume durable reclamation records created by metadata transactions."""
+"""Delete the replicas of chunks that have lost their last owner.
+
+The collector never decides that a chunk is garbage. The metadata transaction that takes away the last owner writes a
+tombstone, and no later transaction can use the chunk again. Deleting its replicas is therefore right at any time,
+also after the collector was stopped, and it may be repeated.
+"""
 import json
 import signal
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .clients import LCP_NOT_FOUND, LCP_OK, SHARDS, AdminError, MetaAdmin, chunk_clients, load_inventory, meta_endpoints
 
-DEFAULTS = {"interval_s": 5.0}
+INTERVAL_S = 0.5
+WORKERS = 8
+CHUNK_TIMEOUT_S = 3.0
+
 
 class Stats:
     def __init__(self):
@@ -35,53 +44,51 @@ class Stats:
 
 
 class Collector:
-    def __init__(self, inventory, options=None):
-        self.options = dict(DEFAULTS, **(options or {}))
+    def __init__(self, inventory):
         self.meta = MetaAdmin(meta_endpoints(inventory))
-        self.chunks = chunk_clients(inventory)
+        self.chunks = chunk_clients(inventory, CHUNK_TIMEOUT_S)
         self.stats = Stats()
+        # Replicas that are already deleted, by tombstone, while an unreachable server keeps the tombstone open.
+        self.partial = {}
 
     def cycle(self):
-        retained = 0
-        orphan_bytes = 0
-        for shard in range(SHARDS):
-            for item in self.meta.scan_all(shard, "i/"):
-                inode = json.loads(item["value"])
-                if inode["type"] == "f" and inode["nlink"] == 0 and inode.get("open_count"):
-                    retained += 1
-            for item in self.meta.scan_all(shard, "g/"):
-                pending, remaining = self.collect_tombstone(json.loads(item["value"]))
-                orphan_bytes += remaining
-                if not pending:
-                    self.meta.delete(shard, item["key"], item["version"])
+        tombstones = [(shard, item) for shard in range(SHARDS) for item in self.meta.scan_all(shard, "g/")]
+        retained = sum(1 for shard in range(SHARDS) for _ in self.meta.scan_all(shard, "retained/"))
+        unreachable = set()
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            pending = sum(pool.map(lambda tombstone: self.collect(*tombstone, unreachable), tombstones))
         with self.stats.lock:
             self.stats.retained_files = retained
-            self.stats.orphan_bytes = orphan_bytes
+            self.stats.orphan_bytes = pending
 
-    def collect_tombstone(self, tomb):
-        pending = False
-        remaining = 0
-        for chunk in tomb.get("chunks") or []:
-            for node in chunk.get("chain") or []:
-                client = self.chunks.get(node)
-                length = chunk.get("len", 0)
-                if client is not None:
-                    try:
-                        status, meta = client.stat(chunk["id"])
-                        if status == LCP_OK:
-                            length = meta["len"]
-                        status = client.delete(chunk["id"])
-                        if status == LCP_OK:
-                            with self.stats.lock:
-                                self.stats.deleted_bytes += length
-                            continue
-                        if status == LCP_NOT_FOUND:
-                            continue
-                    except (OSError, AdminError) as exc:
-                        print(f"latgc: reclaim {chunk['id']} on {node}: {exc}", file=sys.stderr)
-                pending = True
-                remaining += length
-        return pending, remaining
+    def collect(self, shard, item, unreachable):
+        """Delete the replicas of one tombstone and then the tombstone. Returns the bytes that are left."""
+        chunks = json.loads(item["value"])["chunks"]
+        replicas = {(node, chunk["id"]): chunk["len"] for chunk in chunks for node in chunk["chain"]}
+        deleted = self.partial.pop(item["key"], set())
+        for replica in replicas.keys() - deleted:
+            if self.delete_replica(*replica, unreachable):
+                deleted.add(replica)
+        left = replicas.keys() - deleted
+        if left:
+            self.partial[item["key"]] = deleted
+        else:
+            self.meta.delete(shard, item["key"], item["version"])
+        return sum(replicas[replica] for replica in left)
+
+    def delete_replica(self, node, chunk_id, unreachable):
+        """Returns whether the replica is gone. A server that fails is left alone for the rest of the cycle."""
+        if node in unreachable:
+            return False
+        try:
+            status, freed = self.chunks[node].delete(chunk_id)
+        except (OSError, AdminError) as exc:
+            unreachable.add(node)
+            print(f"latgc: cannot delete replicas on {node}: {exc}", file=sys.stderr)
+            return False
+        with self.stats.lock:
+            self.stats.deleted_bytes += freed
+        return status in (LCP_OK, LCP_NOT_FOUND)
 
 
 def _serve(port, host, collector, process_id):
@@ -119,7 +126,7 @@ def run_daemon(inventory_path, process_id, once=False):
     if me is None:
         print(f"latgc: {process_id} is not a gc process", file=sys.stderr)
         return 2
-    collector = Collector(inventory, inventory.get("gc"))
+    collector = Collector(inventory)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     if not once:
@@ -136,5 +143,5 @@ def run_daemon(inventory_path, process_id, once=False):
             collector.stats.last_cycle = time.time()
         if once:
             return 0 if result == "ok" else 1
-        stop.wait(float(collector.options["interval_s"]))
+        stop.wait(INTERVAL_S)
     return 0

@@ -66,6 +66,17 @@ class PlanTests(unittest.TestCase):
         checks = json.loads((HERE / "grading/checks.json").read_text())
         self.assertEqual({row["id"]: row["gate"] for row in checks},
                          {row["id"]: row["gate"] for row in PROFILE["checks"]})
+        groups = json.loads((HERE / "rubric.json").read_text())["groups"]
+        self.assertEqual(sum(group["points"] for group in groups), 100)
+        self.assertCountEqual([check for group in groups for check in group["checks"]],
+                              [row["id"] for row in checks if row["gate"]])
+
+    def test_every_requirement_is_checked(self):
+        checks = json.loads((HERE / "grading/checks.json").read_text())
+        requirements = json.loads((HERE / "grading/contracts/task/requirements.json").read_text())
+        covered = {requirement: {row["id"] for row in checks if requirement in row["requirements"]}
+                   for row in checks for requirement in row["requirements"]}
+        self.assertEqual({row["id"]: set(row["checks"]) for row in requirements}, covered)
 
 
 if __name__ == "__main__":

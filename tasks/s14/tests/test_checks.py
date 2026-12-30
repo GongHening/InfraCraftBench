@@ -2,17 +2,19 @@
 """The whole evaluation against a small service in memory: a conforming one passes, each defect fails its check."""
 from collections import Counter, OrderedDict, defaultdict
 import copy
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 from pathlib import Path
+import socket
 import struct
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
@@ -31,14 +33,19 @@ BLOCK = 16
 POOL = evaluator.DEVICE_BLOCKS
 
 
-def route(prefix, content):
-    """The engine that the shipped rendezvous router picks, with the tenant as an optional key prefix."""
+def order(prefix, content):
+    """The engines in the order of the shipped rendezvous router, with the tenant as an optional key prefix."""
     def fnv(data, value, prime, bits):
         for byte in data:
             value = (value ^ byte) * prime % 2**bits
         return value
     key = prefix + format(fnv(content.encode(), 0x811c9dc5, 0x01000193, 32), "x")
-    return max(DEVICES, key=lambda node: fnv(f"{key}\0{node}".encode(), 0xcbf29ce484222325, 0x100000001b3, 64))
+    return sorted(DEVICES, reverse=True,
+                  key=lambda node: fnv(f"{key}\0{node}".encode(), 0xcbf29ce484222325, 0x100000001b3, 64))
+
+
+def route(prefix, content):
+    return order(prefix, content)[0]
 
 
 class Clock:
@@ -70,20 +77,27 @@ class Clock:
 
 
 class WordOracle:
-    """One token per word."""
+    """One token per word and five more per full stop, which makes the evaluator's filler sentence one block long."""
     vocabulary = {}
 
     def encode_chat(self, messages):
         tokens = [1]
         for message in messages:
-            words = [self.vocabulary.setdefault(word, 100 + len(self.vocabulary)) for word in message["content"].split()]
-            tokens += [4 if message["role"] == "system" else 5, *words, 7]
+            tokens.append(4 if message["role"] == "system" else 5)
+            for word in message["content"].split():
+                tokens.append(self.vocabulary.setdefault(word, 100 + len(self.vocabulary)))
+                tokens += [8] * (5 if word.endswith(".") else 0)
+            tokens.append(7)
         return tokens + [6]
 
     def run(self, *, prompt_tokens, max_tokens, seed):
         token = zlib.crc32(json.dumps(prompt_tokens).encode()) % 30000
         return dict(prompt_tokens=len(prompt_tokens), completion_tokens=1, tokens=[token], text=f"w{token}",
                     finish_reason="length")
+
+
+class Refusal(Exception):
+    """An error answer: the status and the code."""
 
 
 class Service:
@@ -98,7 +112,14 @@ class Service:
         self.shared = {node: {} for node in DEVICES}
         self.hits = {node: Counter() for node in DEVICES}
         self.ledger, self.audit = [], []
-        self.partitioned, self.sequences, self.burst = False, Counter(), 0
+        self.partitioned, self.sequences, self.dispatches, self.burst = False, Counter(), 0, 0
+        # Seconds after which the gateways notice a revocation.
+        self.revocation_delay = 600 if "key-cache-ttl" in defects else 3 if "slow-revocation" in defects else 0
+        # Usage that a gateway has not seen acknowledged, what billing has stored, and the fault of the billing relay.
+        self.outbox, self.billed, self.billing_fault = {node: [] for node in GATEWAYS}, set(), ""
+        self.crashed = None  # None, "midway" (the next answer of c2 breaks off) or "down"
+        self.crowd = threading.Condition()
+        self.arrived, self.finished = Counter(), Counter()
         self.records = {node: dict(tags=[], seq=[], tok=[], step=[], ent=[]) for node in DEVICES}
         self.collided = {}
         for pair in evaluator.COLLISIONS:
@@ -118,7 +139,7 @@ class Service:
         record["step"].append((step, 0, now, 0, now + 1000, *[0] * 11, *[0] * 4, 0))
         record["ent"].append((step, seq, start, len(prompt) - start, 0))
         record["tok"] += [(step, now, seq, 0, 0, 0, token, seq, 0, 1, 0) for token in tokens]
-        return now
+        self.clock.advance(20e6)  # Requests that follow each other are not admitted in the same millisecond.
 
     def cache(self, node, tenant):
         return self.caches[node][0 if self.defects & {"global-namespace", "global-lru"} else tenant]
@@ -130,12 +151,18 @@ class Service:
 
     def store(self, node, tenant, prompt, start):
         cache = self.cache(node, tenant)
-        for end in range(len(prompt) // BLOCK * BLOCK, 0, -BLOCK):
+        ends = range(len(prompt) // BLOCK * BLOCK, 0, -BLOCK)
+        for end in reversed(ends) if "root-first-eviction" in self.defects else ends:
             key = self.key(tenant, tuple(prompt[:end]))
             if end > start or key in cache:
                 cache[key] = True
                 cache.move_to_end(key)
-        while len(cache) > (POOL if self.defects & {"global-lru", "no-quota"} else 32):
+        self.trim(node, tenant)
+
+    def trim(self, node, tenant):
+        cache = self.cache(node, tenant)
+        quota = 32 if self.defects & {"static-quota", "global-namespace"} else self.tenants[tenant]["cache_quota_blocks"]
+        while len(cache) > (POOL if self.defects & {"global-lru", "no-quota"} else quota):
             cache.popitem(last=False)
 
     def generate(self, node, tag, tenant, prompt, item, seed, tokens):
@@ -175,12 +202,15 @@ class Service:
         query = {name: values[0] for name, values in parse_qs(route.query).items()}
         try:
             status, value, headers = self.answer(role, method, route.path, query, key, body, rid)
-        except PermissionError as exc:
+        except Refusal as exc:
             status, name = exc.args
-            headers = {"x-lf-definite": "true"} if "no-definite" not in self.defects else {}
+            headers = {"x-lf-definite": "true"} if status != 500 and "no-definite" not in self.defects else {}
             if status == 503:
                 headers["retry-after"] = "1"
             value = dict(error=dict(type="error", code=name, message="refused"))
+        except ConnectionError as exc:
+            status, value, headers = exc.args[0], "", {}
+            row["error"] = "the connection was closed"
         row.update(status=status, headers=headers, raw=value if isinstance(value, str) else json.dumps(value))
         for line in row["raw"].splitlines() if status == 200 else ():
             if line.startswith("data: "):
@@ -191,7 +221,11 @@ class Service:
 
     def answer(self, role, method, path, query, key, body, rid):
         if path in ("/readyz", "/healthz"):
+            if role == "c2":
+                self.crashed = None
             return 200, {}, {}
+        if role == "c2" and self.crashed == "down":
+            raise ConnectionError(0)
         if path == "/metrics":
             lines = [f'lf_cache_hit_tokens_total{{tenant="{t}",namespace="{n}"}} {v}'
                      for (t, n), v in self.hits.get(role, {}).items()]
@@ -200,30 +234,36 @@ class Service:
             if role in DEVICES and "engine-admin-open" in self.defects:
                 return 200, dict(blocks=[]), {}
             if role in DEVICES + GATEWAYS:
-                raise PermissionError(404, "not_found")
+                raise Refusal(404, "not_found")
             if key != ADMIN:
-                raise PermissionError(401, "permission_denied")
+                raise Refusal(401, "permission_denied")
             with self.lock:
                 return self.admin(method, path, query, body)
         with self.lock:
             record = self.keys.get(key)
             if not record:
-                raise PermissionError(401, "invalid_api_key")
+                raise Refusal(401, "invalid_api_key")
             if role == "c3" and self.partitioned:
-                raise PermissionError(503, "auth_unavailable")
-            if record["revoked"] and not (role == "c2" and record["revoked"] == "restored"):
-                raise PermissionError(401, "key_revoked")
+                raise Refusal(503, "auth_unavailable")
+            if self.revoked(role, record["revoked"]):
+                raise Refusal(401, "key_revoked")
             tenant = self.tenants[record["tenant"]]
             policy = copy.deepcopy(tenant)
         if path == "/v1/whoami":
             return 200, {k: tenant[k] for k in ("tenant_id", "name", "shared_opt_in")} | dict(key_id="k"), {}
         if path in ("/v1/usage", "/v1/audit/shared-hits"):
             if query.get("tenant_id", str(tenant["tenant_id"])) != str(tenant["tenant_id"]):
-                raise PermissionError(403, "permission_denied")
+                raise Refusal(403, "permission_denied")
             if path == "/v1/usage":
                 return 200, self.usage(tenant["tenant_id"], query), {}
             return 200, dict(data=[r for r in self.audit if r["tenant_id"] == tenant["tenant_id"]]), {}
         return self.chat(role, policy, body, rid)
+
+    def revoked(self, role, since):
+        """Whether a gateway knows of the revocation. `since` is false for a valid key."""
+        if since == "restored":
+            return role != "c2"
+        return bool(since) and self.clock.monotonic() >= since
 
     def usage(self, tenant, query):
         start, end = ((0, 2**60) if "usage-window" in self.defects else
@@ -240,7 +280,7 @@ class Service:
             if full + sum(p["full"] for n, p in self.prompts.items() if n != name) > 32 * BLOCK:
                 if "rejected-publish-clears" in self.defects:
                     self.prompts.clear()
-                raise PermissionError(409, "shared_capacity_exceeded")
+                raise Refusal(409, "shared_capacity_exceeded")
             self.versions[name] += 1
             item = dict(name=name, version=self.versions[name], text=text, full=full)
             self.prompts[name] = item
@@ -256,12 +296,22 @@ class Service:
             return 200, {}, {}
         if method == "PATCH":
             self.tenants[int(name)].update(copy.deepcopy(body))
+            for node in DEVICES:
+                if "flush-on-policy-change" in self.defects:
+                    self.caches[node].clear()
+                self.trim(node, int(name))
             return 200, self.tenants[int(name)], {}
+        if path == "/admin/v1/tenants" and method == "POST":
+            self.tenants[body["tenant_id"]] = copy.deepcopy(body)
+            return 201, body, {}
+        if path == "/admin/v1/keys" and method == "POST":
+            self.keys["lf-created"] = dict(key_id="k-created", tenant=body["tenant_id"], revoked=False)
+            return 201, dict(key="lf-created", key_id="k-created", tenant_id=body["tenant_id"]), {}
         if name == "revoke":
             wanted = path.split("/")[-2]
             for key in self.keys.values():
                 if key["key_id"] == wanted:
-                    key["revoked"] = key["revoked"] or True
+                    key["revoked"] = key["revoked"] or self.clock.monotonic() + self.revocation_delay
             return 200, {}, {}
         if path == "/admin/v1/usage":
             return 200, self.usage(int(query["tenant_id"]), query), {}
@@ -273,46 +323,77 @@ class Service:
 
     def chat(self, role, tenant, body, rid):
         if "model" not in body:
-            raise PermissionError(400, "invalid_request")
+            raise Refusal(400, "invalid_request")
         if body["model"] != MODEL:
-            raise PermissionError(404, "model_not_found")
+            raise Refusal(404, "model_not_found")
         item, messages = None, body["messages"]
         if name := body.get("lf_prompt_ref"):
             if name not in self.prompts:
-                raise PermissionError(404, "prompt_not_found")
+                raise Refusal(404, "prompt_not_found")
             item = self.prompts[name]
             messages = [dict(role="system", content=item["text"]), *messages]
         admitted = self.clock.time_ns() // 1_000_000
         prompt = self.ev.oracle.encode_chat(messages)
-        node = route("" if "global-namespace" in self.defects else f"{tenant['tenant_id']}/", messages[0]["content"])
-        event = dict(request_id=rid, tag="tag-" + rid, submitted_tag=rid, device=node, start_ns=self.clock.monotonic_ns(),
-                     start_ms=self.clock.time_ns() // 1_000_000, hold=self.hold(node, rid), status=200)
-        event["forwarded_ns"] = self.clock.monotonic_ns()
-        with self.lock:
-            refused = False
-            if body["messages"][0]["content"].startswith("Sample "):
-                self.burst += 1
-                refused = self.burst % 6 == 0
-            seed = 0 if "float-seed" in self.defects else body["seed"]
-            answer = self.ev.oracle.run(prompt_tokens=prompt, max_tokens=3, seed=seed)
-            if not refused or "work-for-refused" in self.defects:
-                p0, shared = self.generate(node, event["tag"], tenant["tenant_id"], prompt,
-                                           item if tenant["shared_opt_in"] else None, seed, answer["tokens"])
-            with (self.root / "dispatch" / node / "requests.jsonl").open("a") as log:
-                log.write(json.dumps(dict(event, status=503 if refused else 200)) + "\n")
+        nodes = [node for node in order("" if "global-namespace" in self.defects else f"{tenant['tenant_id']}/",
+                                        messages[0]["content"])
+                 if "no-failover" in self.defects or evaluator.reachable(node)]
+        if not evaluator.reachable(nodes[0]):
+            raise Refusal(503, "overloaded")
+        if "gateway-queue" in self.defects:
+            self.wait_for_slot(body)
+        cut = self.root / "holds/cut"
+        lines = plan["lines"] if cut.exists() and (plan := json.loads(cut.read_text()))["request_id"] == rid else None
+        for node in nodes[:2 if lines is not None and "redispatch" in self.defects else 1]:
+            self.log(node, "arrivals", dict(request_id=rid))
+            with self.lock:
+                self.dispatches += 1
+                tag = f"tag-{self.dispatches}"
+            event = dict(request_id=rid, tag=tag, submitted_tag=rid, device=node, start_ns=self.clock.monotonic_ns(),
+                         start_ms=self.clock.time_ns() // 1_000_000, hold=self.hold(node, rid), status=200, dropped=0)
+            event["cut_after_lines"] = None if "missed-cut" in self.defects else lines
+            event["forwarded_ns"] = self.clock.monotonic_ns()
+            refused = "gateway-queue" not in self.defects and self.wait_for_slot(body)
+            with self.lock:
+                if body["messages"][0]["content"].startswith("Sample "):
+                    self.burst += 1
+                    refused = self.burst % 6 == 0
+                seed = 0 if "float-seed" in self.defects else body["seed"]
+                answer = self.ev.oracle.run(prompt_tokens=prompt, max_tokens=3, seed=seed)
+                if not refused or "work-for-refused" in self.defects:
+                    p0, shared = self.generate(node, tag, tenant["tenant_id"], prompt,
+                                               item if tenant["shared_opt_in"] else None, seed, answer["tokens"])
+                self.log(node, "requests", dict(event, status=503 if refused else 200,
+                                                dropped=0 if lines is None else 3 - lines))
+            self.leave_slot(body)
             if refused:
-                raise PermissionError(503, "overloaded")
-            if "truncated-key" in self.defects and tuple(prompt[:BLOCK]) in self.collided:
-                answer["text"] = "wrong"
-            rates, m, n = tenant["prices_nano"], len(prompt), answer["completion_tokens"]
-            self.ledger.append(dict(
-                request_id=rid, tenant_id=tenant["tenant_id"], model=MODEL, admitted_ms=admitted, prompt_tokens=m,
-                cached_tokens=p0 - shared, shared_cached_tokens=shared, completion_tokens=n,
-                charge_nano=(m - p0) * rates["input"] + (p0 - shared) * rates["cached"]
-                + shared * rates["shared_cached"] + n * rates["output"]))
-            if shared:
-                self.audit.append(dict(ts_ms=admitted, tenant_id=tenant["tenant_id"], request_id=rid,
-                                       prompt_id=item["name"], prompt_version=item["version"], hit_tokens=shared))
+                raise Refusal(503, "overloaded")
+        if lines is not None:
+            if lines and "partial-billing" in self.defects:
+                self.ledger.append(dict(request_id=rid, tenant_id=tenant["tenant_id"], admitted_ms=admitted))
+            if "definite-after-cut" in self.defects:
+                raise Refusal(503, "overloaded")
+            if not lines:
+                raise Refusal(500, "internal")
+            return 200, 'data: {"choices": []}\n\ndata: {"error": {"code": "internal"}}\n\n', {}
+        if "truncated-key" in self.defects and tuple(prompt[:BLOCK]) in self.collided:
+            answer["text"] = "wrong"
+        if "billing-gates-completions" in self.defects and self.billing_fault == "cut":
+            raise Refusal(500, "internal")
+        rates, m, n = tenant["prices_nano"], len(prompt), answer["completion_tokens"]
+        report = dict(event_id=tag, audit=None, row=dict(
+            request_id=rid, tenant_id=tenant["tenant_id"], model=MODEL, admitted_ms=admitted, prompt_tokens=m,
+            cached_tokens=p0 - shared, shared_cached_tokens=shared, completion_tokens=n,
+            charge_nano=(m - p0) * rates["input"] + (p0 - shared) * rates["cached"]
+            + shared * rates["shared_cached"] + n * rates["output"]))
+        if shared:
+            report["audit"] = dict(ts_ms=admitted, tenant_id=tenant["tenant_id"], request_id=rid,
+                                   prompt_id=item["name"], prompt_version=item["version"], hit_tokens=shared)
+        with self.lock:
+            self.outbox[role].append(report)
+            self.deliver(role)
+            if role == "c2" and self.crashed == "midway":
+                self.crashed = "down"
+                raise ConnectionError(200)
         usage = dict(prompt_tokens=m, completion_tokens=n, total_tokens=m + n,
                      prompt_tokens_details=dict(cached_tokens=p0, shared_cached_tokens=shared))
         headers = {"x-lf-request-id": rid}
@@ -324,6 +405,58 @@ class Service:
         events = [dict(choices=[dict(delta=dict(content=answer["text"]))]),
                   dict(choices=[dict(delta={}, finish_reason=answer["finish_reason"])]), dict(choices=[], usage=usage)]
         return 200, "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n", headers
+
+    def log(self, node, name, record):
+        with self.lock, (self.root / "dispatch" / node / f"{name}.jsonl").open("a") as log:
+            log.write(json.dumps(record) + "\n")
+
+    def wait_for_slot(self, body):
+        """The crowd phase: the crowd waits until the other tenant's requests are done, or they wait for the crowd."""
+        with self.crowd:
+            if body["max_tokens"] == evaluator.CROWD_TOKENS:
+                self.arrived["crowd"] += 1
+                last = self.arrived["crowd"] > evaluator.CROWD - len(DEVICES)
+                if "gateway-queue" in self.defects and self.arrived["crowd"] <= len(DEVICES) * evaluator.MAX_RUNNING:
+                    return False  # The gateways pass on as many requests as there are slots.
+                self.crowd.wait_for(lambda: self.arrived["other"] >= len(DEVICES), 20)
+                if self.defects.isdisjoint({"fifo-queue", "gateway-queue", "shared-queue-limit"}):
+                    self.crowd.wait_for(lambda: self.finished["other"] >= len(DEVICES), 20)
+                    return last  # The queue gives up its newest entries for the other tenant.
+            elif self.arrived["crowd"] and self.arrived["other"] < len(DEVICES):
+                self.arrived["other"] += 1
+                self.crowd.notify_all()
+                self.crowd.wait_for(lambda: self.arrived["other"] >= len(DEVICES), 20)
+                if self.defects & {"fifo-queue", "gateway-queue"}:
+                    self.crowd.wait_for(lambda: self.finished["crowd"] >= evaluator.CROWD, 20)
+                return "shared-queue-limit" in self.defects
+        return False
+
+    def leave_slot(self, body):
+        with self.crowd:
+            if self.arrived["crowd"]:
+                self.finished["crowd" if body["max_tokens"] == evaluator.CROWD_TOKENS else "other"] += 1
+                self.crowd.notify_all()
+
+    def deliver(self, role):
+        """The usage sender of a gateway. A report whose answer was lost stays in the outbox and is sent again."""
+        if self.billing_fault == "cut":
+            if "lost-usage" in self.defects:
+                self.outbox[role].clear()
+            return
+        for report in self.outbox[role]:
+            identity = report["event_id"]
+            if self.defects & {"public-id-key", "gateway-id-key"}:
+                identity = report["row"]["request_id"], role if "gateway-id-key" in self.defects else None
+            stored = identity in self.billed and "duplicate-rows" not in self.defects
+            if not stored:
+                self.billed.add(identity)
+                self.ledger.append(report["row"])
+            if report["audit"] and (not stored or "repeated-audit" in self.defects):
+                self.audit.append(report["audit"])
+            with (self.root / "billing/calls.jsonl").open("a") as log:
+                log.write(json.dumps(dict(client=role, method="POST", fault=self.billing_fault, status=200)) + "\n")
+        if not self.billing_fault:
+            self.outbox[role].clear()
 
     def hold(self, node, rid):
         for slot in ("X", "Y"):
@@ -346,6 +479,21 @@ class Service:
         elif action == "restart-c2" and "saved-keys" in self.defects:
             for key in self.keys.values():
                 key["revoked"] = key["revoked"] and "restored"
+        elif action == "restart-c2.usage":
+            with self.lock:
+                self.crashed = "midway"
+                if "volatile-outbox" in self.defects:
+                    self.outbox["c2"].clear()
+        elif action == "restart-billing" and "volatile-audit" in self.defects:
+            self.audit.clear()
+        elif action.startswith("billing-"):
+            with self.lock:
+                self.billing_fault = {"billing-heal": ""}.get(action, action.removeprefix("billing-"))
+                for role in GATEWAYS:
+                    if action == "billing-heal" and "late-timestamps" in self.defects:
+                        for report in self.outbox[role]:
+                            report["row"] = dict(report["row"], admitted_ms=self.clock.time_ns() // 1_000_000)
+                    self.deliver(role)
         elif action == "export-ledger":
             (self.root / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in self.ledger))
         return dict(ok=True, exit_code=0, finish_ns=self.clock.monotonic_ns())
@@ -379,10 +527,14 @@ def run_evaluation(defects=(), **replaced):
             patch.object(evaluator, "Oracle", return_value=WordOracle()), \
             patch.object(evaluator, "OUT", Path(folder)), patch.object(evaluator, "EVENTS", Path(folder) / "events"), \
             patch.object(evaluator, "DISPATCH", Path(folder) / "dispatch"), \
+            patch.object(evaluator, "HOLDS", Path(folder) / "holds"), \
+            patch.object(evaluator, "BILLING", Path(folder) / "billing"), \
+            patch.object(evaluator, "reachable", lambda node: not Path(folder, "holds", f"refuse-{node}").exists()), \
             patch.object(evaluator, "time", clock), patch.object(snapshot, "time", clock), \
             patch.dict("os.environ", S14_LAUNCH_NS="0"), patch.object(evaluator.traceback, "print_exc"):
         root = Path(folder)
-        (root / "holds").mkdir()
+        for name in ("holds", "billing"):
+            (root / name).mkdir()
         for node in DEVICES:
             (root / "dispatch" / node).mkdir(parents=True)
         ev = evaluator.Evaluation(140011)
@@ -393,9 +545,7 @@ def run_evaluation(defects=(), **replaced):
         ev.sdk_matrix = lambda: {}
         for name, method in replaced.items():
             setattr(ev, name, method)
-        run = snapshot.run
-        with patch.object(snapshot, "run", lambda *args, traces: run(*args, holds=root / "holds", traces=traces)), \
-                patch("xml.etree.ElementTree.parse") as parse:
+        with patch("xml.etree.ElementTree.parse") as parse:
             parse.return_value.getroot.return_value = evaluator_unit_report()
             ev.workload()
             ev.evaluate()
@@ -425,10 +575,18 @@ class EvaluationTests(unittest.TestCase):
     def test_each_defect_fails_its_checks(self):
         for defect, expected in {
             "engine-admin-open": {"OBS-003"}, "cache-owner-header": {"OBS-003"}, "truncated-key": {"CACHE-002", "OUT-001"},
-            "saved-keys": {"REV-002"}, "global-lru": {"TIM-002", "EVC-002"}, "no-quota": {"EVC-001"},
+            "key-cache-ttl": {"REV-001", "REV-002", "REV-004"}, "slow-revocation": {"REV-004"}, "saved-keys": {"REV-002"},
+            "global-lru": {"TIM-002", "EVC-002"}, "no-quota": {"EVC-001"},
             "global-namespace": {"CACHE-001", "TIM-001"}, "float-seed": {"REG-001"}, "no-definite": {"REG-001", "EVC-002"},
             "work-for-refused": {"EVC-002"}, "usage-window": {"BIL-002"}, "missing-warm-up": {"SHR-003"},
-            "rejected-publish-clears": {"SHR-003"},
+            "rejected-publish-clears": {"SHR-003"}, "volatile-audit": {"AUD-002"},
+            "static-quota": {"EVC-004"}, "root-first-eviction": {"EVC-004"}, "flush-on-policy-change": {"EVC-004"},
+            "fifo-queue": {"EVC-005"}, "gateway-queue": {"EVC-005"}, "shared-queue-limit": {"EVC-005"},
+            "redispatch": {"OUT-002"}, "definite-after-cut": {"OUT-002"}, "no-failover": {"OUT-002"},
+            "partial-billing": {"OUT-002"}, "missed-cut": {"OUT-002"},
+            "lost-usage": {"BIL-004"}, "volatile-outbox": {"BIL-004"}, "duplicate-rows": {"BIL-004"},
+            "public-id-key": {"BIL-004"}, "gateway-id-key": {"BIL-004"}, "repeated-audit": {"BIL-004"},
+            "billing-gates-completions": {"BIL-004"}, "late-timestamps": {"BIL-004"},
         }.items():
             with self.subTest(defect=defect):
                 checks, _ = run_evaluation({defect})
@@ -441,9 +599,12 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(set(ev.failures), {"layout"})
         # The replay still covers every completion, but no completion of the phase was seen.
         self.assertEqual(outcome(checks, None) | outcome(checks, False), {"CACHE-001", "CACHE-002", "OUT-001", "BIL-001"})
-        checks, _ = run_evaluation(revocation=lambda phase: broken())
-        self.assertEqual(outcome(checks, None), {"REV-001", "REV-002", "REV-003", "REV-004"})
-        self.assertEqual(outcome(checks, False), set())
+        for phases, missing in ((["revocation"], {"REV-001", "REV-002", "REV-003", "REV-004"}),
+                                (["live_policy", "crowd"], {"EVC-004", "EVC-005"}),
+                                (["dispatch_faults", "usage_faults"], {"OUT-002", "BIL-004"})):
+            with self.subTest(phases=phases):
+                checks, _ = run_evaluation(**{phase: lambda *args: broken() for phase in phases})
+                self.assertEqual((outcome(checks, None), outcome(checks, False)), (missing, set()))
 
     def test_dead_service_fails_checks_without_an_exception(self):
         ev = None
@@ -454,6 +615,36 @@ class EvaluationTests(unittest.TestCase):
         checks, ev = run_evaluation(request=request, sdk_e2e=lambda: {"python": [], "typescript": []})
         self.assertEqual(ev.failures, {})
         self.assertEqual(outcome(checks, False), SERVICE_CHECKS)
+
+    def test_outage_needs_a_relay_response(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(evaluator, "OUT", Path(folder)):
+            ev = Mock()
+            for action, role in (("partition-c3", "control-relay"), ("billing-cut", "billing-relay")):
+                (Path(folder) / f"op-{action}.response").write_text('{"ok":true}')
+                ev.request.return_value = dict(status=200)
+                with self.assertRaises(RuntimeError):
+                    evaluator.Evaluation.operation(ev, action)
+                ev.request.return_value = dict(status=503)
+                self.assertTrue(evaluator.Evaluation.operation(ev, action)["ok"])
+                ev.request.assert_called_with(role, "/healthz", timeout=5)
+
+    def test_complete_and_failed_answers(self):
+        def row(status, raw, **fields):
+            chunks = [[1, line] for line in raw.splitlines() if line.startswith("data: ")]
+            return dict(dict(status=status, raw=raw, chunks=chunks, headers={}), **fields)
+        event, error, done = 'data: {"choices": []}\n\n', 'data: {"error": {"code": "internal"}}\n\n', "data: [DONE]\n\n"
+        internal = '{"error": {"code": "internal"}}'
+        for answer in (row(200, event + done), row(200, '{"choices": []}')):
+            self.assertTrue(evaluator.delivered(answer))
+            self.assertFalse(evaluator.failed_openly(answer))
+            self.assertFalse(evaluator.delivered(dict(answer, error="IncompleteRead")))
+        for answer in (row(500, internal), row(200, event + error), row(200, error)):
+            self.assertFalse(evaluator.delivered(answer))
+            self.assertTrue(evaluator.failed_openly(answer))
+        for answer in (row(0, ""), row(200, ""), row(200, event), row(200, '{"choices": ['), row(503, internal),
+                       row(500, internal, headers={"x-lf-definite": "true"}), row(200, error + done)):
+            self.assertFalse(evaluator.failed_openly(answer))
+        self.assertFalse(evaluator.delivered(row(200, event)))
 
     def test_malformed_answers_fail_instead_of_raising(self):
         row = dict(oracle=dict(text="a"), body=dict(stream=True), chunks=[[1, "data: 7"]], started_ns=0, headers={},
@@ -591,13 +782,39 @@ class DeployCommandTests(unittest.TestCase):
 
 
 class DriverTests(unittest.TestCase):
+    @patch.object(driver.time, "sleep")
+    def test_restart_requires_kill_and_new_start(self, sleep):
+        before = dict(Running=True, Pid=42, StartedAt="first")
+        stopped = dict(before, Running=False, Pid=0, ExitCode=137, OOMKilled=False, FinishedAt="end")
+        after = dict(before, StartedAt="second")
+
+        def restart(first=before, status=0, ended=stopped, last=after):
+            docker = Mock()
+            docker.call.side_effect = [Mock(stdout=json.dumps(first)), Mock(returncode=status),
+                                       Mock(stdout=json.dumps(ended)), Mock(), Mock(stdout=json.dumps(last))]
+            info = {}
+            try:
+                driver.restart_service(docker, "gateway", info)
+            finally:
+                self.assertEqual(docker.call.call_args_list[1].args, ("kill", "--signal", "KILL", "gateway"))
+                self.assertEqual(docker.call.call_args_list[3].args, ("start", "gateway"))
+            return info
+
+        # Reuse of the numeric PID is harmless when the start timestamp changes.
+        self.assertEqual(restart()["exit_code"], 137)
+        for failure in (dict(first=stopped), dict(status=1), dict(ended=dict(stopped, ExitCode=0)),
+                        dict(ended=dict(stopped, OOMKilled=True)), dict(ended=dict(stopped, Running=True)),
+                        dict(last=before), dict(last=stopped)):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                restart(**failure)
+
     def test_result_is_decided_by_the_gates(self):
         def results(**changes):
             rows = {check["id"]: [dict(ok=True)] * (1 if "BLD" in check["id"] else 3) for check in driver.PROFILE["checks"]}
             return {**rows, **{"S14-" + name.replace("_", "-"): value for name, value in changes.items()}}
         self.assertEqual(driver.decide(results())[1:], (True, "PASS"))
         # Diagnostics never change the result.
-        self.assertEqual(driver.decide(results(AUD_002=[], REV_004=[dict(ok=False)] * 3))[1:], (True, "PASS"))
+        self.assertEqual(driver.decide(results(OBS_002=[], REV_004=[dict(ok=False)] * 3))[1:], (True, "PASS"))
         self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True)] * 2))[1:], (False, "INCONCLUSIVE"))
         self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True), dict(ok=None), dict(ok=True)]))[2], "INCONCLUSIVE")
         rows, complete, status = driver.decide(results(HIT_001=[dict(ok=False)], OUT_001=[]))
@@ -637,7 +854,7 @@ class DriverTests(unittest.TestCase):
             raise RuntimeError(f"{role} did not start")
         with patch.object(driver, "preflight", docker.get("preflight", preflight)), \
                 patch.object(driver.Docker, "start", start), patch.object(driver.Docker, "network", return_value="net"), \
-                patch.object(sys, "argv", ["run", "--repo", folder, "--out", str(out), "--submission", str(source)]), \
+                patch.object(sys, "argv", ["driver.py", "--repo", folder, "--out", str(out), "--submission", str(source)]), \
                 patch("builtins.print") as printed, patch.object(driver.traceback, "print_exc"):
             code = driver.main()
         return code, out / "result.json", printed.call_args.args[0]
@@ -664,6 +881,130 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertFalse(result.exists())
             self.assertIn("no such image", line)
+
+
+class RelayTests(unittest.TestCase):
+    """The relays between a client and a small HTTP server that stands for the service behind them."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("HOLDS", "SWITCH", "TRACE"):
+            directory = Path(folder.name) / name
+            directory.mkdir()
+            patcher = patch.object(relay, name, directory)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.received = received = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self):
+                received.append((self.command, self.path, self.rfile.read(int(self.headers.get("Content-Length", 0)))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"type": "start"}\n{"type": "token"}\n{"type": "done"}\n')
+
+            do_GET = do_POST = reply
+        self.upstream = self.serve(Upstream)
+
+    def serve(self, handler):
+        server = relay.Server(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
+        return server.server_address
+
+    def relay(self, base, **attributes):
+        return self.serve(type("Quiet", (base,), dict(attributes, log_message=lambda *args: None)))
+
+    def call(self, address, path, body=None, **headers):
+        """The status and the body, or None when the connection ends without an answer."""
+        connection = HTTPConnection(*address, timeout=10)
+        try:
+            connection.request("GET" if body is None else "POST", path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        except ConnectionError:
+            return None
+        finally:
+            connection.close()
+
+    def test_billing_faults(self):
+        address = self.relay(relay.BillingRelay, service=self.upstream)
+        self.assertEqual(self.call(address, "/internal/v1/usage", b"{}")[0], 200)
+        self.assertEqual(self.call(address, "/internal/v1/usage?from=1")[0], 200)
+        (relay.SWITCH / "billing").write_text("lose-replies")
+        self.assertIsNone(self.call(address, "/internal/v1/usage", b'{"n": 1}'))
+        (relay.SWITCH / "billing").write_text("cut")
+        self.assertEqual(self.call(address, "/internal/v1/usage", b'{"n": 2}')[0], 503)
+        self.assertEqual(self.received, [("POST", "/internal/v1/usage", b"{}"), ("GET", "/internal/v1/usage?from=1", b""),
+                                         ("POST", "/internal/v1/usage", b'{"n": 1}')])
+
+        def calls():
+            return [(call["fault"], call["status"]) for call in evaluator.trace_records(relay.TRACE / "calls.jsonl")]
+        # The relay writes the record of a call after its answer, so the records may lag behind the calls.
+        evaluator.wait_until(lambda: len(calls()) == 4, 10)
+        self.assertCountEqual(calls(), [("", 200), ("", 200), ("lose-replies", 200), ("cut", 503)])
+
+    def test_control_partition(self):
+        address = self.relay(relay.ControlRelay, service=self.upstream)
+        self.assertEqual(self.call(address, "/internal/v1/keys/a")[0], 200)
+        (relay.SWITCH / "control").write_text("cut")
+        self.assertEqual(self.call(address, "/internal/v1/keys/a")[0], 503)
+        (relay.SWITCH / "control").write_text("")
+        self.assertEqual(self.call(address, "/internal/v1/keys/a")[0], 200)
+
+    def test_broken_dispatch(self):
+        with patch.dict("os.environ", S14_ENGINE=self.upstream[0]):
+            address = self.relay(relay.DispatchRelay, service_port=self.upstream[1])
+            whole = b'{"type": "start"}\n{"type": "token"}\n{"type": "done"}\n'
+            for name, lines, answer in (("r1", 0, None), ("r1", 1, (200, whole.splitlines(True)[0])), ("r2", 0, (200, whole))):
+                (relay.HOLDS / "cut").write_text(json.dumps(dict(request_id="r1", lines=lines)))
+                self.assertEqual(self.call(address, "/v1/generate", b"{}", **{"X-LF-Request-Id": name}), answer)
+        events = evaluator.trace_records(relay.TRACE / "requests.jsonl")
+        self.assertEqual([(event["request_id"], event["status"], event["dropped"]) for event in events],
+                         [("r1", 200, 3), ("r1", 200, 2), ("r2", 200, 0)])
+        self.assertEqual([event["cut_after_lines"] for event in events], [0, 1, None])
+        self.assertEqual(len({event["tag"] for event in events}), 3)
+        # The engine receives the whole request each time.
+        self.assertEqual(self.received, [("POST", "/v1/generate", b"{}")] * 3)
+        self.assertEqual(len(evaluator.trace_records(relay.TRACE / "arrivals.jsonl")), 3)
+
+    def test_refused_connections(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as free:
+            address = free.server_address
+        stopped = threading.Event()
+        worker = threading.Thread(target=relay.serve_dispatch, args=("d1", address, stopped))
+
+        def reachable():
+            try:
+                socket.create_connection(address, timeout=5).close()
+                return True
+            except ConnectionRefusedError:
+                return False
+        worker.start()
+        try:
+            self.assertTrue(evaluator.wait_until(reachable, 10))
+            (relay.HOLDS / "refuse-d2").touch()
+            (relay.HOLDS / "refuse-d1").touch()
+            self.assertTrue(evaluator.wait_until(lambda: not reachable(), 10))
+            (relay.HOLDS / "refuse-d1").unlink()
+            self.assertTrue(evaluator.wait_until(reachable, 10))
+        finally:
+            stopped.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+
+    def test_chunked_request_body(self):
+        address = self.relay(relay.BillingRelay, service=self.upstream)
+        with socket.create_connection(address, timeout=10) as client:
+            client.sendall(b"POST /report HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                           b"3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n")
+            with client.makefile("rb") as answer:
+                self.assertIn(b"200", answer.readline())
+        self.assertEqual(self.received, [("POST", "/report", b"abcde")])
 
 
 class SDKMatrixTests(unittest.TestCase):

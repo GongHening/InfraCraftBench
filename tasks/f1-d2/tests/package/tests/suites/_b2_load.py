@@ -39,7 +39,7 @@ def run_args(ctx, name, workload='WL-F1-A', rate=None, window=600, warmup=60,
 
 
 def exact_bound(ctx, stats, *, ok_only=False):
-    """Check idload's exact one-sided p99 bound against the original binomial rule."""
+    """Check idload's exact one-sided p99 bound against the binomial rule."""
     n, budget = stats.get('count'), stats.get('p99_max_bad')
     statuses, timeouts = stats.get('statuses'), stats.get('timeouts')
     ctx.check(type(n) is int and n > 0 and type(timeouts) is int and timeouts >= 0

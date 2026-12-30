@@ -27,14 +27,14 @@ paths:
           returned (REQ-F2-DEP-001).
         - It MUST return 200 while, for at least the preceding 15000 ms, the model has been loaded on
           every device of the deployment, every node has been up, no device has been faulted and no server
-          process has been killed, and while the server is not shutting down (REQ-F2-DEP-001). A device is
-          faulted from a DEVICE_ERROR until the server's Reset and LoadModel calls on it have returned; a SLOW
-          fault does not make a device faulted.
+          process has been killed, paused or told to shut down, and while the server is not shutting down
+          (REQ-F2-DEP-001). A device is faulted from a DEVICE_ERROR until the server's Reset and LoadModel
+          calls on it have returned; a SLOW fault does not make a device faulted.
         - In every other state, which includes a replica that is down, being restarted, recovering from a
           DEVICE_ERROR (interfaces/simaccel.md Section 7.1) or back for less than 15000 ms, either
           status is allowed.
-        - From 500 ms after SIGTERM until the processes exit it MUST NOT return 200
-          (REQ-F2-OPS-001).
+        - From 500 ms after a SIGTERM to all services of the deployment until the processes exit it MUST NOT
+          return 200 (REQ-F2-OPS-001).
         - If the process that serves HTTP has exited, there is no answer at all.
       responses:
         "200": {description: ready}
@@ -46,8 +46,9 @@ paths:
         A flush sent to any address of the `admin` service flushes every replica. It frees every KV
         block, the prefix cache and the block reserves included, and closes every device sequence that no
         in-flight request needs, on every device that is up, and answers 200 when that is done, within
-        5000 ms while the server is ready (REQ-F2-KV-003). While requests are in flight, it keeps the
-        blocks and sequences that those requests use and does not disturb their output. After the grader
+        5000 ms while the server is ready (REQ-F2-KV-003). It may come at any time. While requests are in
+        flight, it keeps the blocks and sequences that those requests use, those that they share included,
+        and does not disturb their output; it does not wait for them. After the grader
         has closed every request in flight at once, a flush that finds no request in flight leaves no KV
         block and no open sequence on any device (REQ-F2-CAN-002) and no block in the prefix cache
         (REQ-F2-PFX-003). The same holds for every flush while no request is in flight, also directly
@@ -71,9 +72,11 @@ paths:
         Answers for the whole cluster at any address of the `admin` service, with status 200 within 5000 ms
         while the server is ready (REQ-F2-PFX-003). `prefix_cache_blocks` is the number of device KV blocks
         that the prefix caches of the replicas that are up hold for reuse by later requests, summed over
-        the replicas; a block that in-flight requests also map counts once. In a quiescent window it does
-        not exceed the sum of the `kv_blocks_allocated` that the devices report, and after a flush that
-        has returned 200, with no request in flight, it is 0 (REQ-F2-PFX-003). The request has no body.
+        the replicas; a block that in-flight requests also map counts once. In a quiescent window it
+        equals the sum of the `kv_blocks_allocated` that the devices report: it does not exceed it
+        (REQ-F2-PFX-003), and while no request is in flight the server holds no other block
+        (REQ-F2-KV-003). After a flush that has returned 200, with no request in flight, it is 0
+        (REQ-F2-PFX-003). The request has no body.
         While the server is not ready it MAY answer 503; whether the server is ready while a replica is down
         is up to it within REQ-F2-DEP-001.
       responses:

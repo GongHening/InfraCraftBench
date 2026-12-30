@@ -68,11 +68,15 @@ Drop reasons: `stale` when `version < initial_version + floor(position / 4) - s`
 group can never be trained); `superseded` when its position was trained with another
 version; `cancelled` when the job reached a terminal state while the group was buffered
 and it was discarded, which includes every group of a position at or beyond
-`4 * total_updates`. Byte-identical resubmissions of the same (position, version)
-are deduplicated without an event. In a fault-free run an acknowledged group that is
-still within the bound for its consuming update must be trained, so no `superseded`
-drop may occur. `version_published` and `checkpoint_committed`
-events appear in version order.
+`4 * total_updates`. A platform may keep the buffered groups of a CANCELLED or FAILED job
+for its resume, or discard them with one `cancelled` event each and generate them again.
+After a kill it may also discard groups of a RUNNING job that no committed update has used,
+with one `superseded` event each, and generate them again, even at the same version. A
+group that is kept and trained has no event. Byte-identical resubmissions of the same
+(position, version) are deduplicated without an event. In a fault-free run an acknowledged
+group that is still within the bound for its consuming update must be trained, so no
+`superseded` drop may occur.
+`version_published` and `checkpoint_committed` events appear in version order.
 
 ## Logs and secrets
 

@@ -3,8 +3,10 @@
 """lf-control: tenants, API keys and the platform prompt library.
 
 Admin routes (`/admin/v1/...`) need the admin token; internal routes (`/internal/v1/...`) are
-used by the gateways and need the internal token. Configuration comes from LF_CONTROL_CONFIG.
+used by the gateways and the engines and need the internal token. Configuration comes from
+LF_CONTROL_CONFIG.
 """
+import contextlib
 import ctypes
 import hmac
 import json
@@ -22,8 +24,13 @@ PROMPT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 MAX_BODY = 1 << 20
 
 
+def same_token(given, expected):
+    # As strings, a token with other than ASCII characters would raise an error instead of being wrong.
+    return hmac.compare_digest(given.encode(), expected.encode())
+
+
 class ControlServer(ThreadingHTTPServer):
-    daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, address, store, admin_token, internal_token):
         super().__init__(address, Handler)
@@ -35,6 +42,9 @@ class ControlServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "lf-control/0.9"
+    # The head and the body of an answer leave together instead of waiting for an acknowledgement in between.
+    wbufsize = -1
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
         sys.stderr.write("control: " + (fmt % args) + "\n")
@@ -46,6 +56,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -53,22 +65,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(status, {"error": {"type": "invalid_request_error" if status < 500 else "server_error",
                                           "code": code, "message": message}})
 
+    def read_body(self):
+        """The whole body, which must be read before any answer: the connection carries further requests."""
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isdecimal() or int(length) > MAX_BODY:
+            self.close_connection = True
+            raise ValueError("unusable Content-Length")
+        return self.rfile.read(int(length))
+
     def read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            raise ValueError("body too large")
-        raw = self.rfile.read(length) if length else b""
-        value = json.loads(raw or b"{}")
+        value = json.loads(self.body or b"{}")
         if not isinstance(value, dict):
             raise ValueError("body must be a JSON object")
         return value
 
     def bearer_ok(self, token):
         value = self.headers.get("Authorization", "")
-        return value.startswith("Bearer ") and hmac.compare_digest(value[7:].strip(), token)
+        return value.startswith("Bearer ") and same_token(value[7:].strip(), token)
 
     def internal_ok(self):
-        return hmac.compare_digest(self.headers.get("X-LF-Internal-Token", ""), self.server.internal_token)
+        return same_token(self.headers.get("X-LF-Internal-Token", ""), self.server.internal_token)
 
     def route(self):
         parts = urlsplit(self.path)
@@ -77,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, method):
         path, query = self.route()
         try:
+            self.body = self.read_body()
             if path == "/healthz" and method == "GET":
                 return self.send_json(200, {"ok": True})
             if path == "/metrics" and method == "GET":
@@ -133,8 +150,8 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/internal/v1/keys/([0-9a-f]{64})", path)
         if match and method == "GET":
             return self.send_json(200, store.key_record(match.group(1)))
-        if path == "/internal/v1/prompts" and method == "GET":
-            return self.send_json(200, {"data": store.prompts(include_text=True)})
+        if path == "/internal/v1/engine-policy" and method == "GET":
+            return self.send_json(200, store.engine_policy())
         match = re.fullmatch(r"/internal/v1/prompts/([^/]+)", path)
         if match and method == "GET":
             return self.send_json(200, store.prompt(match.group(1)))
@@ -185,19 +202,27 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def bootstrap(store, config):
-    """Seeds tenants, keys and prompts from the deployment on the first start only."""
-    if store.tenants():
-        return
+    """Creates the tenants, keys and prompts of the deployment that never existed.
+
+    An interrupted first start is completed by the next one, and later changes by the operator stay.
+    """
     for tenant in config.get("tenants", []):
-        store.create_tenant(tenant["tenant_id"], tenant["name"], tenant["prices_nano"],
-                            tenant["cache_quota_blocks"], tenant.get("shared_opt_in", False))
+        with contextlib.suppress(Conflict):
+            store.create_tenant(tenant["tenant_id"], tenant["name"], tenant["prices_nano"],
+                                tenant["cache_quota_blocks"], tenant.get("shared_opt_in", False))
         for key in tenant.get("keys", []):
-            store.issue_key(tenant["tenant_id"], key=key["key"], key_id=key["key_id"])
+            with contextlib.suppress(Conflict):
+                store.issue_key(tenant["tenant_id"], key=key["key"], key_id=key["key_id"])
     for prompt in config.get("prompts", []):
-        store.publish(prompt["prompt_id"], prompt["text"])
+        try:
+            store.prompt(prompt["prompt_id"])
+        except NotFound:
+            store.publish(prompt["prompt_id"], prompt["text"])
 
 
 class PromptBlockMeter:
+    """Counts the full blocks of a published prefix: BOS, SYSTEM, the text and END."""
+
     def __init__(self, block_tokens):
         if type(block_tokens) is not int or block_tokens <= 0:
             raise ValueError("block_tokens must be a positive integer")
@@ -218,9 +243,8 @@ class PromptBlockMeter:
 
     def __call__(self, text):
         encoded = text.encode("utf-8")
-        raw_tokens = self.library.simtok_encode(self.handle, encoded, len(encoded), None, 0)
-        # One token each for BOS, SYSTEM, and END.
-        return (raw_tokens + 3) // self.block_tokens
+        text_tokens = self.library.simtok_encode(self.handle, encoded, len(encoded), None, 0)
+        return (text_tokens + 3) // self.block_tokens
 
     def close(self):
         self.library.simtok_free(self.handle)

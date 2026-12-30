@@ -6,8 +6,6 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 
-BLOCK_TOKENS_DEFAULT = 0
-
 
 @dataclass
 class Replica:
@@ -17,7 +15,7 @@ class Replica:
     running: int = 0
     waiting: int = 0
     free_blocks: int = 0
-    block_tokens: int = BLOCK_TOKENS_DEFAULT
+    block_tokens: int = 0
     kv_blocks_total: int = 0
     config_version: int = 0
     last_seen: float = 0.0
@@ -55,7 +53,7 @@ class Registry:
             replica.running = int(doc.get("running", 0))
             replica.waiting = int(doc.get("waiting", 0))
             replica.free_blocks = int(doc.get("free_blocks", 0))
-            replica.block_tokens = int(doc.get("block_tokens", BLOCK_TOKENS_DEFAULT))
+            replica.block_tokens = int(doc.get("block_tokens", 0))
             replica.kv_blocks_total = int(doc.get("kv_blocks_total", 0))
             replica.config_version = int(doc.get("config_version", 0))
             replica.last_seen = now

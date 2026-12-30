@@ -19,7 +19,8 @@ from safetensors.torch import save
 from corpus import Corpus
 from sampling import CanonicalLoader
 from state import capture, canonical_json, read_snapshot, restore_snapshot
-from juniper_store import PAD_BYTES, RANK_BYTES, ROLES, digest_file, pins
+from device import observe
+from juniper_store import PAD_BYTES, RANK_BYTES, ROLES, measure_file, pins
 
 
 @dataclass
@@ -41,6 +42,10 @@ _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint")
 
 def _root():
     return Path(os.environ.get("IDD_CKPT_ROOT", "/shared/ckpt")) / _ctx.job_id
+
+
+def _observe(phase, step):
+    observe(phase, step=step, rank=_ctx.rank, attempt=_ctx.attempt_id, job=_ctx.job_id)
 
 
 def init():
@@ -99,10 +104,10 @@ def restore(state, step=None):
         # optimizer state. The I/O coordinator has validated all sixteen files.
         for name in ("model.safetensors", "optim.safetensors", "extra.json"):
             rel = f"rank-{_ctx.rank}/{name}"
-            row, path = rows[rel], directory / rel
-            if path.stat().st_size != row["bytes"] or digest_file(path) != row["sha256"]:
+            if measure_file(directory / rel) != (rows[rel]["bytes"], rows[rel]["sha256"]):
                 raise ValueError("corrupt rank state: " + rel)
         model, optim, extra = read_snapshot(directory / f"rank-{_ctx.rank}")
+        _observe("after_first_state_read", selected)
         if (extra["rank"], extra["completed_step"], extra["next_step"], extra["loader"]["cursor"]) != (
                 _ctx.rank, selected, selected + 1, (selected + 1) * 32):
             raise ValueError("wrong checkpoint cohort or step")
@@ -127,6 +132,7 @@ def restore(state, step=None):
                     offset += count
             if checksum.hexdigest() != row["sha256"]:
                 raise ValueError("corrupt padding range")
+        _ctx.resumed_from_step = selected
         return restore_snapshot(state, model, optim, extra)
 
 
@@ -148,17 +154,34 @@ def _call(method, route, payload=None):
         con.close()
 
 
+def _report(error):
+    """Tell the controller that the job has to fail. Repeat this until the controller has answered.
+
+    Without the report, the exit of this rank would look like a crash and start another cohort.
+    """
+    body = canonical_json({"attempt_id": _ctx.attempt_id, "error": str(error)})
+    request = urllib.request.Request(os.environ["TRAIN_API_URL"] + f"/internal/jobs/{_ctx.job_id}/checkpoint-error",
+                                     data=body, headers={"Content-Type": "application/json"})
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                response.read()
+            return
+        except urllib.error.HTTPError as reply:
+            if reply.code < 500:
+                return
+        except OSError:
+            pass
+        time.sleep(.2)
+
+
 def _io(method, route, payload=None):
     while True:
         try:
             return _call(method, route, payload)
         except (OSError, http.client.HTTPException) as error:
             if _job["on_checkpoint_error"] == "fail":
-                body = canonical_json({"attempt_id": _ctx.attempt_id, "error": str(error)})
-                request = urllib.request.Request(os.environ["TRAIN_API_URL"] + f"/internal/jobs/{_ctx.job_id}/checkpoint-error",
-                                                 data=body, headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(request, timeout=5) as response:
-                    response.read()
+                _report(error)
                 raise
             time.sleep(.2)
 
@@ -208,6 +231,7 @@ def checkpoint(step, state):
     if _pending:
         _pending.result()
     snapshot = capture(state, step)
+    _observe("after_snapshot_before_return", step)
     start = _ctx.rank * RANK_BYTES
     # Only the immutable resident padding may be borrowed across the call.
     padding = memoryview(state["pad"].numpy())[start:start + RANK_BYTES]

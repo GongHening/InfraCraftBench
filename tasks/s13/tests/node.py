@@ -26,6 +26,8 @@ class Service:
     def __init__(self, spec):
         self.spec = spec
         self.stopped = False
+        self.released = threading.Event()  # Cleared while the evaluator holds a killed service down.
+        self.released.set()
         self.starts = []
         self.process = None
         self.log = (Path("/logs") / (spec["name"] + ".log")).open("ab")
@@ -48,28 +50,35 @@ class Service:
             rc = self.process.wait()
             if rc and self.spec.get("restart") == "on-failure":
                 time.sleep(0.2)
+            self.released.wait()
             with LOCK:
                 if self.stopped or not rc or self.spec.get("restart") != "on-failure":
                     return
                 self.start()
 
-    def terminate(self, kill=False):
-        if not kill:
-            self.stopped = True
+    def kill(self, hold):
+        """SIGKILL the main process. With hold, it is started again only after a release."""
+        process = self.process
+        if process.poll() is not None:
+            raise ValueError("service already stopped")
+        if hold:
+            self.released.clear()
+        at = time.time_ns() / 1e6
+        process.kill()
+        return {"pid": process.pid, "unix_ms": at}
+
+    def terminate(self):
+        self.stopped = True
+        self.released.set()
         process = self.process
         at = time.time_ns() / 1e6
         if process.poll() is None:
-            if kill:
-                process.kill()
-            else:
-                participant.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(5)
-                except subprocess.TimeoutExpired:
-                    participant.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-        elif kill:
-            raise ValueError("service already stopped")
+            participant.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(5)
+            except subprocess.TimeoutExpired:
+                participant.killpg(process.pid, signal.SIGKILL)
+                process.wait()
         return {"pid": process.pid, "unix_ms": at}
 
 
@@ -106,8 +115,11 @@ class Handler(BaseHTTPRequestHandler):
                 service = SERVICES.get(name)
                 if service is None:
                     return self.send(404, {})
-                if self.command == "POST" and action == "kill":
-                    return self.send(200, service.terminate(kill=True))
+                if self.command == "POST" and action in ("kill", "hold"):
+                    return self.send(200, service.kill(hold=action == "hold"))
+                if self.command == "POST" and action == "release":
+                    service.released.set()
+                    return self.send(200, {})
                 if self.command == "DELETE":
                     return self.send(200, service.terminate())
                 if self.command == "GET":

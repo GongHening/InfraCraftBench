@@ -73,14 +73,15 @@ Counting rules:
 <a id="accuracy"></a>
 
 The grader checks the numbers above against its own records only in a **quiescent window**: it waits
-until every request it sent has been answered and its load connections are closed, then waits
-another 2000 ms. Within such a window:
+until every request it sent has been answered or given up by its client and its load connections are
+closed, then waits another 2000 ms. Overload, cancelled requests and a device fault may lie between two
+windows. Within such a window:
 
 - for every model value and status code, the increase of `llm_requests_total` since an earlier
   quiescent window equals the number of chat completion responses the grader received since then (the
-  grader compares increases; responses to requests whose connection broke before the response arrived
-  may be counted or not). Do not send chat completion requests from your own probes, for example from
-  `deploy.sh status`, because the grader does not count them;
+  grader compares increases; the response to a request whose client closed the connection without
+  having read the status line may be counted or not). Do not send chat completion requests from your
+  own probes, for example from `deploy.sh status`, because the grader does not count them;
 - the increase of `llm_tokens_generated_total` since an earlier quiescent window, added up over
   the model values, equals the number of tokens that the device produced in the same interval under
   request tags that start with neither `sys:` nor `spec:` (REQ-F2-OBS-001);
@@ -94,7 +95,8 @@ another 2000 ms. Within such a window:
   same requests, and the same holds for `llm_tpot_seconds` and the grader's TPOT values
   (REQ-F2-OBS-003).
 - the increase of `llm_preemptions_total` lies between the number of preempted requests and
-  the number of preemption records of the interval, as defined below (REQ-F2-OBS-004).
+  the number of preemption records of the interval, as defined below, when no device fault was injected in
+  the interval (REQ-F2-OBS-004).
 
 The grader's values of a request are taken on the grading VM's clock, starting at the moment the
 grader has completely sent the request. For a streaming request, its TTFT ends at the arrival of the
@@ -102,8 +104,8 @@ first token event, and its TPOT is (arrival of the last token event − arrival 
 event) / (completion_tokens − 1). For a non-streaming request, the grader uses the device's log of
 produced tokens (`interfaces/simaccel.md` Section 6.3) in place of arrival times: its TTFT ends at the
 production of the first token of the response, and its TPOT is (production of the last token −
-production of the first token) / (completion_tokens − 1). The grader makes this comparison only
-between quiescent windows in which no device fault was injected.
+production of the first token) / (completion_tokens − 1). The grader compares these means only
+between quiescent windows without a device fault in between; the counts must agree across a fault too.
 
 **Preemption records.** In an interval between two quiescent windows in which no device fault was
 injected, the grader finds a preemption record for each Step entry under a request tag that writes a

@@ -6,10 +6,10 @@ import random
 import threading
 import time
 
-from arrivals import wait_until
+from arrivals import since, wait_until
 from capture_process import PrefixUnavailable
 from facility import shell, write
-from probes import SDKS, TENANTS, message, run_sdk_probes
+from probes import SDKS, TENANTS, full_length, message, run_sdk_probes
 
 
 class PrefixBarrier:
@@ -67,22 +67,19 @@ class PrefixBarrier:
 def continuation_rows(seed, phase, first_ms, oracle):
     rng = random.Random(f'{seed}:{phase}')
     model = 'sim-7b-v2' if phase == 'sole-v2-continuation' else 'sim-7b-v1'
+
+    def draw():
+        return message({'model': model, 'temperature': 0, 'top_p': 1, 'seed': rng.randrange(2**31),
+                        'stream': True, 'stream_options': {'include_usage': True}, 'max_tokens': 512},
+                       ' '.join(rng.choices(('graph', 'latency', 'scheduler', 'stream', 'cache'), k=64)))
+
     for index in range(20):
         language = index % 2
         identifier = f'{phase}-{seed}-{index}'
-        for _ in range(32):
-            body = message({'model': model, 'temperature': 0, 'top_p': 1, 'seed': rng.randrange(2**31),
-                            'stream': True, 'stream_options': {'include_usage': True}, 'max_tokens': 512},
-                           ' '.join(rng.choices(('graph', 'latency', 'scheduler', 'stream', 'cache'), k=64)))
-            expected, _ = oracle.expected(body)
-            # A stream that ends early could be over before the last one has its prefix.
-            if expected['completion_tokens'] == body['max_tokens']:
-                break
-        else:
-            raise RuntimeError('no full-length salted stream fixture')
         yield {'id': identifier, 'phase': phase, 'client': f'{phase}-{SDKS[language]}',
                'sdk': SDKS[language], 'tenant': TENANTS[language], 'key': identifier, 'model': model,
-               'traffic_class': 'interactive', 'at_ms': first_ms, 'timeout_ms': 60_000, 'body': body}
+               'traffic_class': 'interactive', 'at_ms': first_ms, 'timeout_ms': 60_000,
+               'body': full_length(oracle, draw)}
 
 
 def loaded_v2_devices(facility, out):
@@ -126,22 +123,12 @@ def cut(facility, target, phase, out, capture, origin_ns, clock, scheduled_ns, t
         raise RuntimeError('the actual fault target is not running')
     # Recheck after model and process observations, immediately before sending.
     capture.wait_for_prefixes(0)
-    killed = facility.agent(selected, 'POST', '/grader/signal',
-                            {'name': name, 'signal': 'KILL', 'group': False}, private=True, timeout=2)
-    if killed['pid'] != prior['pid'] or killed['signal'] != 'KILL':
-        raise RuntimeError('node agent signaled a different process')
-    after = facility.await_restart(selected, name, prior['pid'])
-    events = facility.agent(selected, 'GET', '/grader/events', private=True)
-    write(out / 'service-kill.json', {'node': selected['name'], 'active_at_barrier': active_at_barrier,
-                                    'before': prior, 'signal': killed, 'after': after, 'events': events})
-    epoch_ms = (origin_ns + clock.offset_ns) / 1e6
-    row = {'kind': 'SIGKILL', 'target': target, 'signal': 9, 'pid': prior['pid'], 'factor': 1,
-           'started_ms': killed['time_ms'] - epoch_ms,
-           'ended_ms': after['started_at_ms'] - epoch_ms if after else None,
-           'scope': phase}
+    replies, fault = facility.sigkill(selected, name, prior, target=target, scope=phase,
+                                      epoch_ms=(origin_ns + clock.offset_ns) / 1e6)
+    write(out / 'service-kill.json', {'node': selected['name'], 'active_at_barrier': active_at_barrier, **replies})
     if n_v2 is not None:
-        row['loaded_v2_devices'] = n_v2
-    return row
+        fault['loaded_v2_devices'] = n_v2
+    return fault
 
 
 def execute_continuation(facility, capture, out, seed, phase, origin_ns, clock, client_cpus, record):
@@ -151,7 +138,7 @@ def execute_continuation(facility, capture, out, seed, phase, origin_ns, clock, 
               'sole-v2-continuation': 'sole-v2'}[phase]
     out.mkdir()
     rows = list(continuation_rows(seed, phase, 0, facility.oracle))
-    first_ms = (time.monotonic_ns() - origin_ns) / 1e6 + 8000
+    first_ms = since(origin_ns) + 8000
     for row in rows:
         row['at_ms'] = first_ms
     capture.watch([row['id'] for row in rows], 8)

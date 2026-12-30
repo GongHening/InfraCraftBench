@@ -1,10 +1,10 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Checkpoint transactions: stage, flush, publish by rename, verify, retain and quarantine.
+"""Checkpoint directories on the volume: publish, verify, discard and quarantine.
 
 A committed checkpoint is the directory <ckpt root>/<job>/<step>/ whose manifest and three shards
-verify. It becomes visible only through one rename of a fully flushed staging directory, and the
-rename itself is flushed before anything refers to the checkpoint. This module has no tensor
-dependency: callers hand in serialized shard bytes.
+verify. It gets and loses that name as a whole, by one rename. A name in the job directory that
+begins with a dot belongs to work in progress and is worth nothing once its process has ended.
+This module has no tensor dependency: callers hand in serialized shard bytes.
 """
 from __future__ import annotations
 
@@ -14,17 +14,13 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 
-from .store import ckpt_root, data_dir
+from . import files
 
 SHARDS = ("model.safetensors", "optim.safetensors", "extra.json")
-STAGING = re.compile(r"\.staging-.*")
-CHUNK = 1 << 20
-
-
-class NoSpace(Exception):
-    """The volume was full while a checkpoint was being written; nothing was published."""
+STEP = re.compile(r"0|[1-9][0-9]*")
 
 
 class Corrupt(Exception):
@@ -32,70 +28,37 @@ class Corrupt(Exception):
 
 
 def job_dir(job_id: str) -> Path:
-    return ckpt_root() / job_id
+    return files.ckpt_root() / job_id
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for block in iter(lambda: stream.read(CHUNK), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def write_durable(path: Path, payload: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    try:
-        view = memoryview(payload)
-        while view:
-            written = os.write(fd, view[:CHUNK])
-            view = view[written:]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def directory(job_id: str, step: int) -> Path:
+    return job_dir(job_id) / str(step)
 
 
 def publish(job_id: str, attempt_id: str, step: int, payloads: dict[str, bytes]) -> str:
-    """Write one checkpoint transaction; returns the manifest digest. Raises NoSpace on a full volume."""
-    parent = job_dir(job_id)
-    parent.mkdir(parents=True, exist_ok=True)
-    staging = parent / f".staging-{step}-{attempt_id}"
-    target = parent / str(step)
-    if staging.exists():
-        shutil.rmtree(staging)
+    """Make a checkpoint visible and durable, whole or not at all; returns the digest of its manifest."""
+    staging = job_dir(job_id) / f".staging-{step}-{attempt_id}"
+    shutil.rmtree(staging, ignore_errors=True)
     try:
         staging.mkdir()
-        files = []
+        entries = []
         for name in SHARDS:
-            write_durable(staging / name, payloads[name])
-            files.append({"path": name, "sha256": hashlib.sha256(payloads[name]).hexdigest(),
-                          "bytes": len(payloads[name])})
+            files.write_new(staging / name, payloads[name])
+            entries.append({"path": name, "sha256": hashlib.sha256(payloads[name]).hexdigest(),
+                            "bytes": len(payloads[name])})
         manifest = json.dumps({"format": "f3-checkpoint-v1", "job_id": job_id, "step": step,
-                               "attempt_id": attempt_id, "files": files}, sort_keys=True).encode()
-        write_durable(staging / "manifest.json", manifest)
-        fsync_dir(staging)
-    except OSError as error:
+                               "attempt_id": attempt_id, "files": entries}, sort_keys=True).encode()
+        files.write_new(staging / "manifest.json", manifest)
+        files.sync_dir(staging)
+        os.rename(staging, directory(job_id, step))      # visible; never onto a checkpoint that is there
+    except OSError:
         shutil.rmtree(staging, ignore_errors=True)
-        if error.errno == errno.ENOSPC:
-            raise NoSpace(str(error)) from error
         raise
-    if target.exists():
-        raise FileExistsError(f"checkpoint {step} is already committed")
-    os.rename(staging, target)   # publication
-    fsync_dir(parent)            # the publication is durable from here on
+    files.sync_dir(job_dir(job_id))                      # durable
     return hashlib.sha256(manifest).hexdigest()
 
 
-def read_manifest(directory: Path, job_id: str, step: int) -> tuple[dict, str]:
-    path = directory / "manifest.json"
+def read_manifest(path: Path, job_id: str, step: int) -> tuple[dict, str]:
     if path.is_symlink() or not path.is_file():
         raise Corrupt("manifest missing")
     raw = path.read_bytes()
@@ -112,82 +75,74 @@ def read_manifest(directory: Path, job_id: str, step: int) -> tuple[dict, str]:
     return manifest, hashlib.sha256(raw).hexdigest()
 
 
-def verify(directory: Path, job_id: str, step: int) -> tuple[dict, str]:
-    """Check the manifest and every shard byte; raises Corrupt. Nothing is deserialized here."""
-    manifest, digest = read_manifest(directory, job_id, step)
-    for entry in manifest["files"]:
-        path = directory / entry["path"]
-        if path.is_symlink() or not path.is_file() or path.stat().st_size != entry.get("bytes"):
-            raise Corrupt("shard size: " + entry["path"])
-        if sha256_file(path) != entry.get("sha256"):
-            raise Corrupt("shard checksum: " + entry["path"])
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(files.CHUNK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify(job_id: str, step: int) -> tuple[dict, str]:
+    """Check the manifest and every byte of the shards; raises Corrupt. Nothing is deserialized here."""
+    source = directory(job_id, step)
+    try:
+        manifest, digest = read_manifest(source / "manifest.json", job_id, step)
+        for entry in manifest["files"]:
+            path = source / entry["path"]
+            if path.is_symlink() or not path.is_file() or path.stat().st_size != entry.get("bytes"):
+                raise Corrupt("shard size: " + entry["path"])
+            if sha256_file(path) != entry.get("sha256"):
+                raise Corrupt("shard checksum: " + entry["path"])
+    except OSError as error:
+        if error.errno == errno.EIO:                     # the medium has lost it
+            raise Corrupt(str(error)) from error
+        raise
     return manifest, digest
 
 
-def committed_dirs(job_id: str) -> list[tuple[int, Path]]:
-    """Directories that look committed, newest first. A name alone proves nothing: verify before use."""
-    parent = job_dir(job_id)
-    found = []
-    if parent.is_dir():
-        for entry in os.scandir(parent):
-            if entry.name.isdigit() and str(int(entry.name)) == entry.name and entry.is_dir(follow_symlinks=False):
-                found.append((int(entry.name), Path(entry.path)))
-    return sorted(found, reverse=True)
+def committed_steps(job_id: str) -> list[int]:
+    """The steps that have a directory, newest first. A name alone proves nothing: verify before use."""
+    with os.scandir(job_dir(job_id)) as entries:
+        return sorted((int(entry.name) for entry in entries
+                       if STEP.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)), reverse=True)
 
 
-def fingerprint(directory: Path) -> tuple | None:
-    """Identity of the four files as the kernel reports it; a change means the bytes must be re-read."""
+def fingerprint(job_id: str, step: int) -> tuple | None:
+    """What the kernel reports of the four files; when it changes, their bytes have to be read again."""
     try:
         return tuple((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-                     for s in (os.stat(directory / name) for name in ("manifest.json", *SHARDS)))
+                     for s in (os.stat(directory(job_id, step) / name) for name in ("manifest.json", *SHARDS)))
     except OSError:
         return None
 
 
-def remove_staging(job_id: str) -> None:
-    parent = job_dir(job_id)
-    if not parent.is_dir():
-        return
-    removed = False
-    for entry in list(os.scandir(parent)):
-        if STAGING.fullmatch(entry.name) or entry.name.endswith(".tmp"):
-            shutil.rmtree(entry.path, ignore_errors=True) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
-            removed = True
-    if removed:
-        fsync_dir(parent)
+def tidy(job_id: str) -> None:
+    """Prepare the job directory after a worker has ended: a checkpoint it made visible becomes durable, and what
+    it did not finish is removed."""
+    files.make_dirs(job_dir(job_id))
+    files.sync_dir(job_dir(job_id))
+    with os.scandir(job_dir(job_id)) as entries:
+        leftovers = [entry for entry in entries if entry.name.startswith(".")]
+    for entry in leftovers:
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
 
 
-def quarantine(job_id: str, step: int, attempt_id: str) -> None:
-    """Take a corrupt checkpoint out of the committed namespace without destroying the evidence."""
-    source = job_dir(job_id) / str(step)
-    holding = data_dir() / "quarantine" / job_id
-    holding.mkdir(parents=True, exist_ok=True)
-    target = holding / f"{step}-{attempt_id}"
-    index = 0
-    while target.exists():
-        index += 1
-        target = holding / f"{step}-{attempt_id}-{index}"
-    os.rename(source, target)
-    fsync_dir(job_dir(job_id))
-    fsync_dir(holding)
+def discard(job_id: str, step: int) -> None:
+    """Remove a checkpoint: first its name, then its files."""
+    trash = job_dir(job_id) / f".trash-{step}"
+    os.rename(directory(job_id, step), trash)
+    files.sync_dir(job_dir(job_id))
+    shutil.rmtree(trash)
 
 
-def remove(job_id: str, step: int) -> None:
-    shutil.rmtree(job_dir(job_id) / str(step))
-    fsync_dir(job_dir(job_id))
-
-
-def write_final(job_id: str, payload: bytes) -> None:
-    parent = job_dir(job_id)
-    parent.mkdir(parents=True, exist_ok=True)
-    temporary = parent / "final.safetensors.tmp"
-    if temporary.exists():
-        temporary.unlink()
-    try:
-        write_durable(temporary, payload)
-        os.rename(temporary, parent / "final.safetensors")
-        fsync_dir(parent)
-    except OSError as error:
-        if error.errno == errno.ENOSPC:
-            raise NoSpace(str(error)) from error
-        raise
+def quarantine(job_id: str, step: int) -> None:
+    """Take a damaged checkpoint out of the committed ones and keep it for inspection."""
+    holding = files.data_dir() / "quarantine" / job_id
+    files.make_dirs(holding)
+    os.rename(directory(job_id, step), holding / f"{step}-{secrets.token_hex(4)}")
+    files.sync_dir(holding)
+    files.sync_dir(job_dir(job_id))

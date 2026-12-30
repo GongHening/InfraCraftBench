@@ -46,21 +46,40 @@ full minute of post-fault sampling at the same rate. The representative
 distributed scenarios exercise leader partition, interrupted clients and
 abandoned stages. Each retains the 180-second quiescence and independent
 reconciliation of the full namespace and raw volumes. Local checks
-exercise chunk-server, metadata and collector faults. Namespace histories are
-also recorded during the power-loss and clock-skew plans and during a
-chunk-server outage. The development
-workloads in `task/workload/` use the same vocabulary.
+exercise chunk-server, metadata, collector and client faults and damage replica
+files. Namespace histories are also recorded during the power-loss and clock-skew
+plans and during a chunk-server outage. The development workloads in
+`task/workload/` use the same vocabulary.
+
+## Concurrency and damage checks
+
+* `S8-TXN-004` stops one metadata process at a time while calls are in flight
+  there and lets it continue after 16 to 18 s. Every call must return its true
+  outcome. The namespace, the files and the sessions must be the same through every
+  metadata process afterwards.
+* `S8-NS-006` lists a directory of several thousand entries while other clients
+  rename and create entries at both ends of the listing. One order of all
+  listings and changes must explain every reply.
+* `S8-IO-002` damages replica files, some of them while the chunk servers are
+  stopped. It reads through both client interfaces, updates and clones the files,
+  scans the volumes, and repeats this for chunks that have no valid replica left.
+
+These checks need real interleavings, such as calls in flight at the moment of the
+fault. A run in which the clients complete too little work to produce them does not pass.
 
 ## Incremental checkpoint gates
 
-Both local gates run on their own clean deployments.
+Each local gate runs on its own clean deployment.
 `S8-CLONE-001` checks both client interfaces, errors, competing clones,
 sparse writes, publication and restart. `S8-CLONE-002` combines two
 divergent stages, metadata and client death, a paused collector and an
 open-unlinked original. It checks complete reads, independently hashed raw
 replicas, inode identities, deep fsck, accounting and completed reclamation
 at the points in `task/spec.md` §6.13. Equal content tags alone cannot
-identify the patched versions.
+identify the patched versions. `S8-CLONE-003` clones files that other clients
+change at the same time, publishes and removes the clones, and kills one stage owner.
+One order of all clones and changes must explain what each clone holds, and only the
+chunks of the surviving versions may remain.
 
 ## Performance and resources
 

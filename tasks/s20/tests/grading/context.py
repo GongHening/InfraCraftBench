@@ -7,14 +7,29 @@ from pathlib import Path
 
 from common import InfraError, Missing, canonical
 
+# Below these costs the scheduling of the host, the start of processes and the phase of heartbeats, polls and scrapes
+# decide, not the design. Both sides of a comparison count as at least this slow (measurements.md).
+FLOORS = {
+    **dict.fromkeys(("worker_loss_max_wait_s", "slow_worker_max_wait_s", "freeze_max_wait_s", "coordinator_max_wait_s",
+                     "transport_max_wait_s", "revision_max_wait_s"), .25),
+    **dict.fromkeys(("clean_overhead", "worker_loss_overhead", "slow_worker_overhead"), .02),
+    "clean_p99_wait_over_median_step": .05,
+    "revision_publish_s": 2,
+    **dict.fromkeys(("tokenizer_rejection_s", "thaw_fetch_s"), 5),
+    **dict.fromkeys(("worker_loss_detection_s", "worker_loss_reassignment_s", "slow_worker_reassignment_s"), 10),
+    "deploy_up_s": 20,
+    "revision_cold_recovery_s": 30,
+    "build_s": 120,
+}
+
 
 class Context:
     def __init__(self, submission: Path, out: Path):
         self.submission, self.out = submission, out
         self.plan = None
-        self.plan_problem: Exception = Missing("dataset facility not supplied (--dataset)")
+        self.plan_problem: Exception = Missing("reference plan not loaded")
         self.bundle = None
-        self.bundle_problem: Exception = Missing("trusted driver evidence not collected (--driver/--runtime-lock/--dataset)")
+        self.bundle_problem: Exception = Missing("evidence not collected")
         self.request: dict | None = None
         self.lock: dict | None = None
         self.replays: dict[tuple[int, str], dict] = {}
@@ -37,11 +52,16 @@ class Context:
         values[seed] = max(value, values.get(seed, value))
 
     @property
-    def performance_metrics(self) -> dict[str, float]:
+    def observed_costs(self) -> dict[str, float]:
         """Worst observed cost over all seeds and repetitions. Never fill gaps."""
         from plan import SEEDS
         return {name: max(values.values()) for name, values in self._performance.items()
                 if set(values) == ({0} if name == "build_s" else set(SEEDS))}
+
+    @property
+    def performance_metrics(self) -> dict[str, float]:
+        """The costs that the supervisor compares with those of the reference."""
+        return {name: max(cost, FLOORS[name]) for name, cost in self.observed_costs.items()}
 
     # --- facilities ---------------------------------------------------------------
     def need_plan(self):

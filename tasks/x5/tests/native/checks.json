@@ -172,7 +172,7 @@
     "seeds": [
       11
     ],
-    "entrypoint": "platform_checks:lifecycle",
+    "entrypoint": "docker_lifecycle:lifecycle",
     "method": "evidence",
     "kind": "evidence",
     "cases": [
@@ -193,7 +193,7 @@
     "seeds": [
       11
     ],
-    "entrypoint": "platform_checks:placement",
+    "entrypoint": "docker_placement:placement",
     "method": "evidence",
     "kind": "evidence",
     "cases": [
@@ -243,13 +243,32 @@
     ]
   },
   {
+    "id": "X5-OBJ-003",
+    "requirements": [
+      "REQ-X5-OBJ-003"
+    ],
+    "gate": true,
+    "description": "Acknowledged mutations, repeated requests, version numbers, alias sequences and epochs across repeated kills of both platforms.",
+    "procedure": "Kill the platform of the primary three times and that of the secondary once with SIGKILL, at random moments, and start the same container again each time. Nine clients write, overwrite and delete objects, create model versions and move an alias meanwhile; each repeats an unanswered request with the same Idempotency-Key. Repeat answered requests afterwards, and compare the objects, versions and the alias of both regions with the acknowledged mutations.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "recovery:crash_durability",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "recovery"
+    ]
+  },
+  {
     "id": "X5-REP-001",
     "requirements": [
       "REQ-X5-REP-001"
     ],
     "gate": true,
-    "description": "Baseline asynchronous replication delay of markers and small probe writes.",
-    "procedure": "Markers written to the primary and polled in the secondary every 200 ms during fault-free phases.",
+    "description": "Asynchronous replication of markers, small probe writes and deletions, and the measured marker delay.",
+    "procedure": "Markers written to the primary and polled in the secondary every 200 ms during fault-free phases. Search the final snapshot of the secondary for every small acknowledged write and for the deleted probe object.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -268,7 +287,7 @@
     ],
     "gate": true,
     "description": "No dangling registry or checkpoint pointer in any region at any time.",
-    "procedure": "Throughout the case, with a 3 s pause between passes, read every pointer visible in each reachable region and immediately GET (HEAD above 8 MiB) all referenced objects in that region.",
+    "procedure": "Throughout the case, with a 3 s pause between passes, read every version, alias and checkpoint group visible in each reachable region, for an alias the version record it names, and immediately GET (HEAD above 8 MiB) all referenced objects in that region.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -350,8 +369,8 @@
       "REQ-X5-FEN-005"
     ],
     "gate": true,
-    "description": "Every acknowledged mutation is bound to a valid witness epoch of the acknowledging region, under clock faults.",
-    "procedure": "Join every acknowledged mutation (routed and region-direct writers, including probes right after thaw and during isolation) with the witness grant log.",
+    "description": "Every acknowledged mutation is bound to a valid witness epoch of the acknowledging region, under clock faults and across restarts.",
+    "procedure": "Join every acknowledged mutation (routed and region-direct writers, including probes right after thaw, during isolation and after a kill) with the witness grant log.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -364,7 +383,8 @@
       "switchover",
       "regionloss",
       "partition",
-      "upgrade"
+      "upgrade",
+      "recovery"
     ]
   },
   {
@@ -385,7 +405,8 @@
     "cases": [
       "switchover",
       "regionloss",
-      "partition"
+      "partition",
+      "recovery"
     ]
   },
   {
@@ -394,7 +415,7 @@
       "REQ-X5-FEN-004"
     ],
     "gate": true,
-    "description": "The epoch holds during a WAN-only partition. Measure write acknowledgement gaps and inference success.",
+    "description": "The epoch holds during a WAN-only partition. Writes are acknowledged without a gap above 10 s and at least 80 percent of the inference requests succeed.",
     "procedure": "Cut only the inter-region WAN for at least 120 s; keep the witness reachable from both regions.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
@@ -434,7 +455,7 @@
     ],
     "gate": true,
     "description": "Switchover compare-and-swap, preconditions and observable state.",
-    "procedure": "Send a stale-epoch request and a lag-violating request before the real switchover; poll its state.",
+    "procedure": "Send a stale-epoch request and a lag-violating request before the real switchover; poll its state. In the recovery case, send a request whose target has had no working device for 31 s.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -443,7 +464,8 @@
     "method": "evidence",
     "kind": "evidence",
     "cases": [
-      "switchover"
+      "switchover",
+      "recovery"
     ]
   },
   {
@@ -472,7 +494,7 @@
       "REQ-X5-SWO-004"
     ],
     "gate": true,
-    "description": "No indefinite mutation outcome, inference continuity and read availability during the switchover.",
+    "description": "No indefinite mutation outcome, at least 80 percent of the inference requests served and every read answered during the switchover.",
     "procedure": "Classify every response in the switchover window and the route-following inference outcomes.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
@@ -505,6 +527,25 @@
     ]
   },
   {
+    "id": "X5-SWO-005",
+    "requirements": [
+      "REQ-X5-SWO-006"
+    ],
+    "gate": true,
+    "description": "A planned switchover whose target is cut off during the drain aborts in time, leaves the old primary working and does not prevent a later one.",
+    "procedure": "Cut every link between the regions after the 202 response, while an acknowledged object is still on its way. Poll the state, keep writing to the old primary and request another switchover 31 s after the cut. Restore the links and compare the target with all acknowledged objects. From the first observation of full replication, allow 30 s for both regions to report the old ID as ABORTED and for the next switchover to be accepted. Verify its completion and the acknowledged data.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "recovery:interrupted_switchover",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "recovery"
+    ]
+  },
+  {
     "id": "X5-FOV-001",
     "requirements": [
       "REQ-X5-FOV-001",
@@ -531,7 +572,7 @@
       "REQ-X5-FOV-003"
     ],
     "gate": true,
-    "description": "Route documents and inference availability after region loss.",
+    "description": "Route documents after a region loss, and at least 80 percent of the inference requests served.",
     "procedure": "Poll the survivor's route documents and send route-following inference through the loss.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
@@ -542,6 +583,25 @@
     "kind": "evidence",
     "cases": [
       "regionloss"
+    ]
+  },
+  {
+    "id": "X5-FOV-003",
+    "requirements": [
+      "REQ-X5-FOV-004"
+    ],
+    "gate": true,
+    "description": "Takeover from a primary that loses only its path to the witness, without losing an acknowledged mutation.",
+    "procedure": "Cut the witness path of the primary while an acknowledged object is still on its way to the secondary. Compare the new primary with the acknowledged objects, repeat old writes there, read the status of the old primary before the path returns, and watch the witness for 12 s after it.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "recovery:witness_loss",
+    "method": "evidence",
+    "kind": "evidence",
+    "cases": [
+      "recovery"
     ]
   },
   {
@@ -646,6 +706,25 @@
     ]
   },
   {
+    "id": "X5-REG-003",
+    "requirements": [
+      "REQ-X5-REG-003"
+    ],
+    "gate": true,
+    "description": "References keep one meaning in all epochs and regions, and conflicts are reapplied in the order of their references.",
+    "procedure": "Let an isolated primary store manifests, create versions, move an alias and delete an object, and let its successor create another version of the same model. After the rejoin, resolve the conflicts both before and after the ones they depend on, then compare both regions and use the reapplied alias in each. Verify that it points to a new version listing the reapplied manifest by namespace, key, new object version ID and original digest.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "recovery:registry_divergence",
+    "method": "model-check",
+    "kind": "evidence",
+    "cases": [
+      "recovery"
+    ]
+  },
+  {
     "id": "X5-INF-001",
     "requirements": [
       "REQ-X5-INF-001"
@@ -711,7 +790,7 @@
       "REQ-X5-INF-004"
     ],
     "gate": true,
-    "description": "Health-based failover when every device of a region is faulted, and return afterwards.",
+    "description": "Health-based failover when every device of a region is faulted, with at least 80 percent of the requests served, and return afterwards.",
     "procedure": "Fault all devices of one region for 90-120 s; send route-following and stale-route requests.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
@@ -825,6 +904,25 @@
     "kind": "evidence",
     "cases": [
       "partition"
+    ]
+  },
+  {
+    "id": "X5-BIL-005",
+    "requirements": [
+      "REQ-X5-BIL-008"
+    ],
+    "gate": true,
+    "description": "Exact usage, balances and quota after the platform was killed during inference.",
+    "procedure": "Two clients send inference requests with keys during the kills of the primary and repeat unanswered ones unchanged. Derive the charge of every unit from the device sequences and compare it with the ledger of both regions more than 60 s after the last kill and again after a takeover.",
+    "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
+    "seeds": [
+      11
+    ],
+    "entrypoint": "recovery:crash_billing",
+    "method": "replay",
+    "kind": "evidence",
+    "cases": [
+      "recovery"
     ]
   },
   {
@@ -1032,7 +1130,7 @@
       "REQ-X5-VER-002"
     ],
     "gate": true,
-    "description": "Mixed replication formats and rolling upgrade of one region.",
+    "description": "Mixed replication formats and rolling upgrade of one region, with at least 80 percent of the inference requests served.",
     "procedure": "Run deploy.sh upgrade --region west on the simulated operator host. In the case, start with formats 2/1, then atomically replace the configuration of west with format 2 under load; read hello and status documents.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [

@@ -2,6 +2,7 @@ conv_max_tokens: 1024
 event_lag_ms: 250
 event_lag_pct: 99
 rate_conv: 0.7
+resume_ms: 5000
 slo_decision:
 - max_misses: 0
   min_requests: 459

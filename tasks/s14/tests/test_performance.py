@@ -83,7 +83,7 @@ class PerformanceTests(unittest.TestCase):
         self.ev.pressure(dict(records, executed={"refused"}), phase)
         self.assertFalse(self.ev.checks["S14-EVC-002"]["ok"])
         self.assertEqual(self.ev.checks[check]["pressure_counts"]["rejected"], 0)
-        # Preserve the original 12-success gate and measure only the accepted requests.
+        # At least 12 requests must succeed. Only the accepted requests are measured.
         for count in (12, 11):
             requests = burst[:count] + [dict(burst[-1], request_id=f"busy{i}", ended_ns=5_000_000_000)
                                         for i in range(24 - count)]

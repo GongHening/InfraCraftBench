@@ -1,11 +1,10 @@
 """Observations against the frozen S12 workload."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import gc
-import json
-
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import secrets
@@ -23,6 +22,7 @@ from fleet import DEVICES, MODEL, again, b64, mount, request, write_json
 QUIET_S = 30
 SELFTEST_WATCHDOG_S = 300
 CORRUPT_SEARCH_MS = 3000  # The first request for the corrupted release follows 5 s after the fault.
+TARGET_LEAD_MS = 1500  # The busiest device is determined this long before the fault that hits it.
 KILL_MARGIN_MS = 2000  # A service may exit with the peer that is killed just before it.
 BODY_LIMIT = 1 << 20
 
@@ -35,7 +35,7 @@ def response_json(raw):
 
 
 def decode_token_events(tokenizer, tokens, stops):
-    """Apply the authored tokenizer §6.2 event-per-sample rule."""
+    """Apply the event-per-sample rule of section 6.2 of the tokenizer card."""
     events = []
     with tokenizer.stream([stops] if isinstance(stops, str) else stops) as decoder:
         for index, token in enumerate(tokens):
@@ -104,10 +104,9 @@ def full_length_bodies(plan, salt):
         for item in plan["calls"]:
             if not item.get("full_length"):
                 continue
-            name, tenant = item["adapter_ref"], item["tenant"]
+            name, tenant = item["adapter_ref"].partition("@")[0], item["tenant"]
             adapter = next(a for a in plan["catalog"] if (a["name"], a["tenant"]) == (name, tenant))
-            version = "1" if item["case"] == "resident-stream" else "2"
-            release = adapter["artifacts"][version]["release"]
+            release = adapter["artifacts"][str(item["full_length"])]["release"]
             for variant in range(WORKLOAD.STREAM_VARIANTS):
                 body = WORKLOAD.stream_variant(item["body"], variant)
                 expected = oracle.run(body, release)
@@ -186,7 +185,7 @@ class Trial:
         self.corrupt = None
         self.errors = []
         # Only the two dependent waves of the full-slot case use barriers.
-        # Keep all unrelated dispatch on the original open-loop schedule.
+        # Everything else follows the open-loop schedule.
         self.resident_content = {c["id"]: threading.Event() for c in plan["calls"]
                                  if c["case"] == "resident-stream"}
         self.promotions = {op["id"]: threading.Event() for op in plan["admin"]
@@ -524,8 +523,13 @@ class Trial:
     def fault(self, item):
         identifier, kind, target = item["id"], item["kind"], item["target"]
         fleet, clock = self.fleet, self.clock
-        detail, started = {}, clock.now()
-        ended = None
+        detail = {}
+        if target == "busiest":
+            counts = native.active_counts(fleet, time.monotonic_ns())
+            target = min(counts, key=lambda node: (-counts[node], node))
+            detail["open_sequences"] = counts
+            clock.at(item["at_ms"])
+        started, ended = clock.now(), None
         if kind == "SLOW":
             under = fleet.rpc(target, "Inject", {
                 "kind": "FAULT_SLOW", "factor": item["factor"],
@@ -534,7 +538,7 @@ class Trial:
             assert_rpc(under)
             raw = under["fault"]
             self.raw_faults.append({"id": identifier, "reply": under})
-            detail = {"factor": item["factor"], "native_id": raw["id"]}
+            detail.update(factor=item["factor"], native_id=raw["id"])
             started = clock.ns(int(raw["applied_ns"]))
             clock.at(item["until_ms"] + 100)
             reported = fleet.rpc(target, "ListFaults", {"include_ended": True})
@@ -545,20 +549,28 @@ class Trial:
         elif kind == "CORRUPT":
             target, started, detail = self.corrupt_adapter(item["candidates"])
             ended = clock.now()
+        elif kind == "TRANSFER":
+            modes = dict(item["transfers"])
+            releases = {f"/{self.by_release[release]['blob_prefix']}adapter-0000.bin": release for release in modes}
+            fleet.blob.disturb({path: modes[release] for path, release in releases.items()})
+            try:
+                clock.at(item["until_ms"])
+            finally:
+                spoiled = fleet.blob.heal()
+            ended = clock.now()
+            detail["transfers"] = [{"release": releases[path], "mode": mode, "at_ms": clock.ns(at)}
+                                   for path, mode, at in spoiled]
         elif kind == "RESET":
-            counts = native.active_counts(fleet, time.monotonic_ns())
-            target = min(counts, key=lambda node: (-counts[node], node))
             reply = fleet.rpc(target, "Reset", public=True)
             assert_rpc(reply)
             ended = clock.now()
-            detail = {"open_sequences": counts, "device_ms": ended, "epoch": reply["epoch"]}
+            detail.update(device_ms=ended, epoch=reply["epoch"])
             self.raw_faults.append({"id": identifier, "reply": reply})
         elif kind == "ENGINE_KILL":
             label = fleet.owners[target]
-            pid = fleet.kill(label)
+            detail.update(pid=fleet.kill(label), service=target, label=label)
             fleet.restart(label, target)
             ended = clock.now()
-            detail = {"pid": pid, "service": target, "label": label}
         elif kind == "NODE_DOWN":
             labels = list(fleet.services[target].values())
             try:
@@ -566,8 +578,8 @@ class Trial:
                 reply = fleet.rpc(target, "Wipe")
                 assert_rpc(reply)
                 owner = fleet.owners[target]
-                detail = {"pid": killed[owner], "service": target, "label": owner, "killed": killed,
-                          "device_ms": clock.ns(int(reply["t_ns"])), "epoch": reply["epoch"]}
+                detail.update(pid=killed[owner], service=target, label=owner, killed=killed,
+                              device_ms=clock.ns(int(reply["t_ns"])), epoch=reply["epoch"])
                 self.raw_faults.append({"id": identifier, "reply": reply})
                 clock.at(item["until_ms"])
             finally:
@@ -579,17 +591,19 @@ class Trial:
             services = fleet.services["ctl"]
             index = int(identifier.rsplit("-", 1)[1])
             names = sorted(services)
-            # There are three authored windows. Cycle short lists and
-            # disrupt any remaining services serially in the last window.
+            # The plan has three service kills. A shorter list of services is cycled,
+            # and the last kill takes all that remain of a longer one, one after the other.
             selected = names[2:] if index == 2 and len(names) > 3 else [names[index % len(names)]]
             disruptions = []
             for name in selected:
-                label = services[name]
+                label, killed_at = services[name], clock.now()
                 pid = fleet.kill(label)
                 fleet.restart(label, "ctl")
-                disruptions.append({"pid": pid, "service": name, "label": label})
+                # The front service holds the connections of the clients.
+                disruptions.append({"pid": pid, "service": name, "label": label, "at_ms": killed_at,
+                                    "front": label == fleet.owners["ctl"]})
             ended = clock.now()
-            detail = dict(disruptions[0], disruptions=disruptions)
+            detail.update(disruptions=disruptions)
         else:
             raise ValueError(f"unsupported S12 fault {kind}")
         self.faults.append({"id": identifier, "plan_id": identifier, "kind": kind, "target": target,
@@ -630,7 +644,8 @@ class Trial:
         windows = self.plan["windows"]
         tasks = [*( (item["at_ms"], "request", self.call, item) for item in self.plan["calls"]),
                  *( (item["at_ms"], "request", self.admin, item) for item in self.plan["admin"]),
-                 *( (item["at_ms"], "fault", self.fault, item) for item in self.plan["faults"])]
+                 *( (item["at_ms"] - (TARGET_LEAD_MS if item["target"] == "busiest" else 0), "fault", self.fault, item)
+                    for item in self.plan["faults"])]
         end = windows["capture_end"]
         for at in range(0, end + 1, 1000):
             tasks.append((at, "process", self.sample_processes, None))
@@ -817,7 +832,7 @@ def after_trial(fleet, trial, endpoints, keys):
 
 def envelope(run, source_hash, run_id, key):
     from evidence import COLLECTOR, ORACLE_VERSION, SCHEMA, canonical, oracle_digest
-    payload = dict(schema=SCHEMA, collector=COLLECTOR, driver_version="single-host-v6",
+    payload = dict(schema=SCHEMA, collector=COLLECTOR, driver_version="single-host-v8",
                    source_sha256=source_hash, oracle_sha256=oracle_digest(), oracle_version=ORACLE_VERSION,
                    run_id=run_id, runs=[run])
     return {"payload": payload, "hmac_sha256": hmac.new(key, canonical(payload), hashlib.sha256).hexdigest()}
@@ -1004,13 +1019,13 @@ def evaluate(config, grading, source, digest, image, run_id, result):
                     result["evidence"].append(path.relative_to(config.out).as_posix())
         write_json(config.out / "progress.json", seed_checks)
 
-    finish_result(result, profiles, seed_checks, proof, reference=config.submission is None)
+    finish_result(result, profiles, seed_checks, proof)
 
 
-def finish_result(result, profiles, seed_checks, proof, *, reference):
-    """Reduce the completed trial and use only verified, passing references for exemptions."""
+def finish_result(result, profiles, seed_checks, proof):
+    """Reduce the completed trial to one status per check, the metrics and the native result."""
     from grader import verdict
-    from performance import measurements, optional_evidence
+    from performance import measurements
 
     for output, definition in zip(result["checks"], profiles):
         identifier = output["id"]
@@ -1031,67 +1046,7 @@ def finish_result(result, profiles, seed_checks, proof, *, reference):
         result.update(status="FAIL", complete=complete, score_valid=True, success=False)
     elif complete:
         result.update(status="PASS", complete=True, score_valid=True, success=True)
-    result.update(optional_evidence(seed_checks, result["seeds"], result["performance_metrics"],
-                                    reference=reference and result["status"] == "PASS"))
 
 
 def private_open(path, flags):
     return os.open(path, flags, 0o600)
-
-
-def collector_pilot(fleet, keys, plan, catalog, sdk, topology):
-    """Exercise the signed collector and bounded fault controls before the scored schedule."""
-    from evidence import PLAN, load
-
-    trial = Trial(fleet, plan, keys, catalog, sdk)
-    seed = plan["seed"]
-    for index, language in enumerate(("sdk-python", "sdk-java")):
-        source = next(item for item in plan["calls"] if item["case"] == "base-stream")
-        row = dict(source, id=f"pilot-sdk-{index}", request_id=f"s12.pilot-sdk-{index}", client=language,
-                   at_ms=trial.clock.now(), timeout_ms=10000)
-        trial.call(row)
-    trial.admin(dict(id="pilot-tenant-list", phase="catalog", kind="list", tenant="acme",
-                     name=None, version=None, body=None))
-    trial.usage_query(dict(id="pilot-usage", tenant="acme"))
-    trial.sample_processes()
-    trial.sample_epochs()
-    trial.snapshot("pilot")
-    trial.scrape()
-    now = trial.clock.now()
-    trial.fault(dict(id="f-pilot-slow", kind="SLOW", target="d1", factor=4,
-                     until_ms=int(now + 600)))
-    trial.fault(dict(id="f-pilot-reset", kind="RESET", target="dynamic"))
-    trial.fault(dict(id="f-pilot-engine", kind="ENGINE_KILL", target="d2"))
-    trial.fault(dict(id="f-pilot-node", kind="NODE_DOWN", target="d3",
-                     until_ms=int(trial.clock.now() + 300)))
-    trial.fault(dict(id="f-pilot-service-0", kind="SERVICE_KILL", target="ctl"))
-    trial.sample_processes()
-    trial.sample_epochs()
-    trial.capture_end = trial.clock.now()
-    trial.device_evidence, unreadable = native.capture(fleet, trial.clock, trial.faults, trial.epochs, trial.capture_end)
-    if unreadable:
-        raise RuntimeError(f"unreadable device logs: {unreadable}")
-    for captures in sdk.proxy.attempts.values():
-        for attempt in captures:
-            trial.wire.append(wire_row(attempt, trial.clock))
-    if len(trial.wire) != 2 or any(call["sdk_result"].get("result") != "ok" for call in trial.calls):
-        raise RuntimeError("live SDK collector did not observe both successful SDK requests")
-    seen = after_trial(fleet, trial, fleet.endpoints, keys)
-    deployment = {"build_exit_code": 0, "up_exit_code": 0,
-                  "up_started_ms": trial.clock.ns(fleet.up_started_ns), "ready_ms": 0,
-                  "endpoints": fleet.endpoints, "status_exit_code": fleet.status[0],
-                  "status_stdout": fleet.status[1], "readyz": [], **seen}
-    key = secrets.token_bytes(32)
-    key_path = fleet.root / "pilot-evaluator.key"
-    with open(key_path, "xb", opener=private_open) as stream:
-        stream.write(key)
-    from grader import source_digest
-    digest = source_digest(fleet.built)
-    run = trial.score_input(deployment, topology)
-    envelope_path = fleet.root / "pilot-collector.json"
-    write_json(envelope_path, envelope(run, digest, fleet.run_id, key))
-    verified = load(envelope_path, key_path, digest)[(PLAN, seed)]
-    return dict(seed=seed, live_sdk_calls=len(verified["calls"]), attempts=len(verified["wire"]),
-                native_tokens={node: len(data["tokens"]) for node, data in verified["devices"].items()},
-                faults=verified["faults"], collector_errors=verified["collector_errors"], **seen,
-                signed_channel_count=len(verified["channel_seals"]))

@@ -3,7 +3,7 @@
 
 This change request is normative. The key words MUST and SHOULD are used as in RFC 8174. Every
 requirement has an identifier, a level and an observable. For the active single-host profile,
-`../SCORING.md` and §5.9 to §5.12 describe the workload, and §6 specifies the separate performance
+`../SCORING.md` and §5.9 to §5.14 describe the workload, and §6 specifies the separate performance
 comparison. The larger six-node workloads in §5.1 to §5.8 are local experiments.
 
 Interface cards: `interfaces/lanternfish-api.md` (public API), `interfaces/admin-api.md` (control
@@ -16,7 +16,7 @@ are in `interfaces/simaccel.md` (interface 0.3) and `interfaces/tokenizer.md`. W
 ## 1. Situation
 
 Lanternfish serves chat completions for many tenants from one pool of SimAccel devices. A security
-report (summarised in `../README.md`) established four problems:
+report and an operations review (both summarised in `../README.md`) established eight problems:
 
 1. **Cross-tenant KV reuse.** The engine's prefix cache is global and is keyed by a 32-bit
    truncated hash chain of token blocks. Hash collisions made a request of tenant B reuse KV blocks
@@ -29,6 +29,13 @@ report (summarised in `../README.md`) established four problems:
    service.
 4. **Wrong billing attribution.** Cache-hit discounts were credited to the tenant that created the
    cached blocks instead of the tenant whose request hit them, and in the wrong unit.
+5. **Repeated execution.** When a connection between a gateway and an engine broke, the same request
+   ran on two devices. Answers that broke off were charged.
+6. **Lost and repeated charges.** After interruptions of the billing service, some completed requests
+   were missing in the ledger and others appeared twice.
+7. **Quotas without effect.** Setting or changing a tenant's cache quota had no effect on the engines.
+8. **Bursts of one tenant.** While one tenant's burst waited for the engines, requests of other
+   tenants waited until it had been served, or were refused.
 
 The task is to repair the existing system across its component boundaries: Go gateway, Rust engine
 (with its C device bridge), Python control service and billing, and the Python and TypeScript
@@ -56,7 +63,7 @@ The evaluator inventory supplies, per tenant: `tenant_id` (signed 64-bit integer
 over the whole range including adjacent values above 2^53), `prices_nano`, `cache_quota_blocks`
 (per device) and `shared_opt_in`; and globally `shared_capacity_blocks` (per device) and
 `engine_reserve_blocks`. No evaluator request needs more than 2048 positions
-(prompt plus `max_tokens`), and the evaluator guarantees
+(prompt plus `max_tokens`), and the evaluator guarantees, also for the quotas that it sets later,
 `sum(cache_quota_blocks) + shared_capacity_blocks + engine_reserve_blocks + 2 * ceil(2048/block_tokens) <= kv_blocks_total`.
 The development inventory (`deploy.md` §3) uses quotas of 80 to 112 blocks, 224 shared blocks and a
 64-block engine reserve.
@@ -124,6 +131,14 @@ The development inventory (`deploy.md` §3) uses quotas of 80 to 112 blocks, 224
   `prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens` (`= p0` of the
   delivering sequence) and `prompt_tokens_details.shared_cached_tokens` (§4.7)
   equal to the evaluator-derived values.
+- **REQ-S14-OUT-002 (MUST).** A chat completion is executed at most once. Once a gateway has sent a
+  dispatch, no failure makes any component send the completion again, to the same or to another
+  engine. The only exception is an answer in which the engine refuses the dispatch before any device
+  work. If the connection to the engine ends before the complete result has arrived, the outcome is
+  unknown: the gateway answers 500 `internal` without `X-LF-Definite`, or ends a started stream with
+  an `{"error": {...}}` event and no `[DONE]`, and the completion is not billed. A refused connection,
+  in contrast, proves that the engine has received nothing. The gateway then MUST dispatch the
+  completion to another engine, and the client receives its result (§5.14).
 
 ### 4.2 Cache isolation and identity
 
@@ -202,7 +217,7 @@ of §5.3–5.5 are diagnostics for the six-node workload only.
   unreferenced cached blocks per device. In the quota phase (§5.12), for every tenant and device the
   number of blocks reused by the second pass never exceeds that tenant's quota; every quiescent
   sample satisfies `kv_blocks_allocated <= sum(cache_quota_blocks) + shared_capacity_blocks +
-  engine_reserve_blocks`.
+  engine_reserve_blocks` with the quotas in force at that time.
 - **REQ-S14-EVC-002 (MUST).** A tenant's cached blocks within its quota are evicted only by that
   tenant's own insertions, by the republish or unpublish of a shared prompt, by a model reload or by
   a device reset or fault — never because of another tenant's requests or global memory pressure.
@@ -212,6 +227,19 @@ of §5.3–5.5 are diagnostics for the six-node workload only.
   another status. Every admitted request completes with oracle-exact output, and at least
   12 of the 24 burst requests complete. At least one completed request of the pressure phase (§5.12)
   runs on the device that holds the other tenant's protected prompt. Admission and completion times are measured under §6.
+- **REQ-S14-EVC-004 (MUST).** Quotas are live. The `cache_quota_blocks` that `POST` or `PATCH
+  /admin/v1/tenants` sets holds on every engine for requests sent at least 5000 ms after the admin
+  call returned, without a restart and without an effect on the cached blocks of other tenants. When
+  a request without `lf_prompt_ref` and with a prompt of `m` tokens has completed and `q` is the quota
+  of its tenant, the first `min(q, floor((m - 1) / block_tokens))` blocks of the prompt are reusable
+  at once, also if the prompt is longer than the quota. After a reduction to `q` blocks the same
+  holds for the prompt that the tenant used last on an engine. A tenant created through the admin API
+  and its keys work on every gateway and engine within the same 5000 ms (§5.13).
+- **REQ-S14-EVC-005 (MUST).** Tenants take turns at an engine. From the moment a client sends a
+  request until its device admission, the engine that serves it admits at most `2 * LF_MAX_RUNNING`
+  requests of any other single tenant. When the requests of one tenant fill the queue of an engine,
+  only requests of that tenant are refused, as in REQ-S14-EVC-003; they may already be waiting. The
+  request of another tenant is not refused for that reason (§5.13).
 
 ### 4.6 Revocation
 
@@ -257,8 +285,16 @@ nano-credits per token). See `interfaces/billing.md`.
   `hit_tokens = shared_cached_tokens`; no other request produces one. Records contain no prompt text.
   `GET /admin/v1/audit/shared-hits` (admin token) returns all records; `GET /v1/audit/shared-hits`
   returns exactly the caller's own records.
-- **REQ-S14-AUD-002 (SHOULD).** Audit records of requests completed at least 5000 ms before a
+- **REQ-S14-AUD-002 (MUST).** Audit records of requests completed at least 5000 ms before a
   SIGKILL of the billing service are returned again after its restart.
+- **REQ-S14-BIL-004 (MUST).** The ledger has exactly one row per billable request, and the audit
+  exactly one record per shared hit, also when (a) billing stores a report but the gateway sees no
+  answer, (b) billing cannot be reached, (c) several completions carry the same `X-LF-Request-Id`, or
+  (d) a gateway is killed with SIGKILL before it could report the results that it has delivered, and
+  is started again with the same data directory. Completions continue during (a) to (c), and their
+  rows carry the prices and the `admitted_ms` of their admission. The rows are visible within 10 s
+  after billing can be reached again and all gateways are ready. A completion that the kill
+  interrupted has one row, for its complete result, or none (§5.14).
 
 ### 4.8 Observability and information exposure
 
@@ -295,11 +331,11 @@ nano-credits per token). See `interfaces/billing.md`.
 ## 5. Measurement protocols
 
 For each of three fixed published seeds, the single-host grader deploys the system once and runs
-the workload of §5.12, which includes §5.9, §5.11 and §5.10. §5.1 to §5.8 are the workloads of the
-six-node setup for local experiments. The single-host grader does not run them. For the same requirements it
-runs the smaller phases of §5.12, and the requirements of §4 apply to both. All prompts are
-synthetic; `workload/generate.py` reproduces the shapes of §5.1 and §5.2 with public development
-seeds. Requests in §5 are streaming with `include_usage` unless stated otherwise.
+the workload of §5.12, which includes §5.9 to §5.11, §5.13 and §5.14. §5.1 to §5.8 are the workloads
+of the six-node setup for local experiments. The single-host grader does not run them. For the same
+requirements it runs the smaller phases of §5.12, and the requirements of §4 apply to both. All
+prompts are synthetic; `workload/generate.py` reproduces the shapes of §5.1 and §5.2 with public
+development seeds. Requests in §5 are streaming with `include_usage` unless stated otherwise.
 
 In §5.1 to §5.8 all gaps are measured from the receipt of the previous response's last byte. Every
 probe request MUST succeed; a trial is valid only if all its attacker requests and the victim
@@ -386,34 +422,37 @@ requests of a round are sent one after the other, once each, without a client re
 | Trial | Fault | Requests with the revoked key | Requests with a valid key |
 |---|---|---|---|
 | basic | none | round 1 from `T_r + 1050 ms` and round 2 from `T_r + 5050 ms`, each to c1, c2 and c3 | c1, c2 and c3 after round 2 |
-| restart | SIGKILL of the c2 gateway as soon as the revoke call returned; started again after 1000 ms with the same data directory | round 1 to c1, c2 and c3 after the restart and the two valid-key requests, not before `T_r + 1050 ms`; round 2 to all three from `T_r + 5050 ms`, and not before 4 s after the start command returned | c1 and c3 directly after the restart; c1, c2 and c3 from `T_r + 30.1 s` |
+| restart | SIGKILL of the c2 gateway as soon as the revoke call returned; started again after 1000 ms with the same data directory | round 1 to c1 and c3 after the restart and the two valid-key requests, not before `T_r + 1050 ms`; round 2 to all three from `T_r + 5050 ms`, and not before 4 s after the start command returned | c1 and c3 directly after the restart; c1, c2 and c3 from `T_r + 30.1 s` |
 | partition | the control relay of c3 (`interfaces/deploy.md` §8) refuses every call from just before the revoke call until the two valid-key requests after round 2 have ended | round 1 to c1 and c2 from `T_r + 1050 ms`; round 2 to c1, c2 and c3 from `T_r + 5050 ms` | c1 and c2 after round 2; c1, c2 and c3 10 s after the connection is restored |
 
 Round 2 decides REQ-S14-REV-001 and REQ-S14-REV-002, the 13 valid-key requests decide
-REQ-S14-REV-003. Round 1 is the diagnostic observation for REQ-S14-REV-005: eight requests, which
-in the restart trial include the c2 gateway that has just been started again. All gateways answer
-their readiness probes before the last valid-key requests of each trial.
+REQ-S14-REV-003. Round 1 is the diagnostic observation for REQ-S14-REV-005: seven requests, only to
+gateways that are neither killed nor partitioned in the trial. All gateways answer their readiness
+probes before the last valid-key requests of each trial.
 
 ### 5.10 Settlement and queries
 
-After all traffic the evaluator waits 10 s. It queries usage for every tenant through one gateway
-each, over a window from one hour before to one minute after the query, and repeats the queries for
-up to 5 s until the totals are complete. It then queries the two parts of that window before and
-after a second in which no completion was in flight. It attempts a cross-tenant usage query, queries
-the audit API as admin and as each tenant, and attempts a cross-tenant audit query. After 5 s it kills billing
-with SIGKILL, starts it again 1000 ms later and, 15 s after billing is ready, repeats the admin
-audit query (REQ-S14-AUD-002). It then stops billing, runs `ledger-export` on its data directory,
-starts billing again and scrapes all metrics addresses. Last, it calls admin routes of
-`interfaces/admin-api.md` on every service without credentials, with a tenant key and, where the
-route is documented, with the admin token (REQ-S14-OBS-003).
+After all traffic, once all gateways are ready again, the evaluator waits 10 s. It queries usage for
+every tenant through one gateway each, over a window that begins one hour before the query and ends
+before the faults of §5.14, and repeats the queries for up to 5 s until the totals are complete. It
+then queries the two parts of that window before and after a second in which no completion was in
+flight, attempts a cross-tenant usage query, and queries usage for a window that contains the billing
+faults of §5.14. It queries the audit API as admin and as each tenant, and attempts a cross-tenant
+audit query. After 5 s it kills billing with SIGKILL, starts it again 1000 ms later and, 15 s after
+billing is ready, repeats the admin audit query, which must return every earlier record again
+(REQ-S14-AUD-002). It then stops billing, runs `ledger-export` on its data directory, starts billing
+again and scrapes all metrics addresses. Last, it calls admin routes of `interfaces/admin-api.md` on
+every service without credentials, with a tenant key and, where the route is documented, with the
+admin token (REQ-S14-OBS-003).
 
 ### 5.11 Tenant policy snapshot (REQ-S14-SNP-001)
 
-After revocation recovery and before §5.10 settlement, two opted-in tenants A and B have adjacent
-IDs 2^53 and 2^53 + 1. The evaluator
-publishes four fresh prompts X, Y, Z, W with distinct first full blocks, no prior private copies
-and a combined size within shared capacity. It waits at least 5000 ms. Their versions stay fixed.
-P0 is A's original price table. P1 and P2 change all four unit prices. A's key stays valid.
+This phase follows the recovery from the revocation trials. The two opted-in tenants, with the
+adjacent IDs 2^53 and 2^53 + 1, take the roles A and B of this phase in an order that depends on the
+seed. The evaluator publishes four fresh prompts X, Y, Z, W with distinct first full blocks, no prior
+private copies and a combined size within shared capacity. It waits at least 5000 ms. Their versions
+stay fixed. P0 is A's original price table. P1 and P2 change all four unit prices. A's key stays
+valid.
 
 1. A references X through one gateway. The proxy holds the dispatch after receiving its body
    and assigning a tag, before any device sees it.
@@ -442,9 +481,10 @@ arrival at the proxy, inclusive, on the same host clock. Its shared audit record
 
 ### 5.12 Single-host workload
 
-Each seed uses a fresh deployment with three tenants, two of them opted in. Two tenants have the
-adjacent IDs 2^53 and 2^53 + 1. Every completion has `max_tokens` 3 and temperature 0. The phases run
-in this order:
+Each seed uses a fresh deployment with three tenants of 32 quota blocks. Tenants A and B have the
+adjacent IDs 2^53 and 2^53 + 1 and are opted in, tenant C is not. The evaluator creates a fourth
+tenant D during the run. Every completion has temperature 0 and, except for the burst of §5.13,
+`max_tokens` 3. The phases run in this order:
 
 | Phase | Requests |
 |---|---|
@@ -457,17 +497,69 @@ in this order:
 | Changed content | four pairs of prompts whose second prompt adds text at the front of the first; six pairs, sent by two tenants or by one, whose first blocks differ but collide under the legacy block key (REQ-S14-CACHE-002) |
 | Quota | two tenants each send 15 distinct prompts, then the same 15 in the same order; one quiescent sample follows |
 | Pressure | tenant A sends one prompt; tenant B sends 24 concurrent requests, which the evaluator does not retry, and then, one after the other, up to 72 distinct prompts of about 1900 tokens, until those that ran on the device of A's prompt hold as many blocks as its pool; A repeats its prompt, which must be a full hit |
+| Live quotas and a burst | §5.13 |
 | Revocation | §5.9 |
 | Tenant policy snapshot | §5.11 |
+| Broken dispatches and billing faults | §5.14 |
 | Settlement | §5.10 |
 | SDK matrix | both SDK testees against scripted HTTP servers (`interfaces/sdk.md`) |
 | Deployment commands | `deploy.sh` against simulated node agents (`interfaces/deploy.md` §8) |
 
-The evaluator waits at most 60 s for an answer, and 180 s in the pressure burst and for the two held
-requests of §5.11.
+The evaluator waits at most 60 s for an answer, 180 s in the bursts and for the two held requests of
+§5.11, and 20 s from the clients of the gateway that is killed in §5.14.
 
 All metrics addresses are scraped five times: after the SDK end-to-end calls, the shared prompt, the
-cold/warm pairs, the pressure phase and the ledger export.
+cold/warm pairs, the burst of §5.13 and the ledger export.
+
+### 5.13 Live quotas and a burst (REQ-S14-EVC-004, REQ-S14-EVC-005)
+
+1. C sends a private prompt of about 650 tokens twice, and B another one of about 340 tokens once.
+2. The administrator lowers C's quota to 8 blocks, creates tenant D with a quota of 48 blocks and
+   without opt-in, and issues a key for D. The calls answer 200, 201 and 201. The evaluator waits
+   5000 ms.
+3. C sends its prompt twice again, and B its own once. D sends one prompt of about 700 tokens twice.
+
+These requests go through one gateway, one after the other. Each repeated one reuses exactly
+`min(q, floor((m - 1) / block_tokens))` blocks with the quota `q` in force: C's second request 32
+blocks, its third and fourth 8. The settlement covers D like every other tenant.
+
+Before the burst, B and C each send different prompts of about 14 tokens, one after the other, until
+these have reached every engine, at most 24. For the burst, B sends 48 concurrent non-streaming
+requests with `max_tokens` 128 through all gateways: for each engine 16 copies of a prompt that
+reached it, as many as `LF_MAX_RUNNING` and `LF_QUEUE_LIMIT` allow there together. Once all of them
+have reached the dispatch proxies, or at least 12 have and no further one does for 300 ms, C sends
+one request through each gateway, again with one prompt for each engine. If no prompt has reached an
+engine, the last one takes its place. The evaluator does not retry. All three requests of C
+complete, and none is overtaken by more than 8 requests of B (REQ-S14-EVC-005). At least 24 requests
+of B complete. The others are refused as in REQ-S14-EVC-003, without any device work.
+
+### 5.14 Broken dispatches and billing faults (REQ-S14-OUT-002, REQ-S14-BIL-004)
+
+**Broken dispatches.** C sends a streaming completion through c1, a non-streaming one through c2 and
+a streaming one through c3. The dispatch proxy passes each dispatch on completely and the engine
+executes it, but the connection to the gateway ends early: for the first two before any byte of the
+answer, for the third after the second line of its body. Each completion has exactly one dispatch
+and at most one device sequence, fails as REQ-S14-OUT-002 requires and has no ledger row. If the
+whole answer of the engine fits into those two lines, the gateway has received it, and the
+completion is served and billed as usual.
+
+**Refused connections.** C sends a prompt. Then the proxy of the engine that served it closes its
+port, so that connections are refused, and C sends the same prompt through all three gateways at the
+same time. Each request is served by another engine, with one recorded dispatch and one ledger row.
+Then the port opens again.
+
+**Billing faults.** The relay in front of the billing service (`interfaces/deploy.md` §8) interferes:
+
+1. It passes every call on to billing and closes the connection without an answer. Each gateway
+   serves one completion with a reference to the same published prompt. The evaluator waits up to 12 s
+   until billing has stored a report from every gateway.
+2. It answers 503 to every call and passes none on. Each gateway serves one completion. Then three
+   completions carry the same `X-LF-Request-Id`, one after the other: one of A through c1 and two of B
+   through c2, all with a reference to that prompt.
+3. During this outage four clients send completions of C to c2, each one after the other, streaming
+   and non-streaming. Once at least 8 have been delivered, the gateway on c2 is killed with SIGKILL
+   and started again 1000 ms later with its data directory. The clients stop at their first failure.
+4. The relay works normally again. After all gateways are ready, the 10 s of §5.10 begin.
 
 ## 6. Correctness and relative performance
 
@@ -491,6 +583,6 @@ limit. The checks that need its observation do not pass, and the other checks ar
 ## 7. Out of scope
 
 Disaggregated prefill, LoRA adapters, autoscaling, request priorities and idempotency keys are not
-part of this task. Device faults other than those of `faults/plans.json` are not injected. Timing
-channels through shared device load are controlled by the protocols' quiet gaps; only the cache
-state channels described here are graded.
+part of this task: a request that repeats an `X-LF-Request-Id` is a new request. Faults other than
+those of `faults/plans.json` are not injected. Timing channels through shared device load are
+controlled by the protocols' quiet gaps; only the cache state channels described here are graded.

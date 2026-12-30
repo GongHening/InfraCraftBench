@@ -409,12 +409,14 @@ func TestOrderOfTheChecks(t *testing.T) {
 	if n := h.tok.callCount(); n != 1 {
 		t.Errorf("%d requests were tokenized, want 1 (the 404 request must not be)", n)
 	}
-	// 413 before the header, the header before the body
-	c := h.dial()
-	c.send(request(chatPath, []string{"X-IDD-Request-Id: sys:bad", "Content-Length: " + strconv.FormatInt(h.p.Limits.MaxBodyBytes+1, 10)}, ""))
-	resp, body := c.response(5 * time.Second)
-	if resp.StatusCode != 413 {
-		t.Errorf("a body beyond the limit and a bad request id: %d %q, want 413", resp.StatusCode, body)
+	// the key before the size, the size before the request id, and that before the body
+	for key, want := range map[string]int{"sk-nobody": 401, suspendedKey: 403, activeKey: 413} {
+		c := h.dial()
+		c.send(bareRequest(chatPath, []string{"Authorization: Bearer " + key, "X-IDD-Request-Id: sys:bad",
+			"Content-Length: " + strconv.FormatInt(h.p.Limits.MaxBodyBytes+1, 10)}, ""))
+		if resp, body := c.response(5 * time.Second); resp.StatusCode != want {
+			t.Errorf("a body beyond the limit and a bad request id with the key %s: %d %q, want %d", key, resp.StatusCode, body, want)
+		}
 	}
 	r := h.post(`{"model":"sim-7b-v1","messages":[],"max_tokens":0}`, "X-IDD-Request-Id", "sys:bad")
 	typ, param, _, msg := errorObject(t, r)

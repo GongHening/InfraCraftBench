@@ -1,11 +1,12 @@
 """Helpers shared by the local checks: reply assertions, file IO through testees,
-namespace walks and a sequential model runner."""
+namespace walks, a sequential model runner and groups of concurrent clients."""
 import hashlib
+import threading
 import time
 
 import content
 import nsmodel
-from common import MiB, RequiredApiMissing, Violation, require
+from common import MiB, RequiredApiMissing, Violation, need, require
 
 SLICE = 16 * MiB
 
@@ -78,6 +79,28 @@ def verify_path(t, path, size, token):
         verify_handle(t, fd, path, size, token)
     finally:
         t.call("close", fd)
+
+
+def read_key(t, path):
+    """Read a whole file: its size and the digest of every chunk, like content.Version.key."""
+    size = int(ok(t.call("stat", path), f"stat {path}").values[3])
+    fd = ok(t.call("open", path, "r"), f"open {path}").values[0]
+    digests = []
+    for index in content.chunks_of(size):
+        count = content.chunk_length(size, index)
+        reply = ok(t.call("pread", fd, index * content.CHUNK, count), f"pread of chunk {index} of {path}")
+        require(reply.values[0] == str(count), f"short read of chunk {index} of {path}: {reply.values[0]} of {count} bytes")
+        digests.append(reply.values[1])
+    ok(t.call("close", fd), f"close {path}")
+    return size, tuple(digests)
+
+
+def verify_version(t, path, version):
+    """Compare a whole file with a content.Version."""
+    size, digests = read_key(t, path)
+    require(size == version.size, f"{path} has size {size}, expected {version.size}")
+    wrong = [index for index, digest in enumerate(digests) if digest != version.digest(index)]
+    require(not wrong, f"wrong bytes in chunks {wrong[:8]} of {path}")
 
 
 def read_digest(t, path, size):
@@ -197,9 +220,63 @@ def render(result):
     return f"ok {value!r}" if value is not None else "ok"
 
 
-def wait_until(predicate, deadline, interval=1.0):
-    while True:
-        value = predicate()
-        if value or time.monotonic() >= deadline:
-            return value
-        time.sleep(interval)
+def compare_with_model(t, root, state):
+    """Compare every directory listing and every attribute below root with the model."""
+    seq = Sequential(t, root, None)
+    seq.state = state
+    for path, (kind, _ino) in sorted(state.entries.items()):
+        rel = "/".join(path)
+        seq.do("stat", rel)
+        if kind == nsmodel.DIR:
+            seq.do("readdir", rel)
+    return seq.steps
+
+
+class Crew:
+    """Clients that start at the same moment and work in threads of their own, so that a fault can meet their calls."""
+
+    def __init__(self, tasks):
+        self.results = [None] * len(tasks)
+        self.errors = [None] * len(tasks)
+        start = threading.Barrier(len(tasks))
+
+        def work(k, task):
+            try:
+                start.wait()
+                self.results[k] = task()
+            except Exception as exc:  # noqa: BLE001 - join() raises it again
+                self.errors[k] = exc
+
+        self.threads = [threading.Thread(target=work, args=item, daemon=True) for item in enumerate(tasks)]
+        for thread in self.threads:
+            thread.start()
+
+    def busy(self):
+        """How many clients have not finished."""
+        return sum(thread.is_alive() for thread in self.threads)
+
+    def join(self, timeout=60.0):
+        """The results in order. A contract failure seen by one client counts before evidence another one misses."""
+        deadline = time.monotonic() + timeout
+        for thread in self.threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        need(not self.busy(), "client watchdog expired")
+        for kind in (Violation, Exception):
+            for error in self.errors:
+                if isinstance(error, kind):
+                    raise error
+        return self.results
+
+
+def parallel(tasks, timeout=60.0):
+    """Run the tasks at the same time and return their results in order."""
+    return Crew(tasks).join(timeout) if tasks else []
+
+
+def confirm_stopped(c, pid):
+    """Wait until a process that was sent SIGSTOP has stopped. Return the time at which that was seen."""
+    deadline = time.monotonic() + 2
+    while "State:\tT" not in c.procs[pid].status():
+        need(time.monotonic() < deadline, f"{pid} did not stop")
+        time.sleep(0.01)
+    return time.monotonic()

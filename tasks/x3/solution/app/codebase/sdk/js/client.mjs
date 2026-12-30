@@ -72,6 +72,11 @@ export class Client {
       if (!Number.isInteger(this.config[key]) || this.config[key] < 0) throw new SDKError('INVALID_ARGUMENT', false, 0);
     }
     if (this.config.timeout_ms === 0 || this.config.max_retries > 10) throw new SDKError('INVALID_ARGUMENT', false, 0);
+    if (!URL.canParse(this.config.base_url)) throw new SDKError('INVALID_ARGUMENT', false, 0);
+    const target = new URL(this.config.base_url);
+    if (!['http:', 'https:'].includes(target.protocol) || target.search || target.hash) {
+      throw new SDKError('INVALID_ARGUMENT', false, 0);
+    }
     this.base = this.config.base_url.replace(/\/+$/, '');
   }
 

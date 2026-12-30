@@ -50,7 +50,7 @@ class PerformanceTests(unittest.TestCase):
                   "full-rollout-slow": dict(status="INCONCLUSIVE", detail="polling missing")}
         rows["S13-DIAG-002"].update(status="INCONCLUSIVE", seeds=[dict(seed=SEEDS[0], status="INCONCLUSIVE", detail=detail)])
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(write_result(results, Path(directory), "digest", {}, [], time.monotonic()), 0)
+            write_result(results, Path(directory), "digest", time.monotonic())
             result = json.loads((Path(directory) / "result.json").read_text())
         self.assertEqual(result["status"], "PASS")
         self.assertEqual(result["performance_diagnostics"]["S13-DIAG-002"][str(SEEDS[0])],

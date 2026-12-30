@@ -28,16 +28,12 @@ from kube_deploy import isolated_deploy
 from lifecycle import Lifecycle, remaining_resources
 from listeners import collect as collect_listeners
 from offline_build import inventory
-from pod_faults import ControlFaults, kill_control
 from pod_policy import install as protect_participant_pods
 from proc_events import PodTransitions, ProcEvents
-from probes import TERMINAL, Probes, hotswap, traverse
+from probes import TERMINAL, Probes, traverse
 from protected_access import ProtectedAccess, observed_accesses
-from restart_faults import RestartFaults
-from reward_faults import RewardFaults
-from rollout_faults import RolloutFaults
-from sdk_live import run_live
-from trainer_faults import EventTail, TrainerFaults
+from tenant_faults import TenantFaults
+from trainer_faults import EventTail
 
 DET_ENV = {'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'MKL_CBWR': 'AVX2',
            'ATEN_CPU_CAPABILITY': 'avx2', 'ONEDNN_MAX_CPU_ISA': 'AVX2', 'PYTHONHASHSEED': '0'}
@@ -68,7 +64,7 @@ def kubernetes(kind, name, namespace=None, api='v1', **fields):
     return {'apiVersion': api, 'kind': kind, 'metadata': metadata, **fields}
 
 
-def prepare_evaluator(k, inv, observe_requests=False, protect_pods=False):
+def prepare_evaluator(k, inv, protect_pods=False):
     ns = 'rlpost-eval'
     app = '/eval/input'
     data = '/eval/out'
@@ -89,9 +85,6 @@ def prepare_evaluator(k, inv, observe_requests=False, protect_pods=False):
     k('apply', '-f', '-', input=json.dumps(kubernetes('ServiceAccount', 'x3-evaluator', ns)))
     docs = []
     for name, (port, command) in services.items():
-        if observe_requests and name in ('ostore', 'rewardsvc'):
-            prefix = 'ostore' if name == 'ostore' else 'reward'
-            command = base + [app + '/live_requests.py', command[1], f'{data}/{prefix}.start.jsonl', *command[2:]]
         labels = {COMPONENT: name}
         pod = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns, 'labels': labels},
                'spec': {'nodeSelector': {ROLE: 'control'}, 'serviceAccountName': 'x3-evaluator',
@@ -353,31 +346,17 @@ def wait_cleanup(control_pid, job, bucket, spec, deadline):
         time.sleep(1)
 
 
-def wait_trainer_start(audit, job, deadline):
-    while time.monotonic() < deadline:
-        for row in audit.read():
-            record = row['record']
-            if (row['node'] == 'x3-trainer' and record['role'] == 'trainer'
-                    and record['event'] == 'trainer_start' and record['job_id'] == job
-                    and time.monotonic() < deadline):
-                return
-        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-    raise TimeoutError('no accepted trainer start for the running cancel probe job ' + job)
-
-
-def run_api(http, metrics, plan, args, deadline, on_probe=None, listeners=None):
-    probes = Probes(http, deadline)
+def run_tenancy(http, metrics, plan, out, deadline, faults, listeners):
+    probes = Probes(http, deadline, faults.held)
     stop = Event()
     quiescent = Event()
     terminal = {}
-    trainer_audit = EventTail(args.out / 'x3-trainer.audit.jsonl')
 
-    def before_probe(identifier, current):
-        if args.family == 'api' and identifier == 'life.cancel.running':
-            wait_trainer_start(trainer_audit, current.jobs['BAS']['job_id'], deadline)
-        # No later probe needs a running job, so slow listeners cannot use up its run time.
-        if listeners and identifier == 'ten.quota.active':
+    def before_probe(probe, current):
+        # From here on the held rewards keep A and B running, however long slow listeners take.
+        if probe['id'] == 'ten.quota.active':
             listeners()
+        faults.before(probe, current)
 
     def poll():
         counts = {}
@@ -407,7 +386,8 @@ def run_api(http, metrics, plan, args, deadline, on_probe=None, listeners=None):
     with ThreadPoolExecutor(max_workers=1) as pool:
         polling = pool.submit(poll)
         try:
-            probes.run(plan['probes'], on_probe=on_probe, before_probe=before_probe)
+            probes.run(plan['probes'], before_probe=before_probe, on_probe=faults.after)
+            faults.clear()  # nothing may hold a job once its probes are over, or were never sent
             after_probes = time.monotonic()
             jobs = {item['job_id'] for item in probes.jobs.values()}
 
@@ -422,8 +402,8 @@ def run_api(http, metrics, plan, args, deadline, on_probe=None, listeners=None):
                 final_reads(http, binding['job_id'], binding['tenant'])
         finally:
             stop.set()
-            write(args.out / 'jobs.json', list(probes.jobs.values()))
-            write(args.out / 'probes-not-sent.json', probes.skipped)
+            write(out / 'jobs.json', list(probes.jobs.values()))
+            write(out / 'probes-not-sent.json', probes.skipped)
             polling.result(timeout=65)
 
 
@@ -437,11 +417,7 @@ def final_reads(http, job, credential):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', type=Path, required=True)
-    parser.add_argument('--family',
-                        choices=('deploy', 'api', 'clean', 'scale1', 'onpolicy', 'memory', 'reward_faults',
-                                 'control_faults', 'hotswap', 'tenancy', 'restart', 'sdk_live', 'trainer_faults',
-                                 'rollout_faults', 'adaptive_a', 'adaptive_b'),
-                        default='deploy')
+    parser.add_argument('--family', choices=('clean', 'tenancy', 'adaptive_a', 'adaptive_b'), default='clean')
     parser.add_argument('--seed', type=int, default=29)
     parser.add_argument('--scaling-workers', type=int, choices=(1, 4))
     grading_group = parser.add_mutually_exclusive_group(required=True)
@@ -449,7 +425,6 @@ def main():
     grading_group.add_argument('--grading', type=Path)
     parser.add_argument('--submission', type=Path, required=True)
     parser.add_argument('--app', type=Path, required=True)
-    parser.add_argument('--sdk-dir', type=Path)
     parser.add_argument('--dataset', type=Path, required=True)
     parser.add_argument('--runtime-lock', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
@@ -486,8 +461,6 @@ def main():
     shutil.copytree(grading, inputs / 'grading')
     shutil.copytree(args.dataset, inputs / 'dataset')
     shutil.copyfile(Path(__file__).with_name('otlp.py'), inputs / 'otlp.py')
-    if args.family == 'rollout_faults':
-        shutil.copyfile(Path(__file__).with_name('live_requests.py'), inputs / 'live_requests.py')
     (inputs / 'eval-admin.token').write_text(secrets.token_urlsafe(32) + '\n')
     for name, key, values in [('ostore', 'ostore_credential', lambda t: {'principal': t['name'], 'buckets': [t['bucket']]}),
                               ('reward', 'reward_credential', lambda t: {'tenant': t['name']})]:
@@ -524,7 +497,7 @@ def main():
             control_pid = pid
             networks = json.loads(run(['docker', 'inspect', '--format', '{{json .NetworkSettings.Networks}}', container]))
             control_ip = networks[network]['IPAddress']
-    prepare_evaluator(k, inv, observe_requests=args.family == 'rollout_faults', protect_pods=args.isolate_deploy)
+    prepare_evaluator(k, inv, protect_pods=args.isolate_deploy)
     if os.environ.get('CB_SINGLE_HOST_RUN'):
         evaluator_roles(k, control, args.out)
     if plan.get('baseline'):
@@ -618,47 +591,24 @@ def main():
                 if status == 200 or time.monotonic() >= ready_deadline:
                     break
                 time.sleep(0.5)
-            if args.family in ('api', 'tenancy'):
-                on_probe = listeners = None
-                if args.family == 'tenancy':
-                    fault, = plan['faults']
+            if args.family == 'tenancy':
+                def listeners():
+                    attempt('listeners', lambda: collect_listeners(k, cgroups, inv, tokens, args.out / 'listeners.jsonl'))
 
-                    def on_probe(identifier, probes):
-                        if identifier == fault['trigger']['probe']:
-                            action = kill_control(k, cgroups['x3-control'], fault['kind'])
-                            write(args.out / 'tenant-fault.json', action | {'id': fault['id']})
-                            probes.faults[fault['id']] = action['applied_ns'] / 1e9
-
-                    def listeners():
-                        attempt('listeners', lambda: collect_listeners(k, cgroups, inv, tokens, args.out / 'listeners.jsonl'))
-
-                run_api(http, metrics, plan, args, deadline, on_probe, listeners)
+                run_tenancy(http, metrics, plan, args.out, deadline,
+                            TenantFaults(k, plan, args.out, cgroups, control_pid), listeners)
                 return
-            if args.family == 'sdk_live':
-                run_live(args.out, args.sdk_dir, args.runtime_lock, http, metrics, plan, tokens['orchid'], deadline)
-                return
-            lifecycle = (Lifecycle(k, deploy, participant, deploy_args, http, deadline)
-                         if args.family in (DEPLOYMENT_CASE, 'restart') else None)
             if args.family == DEPLOYMENT_CASE:
-                lifecycle.deadline = min(deadline, time.monotonic() + LIFECYCLE_LIMIT_S)
+                lifecycle = Lifecycle(k, deploy, participant, deploy_args, http,
+                                      min(deadline, time.monotonic() + LIFECYCLE_LIMIT_S))
                 lifecycle.status(True)
                 probes = Probes(http, deadline)
                 stack.callback(lambda: write(args.out / 'probes-not-sent.json', probes.skipped))
                 probes.run(plan['validation_probes'])
             job_plan = plan['jobs'][0]
             spec, token = job_plan['spec'], job_plan['tenant']
-            reward_faults = RewardFaults(k, plan, args.out) if args.family == 'reward_faults' else None
-            control_faults = ControlFaults(k, plan, args.out, cgroups) if args.family == 'control_faults' else None
-            restart_faults = (RestartFaults(k, plan, args.out, cgroups, lifecycle, http, token)
-                              if args.family == 'restart' else None)
-            trainer_faults = (TrainerFaults(plan, args.out, cgroups['x3-trainer'], control_pid, spec)
-                              if args.family == 'trainer_faults' else None)
-            rollout_faults = (RolloutFaults(plan, args.out, cgroups, control_pid)
-                              if args.family == 'rollout_faults' else None)
             adaptive = (AdaptiveFaults(k, plan, args.out, cgroups, control_pid, http)
                         if args.family in ('adaptive_a', 'adaptive_b') else None)
-            if reward_faults:
-                reward_faults.before_submission()
             status, body = http.request('submit.' + args.family, 'POST', '/v1/jobs', token, spec, job_plan['idempotency_key'])
             if status != 201:
                 if adaptive and status is not None:
@@ -666,17 +616,13 @@ def main():
                     return
                 raise RuntimeError(f'submit returned {status}: {body}')
             job = body['job_id']
-            if reward_faults:
-                reward_faults.after_submission(job)
-            scheduled_faults = adaptive or control_faults or restart_faults or trainer_faults or rollout_faults
-            if scheduled_faults:
-                workload_watcher = pool.submit(scheduled_faults.watch, job, finished, deadline)
+            if adaptive:
+                workload_watcher = pool.submit(adaptive.watch, job, finished, deadline)
             endpoint = '/v1/jobs/' + job
             pending_probes = list(plan.get('generate_probes', []))
             job_probes = dict(plan.get('job_probes', {}))
             if job_probes:
                 probes.jobs['J'] = {'job_id': job, 'tenant': token}
-            hot_clients = None
             i = 0
             next_scrape = 0
             while time.monotonic() < deadline:
@@ -688,19 +634,12 @@ def main():
                     next_scrape = time.monotonic() + 10
                 if workload_watcher and workload_watcher.done():
                     workload_watcher.result()
-                    if adaptive and adaptive.failure:
+                    if adaptive.failure:
                         write(args.out / 'adaptive-failure.json', {'reason': adaptive.failure})
                         return
-                if reward_faults and reward_faults.tick(job, body if status == 200 else {}, http, token):
-                    continue
                 running = (status == 200 and body.get('state') == 'RUNNING'
                            and body.get('latest_published_version') is not None)
-                if args.family == 'hotswap' and hot_clients is None and running:
-                    hot_clients = pool.submit(hotswap, http, plan, {'job_id': job, 'tenant': token}, deadline)
-                if hot_clients and hot_clients.done():
-                    hot_clients.result()
-                if (status == 200 and body.get('state') in TERMINAL
-                        and not (restart_faults and body['state'] == 'CANCELLED')):
+                if status == 200 and body.get('state') in TERMINAL:
                     break
                 if running:
                     probes_due = job_probes.pop('running', [])
@@ -724,15 +663,14 @@ def main():
                         'reason': 'job terminated without completing the held update and recovery'})
                     return
                 adaptive.completed()
-            minimum_wait = {'clean': 60, 'memory': 150, 'deploy': 21}.get(args.family, 11)
-            for index in range(minimum_wait):
+            for index in range(60 if args.family == 'clean' else 11):
                 if index % 10 == 0:
                     metrics.request(f'metrics.quiescent.{index}', 'GET', '/metrics', 'metrics', decode_json=False,
                                     timeout=POLL_TIMEOUT_S)
                 http.request(f'poll.{job}.{i + index + 1}', 'GET', endpoint, token, timeout=POLL_TIMEOUT_S)
                 time.sleep(1)
             succeeded = status == 200 and body.get('state') == 'SUCCEEDED'
-            if args.family in ('clean', 'memory') and succeeded:
+            if args.family == 'clean' and succeeded:
                 bucket = next(t['bucket'] for t in inv['tenants'] if t['name'] == token)
                 wait_cleanup(control_pid, job, bucket, spec, deadline)
             if job_probes:
@@ -740,16 +678,6 @@ def main():
                 probes.run([probe for probe in job_probes['closing'] if succeeded or 'pages' in probe['expect']])
             final_reads(http, job, token)
             write(args.out / 'job.json', body)
-            if reward_faults:
-                reward_faults.completed()
-            if control_faults:
-                control_faults.completed()
-            if scheduled_faults and scheduled_faults.pending:
-                raise RuntimeError(f'workload fault triggers not observed: {[row["id"] for row in scheduled_faults.pending]}')
-            if args.family == 'hotswap':
-                if hot_clients is None:
-                    raise RuntimeError('hotswap job did not reach RUNNING with an initial publication')
-                hot_clients.result(timeout=65)
             if args.family == DEPLOYMENT_CASE:
                 attempt('logs', lambda: participant_logs(args))
                 timing_path = args.out / 'deploy-timing.json'

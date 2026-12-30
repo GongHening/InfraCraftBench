@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 5
 
 [verifier]
-profile = "single-host-v7-split-history-paired"
+profile = "single-host-v8-shard-state-paired"
 performance = "inline"
 positive_metrics = ["w_put_ops_s"]
 custom_comparison = true

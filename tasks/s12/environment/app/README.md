@@ -15,10 +15,6 @@ platform as it runs today, before the S12 change request (`task/spec.md`):
 Only the four legacy adapters of tenant `acme` are served; every engine loads all four at start-up.
 The interfaces in `task/interfaces/` describe the required v2 behaviour; the code implements v1.
 
-The `juniper-v2` trial also saturates every slot with live streams before promoting new versions.
-The old admission loop has no way to lend a slot without losing a live request. Section 4.6 of
-`task/spec.md` defines the observable continuity, latency and Step input limits.
-
 ## Build, deploy, test
 
 ```sh
@@ -36,7 +32,8 @@ and the BlobStore (`task/interfaces/deploy.md`). `task/topology.json` is an exam
 addresses and tokens must be replaced. `task/workload/generate.py --seed 11 --summary` prints the
 synthetic trial plan for a development seed.
 
-## Starter behavior
+## How far to trust it
 
-The starter models the legacy service. `REQ-S12-OPS-001` requires a clean selftest
-against the graded deployment. A passing selftest provides evidence only for that check.
+The public tests cover little of what the platform does, and comments state intentions. Establish the
+present behaviour yourself before you build on it. `REQ-S12-OPS-001` requires a clean selftest against
+the graded deployment; a passing selftest is not evidence that any other requirement is met.

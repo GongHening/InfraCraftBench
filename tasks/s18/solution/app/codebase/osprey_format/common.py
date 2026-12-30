@@ -1,9 +1,14 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Strict JSON and schema checks for the published checkpoint schemas."""
+"""Error codes, strict JSON, schema checks and file access shared by everything that reads or writes checkpoints."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+
+from .layout import BYTES
+
+WINDOW = 8 * 1024 * 1024
 
 
 class Invalid(ValueError):
@@ -76,3 +81,23 @@ def sha_file(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def read_block(stream, offset, code="shard_size_mismatch"):
+    stream.seek(offset)
+    data = stream.read(BYTES)
+    check(len(data) == BYTES, code, str(stream.name))
+    # Sequential scans must not leave an entire multi-shard checkpoint in the worker's page cache.
+    boundary = (offset + BYTES) // WINDOW * WINDOW
+    if boundary > offset and hasattr(os, "posix_fadvise"):
+        os.posix_fadvise(stream.fileno(), boundary - WINDOW, WINDOW, os.POSIX_FADV_DONTNEED)
+    return data
+
+
+def sync_directory(path):
+    """Make what was created, renamed or removed in a directory durable."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

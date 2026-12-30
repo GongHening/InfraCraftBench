@@ -6,7 +6,7 @@
 #                                   the two files of internal/pb; also compare internal/simtok/include/simtok.h with interfaces/simtok.h
 #                                   (exit 0: all identical; exit 1: one differs)
 #   gen_stubs.sh OUT GOMOD          write the Python stubs to OUT/py and the Go stubs (public and admin) to OUT/go/pb, with the Go import
-#                                   paths GOMOD/pb and GOMOD/pb/admin, e.g.  gen_stubs.sh build/s3/stubs f2ref
+#                                   paths GOMOD/pb and GOMOD/pb/admin, e.g.  gen_stubs.sh build/stubs f2ref
 #
 # The reference keeps the two generated files of the public proto in internal/pb, copied unchanged from
 # infrastructure/simaccel/daemon/internal/pb/v0
@@ -20,8 +20,8 @@
 # checked-in stubs. Neither has a default. The Python files import each other as top-level modules (simaccel_pb2): put OUT/py on
 # sys.path. Runtime pins: grpcio==1.84.0 protobuf==7.36.2 (simaccel_pb2.py needs protobuf>=7.35.1, simaccel_pb2_grpc.py needs grpcio>=1.84.0).
 #
-# Environment: CB_REPO or REPO (default: the checkout this script is in), PROTOC_PYTHON, PLUGIN_BIN. With S3_TASKSET set (a profile is sourced) the
-# generators run under `taskset -c $S3_TASKSET nice -n 15`.
+# Environment: CB_REPO or REPO (default: the checkout this script is in), PROTOC_PYTHON, PLUGIN_BIN. With F2REF_CPUS set the
+# generators run under `taskset -c $F2REF_CPUS nice -n 15`.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 sol="$(dirname -- "$here")"
@@ -30,7 +30,7 @@ mode=gen
 if [ "${1:-}" = "--check" ]; then
     [ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
     mode=check
-    out="${S3_HOME:-${TMPDIR:-/tmp}}/gen-stubs-check"
+    out="${F2REF_HOME:-${TMPDIR:-/tmp}}/gen-stubs-check"
     gomod=f2ref
 else
     [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
@@ -62,8 +62,8 @@ for f in "$py" "$bin/protoc-gen-go" "$bin/protoc-gen-go-grpc" "$ifdir/simaccel.p
     [ -e "$f" ] || { echo "gen_stubs.sh: $f is missing" >&2; exit 1; }
 done
 pin=()
-if [ -n "${S3_TASKSET:-}" ]; then
-    pin=(taskset -c "$S3_TASKSET" nice -n 15)
+if [ -n "${F2REF_CPUS:-}" ]; then
+    pin=(taskset -c "$F2REF_CPUS" nice -n 15)
 fi
 
 opts=(--plugin=protoc-gen-go="$bin/protoc-gen-go" --plugin=protoc-gen-go-grpc="$bin/protoc-gen-go-grpc"

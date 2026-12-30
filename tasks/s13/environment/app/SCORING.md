@@ -23,8 +23,13 @@ the traffic at the router ingress and the SimAccel daemons' own records of every
 sampled token (with model and adapter release ids). It also records rollout API exchanges, metrics
 scrapes, ledger exports and usage queries. In canary-rollback, the durable replay gate also checks a
 router SIGKILL after rollback, a second promotion attempt, billing records, and an isolated replay
-interval in which all four devices must do zero generation work. The evaluator compares returned
-tokens with the SimAccel oracle for the reported serving tuple using a secret per-run salt.
+interval in which all four devices must do zero generation work. Both plans end with the recovery
+subtrial: a router SIGKILL with running streams and a stopped billing service, a second one as soon as
+the router is ready again, and then a finalize or rollback during which the controller and one engine
+are killed. Its three gates check routing and stored responses (S13-RTR-001), the charges
+(S13-BIL-003) and the end of the rollout (S13-CTL-002).
+The evaluator compares returned tokens with the SimAccel oracle for the reported serving tuple using a
+secret per-run salt.
 
 **Check results.** A functional check passes only if its predicate holds and its required
 observations are complete. A violated predicate is FAIL, and so are missing or insufficient
@@ -54,6 +59,8 @@ subtrial (S13-RPL-001, unload and router recovery).
 - Lower is better for deployment time, time from rollback to the 150th such completion,
   engine rejoin time, maximum slow-device share, last unload time after the
   main transition and after rollback A, and router recovery time.
+- Engine rejoin, both unload times and router recovery count as 5 s when they are shorter.
+  Differences below 5 s come from polling and scheduling and decide nothing.
 - Ratios are fractions. Elapsed times are in milliseconds. The split tolerance and 5 s admission
   boundary still define correct routing. A delayed generator wake-up is recorded separately.
   Truncated observations, watchdog exhaustion and missing coverage never pass a check.

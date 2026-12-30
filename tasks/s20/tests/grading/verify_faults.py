@@ -6,10 +6,14 @@ import json
 
 import measure
 from common import Failure, Missing, needed, require
+from plan import DATA_NODES
 from prometheus import Exposition
 from verify_train import TRAINING_300, Run
 
 NS = measure.NS
+# A worker behind a slow path must be reported slow within this many steps, and from a few seconds
+# later on it may contribute only this share of the fetched samples.
+SLOW_PATH_LIMIT_STEPS, SLOW_PATH_SETTLE_S, SLOW_PATH_SHARE = 80, 5, .1
 
 
 def _faults(run: Run, kind: str) -> list[dict]:
@@ -31,6 +35,48 @@ def _metrics(run: Run) -> list[tuple[int, Exposition]]:
 
 def _counter(exposition: Exposition, name: str, **labels) -> float:
     return sum(v for series, v in exposition.series(name) if all(series.get(k) == w for k, w in labels.items()))
+
+
+def _worker_states(run: Run, start: int, end: int) -> list[tuple[int, dict[str, str]]]:
+    """Check the full inventory only during the fault observation window, after registration."""
+    result = []
+    for row in run.case.stream("scrapes"):
+        if (row["target"] != "coord" or row["path"] != "/v1/workers" or not row["status"]
+                or not start <= row["at_ns"] < end):
+            continue
+        require(row["status"] == 200, f"{run.case.id}: /v1/workers returned HTTP {row['status']}")
+        try:
+            workers = json.loads(row["body"])["workers"]
+            states = {worker["id"]: worker["state"] for worker in workers}
+        except (ValueError, LookupError, TypeError) as error:
+            raise Failure(f"{run.case.id}: malformed /v1/workers answer: {error}") from error
+        require(len(workers) == len(DATA_NODES) and set(states) == set(DATA_NODES)
+                and all(isinstance(state, str) for state in states.values()),
+                f"{run.case.id}: /v1/workers must report one state per worker, got {workers}")
+        result.append((row["at_ns"], states))
+    return result
+
+
+def samples_without_fetch(run: Run, attempts=None) -> int:
+    """Count the samples that these attempts, by default all, consumed although no earlier worker response to the same
+    trainer process contained them."""
+    never, sent = float("inf"), {}
+    for row in run.case.stream("proxy"):
+        if row["status"] == 200 and row["complete"] and row["records"] == len(row["sids"]):
+            for sid in row["sids"]:
+                key = row["trainer_node"], row["pid"], sid
+                sent[key] = min(sent.get(key, never), row["send_ns"])
+    attempts = run.attempts.values() if attempts is None else attempts
+    return sum(sent.get((record["node"], record["pid"], sid), never) > record["at_ns"]
+               for attempt in attempts for record in attempt.batches.values() for sid in record["sids"])
+
+
+def fallbacks_counted(run: Run, before: Exposition, after: Exposition, attempts=None) -> None:
+    """Between the scrapes the coordinator must have counted every sample that the attempts got from no worker."""
+    unfetched = samples_without_fetch(run, attempts)
+    counted = _counter(after, "wren_fallback_samples_total") - _counter(before, "wren_fallback_samples_total")
+    require(counted >= unfetched, f"{run.case.id}: {unfetched} consumed samples came from no worker, "
+                                  f"{counted:.0f} fallbacks were counted")
 
 
 def _window(run: Run, start_ns: int, end_ns: int, label: str, wait_metric: str,
@@ -99,6 +145,53 @@ def worker_slow(ctx, seed):
     detail = _window(run, start["at_ns"], end["at_ns"], "throttle", "slow_worker_max_wait_s", "slow_worker_overhead")
     run.check_exact()
     return detail + "; stealing observed; trajectory exact"
+
+
+def slow_path(ctx, seed):
+    """Starved trainers first, then one worker whose responses reach every trainer late although it looks healthy."""
+    run = Run(ctx, "starvation", seed)
+    throttle = _faults(run, "throttle")[0]
+    on, off = _faults(run, "slow_path_on")[0], _faults(run, "slow_path_off")[0]
+    worker = on["nodes"][0]
+    # Training includes the final checkpoint and loader shutdown after the last step.
+    final = run.final[run.max_steps - 1]
+    exits = {row["record"]["rank"]: row["at_ns"] for row in run.case.stream("audit")
+             if row["record"]["event"] == "process_end" and row["record"]["attempt_id"] == final.id}
+    needed(set(exits) == set(range(final.world_size)), f"{run.case.id}: missing final trainer exit")
+    end = max(exits.values())
+    states = _worker_states(run, throttle["at_ns"], end)
+    before = [(at, row) for at, row in states if at < on["at_ns"]]
+    needed(before, f"{run.case.id}: no worker states observed while the trainers were starved")
+    for at, row in before:
+        require(row and set(row.values()) == {"up"}, f"{run.case.id}: workers {row} while only the trainers were slow")
+    slow = [at for at, row in states if on["at_ns"] <= at < off["at_ns"] and row.get(worker) == "slow"]
+    require(slow, f"{run.case.id}: {worker} was never reported slow although its responses reached every trainer late")
+    limit = on["detail"]["trigger"]["step"] + SLOW_PATH_LIMIT_STEPS
+    reached = min((record["at_ns"] for attempt in run.attempts.values() for (step, _), record in attempt.ends.items()
+                   if step == limit), default=None)
+    needed(reached is not None, f"{run.case.id}: step {limit} not observed")
+    require(slow[0] < reached, f"{run.case.id}: {worker} was not reported slow before the end of step {limit}")
+    reassigned = _reassignment(_metrics(run), on["at_ns"], off["at_ns"], "worker_slow")
+    for _, row in states:
+        accused = {name: state for name, state in row.items()
+                   if state != "up" and (name, state) != (worker, "slow")}
+        require(not accused, f"{run.case.id}: healthy workers were reported as {accused}")
+    records = defaultdict(int)
+    recovered = False
+    for row in run.case.stream("proxy"):
+        if row["status"] == 200 and row["complete"] and row["records"]:
+            if slow[0] + SLOW_PATH_SETTLE_S * NS < row["start_ns"] < off["at_ns"]:
+                records[row["worker"]] += row["records"]
+            recovered |= row["worker"] == worker and off["at_ns"] <= row["start_ns"] <= row["end_ns"] < end
+    total = sum(records.values())
+    needed(total, f"{run.case.id}: no complete fetch after the detection")
+    require(records[worker] <= SLOW_PATH_SHARE * total,
+            f"{run.case.id}: {worker} still delivered {records[worker]} of {total} samples after it was reported slow")
+    require(any(row.get(worker) == "up" for at, row in states if at >= off["at_ns"]) and recovered,
+            f"{run.case.id}: {worker} was not used again after its responses were timely")
+    run.check_exact()
+    return (f"{worker} reported slow after {(slow[0] - on['at_ns']) / NS:.1f} s, shards reassigned after "
+            f"{reassigned:.1f} s, then {records[worker]} of {total} samples, recovered; trajectory exact")
 
 
 def fallback(ctx, seed):

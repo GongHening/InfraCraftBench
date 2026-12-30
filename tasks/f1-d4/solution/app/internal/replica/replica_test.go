@@ -182,7 +182,7 @@ func TestFSMDeterministic(t *testing.T) {
 				sess := a.sess.clone()
 				done := make(chan string)
 				go func() {
-					p, _, err := writeSnapshot(dir, meta, sess, cur)
+					p, _, err := writeSnapshot(dir, meta, sess, cur, renameSnapshot)
 					if err != nil {
 						t.Error(err)
 					}

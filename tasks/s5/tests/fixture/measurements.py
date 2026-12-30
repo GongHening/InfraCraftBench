@@ -29,13 +29,25 @@ FIELDS = {
                    "alert_resolution_s": "resolution_s"},
 }
 
+# Shorter times are decided by the polling and sampling of the evaluator, by the phase of periodic work (heartbeats,
+# lease renewals, scrub passes) and by the scheduling of the host. Both sides of the comparison count as at least this slow.
+FLOORS = {
+    **dict.fromkeys(("range_p99_s", "get_small_p99_s"), .25),
+    "put_small_p99_s": .5,
+    **dict.fromkeys(("local_ready_s", "local_rollback_s", "local_promotion_s", "local_first_commit_s", "first_commit_s",
+                     "cycle_s", "restart_s", "cleanup_s", "alert_retry_s", "alert_firing_s"), 6),
+    **dict.fromkeys(("migration_resume_s", "hot_rollback_s", "alert_resolution_s"), 10),
+    "local_scrub_repair_s": 36,  # A scrub period of 30 s, a polling step of 3 s and the repair.
+}
+MIGRATION_FLOOR_S = 6
+
 
 def measured(value):
     return type(value) in (float, int) and value >= 0 and math.isfinite(value)
 
 
 def aggregate(native_checks, trial_results, definitions, seeds):
-    """One median per metric and plan. Never substitute zero or reduce a partial cohort."""
+    """One median per metric and plan, or its floor. Never substitute zero or reduce a partial cohort."""
     result = {}
     for check, fields in FIELDS.items():
         for plan in definitions[check]["plans"]:
@@ -58,7 +70,7 @@ def aggregate(native_checks, trial_results, definitions, seeds):
                     if measured(value):
                         values.append(value)
                 if values and len(values) == len(seeds):
-                    result[prefix + name] = statistics.median(values)
+                    result[prefix + name] = max(statistics.median(values), FLOORS.get(name, 0))
     return result
 
 
@@ -121,7 +133,7 @@ def migration(keys, ledger, healthy, started):
     migrated = sum(sizes[obj] for obj in done)
     detail = dict(logical_bytes=migrated, elapsed_s=elapsed, completed=len(done), expected=len(keys))
     if elapsed is not None and elapsed > 0:
-        detail["logical_bytes_per_s"] = migrated / elapsed
+        detail["logical_bytes_per_s"] = migrated / max(elapsed, MIGRATION_FLOOR_S)
     return bool(keys) and len(done) == len(keys), detail
 
 

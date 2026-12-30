@@ -333,9 +333,9 @@ func TestGetStatsError(t *testing.T) {
 
 func socketDir(t *testing.T) string {
 	t.Helper()
-	home := os.Getenv("S3_HOME")
+	home := os.Getenv("F2REF_HOME")
 	if home == "" {
-		t.Skip("set S3_HOME to a short path for Unix sockets")
+		t.Skip("set F2REF_HOME to a short path for Unix sockets")
 	}
 	base := filepath.Join(home, "t")
 	if err := os.MkdirAll(base, 0o700); err != nil {

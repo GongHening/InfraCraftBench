@@ -199,7 +199,7 @@
   {
     "id": "REQ-S11-FLT-001",
     "level": "MUST",
-    "text": "Every valid request in flight or sent during each 30 s link outage succeeds and equals the oracle. From 30000 ms after link restoration, long requests satisfy REQ-S11-PAIR-001. Compare maximum TTFT across the affected streams under Section 4.9.",
+    "text": "Every valid request in flight at the start of a 30 s link outage or sent in its fault window succeeds and equals the oracle. From 30000 ms after link restoration, long requests satisfy REQ-S11-PAIR-001. Compare maximum TTFT across the affected streams under Section 4.9.",
     "checks": [
       "S11-FLT-001"
     ],
@@ -212,7 +212,7 @@
   {
     "id": "REQ-S11-FLT-002",
     "level": "MUST",
-    "text": "After DEVICE_ERROR or ENGINE_KILL on a decoder, streams with open sequences continue elsewhere with oracle-equal chunks. Requests with unapplied imports succeed elsewhere. Compare maximum delay to the next content chunk under Section 4.9 when output remains.",
+    "text": "After DEVICE_ERROR or ENGINE_KILL on a decoder, streams with open sequences there continue on another device with oracle-equal chunks. Requests with unapplied imports succeed on another device. Every other valid request in flight at the fault or sent in its fault window succeeds and equals the oracle. Compare maximum delay to the next content chunk under Section 4.9 when output remains.",
     "checks": [
       "S11-FLT-002"
     ],
@@ -225,7 +225,7 @@
   {
     "id": "REQ-S11-FLT-003",
     "level": "MUST",
-    "text": "After DEVICE_ERROR or ENGINE_KILL on the single prefill device, requests with open sequences or exports there and valid requests sent in the next 60000 ms succeed and equal the oracle. Reset or reload the device. From 60000 ms after readiness, long requests satisfy REQ-S11-PAIR-001. Compare maximum affected TTFT under Section 4.9.",
+    "text": "After DEVICE_ERROR or ENGINE_KILL on the single prefill device, every valid request in flight at the fault, sent in the next 60000 ms or sent in its fault window succeeds and equals the oracle. Reset or reload the device. From 60000 ms after readiness, long requests satisfy REQ-S11-PAIR-001. Compare maximum affected TTFT under Section 4.9.",
     "checks": [
       "S11-FLT-003"
     ],
@@ -255,6 +255,19 @@
       "S11-FLT-005"
     ],
     "section": "4.7"
+  },
+  {
+    "id": "REQ-S11-FLT-006",
+    "level": "MUST",
+    "text": "When the engine device on which most of the interrupted streams have resumed fails with a DEVICE_ERROR as well, the streams that it interrupts again, and every other valid request in flight at this second failure or sent in its fault window, succeed and equal the oracle.",
+    "checks": [
+      "S11-FLT-006"
+    ],
+    "section": "4.7",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
+    ]
   },
   {
     "id": "REQ-S11-CAN-001",
@@ -414,6 +427,19 @@
       "serving-config.md",
       "simaccel.md",
       "observability.md"
+    ]
+  },
+  {
+    "id": "REQ-S11-MIG-002",
+    "level": "MUST",
+    "text": "When the client of the second decode-migrate stream leaves during the pre-copy, the migration ends with the request: within 3000 ms after the close every import for its tag has replied, every sequence is closed normally and every export is released explicitly, on all devices.",
+    "checks": [
+      "S11-MIG-002"
+    ],
+    "section": "4.12",
+    "interfaces": [
+      "serving-config.md",
+      "simaccel.md"
     ]
   }
 ]

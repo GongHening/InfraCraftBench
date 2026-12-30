@@ -17,13 +17,15 @@ once. Origin egress saturated within seconds. Every daemon downloaded whole file
 from the origin with a 30 s per-file timeout; large files never finished inside
 that window, so each node restarted them from byte zero, and the controller kept
 re-announcing the version to nodes that had not reported. The origin served about
-seven times the release size. Two nodes crashed during the storm. After restart
+seventy times the release size. Two nodes crashed during the storm. After restart
 they reported the version ready: files had been renamed into the version
 directory before they were complete and before any data reached the disk, and no
 hash was checked. Two engines loaded those files and served garbage. On a third
 node, cache eviction deleted the previous version while an engine still had it
 mapped. The rollout finished after 41 minutes; the target was 5. Nobody could
 abort it, and the dashboards reported megabytes where operators expected bytes.
+The controller was restarted during the storm to get it unstuck. It came back
+without knowing which release each node was serving.
 
 The design and decomposition of the fix are yours. The remainder of this document
 is normative.
@@ -86,15 +88,19 @@ Its proxies, webhook collector and engine probe belong to the evaluator.
 
 ## 4. Fault model
 
-The evaluator may, at any time during a rollout: kill any daemon with SIGKILL and
-restart it after 2 to 30 s; discard the unsynced page cache of a node's cache
-volume together with such a kill (power-loss emulation); make one node's peer
-responses corrupt (one flipped byte per response body); throttle up to four
-nodes' peer responses to 2,000,000 bytes/s; limit the combined origin and peer
-ingress of any node to 4,000,000 bytes/s or more; return HTTP 503 or stall a
-response body for 20 s at the egress or fabric proxy; re-seal the version name
-being rolled out with different bytes. Network partitions, origin crashes,
-controller crashes and clock steps are out of scope. Safety requirements hold under every fault.
+The evaluator may, at any time during a rollout or between two rollouts: kill any
+daemon or the controller with SIGKILL and restart it after 2 to 30 s on the same
+cache or state directory; discard the unsynced page cache of a node's cache
+volume together with such a kill (power-loss emulation); flip one byte of a
+published file on one node while no engine has that release open (silent disk
+corruption); make one node's peer responses corrupt, for every receiver or for
+one of them (one flipped byte per response body); throttle up to four nodes' peer
+responses to 2,000,000 bytes/s; limit the combined origin and peer ingress of any
+node to 4,000,000 bytes/s or more; return HTTP 503 or stall a response body for
+20 s at the egress or fabric proxy; answer event deliveries with 503; re-seal the
+version name being rolled out with different bytes. The controller and a daemon
+are never down at the same time. Network partitions, origin crashes and clock
+steps are out of scope. Safety requirements hold under every fault.
 For the measured operations in Section 6, the supervisor compares each duration
 with the reference on the same host and configuration. See `SCORING.md`.
 
@@ -139,7 +145,10 @@ with the reference on the same host and configuration. See `SCORING.md`.
   it maps a file, renews it at least every `lease_ttl_ms/3`, and deletes it on
   `close()`. A lease that is not renewed expires no earlier than `ttl_ms` and no later
   than `ttl_ms + 5 s` after its last renewal. Legacy pins remain until deleted and
-  protect the release like a lease.
+  protect the release like a lease. Leases and pins survive a restart of the
+  daemon; the time it is down counts toward the expiry of a lease. The loader keeps
+  trying to renew while the daemon is down, so an open `Release` does not lose its
+  lease when the daemon returns before the lease expires.
 * **REQ-S9-LDR-003 (MUST):** The bytes of an open `Release` stay identical to the
   manifest until `close()`, including across eviction attempts, daemon restarts
   and re-downloads of the same root on that node.
@@ -152,10 +161,18 @@ with the reference on the same host and configuration. See `SCORING.md`.
   `capacity_bytes` from the inventory by more than 4,194,304 bytes. When a download
   cannot fit without evicting a protected release the daemon pauses it, reports
   state `blocked` with reason `NO_SPACE` for that root, and evicts nothing protected.
+  All of this holds across a restart of the daemon.
 * **REQ-S9-EVC-002 (MUST):** Once protection ends and space is needed, evict
   unprotected releases in least-recently-used order (last open or publication)
   until the paused download fits, then resume it. Measure both eviction and
   publication times from lease release.
+* **REQ-S9-EVC-003 (MUST):** A download that no live rollout authorizes any more
+  gives its space back. When its last rollout is aborted, also while the daemon is
+  down, the daemon deletes the partial data and every private file that belongs to
+  it, and no longer lists the root as `downloading` or `blocked`. It has 10 s for
+  this, from the moment the rollout is `rolled_back` or from its own restart if that
+  is later. It does so before it evicts a published release or reports `blocked` for
+  another download.
 
 ### 5.4 Distribution
 
@@ -165,7 +182,14 @@ with the reference on the same host and configuration. See `SCORING.md`.
 * **REQ-S9-P2P-002 (MUST):** Daemons reach peers only through the inventory's peer
   base URLs and the origin only through their `origin_url`, sending
   `X-Bramble-Node: <own node id>` on every such request. All bytes a node publishes
-  arrive through those paths.
+  arrived through those paths, for this release or for an earlier one.
+* **REQ-S9-REU-001 (MUST):** A daemon does not fetch a chunk of which it holds an
+  intact copy in a published release, whatever release, file name or offset the
+  copy belongs to. It verifies the local bytes against the digest and uses them. A
+  chunk that occurs several times in a release is fetched once. A local copy that
+  fails verification is neither published again nor served to a peer. Only that
+  chunk is fetched, and once the node holds an intact copy of it anywhere, it
+  serves that copy.
 * **REQ-S9-EGR-001 (MUST):** Origin bytes attributable to one rollout (from 0.5 s
   before the evaluator receives the controller's 201 response until 60 s after the
   rollout reaches a terminal state) total at most 1.5 times
@@ -178,9 +202,8 @@ with the reference on the same host and configuration. See `SCORING.md`.
   least 1% of them.
 * **REQ-S9-ROL-001 (MUST):** Every graded rollout completes with all 24 nodes
   published and active on the pinned root. Measure from receipt of the controller's
-  201 response to the last such observation. Each plan runs once with one fixed
-  seed, and its duration is compared with the reference at the default canary
-  policy.
+  201 response to the last such observation. Each plan runs once, and its duration
+  is compared with the reference at the default canary policy.
 * **REQ-S9-RTY-001 (MUST):** After the k-th consecutive failed request by a daemon for
   one chunk to one source (origin or one peer), its next request for that chunk to
   that source starts no earlier than `b_k/2 - 25 ms` after the failed request ended,
@@ -199,20 +222,24 @@ with the reference on the same host and configuration. See `SCORING.md`.
   daemon receives a body that fails verification from a peer, it sends no request
   of any kind to that peer later than 2 s after that response ended and for at
   least 300 s, fetches the chunk from another source, and never serves bytes that
-  failed verification.
+  failed verification. A restart of the daemon does not end the 300 s.
 * **REQ-S9-RES-001 (MUST):** After a daemon is killed and restarted during a
   download, it resumes without operator action. Measure time to readiness and,
   if work remains, time to the first resumed request. Do not fetch chunks
   already verified and persisted. Persist progress throughout a download: fsync
   newly verified data at least once per 12,582,912 bytes received. Over the
   rollout, the node receives at most `1.25 * total_bytes + 4 * 4,194,304` bytes
-  from origin and peers together. After a power-loss emulation the bound is
-  `2.0 * total_bytes`. In the 24-node topology the receive counter of the node's network interface is compared with these
+  from origin and peers together, bodies that the evaluator corrupted aside. After
+  a power-loss emulation the bound is `2.0 * total_bytes`. In the 24-node topology
+  the receive counter of the node's network interface is compared with these
   bounds, so protocol overhead and control traffic count as well.
 * **REQ-S9-RES-002 (MUST):** After any kill or power loss, a daemon reports a release
   `published` (and serves its chunks) only if its directory is complete and every
   file matches the manifest; incomplete or unverifiable data is discarded or
-  re-verified before use.
+  re-verified before use. This also holds for a published file that was damaged on
+  the disk. As long as the files of a release are undamaged, its reported publication
+  and activation survive every later kill or power loss: after the restart the node
+  answers with the same active release and requests none of its chunks.
 
 ### 5.5 Rollout control
 
@@ -237,7 +264,23 @@ with the reference on the same host and configuration. See `SCORING.md`.
   directory or active root; the rollout is `completed` only after every node is
   published and active on the pinned root; an aborted rollout never becomes
   `completed`.
-
+* **REQ-S9-CTL-001 (MUST):** Whatever the controller has acknowledged survives a
+  SIGKILL and a restart on the same `state_dir`. Every accepted rollout is still
+  listed, in order of creation, with the same `id`, labels, `root`, policy and
+  `previous_root`, and a terminal rollout keeps its state. A canary report that was
+  answered with 200 counts without being sent again. An abort that was answered
+  with 202 and an accepted unhealthy report lead to `rolled_back`. A restart never
+  shortens the soak of CAN-001 and never causes an `id` to be used twice. From its
+  first answer on, the restarted controller accepts at most one non-terminal
+  rollout per model, also when several requests arrive at once, and the
+  `previous_root` of that rollout names the active root of every node.
+* **REQ-S9-CTL-002 (MUST):** While the controller is down, daemons keep serving
+  engines and peers: active and version lookups, leases, loads and chunk requests
+  work as before, and no daemon starts a transfer or an activation that was not
+  authorized before the outage. After the restart an interrupted rollout goes on
+  to its end without operator action. The outage does not widen any budget:
+  EGR-001 and RTY-002 hold over the whole rollout, so nodes still find the chunks
+  that other nodes hold, and no node fetches a chunk again that it holds.
 * **REQ-S9-ALS-001 (MUST):** Different models may concurrently roll out
   different labels of one pinned root. Accept both without waiting for the
   first rollout to terminate. Keep distinct rollout IDs, canaries, reports,
@@ -274,6 +317,11 @@ with the reference on the same host and configuration. See `SCORING.md`.
   stable across retries and unique across events. Measure the time difference
   from the observed trigger to the first successful delivery, including
   blacklist notifications, and the delay to a successful retry after a 503.
+* **REQ-S9-EVT-003 (MUST):** A SIGKILL of the controller loses no event. An event
+  whose trigger was acknowledged or shown in a status body before the kill is
+  delivered after the restart, also when no delivery had been attempted yet. An
+  event that was attempted before the kill keeps its `event_id` and its exact body.
+  Each trigger causes one event, not one per controller process.
 * **REQ-S9-REG-001 (MUST):** The existing origin upload/seal/list/v1-manifest/file
   Range API, the controller rollout create/list/status API, the daemon version,
   release-list and pin API, and `Loader.open(model, version)` keep their behavior
@@ -295,14 +343,35 @@ prescribed internal architecture beyond the interface cards.
 
 Graded 24-node plans: `healthy`; `skew` (the version name is re-sealed 20 s after
 acceptance); `hostile` (one corrupt peer and three throttled peers); `crash`
-(three daemons killed twice, one of them with power-loss emulation, during the
-bulk phase); `origin-errors` (503 responses and 20 s stalls on part of the origin
-requests during the first 90 s). The measured rollout request names only the model
-and version. Every graded check runs once with one fixed seed, and its result is
-the result of that run. Local behavioral plans exercise the same contracts at
-reduced scale, plus canary failure, operator abort, eviction pressure, leases and
-overlapping rollouts. `faults/plans.json` gives the public shape of each plan;
-targets and timings are evaluator-chosen.
+(three daemons killed twice during the bulk phase; one of them loses power at the
+first kill, and once more after the rollout has completed); `origin-errors` (503
+responses and 20 s stalls on part of the origin requests during the first 90 s).
+The measured rollout request names only the model
+and version. Every plan runs once, and the result of a check is the result of that
+run. Local behavioral plans exercise the same contracts at reduced scale, plus
+canary failure, operator abort, eviction pressure, leases, overlapping rollouts,
+controller restarts and content reuse. `faults/plans.json` gives the public shape
+of each plan. The evaluator draws fault targets and kill times anew for every
+evaluation.
+
+### Local controller-crash plan
+
+One model, four nodes, and a webhook that answers 503 until the second restart.
+The controller is killed five times and restarted at least 2 s later each time:
+right after the 201 of a canary rollout, right after the only canary report was
+accepted, in the middle of the bulk phase (all nodes limited to 4,000,000 bytes/s),
+right after the 202 of an abort during the next canary phase, and between two
+rollouts. Right after the last restart several clients request a rollout at once.
+Engines load releases from every node while the controller is down.
+
+### Local reuse plan
+
+One of the four nodes has room for the active release and one more, but not for
+an abandoned partial download as well. That node is killed in the middle of a
+download, the rollout is aborted while it is down, and it is restarted. On another
+node one byte of the active release is flipped on disk. The next release consists of
+new chunks, one of them used twice, and of all chunks of the active release under
+other file names and offsets.
 
 ### Local shared-root plan
 

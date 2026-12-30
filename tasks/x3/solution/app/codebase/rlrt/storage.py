@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Versioned weights and trainer snapshots in the tenant's conditional object store."""
 from __future__ import annotations
 
@@ -5,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
-from urllib.parse import quote, urlsplit
 import time
+from urllib.parse import quote, urlsplit
 
 import blobcodec
 
@@ -15,12 +16,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def request(url, method='GET', data=None, headers=None, timeout=10):
+def request(url, method='GET', data=None, headers=None, timeout=10, connect_timeout=None):
     target = urlsplit(url)
     conn_type = http.client.HTTPSConnection if target.scheme == 'https' else http.client.HTTPConnection
-    conn = conn_type(target.hostname, target.port, timeout=timeout)
+    conn = conn_type(target.hostname, target.port, timeout=connect_timeout or timeout)
     try:
-        conn.request(method, target.path + ('?' + target.query if target.query else ''), body=data, headers=headers or {})
+        conn.connect()
+        conn.sock.settimeout(timeout)
+        path = target.path + ('?' + target.query if target.query else '')
+        conn.request(method, path, body=data, headers=headers or {})
         res = conn.getresponse()
         return res.status, {k.lower(): v for k, v in res.getheaders()}, res.read()
     finally:
@@ -33,8 +37,21 @@ class StorageError(Exception):
         self.status = status
 
 
+def give_up_after(seconds):
+    """A `before_retry` for callers that would rather fail than wait for the object store to come back."""
+    deadline = time.monotonic() + seconds
+
+    def check():
+        if time.monotonic() > deadline:
+            raise TimeoutError('object store unavailable')
+    return check
+
+
 class ObjectStore:
-    def __init__(self, url, tenant):
+    """Requests are repeated until the store answers. `before_retry` can end that by raising an exception."""
+
+    def __init__(self, url, tenant, before_retry=None):
+        self.before_retry = before_retry
         self.tenant = tenant['name']
         self.prefix = url.rstrip('/') + '/v1/b/' + quote(tenant['bucket'], safe='') + '/o/'
         self.auth = {'Authorization': 'Bearer ' + tenant['ostore_credential']}
@@ -48,12 +65,14 @@ class ObjectStore:
             except (OSError, http.client.HTTPException):
                 status = 0
             else:
-                if status < 500 or status not in (502, 503, 504):
+                if status not in (502, 503, 504):
                     if status >= 400:
                         raise StorageError(status, key)
                     return received, raw
             time.sleep(min(2, 0.1 * (2 ** min(attempt, 5))))
             attempt += 1
+            if self.before_retry:
+                self.before_retry()
 
     def get(self, key, want=None):
         conditions = {'If-Match': f'"{want}"'} if want else {}
@@ -93,13 +112,32 @@ class ObjectStore:
                    'manifest_key': key, 'manifest_sha256': sha}
         condition = {'If-None-Match': '*'} if previous is None else {'If-Match': f'"{previous}"'}
         current = self.put(blobcodec.latest_key(job_id), blobcodec.canonical_json(pointer), condition)
-        return {'version': version, 'manifest_key': key, 'manifest_sha256': sha, 'param_sha256': header['tensor_sha256'],
-                'published_at_ms': time.time_ns() // 10**6, 'retained': True}, current, [key, *keys]
+        return self.publication(pointer, manifest), current, [key, *keys]
+
+    def latest(self, job_id):
+        """What LATEST references, in the form publish() returns it, or None before the first publication."""
+        try:
+            raw, etag = self.get(blobcodec.latest_key(job_id))
+        except StorageError as error:
+            if error.status != 404:
+                raise
+            return None
+        pointer = json.loads(raw)
+        manifest = json.loads(self.get(pointer['manifest_key'], pointer['manifest_sha256'])[0])
+        shards = [chunk['key'] for chunk in manifest['blob']['chunks']]
+        return self.publication(pointer, manifest), etag, [pointer['manifest_key'], *shards]
+
+    @staticmethod
+    def publication(pointer, manifest):
+        return {'version': pointer['version'], 'manifest_key': pointer['manifest_key'],
+                'manifest_sha256': pointer['manifest_sha256'], 'param_sha256': manifest['param_sha256'],
+                'published_at_ms': time.time_ns() // 10**6, 'retained': True}
 
     def load(self, job_id, version, want):
         raw, _ = self.get(blobcodec.manifest_key(job_id, version), want)
         manifest = json.loads(raw)
-        if (manifest['format'], manifest['job_id'], manifest['tenant'], manifest['version']) != ('rlpost-weights-v1', job_id, self.tenant, version):
+        identity = tuple(manifest[name] for name in ('format', 'job_id', 'tenant', 'version'))
+        if identity != ('rlpost-weights-v1', job_id, self.tenant, version):
             raise ValueError('weight manifest identity mismatch')
         header = manifest['blob']
         blobcodec.validate_header(header)
@@ -120,24 +158,42 @@ class ObjectStore:
         prefix = blobcodec.checkpoint_prefix(job_id, version)
         contents = {'trainer/' + k: v for k, v in state.snapshot_members(snapshot).items()}
         contents.update({'platform/' + k: v for k, v in platform_members.items()})
-        members = [{'name': name, 'key': prefix + name, 'sha256': digest(data), 'bytes': len(data)} for name, data in sorted(contents.items())]
+        members = [{'name': name, 'key': prefix + name, 'sha256': digest(data), 'bytes': len(data)}
+                   for name, data in sorted(contents.items())]
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(self.write_once, ((m['key'], contents[m['name']]) for m in members)))
         document = {'format': 'rlpost-checkpoint-v1', 'job_id': job_id, 'tenant': self.tenant, 'version': version,
                     'updates_applied': updates, 'members': members, 'created_at_ms': created_at}
         key = prefix + 'checkpoint.json'
         sha = self.write_once((key, blobcodec.canonical_json(document)))
-        item = {'version': version, 'updates_applied': updates, 'manifest_key': key, 'manifest_sha256': sha,
-                'committed_at_ms': time.time_ns() // 10**6}
-        return item, [key, *(m['key'] for m in members)]
+        return self.checkpoint_record(document, key, sha)
+
+    def committed_checkpoint(self, job_id, version):
+        """The checkpoint of a version, in the form checkpoint() returns it, or None if it was never committed."""
+        key = blobcodec.checkpoint_prefix(job_id, version) + 'checkpoint.json'
+        try:
+            raw, sha = self.get(key)
+        except StorageError as error:
+            if error.status != 404:
+                raise
+            return None
+        return self.checkpoint_record(json.loads(raw), key, sha)
+
+    @staticmethod
+    def checkpoint_record(document, key, sha):
+        item = {'version': document['version'], 'updates_applied': document['updates_applied'], 'manifest_key': key,
+                'manifest_sha256': sha, 'committed_at_ms': time.time_ns() // 10**6}
+        return item, [key, *(member['key'] for member in document['members'])]
 
     def restore(self, job_id, item, trainer_state):
         import state
         raw, _ = self.get(item['manifest_key'], item['manifest_sha256'])
         document = json.loads(raw)
         prefix = blobcodec.checkpoint_prefix(job_id, item['version'])
-        if (document['format'], document['tenant'], document['job_id'], document['version']) != ('rlpost-checkpoint-v1', self.tenant, job_id, item['version']):
+        identity = tuple(document[name] for name in ('format', 'job_id', 'tenant', 'version'))
+        if identity != ('rlpost-checkpoint-v1', job_id, self.tenant, item['version']):
             raise ValueError('checkpoint identity mismatch')
+
         def read(member):
             if member['key'] != prefix + member['name']:
                 raise ValueError('checkpoint member escaped its version')
@@ -145,6 +201,7 @@ class ObjectStore:
             if len(data) != member['bytes']:
                 raise ValueError('checkpoint member length differs')
             return member['name'], data
+
         with ThreadPoolExecutor(max_workers=4) as pool:
             members = dict(pool.map(read, document['members']))
         snapshot = state.snapshot_from_members({k[8:]: v for k, v in members.items() if k.startswith('trainer/')})
@@ -159,5 +216,6 @@ class ObjectStore:
             except StorageError as error:
                 if error.status != 404:
                     raise
+
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(delete, keys))

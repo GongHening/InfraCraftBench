@@ -1,413 +1,341 @@
-{
-  "task": "S12",
-  "claims": [
-    {
-      "req": "REQ-S12-OPS-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "build.sh",
-        "deploy.sh",
-        "selftest.sh"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-REG-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/chat.go",
-        "juniper/tests/public_test.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-NAM-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/catalog_v2.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-VER-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/router/catalog_v2.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-VER-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/router/catalog_v2.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-VER-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/router/catalog_v2.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-ALI-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/alias_history_test.go",
-        "juniper/registry/catalog_v2.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-ALI-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/alias_history_test.go",
-        "juniper/registry/catalog_v2.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-DEL-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-DEL-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-DEL-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-LOD-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-LOD-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-LOD-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/registry/syncer.py"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-EVI-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-EVI-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-EVI-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-EVI-004",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go",
-        "juniper/engine/native/bridge.c",
-        "juniper/router/catalog_v2.go",
-        "juniper/registry/registryd.py",
-        "juniper/router/alias_history_test.go",
-        "juniper/router/placement_test.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-BAT-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/engine/src/device.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-BAT-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/engine/src/device.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-RTE-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/engines.go",
-        "juniper/router/engines_recovery_test.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-RTE-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/engines.go",
-        "juniper/router/engines_recovery_test.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-REC-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-REC-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-REC-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-REC-004",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/scheduler.rs",
-        "juniper/router/engines.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-INT-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/syncer.py",
-        "juniper/engine/src/scheduler.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-INT-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/syncer.py",
-        "juniper/engine/src/scheduler.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-INT-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/syncer.py",
-        "juniper/engine/src/scheduler.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-INT-004",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/syncer.py",
-        "juniper/engine/src/scheduler.rs"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-USE-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/adapter_usage.go",
-        "juniper/router/adapter_usage_test.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-USE-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/router/adapter_usage.go",
-        "juniper/router/adapter_usage_test.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-SDK-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/sdk/python/juniper/client.py",
-        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-SDK-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/sdk/python/juniper/client.py",
-        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-SDK-003",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/sdk/python/juniper/client.py",
-        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-SDK-004",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/sdk/python/juniper/client.py",
-        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-SDK-005",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/sdk/python/juniper/client.py",
-        "juniper/sdk/java/src/io/juniper/client/JuniperClient.java"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-MET-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/metrics.rs",
-        "juniper/router/metrics.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-MET-002",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/engine/src/metrics.rs",
-        "juniper/router/metrics.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    },
-    {
-      "req": "REQ-S12-ISO-001",
-      "status": "partial",
-      "p_pass": 0.5,
-      "evidence": [
-        "juniper/registry/catalog_v2.py",
-        "juniper/router/chat.go"
-      ],
-      "reason": "Source evidence only. This claim does not establish a grading result."
-    }
-  ]
-}
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+task: S12
+claims:
+  - req: REQ-S12-OPS-001
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - build.sh
+      - deploy.sh
+      - selftest.sh
+      - juniper/deploy/deploy.py
+      - juniper/deploy/node_engine.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REG-001
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/chat.go
+      - juniper/router/chat_test.go
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-NAM-001
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/router/catalog.go
+      - juniper/router/catalog_test.go
+      - juniper/registry/catalog_v2.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-VER-001
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/registry/catalog_v2.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-VER-002
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/generation.go
+      - juniper/router/generation_test.go
+      - juniper/engine/src/scheduler.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-VER-003
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/catalog.go
+      - juniper/router/alias_history_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-ALI-001
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/catalog.go
+      - juniper/router/alias_history_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-ALI-002
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/registry/catalog_v2.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-DEL-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/scheduler.rs
+      - juniper/registry/leases.py
+      - juniper/router/generation_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-DEL-002
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/registry/catalog_v2.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-DEL-003
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/registry/syncer.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-DEL-004
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/registry/leases.py
+      - juniper/engine/src/catalog.rs
+      - juniper/engine/src/scheduler.rs
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-LOD-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/admission.rs
+      - juniper/engine/src/scheduler.rs
+      - juniper/engine/src/fetch.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-LOD-002
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/admission.rs
+      - juniper/engine/src/fetch.rs
+      - juniper/router/engines.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-LOD-003
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/admission.rs
+      - juniper/engine/src/scheduler.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-EVI-001
+    status: partial
+    p_pass: 0.6
+    evidence:
+      - juniper/engine/src/admission.rs
+      - juniper/engine/src/scheduler.rs
+      - juniper/router/generation.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-EVI-002
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/admission.rs
+      - juniper/engine/src/scheduler.rs
+      - juniper/router/generation_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-EVI-003
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/registry/catalog_v2.py
+      - juniper/engine/src/adapters.rs
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-EVI-004
+    status: partial
+    p_pass: 0.6
+    evidence:
+      - juniper/engine/src/scheduler.rs
+      - juniper/engine/native/bridge.c
+      - juniper/router/placement_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-BAT-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/scheduler.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-BAT-002
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/engine/src/scheduler.rs
+      - juniper/engine/src/device.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-RTE-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/router/engines.go
+      - juniper/router/placement_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-RTE-002
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/router/engines.go
+      - juniper/engine/src/scheduler.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/router/generation.go
+      - juniper/router/engines.go
+      - juniper/router/engines_recovery_test.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-002
+    status: partial
+    p_pass: 0.6
+    evidence:
+      - juniper/engine/src/adapters.rs
+      - juniper/engine/src/admission.rs
+      - juniper/registry/catalog_v2.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-003
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/scheduler.rs
+      - juniper/engine/native/bridge.c
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-004
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/engine/src/adapters.rs
+      - juniper/engine/src/scheduler.rs
+      - juniper/deploy/node_engine.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-005
+    status: partial
+    p_pass: 0.6
+    evidence:
+      - juniper/router/generation.go
+      - juniper/router/generation_test.go
+      - juniper/engine/src/scheduler.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-REC-006
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/router/catalog.go
+      - juniper/router/catalog_test.go
+      - juniper/router/adapter_usage.go
+      - juniper/registry/registryd.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-INT-001
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/registry/syncer.py
+      - juniper/engine/src/fetch.rs
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-INT-002
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/registry/syncer.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-INT-003
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/registry/syncer.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-INT-004
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/registry/syncer.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-INT-005
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/registry/blobstore.py
+      - juniper/registry/syncer.py
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-USE-001
+    status: partial
+    p_pass: 0.7
+    evidence:
+      - juniper/router/adapter_usage.go
+      - juniper/router/generation_test.go
+      - juniper/engine/src/usage.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-USE-002
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/adapter_usage.go
+      - juniper/router/adapter_usage_test.go
+      - juniper/engine/src/usage.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-SDK-001
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/sdk/python/juniper/client.py
+      - juniper/sdk/python/juniper/errors.py
+      - juniper/sdk/java/src/io/juniper/client/JuniperClient.java
+      - juniper/sdk/java/test/io/juniper/client/SelfTest.java
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-SDK-002
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/sdk/python/juniper/client.py
+      - juniper/sdk/java/src/io/juniper/client/JuniperClient.java
+      - juniper/sdk/java/test/io/juniper/client/SelfTest.java
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-SDK-003
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/sdk/python/juniper/client.py
+      - juniper/sdk/java/src/io/juniper/client/JuniperClient.java
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-SDK-004
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/sdk/python/juniper/client.py
+      - juniper/sdk/java/src/io/juniper/client/JuniperClient.java
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-SDK-005
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/sdk/python/juniper/client.py
+      - juniper/sdk/java/src/io/juniper/client/JuniperClient.java
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-MET-001
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/engine/src/metrics.rs
+      - juniper/engine/src/adapters.rs
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-MET-002
+    status: partial
+    p_pass: 0.8
+    evidence:
+      - juniper/router/metrics.go
+      - juniper/router/chat.go
+    reason: "Source evidence only. This claim does not establish a grading result."
+  - req: REQ-S12-ISO-001
+    status: partial
+    p_pass: 0.9
+    evidence:
+      - juniper/registry/catalog_v2.py
+      - juniper/registry/registryd.py
+      - juniper/router/catalog.go
+      - juniper/router/catalog_test.go
+      - juniper/tests/public_test.py
+    reason: "Source evidence only. This claim does not establish a grading result."

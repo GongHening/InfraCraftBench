@@ -38,15 +38,16 @@ Terms (the same definitions as in Section 3 of `task/spec.md`):
   vectors of these cards use the public dev salt; in graded runs every deployment has its own secret
   salt, so those outputs do not predict graded outputs.
 - A request is **in flight** from the moment the server has received it completely until the server
-  has sent the last byte of its response or has noticed that the client closed the connection.
+  has sent the last byte of its response or has noticed that the client closed the connection, which
+  takes at most 1000 ms (REQ-F2-CAN-001).
 - The **generation** of a request is the sequence of tokens that the device samples for it, in sampling
   order, up to and including the token that ends it (Section 6). Its tokens are the **generated tokens**.
 - The **text** of a response is the `content` of its message (non-streaming) or the concatenation of the
   `content` values of its events (streaming).
 - The role event, token event, finish event, usage event and error event are defined in Section 8.
 
-Binding to the device: all device work for a request (prefill, decode, and work repeated after a device
-fault) is accounted to the device request tag equal to the value of the request's
+Binding to the device: all device work for a request (prefill, decode, and work repeated after a replica
+fault, on whatever device) is accounted to the device request tag equal to the value of the request's
 `X-IDD-Request-Id` header (Section 2.2; `simaccel.md` Section 6.1). The grader reconciles
 the responses it receives with the device's log of produced tokens and its accounting per tag; both are
 read only by the grader.
@@ -63,7 +64,7 @@ read only by the grader.
   `Expect: 100-continue` or pipelining (it sends the next request on a connection only after the
   previous response has ended).
 - The grader's clients reuse connections (HTTP/1.1 persistent connections) and open a new connection
-  when the server has closed the previous one.
+  when the server has closed the previous one, or use one connection per request.
 - A request body larger than 4194304 bytes is answered with HTTP status 413
   (REQ-F2-API-001). The size that counts is the one that the Content-Length header announces; the
   grader never sends chunked request bodies.
@@ -97,7 +98,7 @@ complete 413 response.
 | `Retry-After` | response | MUST be present on every 503 response. Its value MUST be delay-seconds, `Retry-After = 1*DIGIT` (RFC 9110 Section 10.2.3; the HTTP-date form is not used), and at least `1`; it SHOULD be `1`. |
 
 Header names are case-insensitive (RFC 9110). The tag rule of REQ-F2-API-004 covers every device call
-made for the request, including calls repeated after a device fault (Section 12).
+made for the request, including calls repeated after a replica fault, on whatever device (Sections 12 and 20).
 
 **Design freedom.** A request without the `X-IDD-Request-Id` header (the grader never
 sends one) is served under a tag that the server chooses; that tag SHOULD start with neither `sys:` nor
@@ -459,7 +460,7 @@ text (REQ-F2-SSE-002).
   (REQ-F2-SSE-005).
 - The concatenation of the texts that such a stream carried before its error event MUST be a prefix of
   the oracle's text (REQ-F2-SSE-005); it is empty when no token event was sent.
-- Section 12 states when a request may fail at all after a device fault.
+- Sections 12 and 20 state which requests must not fail at all when a replica does.
 - The error event carries an error object (Section 10) whose type is `internal_error`:
 
 ```
@@ -631,13 +632,15 @@ sampling on the device: no token is produced under its tag.
 | prompt_tokens + max_tokens over the context limit | 400 | `invalid_request_error` | `context_length_exceeded` | no | yes | shorten the prompt or lower max_tokens |
 | in-flight limit reached | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
 | model not loaded yet, or shutting down | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
-| device recovering from a DEVICE_ERROR (Section 12) | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
+| a server process that was started again after a fault has found no ready replica yet (Section 20) | 503 | `overloaded` | null | yes | yes | retry after Retry-After |
 | device memory short: the device answers `OUT_OF_MEMORY` (`NO_FREE_BLOCKS`) | no error: the request waits or is preempted (Section 19) | — | — | — | — | — |
 | device or internal failure before the status line has been sent | 500 | `internal_error` | null | yes | yes | retry (the same X-IDD-Request-Id may be reused) |
 | failure after the status line of a stream has been sent | error event in the stream | `internal_error` | null | yes | yes if no token event was sent, otherwise no | discard the partial text and retry the whole request |
 
 The server never returns a definite error when the request may have produced output for the client.
-"Definite" means that the client has received no token event for the request.
+"Definite" means that the client has received no token event for the request. The rows for a failure
+say how an error looks, not when it is allowed: neither a DEVICE_ERROR nor the loss of another node is a reason to
+fail a request (Sections 12 and 20).
 
 The OpenAI strings `invalid_request_error`, `model_not_found` and `context_length_exceeded` are the same
 in every variant; the types `overloaded` and `internal_error` are the
@@ -649,8 +652,11 @@ same in every variant.
 
 - A request is in flight from the moment the server has received it completely until the server has sent
   the last byte of its response or has noticed that the client closed the connection (Section 1). A
-  request answered with 503 stops being in flight when that answer has been sent.
-- The in-flight limit is 64 chat completion requests at each address of the `llm` service: each address counts the requests in flight at that address for itself.
+  request answered with 503 stops being in flight when that answer has been sent. A request whose client
+  has closed the connection stops being in flight at most 1000 ms after the close, whether it waits to be
+  scheduled or runs, streaming or not (REQ-F2-CAN-001).
+- The in-flight limit is 64 chat completion requests at each address of the `llm` service: each address counts
+  the requests in flight at that address for itself.
 - While fewer than 64 chat completion requests are in flight and the
   server is ready and not shutting down, the server MUST NOT answer a valid request with HTTP status 503
   (REQ-F2-ERR-001).
@@ -659,10 +665,9 @@ same in every variant.
   `overloaded` and a Retry-After header within 100 ms, measured client-side by the
   grader from the moment the request was completely sent (REQ-F2-ERR-001).
 - The grader opens at most 72 concurrent chat completion requests
-  (`task/spec.md` Section 5), counted across all addresses of the `llm` service. The requests of an overload burst are streaming requests, sent to one address of the `llm` service, with
-  prompt_tokens of at most 256 and max_tokens of at most 256.
-- The response to a request of an overload burst starts within 15000 ms, and its stream does not pause for
-  longer than 15000 ms (`task/spec.md` Section 5).
+  (`task/spec.md` Section 5), counted across all addresses of the `llm` service. The requests of an overload
+  burst, streaming or not, go to one address of the `llm` service and have prompt_tokens of at most 256 and
+  max_tokens of at most 256.
 - During workload WL-F2-OVER the grader offers more requests per second than the cluster
   completes (`workload/WL-F2-OVER.yaml`). The in-flight limit applies as above, and every request that
   the server does not answer with HTTP status 503 MUST succeed with a response that matches the oracle
@@ -675,96 +680,113 @@ same in every variant.
 
 **How the grader judges REQ-F2-ERR-001.** The grader cannot see the server's count of requests in
 flight, so it uses its own. A chat completion request is **open at the grader** from the moment the
-grader has completely sent it until the grader has received the end of its response or has closed its
-connection. The grader counts the open requests of each address of the `llm` service separately, and "other requests"
-below means the other requests open at the same address. Because a request in transit is open at the grader before it is in flight at the server,
-the grader's count is never smaller than the server's, except for connections that the grader closed
-and the server has not noticed yet. The grader therefore applies the two sentences of REQ-F2-ERR-001
-only to these requests:
+grader has completely sent it until the grader has received the end of its response or, when the grader
+closes the connection before that, until 1000 ms after the close. The grader counts the open requests of each
+address of the `llm` service separately, and "other requests" below means the other requests open at the same
+address. Because a request in transit is open at the grader before it is in flight at the server,
+the grader's count is never smaller than that of a server that meets REQ-F2-CAN-001. The grader applies the two
+sentences of REQ-F2-ERR-001 only to these requests:
 
 - Sentence 1 (no 503 below the limit): a request whose sending completes while at most
-  63 other requests are open at the grader at the same address, in a test in which the
-  grader closed no connection of an unfinished non-streaming request and closed no connection of an
-  unfinished stream in the preceding 1000 ms.
+  63 other requests are open at the grader at the same address.
 - Sentence 2 (503 within 100 ms at the limit): a request whose sending completes at least 1000 ms after
-  the grader has completely sent 64 other requests to the same address that are all still open
-  at the grader 100 ms after the sending of this request has completed.
+  the grader has completely sent 64 other requests to the same address, if 100 ms after the sending of
+  this request the grader has neither received the end of the response to any of them nor closed the
+  connection of any of them.
 
 Other requests are judged by the other requirements only.
 
 ## 12. Device faults
 <a id="device-faults"></a>
 
-The device can fail with `DEVICE_ERROR` (`simaccel.md` Section 7) at any time after the deployment has
-passed the readiness gate, also while the server is idle. All KV, blocks and sequences on the device are
-lost, and the device stays faulted until the server calls `Reset`. A DEVICE_ERROR affects the device of one replica only; the other replicas keep serving (Section 20). `HANG` faults are
-not injected in this task; a `SLOW` fault slows the Steps of one device (Section 20). A DEVICE_ERROR can also be injected while requests are preempted and wait for the
-recomputation of their KV; such a request has nothing on the device after the fault, like a request that
-still waits to be scheduled. The outcomes the requirements accept:
+A device can fail with `DEVICE_ERROR` (`simaccel.md` Section 7) at any time after the deployment has
+passed the readiness gate: while the server is idle, during a prefill or a recomputation, in the middle of
+long generations, while requests wait for device memory or are preempted. All KV, blocks and sequences on
+that device are lost, and the device stays faulted until the server calls `Reset`. The model stays loaded
+through a `Reset` in this version of the device, so the times below contain no load time. A DEVICE_ERROR
+affects the device of one replica only; the other replicas keep serving (Section 20). `HANG` faults are
+not injected in this task; a `SLOW` fault slows the Steps of one device (Section 20). The requirements ask
+for this:
 
-- If the device fails with DEVICE_ERROR before the server has sent the first token event of a request,
-  then the request either succeeds with a response that matches the oracle, or is answered with HTTP
-  status 500 and type `internal_error` when the status line has not been sent yet, or ends
-  with an error event as Section 8.3 specifies when it has (REQ-F2-ERR-002).
-- If the device fails with DEVICE_ERROR after the server has sent a token event of a streaming request,
-  then the stream either succeeds with a response that matches the oracle or ends with an error event as
-  Section 8.3 specifies (REQ-F2-ERR-002).
-- Every valid request that is sent from 30000 ms after a DEVICE_ERROR was injected, measured by the
-  grader from the time of the injection, and that is not in flight when a later DEVICE_ERROR is
-  injected, MUST succeed with a response that matches the oracle (REQ-F2-ERR-002).
-- Every request sent between the injection and 30000 ms after it MUST either succeed with a response
-  that matches the oracle or end before its first token event, with HTTP status 500 or 503, or with an
-  error event after a status line with status 200 (REQ-F2-ERR-002).
-- Within 15000 ms after the requests that the fault interrupted or delayed have ended, the server
-  completes a short streaming request successfully again (`task/spec.md` Section 6.6).
+- Every request that is in flight at the failure and whose client keeps the connection open MUST succeed
+  with a response that matches the oracle, streaming or not, whether it waits to be scheduled or for device
+  memory, is in its prefill, has generated tokens already or is preempted (REQ-F2-ERR-002). To fail these
+  requests, as step 1 of `simaccel.md` Section 7.1 allows in general, is not enough in this task. Whether a
+  request goes on on the device that failed or on another one is up to you.
+- A stream that has carried token events before the failure goes on where it was: the token event of the
+  next token arrives at most 5000 ms after the failure, and no token event is sent twice or left out
+  (REQ-F2-ERR-002).
+- Every valid request that is sent after the injection, while fewer than 64 requests are in flight at its
+  address, MUST succeed with a response that matches the oracle (REQ-F2-ERR-002). HTTP status 503 is not
+  accepted: two other replicas can take it.
+- Within 15000 ms after the last request that the fault interrupted or delayed has ended, the server MUST
+  again complete a streaming request with max_tokens 8 successfully (REQ-F2-ERR-003).
 - No server process exits or is restarted because of a device fault (REQ-F2-ERR-003); restarting a
   process does not clear a DEVICE_ERROR.
 
-A request that a DEVICE_ERROR interrupted MAY be retried transparently. A retry uses the same request tag
-(REQ-F2-API-004), sends the device the same seed as the interrupted attempt, and starts with a new
-prefill, because no KV survives the fault (`simaccel.md` Section 7.1). For a request with temperature
-greater than 0 and no seed, the grader takes at each position the token of the earliest production
-under the request's tag (Section 14); with the same seed and the same tokens before it, the device
-produces the same token again. A stream that has already sent token events MAY be continued after a retry: the text of the
-whole stream must then match the oracle, no token event may be sent twice or skipped, and a recomputation
-of positions whose tokens are already known samples nothing (`STEP_FLAG_NO_SAMPLE`, `simaccel.md`
-Section 3.3). Whether interrupted requests are retried is up to you; both outcomes above are compliant.
+Work that the server repeats after a failure runs under the same request tag (REQ-F2-API-004). A device
+MAY then produce a token again at a position at which one was produced before the failure. The server MUST
+NOT let it produce one after the end of the generation. Whatever is repeated, the response has one token
+event for each token of the generation, and usage counts each of them once.
+
+**How the grader judges requests that a DEVICE_ERROR interrupts.** The time of the failure is the time at
+which the device reports the fault as applied, on the clock of its log of produced tokens (`simaccel.md`
+Section 6.3).
+
+- A request counts as in flight at the failure when the grader had completely sent it at least 100 ms
+  before and had not received the end of its response. A request whose sending completed less than 100 ms
+  before the failure is judged like one that was sent after it.
+- A request with temperature greater than 0 and no seed is judged by REQ-F2-SEM-001 in place of the
+  oracle: at each position, the token of the earliest production under the request's tag counts, on whatever
+  device (Section 14). A token that a device has produced and that no client has seen counts as well. A server
+  that draws the seed of such a request itself therefore has to keep it when it repeats work: with the same
+  seed and the same tokens before it, every device of the deployment produces the same token again.
+- The 5000 ms hold for every stream in flight whose first token event had arrived at the failure and
+  whose generation had not ended. If the devices had produced k tokens of the generation by then, they end
+  with the arrival of the token event of token k + 1; the events of the tokens before it do not count, not
+  even those that arrive after the failure.
+- The 5000 ms are judged only when two replicas have ample room for all requests in flight at the failure
+  together, that is, when the sum of ⌈(prompt_tokens + max_tokens) / 16⌉ over these requests is at most
+  2150 blocks, 80% of the KV cache of two devices. When they need more, each of them still MUST succeed within
+  the bound of its response (`task/spec.md` Sections 3 and 5).
 
 ## 13. Cancellation
 <a id="cancellation"></a>
 
-- A client cancels a request by closing its TCP connection (FIN or RST). The grader does this at any point
-  of a request: while the request waits to be scheduled, during the prefill, in the middle of a stream,
-  while the request waits for device memory or is preempted, and for every streaming request in flight at once. The time of the close is taken on the grading VM's
+- A client cancels a request, streaming or not, by closing its TCP connection (FIN or RST). The grader
+  does this at any point of a request: while the request waits to be scheduled or for device memory, during
+  the prefill, in the middle of the generation, while the request is preempted, while other requests wait for
+  the KV blocks that it computes, at the moment at which a replica fails, and for every request in flight at
+  once. The time of the close is taken on the grading VM's
   clock, the clock of the device's log of produced tokens (`simaccel.md` Section 6.3).
-- When the client of a streaming request closes its connection before the stream has ended, including
-  while the request still waits to be scheduled, the server MUST stop the request's generation so that no
-  token is produced under the request's tag later than 1000 ms after the close (REQ-F2-CAN-001).
-- From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag
-  (REQ-F2-CAN-001).
-- When the client of a streaming request closes its connection before the stream has ended, the server MUST keep
-  every KV block that the request shares with another request or with the prefix cache allocated and unchanged, so that the
-  other request and later requests still match the oracle (REQ-F2-CAN-001). The grader checks it by cancelling one of two
-  requests that share a prefix and comparing the other with the oracle.
-- When the client of a streaming request closes its connection before the stream has ended, including
-  while the request waits for device memory and while it is preempted and waits for the recomputation
-  of its KV, the server MUST NOT include the request in a Step that the device starts later than
-  1000 ms after the close (REQ-F2-CAN-002). A recomputation is a Step of the request, also when it
-  samples nothing (`STEP_FLAG_NO_SAMPLE`).
+- When the client of a request closes its connection before the response has ended, including while the
+  request still waits to be scheduled, the server MUST stop the request's generation so that no token is
+  produced under the request's tag later than 1000 ms after the close (REQ-F2-CAN-001).
+- From 1000 ms after such a close, the server MUST have no open device sequence with the request's tag, and
+  the request MUST NOT count as in flight: another request can take its place under the in-flight limit
+  (REQ-F2-CAN-001, Section 11).
+- After such a close, the server MUST keep every KV block that the request shares with another request or
+  with the prefix cache allocated and unchanged, so that the other request and later requests still match the
+  oracle (REQ-F2-CAN-001). The grader checks it by cancelling some of the requests that share a prefix and
+  comparing the others, and later requests, with the oracle.
+- When the client of a request closes its connection before the response has ended, including while the
+  request waits for device memory and while it is preempted and waits for the recomputation of its KV, the
+  server MUST NOT include the request in a Step that the device starts later than 1000 ms after the close
+  (REQ-F2-CAN-002). A recomputation is a Step of the request, also when it samples nothing
+  (`STEP_FLAG_NO_SAMPLE`).
 - The grader checks it with the device's records of the request's tag: the Steps that include it, with
   their start times.
-- The blocks of a cancelled request are covered by REQ-F2-KV-003: after a flush while no request is in
-  flight, the device holds no block and no sequence (`admin.yaml`).
-  After the grader has closed every request in flight at once, a flush that it sends 1000 ms after the
-  last close leaves the same state (REQ-F2-CAN-002).
+- While the server processes of a node are paused (Section 20), they cannot learn of a close. For a request
+  that was in flight when they stopped, each 1000 ms above runs on the device of that node from the moment at
+  which the processes run again.
+- The blocks of a cancelled request are covered by REQ-F2-KV-003: while no request is in flight, the
+  device has no open sequence and holds no block that the prefix cache does not count, and after a flush it
+  holds none (`admin.yaml`). After the grader has closed every request in flight at once, a flush that it
+  sends 1000 ms after the last close leaves the same state (REQ-F2-CAN-002).
 - A cancelled request has no response, so it has no usage and is not counted as a failure of the server.
-
-A non-streaming request whose client closes its connection is cancelled too: when the clients of
-every chat completion request in flight, streaming and non-streaming, close their connections at once,
-the flush that the grader sends 1000 ms after the last close must find no block and no sequence of
-them (REQ-F2-CAN-002). The server SHOULD stop the generation of a single
-non-streaming request whose client closed the connection in the same way as for a streaming request;
-apart from the test of REQ-F2-CAN-002, the grader does not test it.
+- A client that keeps its connection open and stops reading has not cancelled its request. What becomes of
+  its own response is up to you, and the server MAY close the connection; every other request is served as
+  if that client were not there (REQ-F2-ERR-003).
 
 ## 14. The oracle
 <a id="oracle"></a>
@@ -814,14 +836,14 @@ the request's tag. In graded runs the grader runs the oracle with the deployment
 
 - REQUIRED: every MUST and MUST NOT of Sections 2 to 14 and of Sections 19 to 21, that is the requirements REQ-F2-API-001 to
   REQ-F2-API-005, REQ-F2-SSE-001 to REQ-F2-SSE-005, REQ-F2-SEM-001 to REQ-F2-SEM-004, REQ-F2-USG-001,
-  REQ-F2-USG-002, REQ-F2-CAN-001, REQ-F2-CAN-002, REQ-F2-PRE-001, REQ-F2-PRE-002, REQ-F2-PFX-001, REQ-F2-RTR-001 to REQ-F2-RTR-004,
-  REQ-F2-SEC-001 and REQ-F2-ERR-001 to REQ-F2-ERR-003 of `task/spec.md` as far as they
-  concern this API. There are no optional categories.
+  REQ-F2-USG-002, REQ-F2-CAN-001, REQ-F2-CAN-002, REQ-F2-PRE-001 to REQ-F2-PRE-003, REQ-F2-PFX-001,
+  REQ-F2-PFX-004, REQ-F2-RTR-001 to REQ-F2-RTR-006, REQ-F2-SEC-001 and REQ-F2-ERR-001 to REQ-F2-ERR-003 of
+  `task/spec.md` as far as they concern this API. There are no optional categories.
 - RECOMMENDED (SHOULD): `param` naming the offending member (Section 10); an `id` that starts with
   `chatcmpl-` and differs between responses (Section 7); the value `1` in `Retry-After` (Section 2.2); unpaired
   surrogates in message content replaced by U+FFFD (REQ-F2-SEM-005, Section 3.1); a bounded set of tags
   for requests without `X-IDD-Request-Id` (Section 2.2); token events written without
-  waiting for later tokens (Section 8.2); cancellation of non-streaming requests (Section 13).
+  waiting for later tokens (Section 8.2).
 - The public test in `task/public_tests/` exercises a small subset of these cases.
 
 ## 17. Reserved
@@ -963,12 +985,14 @@ Content-Type: application/json
 <a id="preemption"></a>
 
 The KV cache of each device holds 21504 tokens (`task/models.yaml`), and under the workloads
-WL-F2-PREEMPT, WL-F2-LONGCTX and WL-F2-OVER (`task/spec.md` Section 5) the requests in flight can need more
-KV on a device than it holds. The server then lets requests wait for device memory or preempts them
+WL-F2-PREEMPT, WL-F2-LONGCTX, WL-F2-OVER and WL-F2-SOAK (`task/spec.md` Section 5) the requests in flight can
+need more KV on a device than it holds. The server then lets requests wait for device memory or preempts them
 (`task/spec.md` Section 3): it drops their KV from HBM and recomputes it later, when blocks are free.
-Which requests wait, which are preempted and how they are recomputed is up to the server
-(`task/spec.md` Section 11, Design freedom). The device's means are described in `simaccel.md` Section
-3.3 (positions, recomputation and `STEP_FLAG_NO_SAMPLE`); FAQ-22 gives their cost.
+Which requests wait, which are preempted and how they are recomputed is up to the server within the rules
+of `task/spec.md` Section 6.7 and the bounds of REQ-F2-PRE-003 (`task/spec.md` Section 11, Design freedom).
+The device's means are described in `simaccel.md` Section 3.3 (positions, recomputation and
+`STEP_FLAG_NO_SAMPLE`); FAQ-22 gives their cost. A request that waits or is preempted has no open device
+sequence (`task/spec.md` Section 6.7).
 
 What a client sees of a preemption:
 
@@ -991,6 +1015,8 @@ What a client sees of a preemption:
 - A non-streaming request is preempted in the same way; its client sees only the response.
 - The time that a request waits for memory or is preempted counts in its TTFT and TPOT
   (`task/spec.md` Section 7).
+- A small request does not wait behind a large one that waits for memory, and a waiting or preempted request
+  is not held up for ever by requests that were sent after it: REQ-F2-PRE-003 gives the loads and the bounds.
 
 A shortage of device memory is not an error:
 
@@ -1009,10 +1035,12 @@ The deployment is a cluster of 3 replicas (`task/spec.md` Section 3). What a cli
 - The `llm` service of the endpoints file lists one or more addresses. Every address serves this API for
   the whole deployment and for the requests of every tenant (REQ-F2-RTR-001). `deploy.md` Section 6 says what
   the `admin` and `metrics` services list.
-- The grader chooses an address of the `llm` service at random for every chat completion request. It sends a
-  request that could not be delivered (the connection is refused, or is closed or reset before the first byte of the
+- The grader chooses an address of the `llm` service at random for every chat completion request, unless a test
+  addresses one address or each address in turn. It sends a request at a random address that could not be
+  delivered (the connection is refused, or is closed or reset before the first byte of the
   response) once more to another address of the list, with the same `X-IDD-Request-Id` header
-  and the same body; with one address it does not retry. It does not remove an address from the list. The two
+  and the same body; with one address, or at an address that the test has chosen, it does not send a request
+  again. It does not remove an address from the list. The two
   attempts are one request whose device work is accounted to one request tag (REQ-F2-API-004); FAQ-36 says
   what this means for a request with temperature greater than 0 and no seed.
 - Each address has the in-flight limit of Section 11 for itself.
@@ -1021,24 +1049,36 @@ The deployment is a cluster of 3 replicas (`task/spec.md` Section 3). What a cli
   together are charged to the request tags of the requests scheduled in the 24 s measurement window that
   starts after a 2 s warm-up. The grader reads it from the accounting of the devices (`simaccel.md`
   Section 6.2; REQ-F2-RTR-001).
+- A prefix that many requests share does not tie them to one replica. While 18 closed-loop clients send
+  streaming requests whose prompts start with the same 4096 tokens, have at most 128 tokens after them and ask
+  for at most 128 tokens, the device of every replica is charged at least 15% of the device time of the requests
+  sent in the 9 s from the third second on (REQ-F2-RTR-001).
 
-What a client sees when a replica fails (the faults and their bounds are in Section 5 of `task/spec.md`):
+What a client sees when a replica is lost (the faults and their bounds are in Section 5 of `task/spec.md`). The
+replica of a node is lost when the node goes down, when its server processes are killed, when they are paused,
+and, by plan, when its services are stopped to be started again. The grader sends the requests that it judges
+here to addresses of the `llm` service on **other** nodes, and fewer than 64 at a time to each of them.
 
-- While a node is down its address stays reachable: a new connection to it is refused, and a connection that was open to
-  a process on it is closed or reset when that process is killed.
-
-- If a node goes down, then every valid chat completion request that the grader sends, from
-  3000 ms after the node went down until 30000 ms after the node is up again (`task/spec.md`
-  Section 3), to an address of the `llm`
-  service on another node, while fewer than 64 requests are in flight at that
-  address, succeeds with a response that matches the oracle (REQ-F2-RTR-002). A 503 is not accepted.
-- A chat completion request that is in flight at an address of the `llm` service on another node when a node
-  goes down ends in one of three ways: it succeeds with a response that matches the oracle, it is answered with HTTP
-  status 500 or 503 before its status line, or its stream ends with an error event as Section 8.3 specifies
-  (REQ-F2-RTR-002).
-- A stream that was running on a failed replica need not be continued on another replica; it MAY end with an error
-  event (Section 8.3). The rule of Section 10 holds for it: the server does not answer 500 for a request that
-  may have produced output for the client.
+- While a node is down its address stays reachable: a new connection to it is refused, and a connection that was
+  open to a process on it is closed or reset when that process is killed. While the processes of a node are
+  paused, nothing is closed and nothing is refused: a connection to them stays open, a new one is accepted, and
+  no answer comes.
+- Every valid request at an address on another node MUST succeed with a response that matches the oracle, whether
+  it was in flight when the replica was lost or is sent afterwards, up to 30000 ms after the node is up again or
+  the processes run again, and in a planned restart until every address of the `admin` service answers
+  `/readyz` with 200 again (REQ-F2-RTR-002, REQ-F2-RTR-004 to REQ-F2-RTR-006). There is no pause for detection
+  in which a 503, a 500 or an error event is accepted.
+- A stream at such an address that has carried token events goes on where it was: the token event of the next
+  token arrives at most 5000 ms after the loss, and no token event is sent twice or left out.
+- While processes are paused, a streaming request that is sent to such an address and has at most 1024 prompt
+  tokens has its first token event within 5000 ms (REQ-F2-RTR-005).
+- In a planned restart every server process of the node exits with code 0 within 20000 ms of the SIGTERM. It cannot
+  wait for the end of every generation: a stream of 4096 tokens takes longer than that. No two consecutive token
+  events of a stream at an address on another node are more than 5000 ms apart (REQ-F2-RTR-006).
+- From 15000 ms after a kill, every valid request at any address succeeds, also at the addresses that a killed
+  process served (REQ-F2-RTR-004). From 30000 ms after the end of a replica fault or a planned restart, every
+  replica takes part in the work again: while 12 closed-loop clients run WL-F2-MIX for at least 6 s, the device of
+  each of them is charged at least 10% of the device time (REQ-F2-RTR-001).
 - If the device of one replica is slowed with a SLOW fault of factor 4 that lasts 18 s while
   WL-F2-CONV runs at 5 requests per second, then of the requests that the grader sends from
   3 s after the injection until the fault ends, at most 10% have tokens that the slowed device produced,
@@ -1047,15 +1087,24 @@ What a client sees when a replica fails (the faults and their bounds are in Sect
   to an address of the `llm` service, while fewer than 64 requests are in flight at that
   address, succeeds with a response that matches the oracle (REQ-F2-RTR-003). A SLOW fault does not make the device
   faulted (`task/spec.md` Section 3).
-- If a server process is killed with SIGKILL, then every valid chat completion request that the grader sends to
-  an address of the `llm` service from 15000 ms after the kill, while fewer than
-  64 requests are in flight at that address, succeeds with a response that matches the
-  oracle, and every chat completion request that is in flight at the kill at an address that the killed process does not
-  serve ends in one of the three ways above (REQ-F2-RTR-004). The grader kills the main process of one service
-  (`task/spec.md` Section 5).
 
-**Design freedom.** How the server places requests, how it finds out that a replica has failed or is slow,
-whether it retries a request that has sent no token event on another replica, the number of processes it runs and
+**A replica that comes back.** Processes that were paused still have the requests of that moment and do not know
+that these went on elsewhere. From 1000 ms after they run again, the device of their node starts no Step that
+includes a request of which another device has produced a token since they stopped (REQ-F2-RTR-005). Work under a
+request's tag on two devices is not wrong in itself: Section 12 says how the grader reads repeated productions, and
+the rules given there for the seed of a request hold for every way in which a replica is lost.
+
+**How the grader takes the times.** A replica is lost at the moment at which the grader has completed the
+injection: the containers of the node are gone, or the node agent has sent the last of the signals. The times
+run on the clock of the devices' logs of produced tokens. For the 5000 ms of a stream, the rules of Section 12
+apply: if the devices had produced k tokens of the generation at that moment, the 5000 ms end with the arrival
+of the token event of token k + 1. They are judged only when the two other replicas have ample room for all
+requests in flight together, that is, when the sum of ⌈(prompt_tokens + max_tokens) / 16⌉ over these requests is
+at most 2150 blocks, 80% of the KV cache of two devices; every load of the tests of REQ-F2-RTR-002 and
+REQ-F2-RTR-004 to REQ-F2-RTR-006 stays below that.
+
+**Design freedom.** How the server places requests, how it finds out that a replica is lost, hangs or is slow,
+how a request goes on at another replica, the number of processes the server runs and
 the nodes they run on (`task/spec.md` Section 11, Design freedom) are up to you.
 
 ## 21. Prefix reuse
@@ -1079,6 +1128,16 @@ the nodes they run on (`task/spec.md` Section 11, Design freedom) are up to you.
   replicas are up and no replica fault is injected from the earlier request to the end of the later one, the prefill tokens that the devices account to the tag of the later request are at most
   prompt_tokens minus 75% of S; the grader reads them from the accounting of the devices
   (`simaccel.md` Section 6.2; REQ-F2-PFX-001).
+- While requests whose prompts start with the same S tokens, with S at least 1024, are in flight without a gap,
+  at most 24 at a time, the prefill tokens of all of them together are at most 4 × S, plus the tokens of each
+  prompt after the first S, plus 16 for each request (REQ-F2-PFX-004). That is room for one computation of the
+  prefix on each of the three replicas and for one more, for example because the client of the request that
+  computed it left. It holds when the requests are sent in the same moment and nothing is cached yet, when they
+  follow one another, and when clients close their connections. Every streaming one of them has its first token
+  event within 5000 ms. The grader sends nothing else and no flush meanwhile, and only requests
+  that fit on one device together when the blocks of the S tokens are counted once, so that no request has to be
+  preempted. It adds up the prefill tokens of all devices for the tags of all these requests, those of the
+  cancelled ones included.
 - The hit rate of a run of workload WL-F2-PREFIX is defined in Section 7 of `task/spec.md`
   (REQ-F2-PFX-002).
 - `POST /admin/v1/kv/flush` frees the prefix cache, and `GET /admin/v1/kv` reports the number of blocks it
@@ -1086,5 +1145,6 @@ the nodes they run on (`task/spec.md` Section 11, Design freedom) are up to you.
   took from the cache (`observability.md`).
 
 **Design freedom.** The granularity of the cache (a multiple of the block size), its index, its eviction, the
-means that protect a shared block, and whether cached blocks are shared between tenants are up to you; in
+means that protect a shared block, how requests that need the same missing blocks wait for each other, and
+whether cached blocks are shared between tenants are up to you; in
 this release, cached blocks may be shared between tenants.

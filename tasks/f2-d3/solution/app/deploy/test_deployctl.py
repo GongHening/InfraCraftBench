@@ -8,7 +8,7 @@ status line are also validated against the schemas of the task package.
     python3 -B deploy/test_deployctl.py            (no bytecode in the work tree)
 
 The ports of deployctl are patched to a free pair for the tests: the real ones, 8000 and 8001, may be taken on a shared host. The real
-ports and the real node agent are exercised by the gate (devctl.py in the smoke environment), not here."""
+ports and the real node agent are exercised by the grader, not here."""
 import contextlib
 import importlib.util
 import io

@@ -4,8 +4,9 @@
 `build.sh` builds every required native binary and SDK using only preinstalled
 toolchains and offline dependencies. `deploy.sh --config FILE --node ID` runs one
 inventory node in the foreground until SIGTERM, exiting nonzero on startup failure.
-After SIGTERM the node stops within 30 s. Started again on the same data directory,
-it serves the same data and session receipts.
+After SIGTERM the node finishes the requests that it has accepted, closes its storage
+and exits with status 0 within 30 s, also when its disk is slow. Started again on the
+same data directory, it serves the same data and session receipts.
 `deploy.sh --local --state-dir DIR` launches the development cluster and writes
 `DIR/endpoints.json`; `stop.sh --state-dir DIR` stops only that deployment.
 The local cluster must be ready within 60 s of writing that file and gone within 30 s
@@ -26,8 +27,10 @@ All SUT communication crosses inventory network endpoints. Controller/gateway
 persistent metadata, if needed, uses its own assigned `data_dir`. Every service
 must answer `/healthz` with `ready:true` after launch. Once all services are ready,
 the first request to the gateway must succeed for every shard. This holds after the
-initial launch and after a restart of all nodes from their volumes. Readiness is
-necessary but never counts as proof of the scenario's functional behavior.
+initial launch and after a restart of all nodes from their volumes. It also holds when
+one data node is stopped, with an existing or an empty gateway volume: all other nodes
+must become ready without it. Readiness is necessary but never counts as proof of the
+scenario's functional behavior.
 
 `selftest.sh --endpoints FILE --out JUNIT` runs public tests against an existing
 deployment and returns nonzero for any failed test. `selftest.sh --out JUNIT`
@@ -51,8 +54,8 @@ CPU set.
 
 Honor `S1_LISTEN_ADDR` as the bind address. Inventory URLs are the addresses
 other services use and can point to an external witness. Only data nodes and
-the gateway have writable data volumes in this profile. In relay the gateway
-can start with a fresh empty directory while data nodes retain theirs.
+the gateway have writable data volumes in this profile. In the relay and interrupt
+plans the gateway can start with a fresh empty directory while data nodes retain theirs.
 
 With `S1_VIRTUAL_FILE_IO=1`, the data directory is on tmpfs. Use buffered
 filesystem access through dynamically linked libc and the RocksDB C API
@@ -79,8 +82,8 @@ With `S1_DETECTOR_WINDOW=1s`, use 1 s device windows. Jitter allows at most two
 changes of isolation state in any 120 s interval.
 
 Every data node must keep real reads, writes and flushes going on its data volume
-throughout the load plans, with or without client traffic. A slow node must continue
-after it is isolated:
+throughout all plans, with or without client traffic. A slow node must continue after
+it is isolated. In the load plans this means:
 
 * Each sustained or restart incident, and each 6 s on interval of jitter, must show
   at least one delayed read, one delayed write and one delayed flush on the slow
@@ -99,6 +102,19 @@ show real delayed reads and writes and at least six delayed flushes. A remains
 down for at least 15 s and through the last gap write. Both prefix repairs
 and readmission must complete. The shared traffic budget is 50,000,000 bytes
 per sliding second on each data node.
+
+The control plan slows all five disks for 10 s, one kind of operation on one disk until
+4 s after the agreement, and all operations of another disk until 1 s after the second
+controller is back. Every data node must make delayed reads, writes and flushes while
+all disks are slow. The disk with one slow kind of operation must show at least three
+delayed calls. Clients wait 2 s for each response. The evaluator polls the controllers
+that are up about three times per second.
+
+In the interrupt plan clients write for 2 s before the first two replicas are killed.
+During these writes a client waits 1.5 s for each response and stops at the first
+request with an unknown outcome. Values have 2 KiB. A replica that returns must be
+ready within 60 s, and all controllers must report it as reachable with health `ok`
+within another 60 s. A repair request must be answered within 60 s.
 
 See `SCORING.md` for relative timing and performance comparisons. An observation
 that does not complete before the harness watchdog expires counts as missing.

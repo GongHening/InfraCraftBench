@@ -21,12 +21,14 @@ legacy input for init_from imports.
 lowercase hex digits (16 random bytes) chosen once per save attempt. Shard names
 are `shard-%05d-of-%05d.<txn>.osd` (rank, world size). Shard files are created
 and written under these final names, by a process on the node of their rank; the
-manifest rename alone makes them visible as a checkpoint. A transient write
-error is retried by rewriting the same file in the same transaction. Other
-temporary files are in the step directory and start with `.tmp-`. A checkpoint
-is **committed** when `manifest.json` exists in its step directory. Files of
-other transactions may exist transiently in a step directory (abandoned saves)
-and are never referenced.
+manifest rename alone makes them visible as a checkpoint. A transient error of a
+write or an fsync is retried by writing the whole file again, under the same
+name and in the same transaction: an fsync that succeeds after a failed one does
+not cover the data written before the failure. Other temporary files are in the
+step directory and start with `.tmp-`. A checkpoint is **committed** when
+`manifest.json` exists in its step directory. Files of other transactions may
+exist transiently in a step directory (abandoned saves) and are never
+referenced.
 
 ## Shard file (osprey-shard-v2, little-endian, packed, no implicit padding)
 
@@ -95,10 +97,16 @@ entry per shard in rank order (`rank`, `file`, `first_block`, `block_count`,
    `checkpoint_committed` event.
 5. Committed files are immutable. Nothing writes, truncates or renames a file
    referenced by a committed manifest; it may only be deleted by retention or
-   quarantine (whole checkpoint).
+   quarantine (whole checkpoint, see "Deletion").
 
-A save is **abandoned** when its attempt ends, its transaction is aborted or the
-job leaves RUNNING before step 3. Abandoned saves never receive a manifest.
+The rename of step 3 decides the save. It is **abandoned** when its attempt ends,
+its transaction is aborted or the job leaves RUNNING before the rename. Abandoned
+saves never receive a manifest. After the rename the checkpoint is committed,
+even if every process of the attempt dies at that moment. The platform then
+finishes the commit before it starts another attempt: it fsyncs the step
+directory, lists the checkpoint, counts it in the metrics and emits its one
+`checkpoint_committed` event with the `attempt_id` and `transaction_id` of the
+manifest. No transaction is announced twice.
 
 ## Validation order and reason codes
 
@@ -137,10 +145,11 @@ A rejected checkpoint is never applied, never listed again after its
 `checkpoint_rejected` event, and never selected again by any later restore. It
 is quarantined: its step directory is renamed, inside the job directory, to a
 name starting with `.quarantine-` before any new save of the same step begins,
-and its bytes are deleted during cleanup. Each rejected transaction produces
-exactly one `checkpoint_rejected` event. Recovery then validates the
-next older committed checkpoint, falling back to canonical initialization
-(step 0) when none validates. A re-executed step may be committed again after
+and its bytes are deleted during cleanup (see "Deletion"). Each rejected
+transaction produces exactly one `checkpoint_rejected` event. Recovery then
+validates the next older committed checkpoint. When none validates, the job
+starts from its `init_from` import again or, without one, from canonical
+initialization (step 0). A re-executed step may be committed again after
 quarantine.
 
 ## Retention
@@ -150,6 +159,21 @@ rejected checkpoints by numeric step are retained; each older one must be
 deleted after the commit that superseded it. Abandoned transaction
 files, `.tmp-` files and quarantined directories must be deleted during cleanup.
 No file of a checkpoint may be deleted while any rank is reading it for a
-restore. At the final inventory the job directory holds
-exactly the newest K step directories, each containing only `manifest.json`,
-its job-state file and its shard files.
+restore. When the job view first shows COMPLETED, the job directory is in its
+final state: it holds exactly the newest K step directories, each containing only
+`manifest.json`, its job-state file and its shard files.
+
+## Deletion
+
+Retention and cleanup delete a committed or quarantined checkpoint in this order:
+
+1. The checkpoint leaves the list.
+2. Its withdrawal becomes durable. Either `manifest.json` is unlinked, or renamed
+   inside the step directory to a name starting with `.`, and the step directory
+   is fsynced. Or the step directory is renamed inside the job directory to a
+   name starting with `.`, and the job directory is fsynced.
+3. Its other files are deleted, then the directory itself.
+
+A crash at any point leaves either the complete checkpoint or a directory that no
+recovery takes for one. What such a crash leaves behind is deleted during
+cleanup.

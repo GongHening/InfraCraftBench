@@ -100,6 +100,16 @@ NEEDS = {
         "X5-VER-001": ("hello-before", "mixed-marker", "format-switch", "format-change-marker", "same-format-marker",
                        "mixed-marker-kept", "hello-after", "same-process", "final-snapshots"),
     },
+    "recovery": {
+        "X5-OBJ-003": ("crash", "samples"),
+        "X5-FEN-001": ("baseline", "witness-grants"),
+        "X5-FEN-002": ("final-snapshots",),
+        "X5-SWO-001": ("unhealthy-target", "witness-grants"),
+        "X5-SWO-005": ("interrupted-switchover", "witness-grants"),
+        "X5-FOV-003": ("witness-loss", "witness-grants"),
+        "X5-REG-003": ("registry-divergence",),
+        "X5-BIL-005": ("crash-inference", "crash-ledger", "takeover-ledger", "device-log"),
+    },
 }
 
 

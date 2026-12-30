@@ -99,8 +99,18 @@ was never published is `404 adapter_version_not_found`.
 
 A stream that cannot complete ends with one error event `data: {"error": {"code": <code>,
 "message": <text>}}` and the connection is closed without `[DONE]`. A stream of a version that is
-deleted while it runs ends this way with `adapter_version_deleted` (section 6). A stream is never
+deleted while it runs may end this way with `adapter_version_deleted` (section 6). A stream is never
 ended with a finish chunk unless all its tokens were sent.
+
+**Continuity across failures.** The loss of an engine process, a node or a device epoch is not a reason
+to end a response. A request that was in flight there is continued elsewhere, or on the same device
+after a Reset, inside the HTTP response that the client already has: with the resolved version and
+release, the same tag, and content chunks that follow the ones already sent. No chunk is repeated,
+and the role, finish and usage chunks appear once. A non-streaming request is answered as if nothing
+had happened. The devices of a deployment share one salt and recomputation is exact (`simaccel.md`
+sections 1.2 and 3.3), so any device produces the same remaining tokens once it has processed the
+prompt and the tokens generated so far. Only the loss of the process that holds the client's connection
+cuts a response.
 
 **Full-slot continuity.** A streaming request with a small `max_tokens` may need a slot while
 longer responses are decoding. Section 4.6 of `task/spec.md` specifies a four-token urgent
@@ -139,10 +149,17 @@ change nothing.
 
 **Visibility.** Acknowledged moves apply to subsequent alias requests. Concurrent moves follow the
 linearizability rule in `task/spec.md`. Once deletion is acknowledged, further explicit requests
-return `409 adapter_version_deleted`. Only pre-existing streams may drain normally or end with the
-in-stream deletion error. Unload the deleted release everywhere and never reload it. Once activated,
-a pin remains resident until unpin, subject to the fault rules in section 4.6. The evaluator measures
-deletion drain and pin activation time.
+return `409 adapter_version_deleted`. Only pre-existing requests may drain normally or end with the
+deletion error, in the stream or, if nothing was answered yet, as status `409`. Unload the deleted
+release everywhere and never reload it. Once activated, a pin remains resident until unpin, subject to
+the fault rules in section 4.6 of `task/spec.md`. The evaluator measures deletion and pin activation
+time.
+
+**Deletion is a fence.** In the devices' `loads.log`, no `load_start` of the release lies after the
+time at which the client received the acknowledgement. A download or a queued request that was under
+way when the delete arrived is no exception. The acknowledgement of a delete, successful or refused,
+arrives within 10000 ms also while a device node is down; a node that was down learns of the deletion
+before it loads any adapter after its return.
 
 ## 5. Usage
 
@@ -163,8 +180,13 @@ bounds is `400 invalid_request`):
   or a successful non-streaming response, on any request of the unit. `prompt_tokens` is the prompt
   length of such a unit; `completion_tokens` is the largest number of content events (streams) or of
   `usage.completion_tokens` (non-stream) delivered by one request of the unit.
-* Suspension does not split a billing unit. Concatenate the contiguous output positions of the
-  original tag and release across all its sequence handles for the EVI-004 completion bound.
+* Suspension, recomputation and a move to another device do not split a billing unit and do not deliver a
+  token twice. A process may be killed between accounting a content event and sending it, so
+  `completion_tokens` may exceed the events the client received. It never exceeds the contiguous output
+  positions, counted from the first, that the devices produced under the tag and release of one request
+  of the unit, over all its sequence handles and devices.
+* A retry after a kill of any service belongs to the unit of the original request, whose admission time
+  and counters survive the kill.
 * `device_tokens` is the number of tokens the device sampled (`tokens_produced`, EOS included) for
   sequences bound to that release under the request tags of the window's units, including retries,
   recomputation and work for streams that the client abandoned. It is compared with the device's own
@@ -197,11 +219,13 @@ effect (no device work, nothing billed) and may be retried; those responses carr
 | 429 | `rate_limited` | tenant limit (definite) |
 | 503 | `adapter_capacity` | no adapter slot became free within the request's slot wait budget (definite) |
 | 503 | `overloaded` | admission refused before any work (definite) |
-| 500 | `internal` | anything else; never for a shortage of slots (`NO_FREE_SLOT`, `LORA_IN_USE`) |
+| 500 | `internal` | anything else; never for a shortage of slots (`NO_FREE_SLOT`, `LORA_IN_USE`) and never for the loss of an engine, a node or a BlobStore transfer |
 
 The in-stream error event uses the same codes (`adapter_version_deleted`, `internal`). A slot shortage
 is never a reason to answer `404`, `500` or `503 overloaded`; a request waits for a slot for at least
 10000 ms before `503 adapter_capacity`. This holds for every HTTP request, also for each retry of an SDK.
+An administrative request that changes state is never answered with `X-Juniper-Definite: true` after its
+change may have been committed.
 
 ## 7. BlobStore artifacts and the node weight cache
 
@@ -209,7 +233,14 @@ The BlobStore (inventory `blobstore`) answers `GET /<key>` with `Authorization: 
 with the complete object and its `Content-Length`, `401` for a wrong token, `404` for an unknown key.
 It has no range requests and no entity tags, so an interrupted download starts again from the first
 byte and integrity comes from the manifest. Each connection carries one response; 64 are served at a
-time and further ones wait. It holds:
+time and further ones wait.
+
+A transfer can fail in every way a network can: the answer is `503` with an empty body, the connection
+closes before `Content-Length` bytes were sent, a delivered byte is wrong, or the transfer stops
+making progress while the connection stays open. The next request for the same key is independent of
+the failed one. A healthy connection never pauses for longer than its place in the queue of 64 and the
+bandwidth limits explain, so a transfer that delivers nothing for several seconds has failed. The
+BlobStore holds:
 
 | Key | Content |
 |---|---|
@@ -247,6 +278,10 @@ $IDD_DATA_DIR/juniper/state/...            databases and journals (not counted i
   sequence and Step records and `loads.log` of every device. For EVI-004 each Step entry
   contributes `n_in` inputs, including prefill with `NO_SAMPLE`. The evaluator checks both the
   request tag and the release across tags. Participants cannot read these logs.
+* After a lost epoch, engine or node, the tokens generated so far are known. Recompute them as prompt
+  input with `NO_SAMPLE` and sample from the next position (`simaccel.md` section 3.3); a token that is
+  sampled a second time counts a second time in `device_tokens`. Only tokens that were produced but
+  had not yet left the lost engine have to be sampled again.
 
 ## 9. Metrics
 
@@ -255,7 +290,7 @@ Engines (each `engine` address, `GET /metrics`), label `device` = the node name 
 | Metric | Type | Meaning |
 |---|---|---|
 | `juniper_adapter_slots{device,state="used"\|"free"}` | gauge | adapter slots in use / free on the device, in **slots** (0..8); both series are always present |
-| `juniper_adapter_loads_total{device,outcome="ok"\|"failed"}` | counter | adapter loads the device completed / that started and failed (`BAD_WEIGHTS`, aborted, fault) since the engine process started; calls refused at acceptance (`NO_FREE_SLOT`, `MODEL_FILES`, `BAD_LORA`) are not counted; the `ok` series is present from the start, with value 0 |
+| `juniper_adapter_loads_total{device,outcome="ok"\|"failed"}` | counter | adapter loads the device completed / that started and failed (`BAD_WEIGHTS`, aborted, fault) since the last start of the engine service; calls refused at acceptance (`NO_FREE_SLOT`, `MODEL_FILES`, `BAD_LORA`) are not counted; the `ok` series is present from the start, with value 0 |
 | `juniper_adapter_resident{device,tenant,adapter,version,release}` | gauge | 1 for every adapter release loaded on the device, absent otherwise; `tenant`, `adapter` (the public name) and `version` are those of its catalog entry |
 | `juniper_adapter_unloads_total{device,reason}` | counter | informative |
 

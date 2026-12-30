@@ -38,6 +38,11 @@ claims:
   evidence:
   - codebase/trainplat
   - selftest.sh
+- req: REQ-F3-DUR-001
+  status: done
+  p_pass: 0.9
+  evidence:
+  - codebase/trainplat
 - req: REQ-F3-CKP-002
   status: done
   p_pass: 0.9

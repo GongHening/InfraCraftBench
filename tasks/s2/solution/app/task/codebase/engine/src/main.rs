@@ -13,7 +13,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -57,6 +57,7 @@ struct Job {
     body: Value,
     tag: String,
     deadline: u64,
+    lease: u64,
     prefix: Vec<u32>,
     credits: Arc<AtomicUsize>,
     live: Arc<AtomicBool>,
@@ -68,9 +69,37 @@ fn now_ms() -> u64 {
         .unwrap()
         .as_millis() as u64
 }
+
+// The gateway renews this lease several times a second. An engine that lost its network has to stop
+// before the gateway continues its streams elsewhere, so a call runs only as long as the lease under
+// which it was accepted lasts without a gap.
+struct Lease {
+    until: u64,
+    generation: u64,
+}
+static LEASE: Mutex<Lease> = Mutex::new(Lease {
+    until: 0,
+    generation: 0,
+});
+
+fn renew(until: u64) {
+    let mut lease = LEASE.lock().unwrap();
+    if now_ms() >= lease.until {
+        lease.generation += 1;
+    }
+    lease.until = lease.until.max(until);
+}
+
+fn leased() -> Option<u64> {
+    let lease = LEASE.lock().unwrap();
+    (now_ms() < lease.until).then_some(lease.generation)
+}
+
 impl Job {
     fn valid(&self) -> bool {
-        self.live.load(Ordering::Acquire) && now_ms() < self.deadline
+        self.live.load(Ordering::Acquire)
+            && now_ms() < self.deadline
+            && leased() == Some(self.lease)
     }
 }
 struct Admission {
@@ -441,6 +470,7 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
     let mut prefix = Vec::new();
     let mut receipt_addr: Option<SocketAddr> = None;
     let mut dispatch = String::new();
+    let mut lease_until = 0u64;
     let mut deadline = now_ms() + 10000;
     stream.set_nodelay(true)?;
     loop {
@@ -456,6 +486,7 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
                 "x-cinder-receipt" => receipt_addr = Some(v.trim().parse()
                     .map_err(|_| std::io::Error::other("invalid receipt address"))?),
                 "x-cinder-dispatch" => dispatch = v.trim().into(),
+                "x-cinder-lease-until-ms" => lease_until = v.trim().parse().unwrap_or(0),
                 "x-cinder-prefix" => {
                     let Ok(Value::Arr(ids)) = json::parse(v.trim().as_bytes()) else {
                         return Err(std::io::Error::other("invalid checkpoint"));
@@ -470,9 +501,13 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
         }
     }
     if first.starts_with("GET /healthz ") {
+        return stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    }
+    if first.starts_with("POST /lease ") {
+        renew(lease_until);
         return write!(
             stream,
-            "HTTP/1.0 200 OK\r\nX-Cinder-Engine-Pid: {}\r\nX-IDD-Release: sim-7b-v{}\r\nContent-Length: 2\r\n\r\nok",
+            "HTTP/1.0 200 OK\r\nX-Cinder-Engine-Pid: {}\r\nX-IDD-Release: sim-7b-v{}\r\nContent-Length: 0\r\n\r\n",
             std::process::id(),
             RESIDENT.load(Ordering::Acquire)
         );
@@ -510,16 +545,20 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
     {
         return stream.write_all(b"HTTP/1.0 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
     }
-    if deadline <= now_ms()
-        || queued
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < 28).then_some(n + 1)
-            })
-            .is_err()
+    // The network can hold a dispatch back. After the lease that its sender knew of, the stream may
+    // already continue on another engine.
+    let Some(lease) = leased().filter(|_| now_ms() < deadline.min(lease_until)) else {
+        return rejected(&mut stream);
+    };
+    if queued
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < 28).then_some(n + 1)
+        })
+        .is_err()
     {
         return rejected(&mut stream);
     }
-    let _admission = Admission {
+    let admission = Admission {
         live: Arc::new(AtomicBool::new(true)),
         outstanding: queued,
     };
@@ -530,9 +569,10 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
         body: value,
         tag,
         deadline,
+        lease,
         prefix,
         credits: credits.clone(),
-        live: _admission.live.clone(),
+        live: admission.live.clone(),
         reply,
     })
     .map_err(|_| std::io::Error::other("worker stopped"))?;
@@ -543,17 +583,17 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
     };
     if first.contains("\"kind\":\"error\"") {
         let definite = first.contains("\"definite\":true");
-        let status = if definite {
+        let status = if first.contains("\"status\":400") {
+            "400 Bad Request"
+        } else if definite {
             "503 Unavailable"
         } else {
             "502 Bad Gateway"
         };
         return write!(stream,"HTTP/1.0 {status}\r\nX-IDD-Definite: {definite}\r\nRetry-After: 1\r\nContent-Length: {}\r\n\r\n{}",first.len(),first);
     }
-    write!(
-        stream,
-        "HTTP/1.0 200 OK\r\nX-Cinder-Engine-Pid: {}\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
-        std::process::id()
+    stream.write_all(
+        b"HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
     )?;
     writeln!(stream, "{}", first)?;
     stream.flush()?;
@@ -578,6 +618,21 @@ fn serve(mut stream: TcpStream, tx: Sender<Job>, queued: Arc<AtomicUsize>) -> st
     }
     Ok(())
 }
+fn accept(listener: TcpListener, tx: Sender<Job>, queued: Arc<AtomicUsize>) {
+    for socket in listener.incoming() {
+        match socket {
+            Ok(stream) => {
+                let (tx, queued) = (tx.clone(), queued.clone());
+                thread::spawn(move || {
+                    if let Err(e) = serve(stream, tx, queued) {
+                        eprintln!("engine HTTP: {e}")
+                    }
+                });
+            }
+            Err(e) => eprintln!("accept: {e}"),
+        }
+    }
+}
 fn main() {
     let (tx, rx) = mpsc::channel();
     let queued = Arc::new(AtomicUsize::new(0));
@@ -587,18 +642,11 @@ fn main() {
         .expect("worker initialization")
         .expect("device unavailable");
     let bind = env::var("S2_LISTEN").unwrap_or("0.0.0.0:8100".into());
-    for socket in TcpListener::bind(bind).expect("engine listener").incoming() {
-        match socket {
-            Ok(s) => {
-                let t = tx.clone();
-                let q = queued.clone();
-                thread::spawn(move || {
-                    if let Err(e) = serve(s, t, q) {
-                        eprintln!("engine HTTP: {e}")
-                    }
-                });
-            }
-            Err(e) => eprintln!("accept: {e}"),
-        }
-    }
+    let calls = TcpListener::bind(bind).expect("engine listener");
+    // The port for calls carries nothing else, so the lease has a port of its own. An engine that
+    // answers there already listens for calls.
+    let control = TcpListener::bind("0.0.0.0:8101").expect("control listener");
+    let (control_tx, control_queue) = (tx.clone(), queued.clone());
+    thread::spawn(move || accept(control, control_tx, control_queue));
+    accept(calls, tx, queued);
 }

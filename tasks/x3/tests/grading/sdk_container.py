@@ -1,5 +1,7 @@
 """Single-host offline SDK process isolation with a private scripted HTTP socket."""
 from contextlib import contextmanager
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import secrets
@@ -55,6 +57,23 @@ def build(run_process, source, output, environment, log):
         docker('rm', '-f', name, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 
 
+def stage_node(builder, work, out):
+    """Copy the builder image's Node.js to `work` and record its digest."""
+    source = subprocess.check_output(['docker', 'create', '--network=none', '--label', 'infracraftbench.task=X3',
+                                      builder, '/bin/true'], text=True, timeout=120).strip()
+    node = work / 'node'
+    try:
+        subprocess.run(['docker', 'cp', '-L', f'{source}:/usr/local/bin/node', str(node)], check=True, timeout=120)
+    finally:
+        subprocess.run(['docker', 'rm', source], check=True, stdout=subprocess.DEVNULL, timeout=120)
+    node.chmod(0o555)
+    with node.open('rb') as binary, (out / 'sdk-node-execution.json').open('w') as receipt:
+        json.dump({'builder_image': builder, 'node_sha256': sha256(binary.read()).hexdigest(),
+                   'mode': oct(node.stat().st_mode & 0o777)}, receipt, indent=2)
+        receipt.write('\n')
+    return node
+
+
 class Forwarder(BaseRequestHandler):
     def handle(self):
         with socket.create_connection(self.server.target, timeout=30) as upstream:
@@ -82,7 +101,7 @@ def testee(path, target, node, root=None):
     """Serve `target` to a container that mounts `root` (default: the program's directory) and runs `path`."""
     root = root or path.parent
     relay = Path(os.environ['CB_X3_SDK_RELAY']).resolve()
-    # The same small byte relay is used for the live SDK driver.
+    # The deployment commands of the driver use the same small byte relay.
     import importlib.util
     spec = importlib.util.spec_from_file_location('x3_sdk_relay', relay)
     module = importlib.util.module_from_spec(spec)

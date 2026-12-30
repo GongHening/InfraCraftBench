@@ -1,4 +1,4 @@
-"""RocksDB driver and v0 fixture schema from the legacy independent evaluator."""
+"""The evaluator's own RocksDB driver and the v0 record schema."""
 import base64
 from ctypes import CDLL, POINTER, byref, c_char_p, c_int, c_size_t, c_ubyte, c_void_p, cast, string_at
 from ctypes.util import find_library

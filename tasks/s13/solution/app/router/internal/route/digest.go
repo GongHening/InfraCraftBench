@@ -9,56 +9,102 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
 
-// DigestIndex mirrors which block hashes each engine reports as cached (feed hyd/1).
+// DigestIndex mirrors the block hashes that each engine has in its cache (cache-keys.md Section 5).
 type DigestIndex struct {
 	mu      sync.RWMutex
-	sets    map[string]map[Hash]struct{}
-	cursors map[string]uint64
+	engines map[string]*engineDigest
+}
+
+type engineDigest struct {
+	incarnation string
+	cursor      uint64
+	hashes      map[Hash]struct{}
 }
 
 // NewDigestIndex returns an empty index.
 func NewDigestIndex() *DigestIndex {
-	return &DigestIndex{sets: map[string]map[Hash]struct{}{}, cursors: map[string]uint64{}}
+	return &DigestIndex{engines: map[string]*engineDigest{}}
 }
 
 // Match counts how many leading hashes the replica holds.
 func (d *DigestIndex) Match(replica string, hashes []Hash) int {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	set := d.sets[replica]
-	n := 0
-	for _, h := range hashes {
-		if _, ok := set[h]; !ok {
-			break
-		}
-		n++
+	engine := d.engines[replica]
+	if engine == nil {
+		return 0
 	}
-	return n
+	for i, hash := range hashes {
+		if _, ok := engine.hashes[hash]; !ok {
+			return i
+		}
+	}
+	return len(hashes)
 }
 
-// Size returns the number of hashes known for a replica.
-func (d *DigestIndex) Size(replica string) int {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return len(d.sets[replica])
-}
-
+// digestReply is one answer of the feed.
 type digestReply struct {
-	Cursor uint64   `json:"cursor"`
-	Stored []string `json:"stored"`
-	Reset  bool     `json:"reset"`
+	Incarnation string   `json:"incarnation"`
+	Cursor      uint64   `json:"cursor"`
+	Reset       bool     `json:"reset"`
+	Stored      []string `json:"stored"`
+	Removed     []string `json:"removed"`
 }
 
-func (d *DigestIndex) pollOne(ctx context.Context, client *http.Client, r *Replica) error {
+func decodeHashes(texts []string) ([]Hash, error) {
+	hashes := make([]Hash, len(texts))
+	for i, text := range texts {
+		if len(text) != hex.EncodedLen(len(hashes[i])) {
+			return nil, fmt.Errorf("invalid block hash %q", text)
+		}
+		if _, err := hex.Decode(hashes[i][:], []byte(text)); err != nil {
+			return nil, err
+		}
+	}
+	return hashes, nil
+}
+
+// apply takes in the changes of one engine.
+func (d *DigestIndex) apply(replica string, reply *digestReply) error {
+	stored, err := decodeHashes(reply.Stored)
+	if err != nil {
+		return err
+	}
+	removed, err := decodeHashes(reply.Removed)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	engine := d.engines[replica]
+	if engine == nil || reply.Reset {
+		engine = &engineDigest{hashes: make(map[Hash]struct{}, len(stored))}
+		d.engines[replica] = engine
+	}
+	for _, hash := range removed {
+		delete(engine.hashes, hash)
+	}
+	for _, hash := range stored {
+		engine.hashes[hash] = struct{}{}
+	}
+	engine.incarnation, engine.cursor = reply.Incarnation, reply.Cursor
+	return nil
+}
+
+// poll asks one engine for what has changed since the last answer.
+func (d *DigestIndex) poll(ctx context.Context, client *http.Client, r *Replica) error {
+	query := ""
 	d.mu.RLock()
-	cursor := d.cursors[r.Name]
+	if engine := d.engines[r.Name]; engine != nil {
+		query = fmt.Sprintf("?incarnation=%s&cursor=%d", url.QueryEscape(engine.incarnation), engine.cursor)
+	}
 	d.mu.RUnlock()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/internal/v1/cache/digest?cursor=%d", r.URL, cursor), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL+"/internal/v1/cache/digest"+query, nil)
 	if err != nil {
 		return err
 	}
@@ -68,53 +114,38 @@ func (d *DigestIndex) pollOne(ctx context.Context, client *http.Client, r *Repli
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("digest %s: status %d", r.Name, resp.StatusCode)
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	var reply digestReply
 	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
 		return err
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	set := d.sets[r.Name]
-	if set == nil || reply.Reset {
-		set = map[Hash]struct{}{}
-		d.sets[r.Name] = set
-	}
-	for _, text := range reply.Stored {
-		decoded, err := hex.DecodeString(text)
-		if err != nil || len(decoded) != 32 {
-			continue
-		}
-		var h Hash
-		copy(h[:], decoded)
-		set[h] = struct{}{}
-	}
-	d.cursors[r.Name] = reply.Cursor
-	return nil
+	return d.apply(r.Name, &reply)
 }
 
-// Run polls every replica until the context ends.
+// Run starts to follow every replica until the context ends. Each has its own loop, so one that does not answer
+// delays no other.
 func (d *DigestIndex) Run(ctx context.Context, pool *Pool, interval time.Duration) {
 	client := &http.Client{Timeout: 2 * time.Second}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	failures := map[string]int{}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		for _, r := range pool.Replicas() {
-			if err := d.pollOne(ctx, client, r); err != nil {
-				failures[r.Name]++
-				if failures[r.Name]%30 == 1 {
-					log.Printf("digest poll %s: %v", r.Name, err)
+	for _, r := range pool.Replicas() {
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for failures := 0; ; {
+				if err := d.poll(ctx, client, r); err == nil {
+					failures = 0
+				} else {
+					if failures%30 == 0 {
+						log.Printf("digest of %s: %v", r.Name, err)
+					}
+					failures++
 				}
-				continue
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
 			}
-			failures[r.Name] = 0
-		}
+		}()
 	}
 }

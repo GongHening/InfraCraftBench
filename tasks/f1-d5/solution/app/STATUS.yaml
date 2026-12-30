@@ -1,0 +1,417 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Source-based estimates only. No execution results are claimed.
+# Evidence IDs identify cases in support/selftest.py. An empty list means
+# the suite has no direct case for the requirement.
+task: F1-D5
+variant: p000
+claims:
+- req: REQ-F1-API-001
+  status: done
+  p_pass: 0.94
+  evidence: ["selftest:Wire.hello_pipeline"]
+- req: REQ-F1-API-005
+  status: done
+  p_pass: 0.94
+  evidence: ["selftest:Wire.framing"]
+- req: REQ-F1-API-008
+  status: done
+  p_pass: 0.94
+  evidence: ["selftest:Wire.framing"]
+- req: REQ-F1-API-002
+  status: done
+  p_pass: 0.90
+  evidence: ["selftest:Wire.hello_pipeline", "selftest:Wire.framing", "selftest:Wire.validation"]
+- req: REQ-F1-API-006
+  status: done
+  p_pass: 0.92
+  evidence: ["selftest:Wire.framing"]
+- req: REQ-F1-API-009
+  status: done
+  p_pass: 0.92
+  evidence: ["selftest:Wire.framing"]
+- req: REQ-F1-API-003
+  status: done
+  p_pass: 0.88
+  evidence: ["selftest:Wire.hello_pipeline"]
+- req: REQ-F1-API-004
+  status: done
+  p_pass: 0.93
+  evidence: ["selftest:Wire.hello_pipeline"]
+- req: REQ-F1-API-010
+  status: done
+  p_pass: 0.87
+  evidence: ["selftest:Wire.validation"]
+- req: REQ-F1-API-011
+  status: done
+  p_pass: 0.90
+  evidence: ["selftest:Wire.validation"]
+- req: REQ-F1-API-012
+  status: done
+  p_pass: 0.90
+  evidence: ["selftest:Wire.validation"]
+- req: REQ-F1-SEM-001
+  status: partial
+  p_pass: 0.80
+  evidence: ["selftest:State.competing_creates"]
+  note: "Concurrent CAS covers one key. Arbitrary concurrent histories require independent checking."
+- req: REQ-F1-SEM-002
+  status: done
+  p_pass: 0.92
+  evidence: ["selftest:State.retained_results", "selftest:State.expiry"]
+- req: REQ-F1-SEM-007
+  status: partial
+  p_pass: 0.83
+  evidence: ["selftest:State.retained_results", "selftest:Shards.split", "selftest:Shards.move"]
+  note: "The cases check short retention only, without a full minute at the boundary."
+- req: REQ-F1-SEM-008
+  status: done
+  p_pass: 0.93
+  evidence: ["selftest:State.retained_results"]
+- req: REQ-F1-SEM-003
+  status: done
+  p_pass: 0.92
+  evidence: ["selftest:State.retained_results", "selftest:State.competing_creates"]
+- req: REQ-F1-SEM-004
+  status: done
+  p_pass: 0.85
+  evidence: ["selftest:Shards.split", "selftest:Shards.move"]
+- req: REQ-F1-SEM-009
+  status: done
+  p_pass: 0.84
+  evidence: ["selftest:Shards.split", "selftest:Shards.move"]
+- req: REQ-F1-SEM-010
+  status: partial
+  p_pass: 0.80
+  evidence: ["selftest:Shards.split", "selftest:Shards.move"]
+  note: "The cursor encodes a key. The self-test switches connections without restarting a process."
+- req: REQ-F1-SEM-005
+  status: done
+  p_pass: 0.83
+  evidence: ["selftest:State.expiry", "selftest:Shards.split", "selftest:Shards.move"]
+- req: REQ-F1-SEM-011
+  status: done
+  p_pass: 0.90
+  evidence: ["selftest:State.expiry"]
+- req: REQ-F1-RES-001
+  status: partial
+  p_pass: 0.69
+  evidence: []
+  note: "Quota changes share the catalog with placement operations. Contention and exact capacity boundaries need a dedicated workload."
+- req: REQ-F1-RES-002
+  status: partial
+  p_pass: 0.65
+  evidence: []
+  note: "Session windows are bounded per client and shard. Distinct client IDs accumulate, so memory and snapshot size can grow. Peak RSS is unmeasured."
+- req: REQ-F1-RES-003
+  status: partial
+  p_pass: 0.78
+  evidence: []
+  note: "The connection queue accounts for frame size and reserves read response space. Slow-reader recovery is unmeasured."
+- req: REQ-F1-ROB-001
+  status: done
+  p_pass: 0.84
+  evidence: ["selftest:Wire.framing", "selftest:Wire.validation"]
+- req: REQ-F1-ROB-002
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "Resource recovery after repeated connection churn is unmeasured."
+- req: REQ-F1-ROB-003
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No paired latency or idle connection survival measurements."
+- req: REQ-F1-SLO-001
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No paired open-loop latency measurements."
+- req: REQ-F1-SLO-002
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No scheduled SCAN latency measurements."
+- req: REQ-F1-OPS-001
+  status: partial
+  p_pass: 0.70
+  evidence: []
+  note: "Shutdown drains clients before waiting for refresh and stops shards in parallel. The self-test does not check signal delivery or the exit deadline."
+- req: REQ-F1-OBS-001
+  status: partial
+  p_pass: 0.80
+  evidence: ["selftest:Admin.local_stats", "selftest:Admin.leader_snapshot"]
+  note: "Checks selected samples only, without a complete type and label audit."
+- req: REQ-F1-OBS-003
+  status: partial
+  p_pass: 0.78
+  evidence: ["selftest:Admin.local_stats"]
+  note: "Local gauges are compared with both public statistics interfaces. A full operation ledger is outside this suite."
+- req: REQ-F1-OBS-002
+  status: partial
+  p_pass: 0.80
+  evidence: ["selftest:Admin.health_and_layout"]
+  note: "A running cluster is sampled. Recovery and shutdown transitions need separate observation."
+- req: REQ-F1-DEP-001
+  status: done
+  p_pass: 0.87
+  evidence: []
+  note: "The deployment entrypoint implements all four lifecycle commands. The suite starts with a running deployment."
+- req: REQ-F1-DUR-001
+  status: partial
+  p_pass: 0.76
+  evidence: []
+  note: "Requires crash and power-loss injection with an independent write ledger."
+- req: REQ-F1-DUR-002
+  status: done
+  p_pass: 0.82
+  evidence: []
+  note: "Replication counts durable acknowledgments in always mode. Fsync ordering needs external observation."
+- req: REQ-F1-DUR-006
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "Batch mode and restart deadlines require separate deployment and storage observations."
+- req: REQ-F1-DUR-003
+  status: partial
+  p_pass: 0.65
+  evidence: []
+  note: "Full volumes and subsequent recovery have no self-test fault injector."
+- req: REQ-F1-DUR-004
+  status: partial
+  p_pass: 0.74
+  evidence: []
+  note: "Write safety after an injected failed sync needs storage fault evidence."
+- req: REQ-F1-DUR-005
+  status: partial
+  p_pass: 0.65
+  evidence: []
+  note: "Fatal storage errors use exit code 4. No injected device errors or restarts."
+- req: REQ-F1-REC-001
+  status: partial
+  p_pass: 0.72
+  evidence: []
+  note: "Recovery replays the durable log. The power-loss deadline and torn records need external checks."
+- req: REQ-F1-REC-002
+  status: partial
+  p_pass: 0.72
+  evidence: []
+  note: "No timing data for a restarted replica."
+- req: REQ-F1-REC-003
+  status: partial
+  p_pass: 0.76
+  evidence: []
+  note: "Readiness waits for replay. Requests during recovery are outside this suite."
+- req: REQ-F1-REC-004
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "Checksums cover log and snapshot records. The suite cannot modify stopped volumes."
+- req: REQ-F1-SNP-001
+  status: partial
+  p_pass: 0.65
+  evidence: []
+  note: "Compaction is implemented. Allocated disk blocks under load have not been measured."
+- req: REQ-F1-SNP-002
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "Snapshot publication has a functional case only. Paired PUT latency under load is unmeasured."
+- req: REQ-F1-SNP-003
+  status: partial
+  p_pass: 0.71
+  evidence: []
+  note: "Snapshot publication uses a synced file and atomic rename. Crashes during publication need external injection."
+- req: REQ-F1-SNP-004
+  status: partial
+  p_pass: 0.82
+  evidence: ["selftest:Admin.leader_snapshot"]
+  note: "Checks HTTP timing, the index, the counter and readback. Persistence needs separate storage observation."
+- req: REQ-F1-SEM-006
+  status: partial
+  p_pass: 0.73
+  evidence: []
+  note: "Snapshots retain absolute expiration times. No restart in the self-test."
+- req: REQ-F1-DEP-002
+  status: done
+  p_pass: 0.87
+  evidence: []
+  note: "Group definitions, logs, hard state and snapshots use the configured data directory."
+- req: REQ-F1-SLO-003
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No paired closed-loop throughput and latency measurements."
+- req: REQ-F1-REP-001
+  status: partial
+  p_pass: 0.70
+  evidence: ["selftest:State.competing_creates", "selftest:State.retained_results", "selftest:Shards.split", "selftest:Shards.move"]
+  note: "The cases sample successful transitions. Combined faults need a history checker."
+- req: REQ-F1-REP-002
+  status: done
+  p_pass: 0.81
+  evidence: []
+  note: "Raft advances commit from durable progress. No external majority fsync witness."
+- req: REQ-F1-REP-003
+  status: partial
+  p_pass: 0.75
+  evidence: []
+  note: "Quorum enforcement is implemented. Partition timing requires network control."
+- req: REQ-F1-REP-004
+  status: partial
+  p_pass: 0.67
+  evidence: []
+  note: "Recovery, redirection and response deadlines after network faults are unmeasured."
+- req: REQ-F1-REP-005
+  status: partial
+  p_pass: 0.67
+  evidence: []
+  note: "Leader failure and majority recovery deadlines are unmeasured."
+- req: REQ-F1-REP-006
+  status: partial
+  p_pass: 0.79
+  evidence: ["selftest:Shards.move"]
+  note: "The direct request checks rejection at the former voter. Other nonmember and spare paths need broader coverage."
+- req: REQ-F1-REP-010
+  status: partial
+  p_pass: 0.78
+  evidence: []
+  note: "Leader hints derive from replica status and inventory. No timed leader stability case."
+- req: REQ-F1-REP-007
+  status: partial
+  p_pass: 0.74
+  evidence: ["selftest:State.retained_results", "selftest:Shards.split", "selftest:Shards.move"]
+  note: "Each shard keeps at least the latest 1024 results per client because local inactivity cannot establish deployment-wide inactivity. The self-test covers short retries only."
+- req: REQ-F1-REP-008
+  status: partial
+  p_pass: 0.69
+  evidence: []
+  note: "Pause and resume require external process control."
+- req: REQ-F1-REP-009
+  status: partial
+  p_pass: 0.65
+  evidence: []
+  note: "The leader advances from a monotonic clock. Clock offsets during elections remain unmeasured."
+- req: REQ-F1-MEM-004
+  status: partial
+  p_pass: 0.71
+  evidence: []
+  note: "Membership handlers forward to the leader. Add and remove deadlines need direct exercise."
+- req: REQ-F1-MEM-001
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "New replicas catch up from logs or snapshots. Request success rates during catch-up are unmeasured."
+- req: REQ-F1-MEM-002
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "Removal includes leader handoff. Convergence of every surviving voter is unmeasured."
+- req: REQ-F1-MEM-003
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "Replacement while a node is down requires fault injection."
+- req: REQ-F1-MEM-005
+  status: partial
+  p_pass: 0.72
+  evidence: []
+  note: "Leader transfer waits for a quorum read at the target. Deadline behavior requires a transfer workload."
+- req: REQ-F1-SNP-005
+  status: partial
+  p_pass: 0.68
+  evidence: []
+  note: "No lagging restart in the self-test."
+- req: REQ-F1-SNP-006
+  status: partial
+  p_pass: 0.66
+  evidence: []
+  note: "No allocated-block measurements during a member outage."
+- req: REQ-F1-OBS-004
+  status: partial
+  p_pass: 0.70
+  evidence: []
+  note: "Cross-node agreement times require independent election sampling."
+- req: REQ-F1-SLO-004
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No paired measurements at a data leader."
+- req: REQ-F1-SHD-001
+  status: done
+  p_pass: 0.87
+  evidence: ["selftest:Admin.health_and_layout", "selftest:Shards.split", "selftest:Shards.move"]
+- req: REQ-F1-SHD-002
+  status: partial
+  p_pass: 0.70
+  evidence: []
+  note: "Size and traffic triggers are implemented. Trigger timing and availability during automatic splits are unmeasured."
+- req: REQ-F1-SHD-003
+  status: partial
+  p_pass: 0.71
+  evidence: []
+  note: "Replica count balancing follows join and retirement. The operation deadline is unmeasured."
+- req: REQ-F1-SHD-004
+  status: partial
+  p_pass: 0.79
+  evidence: ["selftest:Shards.split", "selftest:Shards.move"]
+  note: "Cases follow versions, tombstones, expiration and retained results across explicit changes. Concurrent failure histories need independent checking."
+- req: REQ-F1-CTL-001
+  status: partial
+  p_pass: 0.75
+  evidence: ["selftest:Admin.health_and_layout", "selftest:Shards.split", "selftest:Shards.move"]
+  note: "Checks catalog epochs with controllers online. The suite cannot stop a controller."
+- req: REQ-F1-CTL-002
+  status: partial
+  p_pass: 0.71
+  evidence: []
+  note: "Retirement drains voters through membership changes. No retirement workload in this suite."
+- req: REQ-F1-RTE-001
+  status: partial
+  p_pass: 0.75
+  evidence: ["selftest:Shards.move"]
+  note: "Checks a former voter and its hint. The SDK refresh and retry budget needs separate wire observations."
+- req: REQ-F1-RTE-002
+  status: partial
+  p_pass: 0.78
+  evidence: ["selftest:Shards.split", "selftest:Shards.move"]
+  note: "Continuation is checked on another router after topology changes. No router restart."
+- req: REQ-F1-SDK-001
+  status: partial
+  p_pass: 0.76
+  evidence: []
+  note: "Independent Go, Python and TypeScript adapters are included. The wire self-test does not run SDK conformance cases."
+- req: REQ-F1-SDK-002a
+  status: partial
+  p_pass: 0.78
+  evidence: []
+  note: "Status mappings and retry eligibility need scripted error responses."
+- req: REQ-F1-SDK-002b
+  status: partial
+  p_pass: 0.72
+  evidence: []
+  note: "Each client has retry and identity handling. Exact attempt counts and route refreshes require wire capture."
+- req: REQ-F1-SDK-002c
+  status: partial
+  p_pass: 0.72
+  evidence: []
+  note: "Operation budgets cover retries. Timeout boundaries need withheld responses."
+- req: REQ-F1-SDK-002d
+  status: done
+  p_pass: 0.84
+  evidence: []
+  note: "The adapters use decimal strings with native uint64, Python integers or TypeScript BigInt."
+- req: REQ-F1-SDK-002e
+  status: done
+  p_pass: 0.85
+  evidence: []
+  note: "Adapters decode base64 to bytes before constructing KVP requests."
+- req: REQ-F1-SLO-005
+  status: partial
+  p_pass: 0.50
+  evidence: []
+  note: "No paired multi-shard latency measurements."
+- req: REQ-F1-SLO-006
+  status: partial
+  p_pass: 0.60
+  evidence: []
+  note: "The completion rate of session writes during join and retirement is unmeasured."

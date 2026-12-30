@@ -9,15 +9,15 @@ import (
 	"kvref/internal/server"
 )
 
-func (s *Service) clusterGauges() server.ClusterGauges {
-	observed := server.ClusterGauges{Lag: make(map[string]uint64)}
+func (s *Service) clusterGauges() map[string]server.ClusterGauges {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, g := range s.groups {
-		observed.IsLeader = observed.IsLeader || g.node.Status().Role == raft.RoleLeader
-		observed.LeaderChanges += g.node.LeaderChanges()
-		for peer, lag := range g.node.Lag() {
-			observed.Lag[peer] += lag
+	observed := make(map[string]server.ClusterGauges, len(s.groups))
+	for id, g := range s.groups {
+		observed[id] = server.ClusterGauges{
+			IsLeader:      g.node.Status().Role == raft.RoleLeader,
+			LeaderChanges: g.node.LeaderChanges(),
+			Lag:           g.node.Lag(),
 		}
 	}
 	return observed

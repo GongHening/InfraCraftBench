@@ -58,13 +58,26 @@ def token():
     return secrets.token_hex(16)
 
 
-class Cluster:
-    """Talks to whichever metadata member is primary."""
+def put_chunk(plan, chunk, piece, crc, object_size):
+    """Send one planned chunk to its first replica, which forwards it to the others (chunk-api.md section 2.1)."""
+    replicas = chunk["replicas"]
+    headers = {"x-tide-crc32c": crc, "x-tide-object-size": str(object_size),
+               "x-tide-replicas": ",".join(r["node"] for r in replicas), "x-tide-upload-id": str(plan["upload_id"])}
+    return request("PUT", f"{replicas[0]['url']}/v1/chunks/{plan['object_id']}/{int(chunk['index'])}", piece, headers, 60)
 
-    def __init__(self, endpoints):
+
+class Cluster:
+    """Talks to whichever metadata member is primary.
+
+    `patience` is how long a request that was refused with 503 is repeated, as a client does. Every
+    mutation carries the identity that makes the repetition safe.
+    """
+
+    def __init__(self, endpoints, patience=0.0):
         self.endpoints = endpoints
         self.meta_urls = list(endpoints["meta"])
         self.chunk = endpoints["chunk"]
+        self.patience = patience
 
     def primary(self, deadline_s=20.0):
         end = time.monotonic() + deadline_s
@@ -81,27 +94,25 @@ class Cluster:
             time.sleep(0.5)
 
     def meta(self, method, path, body=None, headers=None, expect=(200,), timeout=30.0):
-        url = self.primary()
-        reply = request(method, url + path, body, headers, timeout)
+        reply = request(method, self.primary() + path, body, headers, timeout)
         if reply.status == 503 and reply.json().get("code") == "NOT_PRIMARY":
+            reply = request(method, self.primary() + path, body, headers, timeout)
+        end = time.monotonic() + self.patience
+        while reply.status == 503 and time.monotonic() < end:
+            time.sleep(0.5)
             reply = request(method, self.primary() + path, body, headers, timeout)
         if expect is not None:
             require(reply.status in expect, f"{method} {path}: HTTP {reply.status} {reply.body[:300]!r}")
         return reply
 
     # -- client contract ------------------------------------------------------------
-    def put(self, key, data, upload_token=None, *, on_begin_timeout=None):
-        upload_token = upload_token or token()
-        begin = {"key": key, "size": str(len(data)), "upload_token": upload_token}
-        try:
-            plan = self.meta("POST", "/v1/uploads", begin).json()
-        except ObservationTimeout as exc:
-            if on_begin_timeout is None:
-                raise
-            # One idempotent retry of begin only. Never replay a chunk or
-            # commit, or turn an explicit error response into an observation gap.
-            on_begin_timeout(exc)
-            plan = self.meta("POST", "/v1/uploads", begin).json()
+    def begin(self, key, size, upload_token, expect=(200,)):
+        body = {"key": key, "size": str(size), "upload_token": upload_token}
+        return self.meta("POST", "/v1/uploads", body, expect=expect)
+
+    @staticmethod
+    def store_chunks(plan, data):
+        """Upload every chunk of a plan and return the list of the commit."""
         require(plan.get("chunk_size") in ("4194304", 4194304), "chunk_size must be 4194304")
         sums = []
         for chunk in plan["chunks"]:
@@ -111,12 +122,27 @@ class Cluster:
             replicas = chunk["replicas"]
             require(len(replicas) == 3 and len({r["node"] for r in replicas}) == 3, "upload plan needs three distinct replicas")
             crc = f"{codec.crc32c(piece):08x}"
-            headers = {"x-tide-crc32c": crc, "x-tide-object-size": str(len(data)),
-                       "x-tide-replicas": ",".join(r["node"] for r in replicas), "x-tide-upload-id": str(plan["upload_id"])}
-            reply = request("PUT", f"{replicas[0]['url']}/v1/chunks/{plan['object_id']}/{index}", piece, headers, 60)
+            reply = put_chunk(plan, chunk, piece, crc, len(data))
             require(reply.status in (200, 201), f"chunk upload {index}: HTTP {reply.status} {reply.body[:200]!r}")
             sums.append({"index": index, "crc32c": crc})
-        commit = self.meta("POST", f"/v1/uploads/{plan['upload_id']}/commit", {"chunks": sums}).json()
+        return sums
+
+    def commit(self, upload_id, sums, expect=(200,)):
+        return self.meta("POST", f"/v1/uploads/{upload_id}/commit", {"chunks": sums}, expect=expect)
+
+    def put(self, key, data, upload_token=None, *, on_begin_timeout=None):
+        upload_token = upload_token or token()
+        try:
+            plan = self.begin(key, len(data), upload_token).json()
+        except ObservationTimeout as exc:
+            if on_begin_timeout is None:
+                raise
+            # One idempotent retry of begin only. Never replay a chunk or
+            # commit, or turn an explicit error response into an observation gap.
+            on_begin_timeout(exc)
+            plan = self.begin(key, len(data), upload_token).json()
+        sums = self.store_chunks(plan, data)
+        commit = self.commit(plan["upload_id"], sums).json()
         return {"object_id": u64(str(commit["object_id"]), "object_id"), "version": u64(str(commit["version"]), "version"),
                 "upload_id": str(plan["upload_id"]), "token": upload_token, "plan": plan, "commit": commit, "sums": sums}
 

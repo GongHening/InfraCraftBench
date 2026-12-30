@@ -48,7 +48,10 @@ synchronous control is diagnostic and decides no check.
 The S3-ACK gate requires both receipt cuts on all three seeds. The grader
 joins the original upload and storage version history with observed I/O
 and worker deaths, pinned restore reads and the replayed training interval.
-See `task/interfaces/single-host.md` for the exact scaled input contract.
+S3-READERS, S3-REPAIR and S3-FENCE also require all three seeds. They compare
+file identities, digests and versions in both tiers, deletions, epoch grants and a
+held upload with the end of a reader, the first restore and the reported end of the
+job. See `task/interfaces/single-host.md` for the exact scaled input contract.
 
 Each check is decided from its own cases. A missing observation fails the checks
 that depend on it and no others. A missing duration is never treated as zero.

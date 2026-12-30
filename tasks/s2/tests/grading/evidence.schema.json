@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://infracraftbench.invalid/s2/raw-evidence-v1",
-  "title": "Authenticated S2 raw evidence, development v1",
+  "title": "Authenticated S2 raw evidence",
   "type": "object",
   "properties": {
     "payload": {
@@ -377,6 +377,7 @@
             "HANG",
             "LINK_SCALE",
             "PARTITION",
+            "OUTAGE",
             "NO_CUT"
           ]
         },
@@ -448,6 +449,17 @@
         },
         "arming_ms": {
           "type": "number"
+        },
+        "direction": {
+          "enum": [
+            "both",
+            "inbound",
+            "outbound"
+          ]
+        },
+        "refused": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -522,7 +534,27 @@
               "process_start_after_ms",
               "ingress_drops",
               "egress_drops",
-              "arming_ms"
+              "arming_ms",
+              "direction"
+            ],
+            "properties": {
+              "ended_ms": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "OUTAGE"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "refused"
             ],
             "properties": {
               "ended_ms": {
@@ -1014,6 +1046,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "legacy_ledger": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/legacy_charge"
+          }
         }
       },
       "required": [
@@ -1039,7 +1077,8 @@
         "usage_queries",
         "retry_after_pairs",
         "gaps",
-        "settlement_replays"
+        "settlement_replays",
+        "legacy_ledger"
       ],
       "additionalProperties": false
     },
@@ -1082,6 +1121,45 @@
         "oracle_version",
         "run_id",
         "runs"
+      ],
+      "additionalProperties": false
+    },
+    "legacy_charge": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "admitted_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tenant",
+        "key",
+        "request_id",
+        "model",
+        "admitted_ms",
+        "prompt_tokens",
+        "completion_tokens"
       ],
       "additionalProperties": false
     }

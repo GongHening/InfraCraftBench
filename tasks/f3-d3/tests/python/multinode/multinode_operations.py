@@ -6,50 +6,50 @@ from pathlib import Path
 import subprocess
 import threading
 import time
-from urllib.parse import quote
 
-from .multinode_probe import TRAINCTL, SubmissionFailure, http, job_identity, stage_input
+from .multinode_probe import TRAINCTL, SubmissionFailure, job_identity, stage_input
+from .multinode_queries import job_status
+
+# As long as an answer to one trainctl action may take: it returns once the action has settled.
+ACTION_SECONDS = 35
 
 
-class OperationTrial:
-    def __init__(self, plan, primary, nodes, audit, origin, output, timeout):
-        self.plan, self.primary = plan, primary
+class JobActions:
+    """trainctl actions on the jobs of one deployment, and what a client sees of a job right after each."""
+
+    def __init__(self, nodes, audit, origin):
         self.nodes, self.audit, self.origin = nodes, audit, origin
-        self.output = Path(output)
-        self.timeout = timeout
-        self.stop = threading.Event()
         self.rows = []
-        self.failure = None
-        self.resume = None
-
-    def __enter__(self):
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-        return self
+        self.current = None
 
     def status(self, job):
-        code, body = http(self.origin, "GET", "/api/v1/jobs/" + quote(job, safe=""))
-        if code != 200:
-            raise SubmissionFailure(f"operational probe could not observe job {job}: HTTP {code}")
+        body = job_status(self.origin, job)
         with self.audit.lock:
             pids = sorted(row["pid"] for row in self.audit.attempts.values() if row["job_id"] == job
                           and row["pid"] in self.nodes[row["node"]].pids())
         return {"at_ns": time.monotonic_ns(), "value": body, "live_worker_pids": pids}
 
-    def wait(self, job, wanted, timeout):
-        until = time.monotonic() + timeout
-        while not self.stop.is_set() and time.monotonic() < until:
-            row = self.status(job)
-            if row["value"]["state"] in wanted:
-                return row
-            self.stop.wait(.05)
-        raise SubmissionFailure(f"operational probe did not observe {sorted(wanted)} for {job}")
+    def command(self, *argv):
+        try:
+            return self.nodes["controller"].command(TRAINCTL, *argv, "--json", timeout=ACTION_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            raise SubmissionFailure(f"trainctl {argv[0]} did not return within {ACTION_SECONDS} s") from error
+
+    def queue(self, spec):
+        """Submit a second job of the same shape. The first one holds the slots, so it has to wait."""
+        path = stage_input(self.nodes["controller"], "queued-operation.job",
+                           json.dumps({**spec, "name": spec["name"] + "-queued"}, allow_nan=False))
+        command = self.command("submit", path)
+        if command["exit_code"] != 0:
+            raise SubmissionFailure("a second valid job was rejected while the first one ran")
+        try:
+            return command, job_identity(command)
+        except (KeyError, TypeError, ValueError) as error:
+            raise SubmissionFailure("the submission of a second job returned no job identity") from error
 
     def execute(self, op, verb, job):
-        try:
-            command = self.nodes["controller"].command(TRAINCTL, verb, job, "--json", timeout=35)
-        except subprocess.TimeoutExpired as error:
-            raise SubmissionFailure(f"trainctl {verb} did not return within {error.timeout} s") from error
+        self.current = op
+        command = self.command(verb, job)
         observed = self.status(job)
         row = {"op": op, "job": job, "request_ns": command["at_ns"], "settled_ns": observed["at_ns"],
                "exit_code": command["exit_code"], "stdout": command["stdout"], "stderr": command["stderr"],
@@ -58,66 +58,108 @@ class OperationTrial:
         self.rows.append(row)
         return row
 
+
+class OperationTrial(JobActions):
+    """The planned actions on one job, one after another. capacity is the fault that comes in between."""
+
+    def __init__(self, plan, primary, nodes, audit, origin, output, timeout, capacity):
+        super().__init__(nodes, audit, origin)
+        self.plan, self.primary, self.capacity = plan, primary, capacity
+        self.output = Path(output)
+        self.timeout = timeout
+        self.stop = threading.Event()
+        self.failure = None
+        self.resumed = []
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        return self
+
+    def wait(self, job, wanted, timeout):
+        until = time.monotonic() + timeout
+        while not self.stop.is_set() and time.monotonic() < until:
+            row = self.status(job)
+            if row["value"]["state"] in wanted:
+                return row
+            self.stop.wait(.05)
+        raise SubmissionFailure(f"job {job} did not become {' or '.join(sorted(wanted))}")
+
+    def checkpoint_done(self, step, until):
+        while not self.stop.is_set() and time.monotonic() < until:
+            try:
+                return self.audit.wait(lambda row: row["record"]["event"] == "checkpoint_done"
+                                       and row["record"]["job_id"] == self.primary and row["record"]["rank"] == 0
+                                       and row["record"]["step"] == step, .25)
+            except TimeoutError:
+                continue
+        raise RuntimeError(f"operation at checkpoint {step} had no workload witness")
+
+    def resume(self, op):
+        row = self.execute(op, "resume", self.primary)
+        if row["exit_code"] != 0:
+            raise SubmissionFailure(f"{op}: the resume of a {self.rows[-2]['observed_state']} job was rejected")
+        self.resumed.append(row)
+
+    def wait_capacity(self):
+        """Wait until the volume has filled up during a checkpoint and has room again."""
+        while not self.capacity.done.wait(.1):
+            if self.stop.is_set():
+                raise RuntimeError("the case ended before the volume had filled up")
+        if not self.capacity.results:
+            raise self.capacity.failure or RuntimeError("the volume did not fill up")
+
     def run(self):
         try:
-            deadline = time.monotonic() + self.timeout
-            controller = self.nodes["controller"]
+            until = time.monotonic() + self.timeout
             self.wait(self.primary, {"RUNNING"}, 90)
-            secondary_spec = {**self.plan["job"], "name": self.plan["job"]["name"] + "-queued"}
-            input_path = stage_input(controller, "queued-operation.job",
-                                     json.dumps(secondary_spec, allow_nan=False))
-            alternate = controller.command(TRAINCTL, "submit", input_path, "--json")
-            if alternate["exit_code"] != 0:
-                raise SubmissionFailure("operational fixture could not enqueue a second valid job")
-            secondary = job_identity(alternate)
-            before = self.wait(secondary, {"PENDING"}, 10)
-            cancelled = self.execute("cancel_pending", "cancel", secondary)
-            cancelled["queued_submit"] = alternate
-            cancelled["queued_status"] = before
+            submitted, second = self.queue(self.plan["job"])
+            waiting, primary = self.wait(second, {"PENDING"}, 10), self.status(self.primary)
+            cancelled = self.execute("cancel_pending", "cancel", second)
+            cancelled.update(queued_submit=submitted, queued_status=waiting, primary_status=primary)
             if cancelled["observed_state"] != "CANCELLED" or cancelled["live_worker_pids"]:
-                raise SubmissionFailure("queued fixture did not settle as a cancelled job")
+                raise SubmissionFailure("the waiting job did not settle as a cancelled job")
 
-            checkpoint_step = self.plan["job"]["checkpoint"]["interval_steps"] - 1
-            witness = None
-            while not self.stop.is_set() and time.monotonic() < deadline:
-                try:
-                    witness = self.audit.wait(lambda row: row["record"]["event"] == "checkpoint_done"
-                                              and row["record"]["job_id"] == self.primary
-                                              and row["record"]["rank"] == 0
-                                              and row["record"]["step"] == checkpoint_step, .25)
-                    break
-                except TimeoutError:
-                    continue
-            if witness is None:
-                raise RuntimeError(f"operation at checkpoint {checkpoint_step} had no workload witness")
-            stopped = self.execute("cancel_running", "cancel", self.primary)
-            stopped["checkpoint_witness"] = witness
+            witness = self.checkpoint_done(self.plan["job"]["checkpoint"]["interval_steps"] - 1, until)
+            self.execute("cancel_running", "cancel", self.primary)["checkpoint_witness"] = witness
             self.execute("cancel_again", "cancel", self.primary)
-            self.resume = self.execute("resume_cancelled", "resume", self.primary)
-            if self.resume["exit_code"] != 0:
-                raise SubmissionFailure("resume of the cancelled operational fixture was rejected")
+            self.resume("resume_cancelled")
             self.wait(self.primary, {"RUNNING"}, 60)
             self.execute("resume_running_rejected", "resume", self.primary)
-            self.wait(self.primary, {"SUCCEEDED"}, deadline - time.monotonic())
+
+            self.wait_capacity()
+            self.execute("cancel_blocked", "cancel", self.primary)
+            # A cancellation that takes longer than it may is on record. The job goes on either way.
+            self.wait(self.primary, {"CANCELLED", "FAILED"}, 120)
+            self.resume("resume_blocked")
+            self.wait(self.primary, {"SUCCEEDED"}, until - time.monotonic())
             self.execute("resume_succeeded_rejected", "resume", self.primary)
             self.execute("cancel_succeeded_rejected", "cancel", self.primary)
-            self.output.write_text(json.dumps(self.rows, indent=2, allow_nan=False) + "\n")
         except Exception as error:
             self.failure = error
-            self.output.write_text(json.dumps(self.rows, indent=2, allow_nan=False) + "\n")
+        self.output.write_text(json.dumps(self.rows, indent=2, allow_nan=False) + "\n")
+
+    def awaits_resume(self, state, now_ns):
+        """Whether a job that is CANCELLED or FAILED is about to be resumed, so that the case goes on."""
+        if state == "FAILED" and self.current not in ("cancel_blocked", "resume_blocked"):
+            return False
+        return len(self.resumed) < 2 or now_ns <= self.resumed[-1]["settled_ns"]
 
     def finish(self, restore_reads):
         self.thread.join(timeout=10)
         if self.failure:
             raise self.failure
         if self.thread.is_alive():
-            raise RuntimeError("operation timeline was unfinished when the case became terminal")
-        for record in self.rows:
-            if record["op"] == "resume_cancelled":
-                steps = {read["step"] for read in restore_reads if read["open_ns"] >= record["request_ns"]}
+            raise RuntimeError("the actions were unfinished when the case became terminal")
+        for index, row in enumerate(self.rows):
+            if row in self.resumed:
+                # Until the next action that ends the job, its ranks read what this resume restored.
+                until = next((later["request_ns"] for later in self.rows[index + 1:]
+                              if later["op"].startswith("cancel_")), float("inf"))
+                steps = {read["step"] for read in restore_reads if row["request_ns"] <= read["open_ns"] < until}
                 if len(steps) != 1:
-                    raise SubmissionFailure("resume did not expose a unique parser-verified source")
-                record["source_step"], = steps
+                    raise SubmissionFailure(f"{row['op']}: the ranks restored {sorted(steps)}, not one checkpoint")
+                row["source_step"], = steps
         return self.rows
 
     def __exit__(self, *exc):

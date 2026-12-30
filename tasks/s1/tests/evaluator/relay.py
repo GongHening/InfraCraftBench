@@ -19,7 +19,7 @@ from score import InfrastructureInvalid, disk_rows, q99, repair_traffic
 from traffic import binary, canonical, sha256
 
 ROLES = (*DATA, *CONTROLS, "g1")
-CODE = "RLY-001"
+CODES = ("RLY-001",)
 GAP = 15
 
 
@@ -40,12 +40,13 @@ def storage_key(q):
     return ("obj/" if q["op"].startswith("object_") else "kv/") + base64.b64decode(q["key"]).hex()
 
 
-def paired_nonces(pair_seed, seeds):
-    """Keep one private workload per pair and authored relay trial."""
+def paired_nonces(pair_seed, plans, seeds):
+    """Keep one private workload per pair and trial."""
     if not re.fullmatch("[0-9a-f]{64}", pair_seed):
         raise ValueError("invalid ICB_PAIR_SEED")
     key = bytes.fromhex(pair_seed)
-    return {s: hmac.digest(key, f"s1:relay:{s}".encode(), "sha256")[:16].hex() for s in seeds}
+    return {f"{plan}-{seed}": hmac.digest(key, f"s1:{plan}:{seed}".encode(), "sha256")[:16].hex()
+            for plan in plans for seed in seeds}
 
 
 def mutations(seed, nonce):
@@ -176,8 +177,8 @@ def replay(chains, send, rng):
         send(read, dict(ok(len(chain)), value=replacement["value"]))
 
 
-def stopped_snapshot(cluster, stage, rows, members, already_down=()):
-    """Project a complete crash and read only independently mounted volumes."""
+def crash(cluster, stage, already_down=()):
+    """Kill every participant and discard what no volume had flushed."""
     with ThreadPoolExecutor(max_workers=len(ROLES)) as pool:
         list(pool.map(cluster.kill, [node for node in ROLES if node not in already_down]))
     for node in ROLES:
@@ -188,24 +189,33 @@ def stopped_snapshot(cluster, stage, rows, members, already_down=()):
                                ns=time.monotonic_ns(), roles=list(ROLES)))
     cluster.discard_unsynced_wal()
     (cluster.raw/"virtual-crash.json").rename(cluster.raw/f"{stage}-crash.json")
-    keys = cluster.root/"relay-keys.json"
-    write(keys, sorted(rows))
 
-    def audit(node):
-        volume = cluster.path / node
-        result = cluster.utility("python3", "/grader/fixture.py", "relay", "/states", "0", node, node,
-                                 mounts=("-v", f"{volume}:/states/{node}:ro",
-                                         "-v", f"{keys}:/relay-keys.json:ro"))
+
+def read_volumes(cluster, stage, keys, members):
+    """What each stopped member has stored under these keys, read from its volume alone."""
+    wanted = cluster.root/"record-keys.json"
+    write(wanted, sorted(keys))
+
+    def read(node):
+        result = cluster.utility("python3", "/grader/fixture.py", "records", "/states", "0", node, node,
+                                 mounts=("-v", f"{cluster.path / node}:/states/{node}:ro",
+                                         "-v", f"{wanted}:/record-keys.json:ro"))
         records = json.loads(result.stdout)
         write(cluster.raw/f"{stage}-{node}.json", records)
-        want = dict.fromkeys(rows) if node in already_down else rows
-        match(records, want, f"{stage}/{node}")
+        return records
 
     with ThreadPoolExecutor(max_workers=len(members)) as pool:
-        list(pool.map(audit, members))
+        return dict(zip(members, pool.map(read, members)))
 
 
-def restart(cluster, *, replace_gateway=False):
+def stopped_snapshot(cluster, stage, rows, members, already_down=()):
+    """Project a complete crash and compare the volumes of the members with the expected records."""
+    crash(cluster, stage, already_down)
+    for node, records in read_volumes(cluster, stage, rows, members).items():
+        match(records, dict.fromkeys(rows) if node in already_down else rows, f"{stage}/{node}")
+
+
+def restart(cluster, *, replace_gateway=False, absent=()):
     if replace_gateway:
         # Docker reopens the bind source on start. Keep the old directory inaccessible
         # to the candidate and do not reuse its WAL-number high water marks.
@@ -217,7 +227,7 @@ def restart(cluster, *, replace_gateway=False):
             disk.stable.clear()
         cluster.events.append(dict(action="fresh-gateway-volume", ns=time.monotonic_ns(), role="g1"))
     with ThreadPoolExecutor(max_workers=len(ROLES)) as pool:
-        list(pool.map(cluster.restart, ROLES))
+        list(pool.map(cluster.restart, [role for role in ROLES if role not in absent]))
 
 
 def admin(cluster, role, path, body=None, timeout=WATCHDOG):
@@ -409,6 +419,6 @@ def run(cluster, seed, launch_lock, nonce=None):
     except Exception as exc:
         result = {"invalid":repr(exc)}
         (cluster.raw/"relay-error.txt").write_text(traceback.format_exc())
-    checks = {CODE:result}
+    checks = dict.fromkeys(CODES, result)
     write(cluster.raw/"observations.json", dict(seed=seed, case=f"relay-{seed}", checks=checks))
     return checks

@@ -12,7 +12,7 @@ import time
 
 from evidence import quantile
 from model import require
-from probes import dec, enc, http, shard_of
+from probes import dec, enc, http, require_snapshot_deadline, shard_of
 from workload import schedule
 
 FIXTURES = Path("/grader/workload-fixtures")
@@ -218,25 +218,44 @@ def verify_values(preloaded, runs, final):
             require(value == writes[version], "GET value disagrees with acknowledged version")
 
 
+def snapshot_sync(events, path, start_ns, rename_ns):
+    """Find a completed sync still valid when this temporary file reaches rename."""
+    for event in reversed(events):
+        if event["errno"] or not start_ns <= event["t_ns"] < rename_ns:
+            continue
+        op = event["op"]
+        if op in ("rename", "link") and event.get("to") == path:
+            return None
+        if event["path"] != path:
+            continue
+        if op == "fsync":
+            return event
+        if op in ("write", "truncate", "create", "unlink", "rename") or (
+                op == "open" and event.get("flags", 0) & os.O_TRUNC):
+            return None
+    return None
+
+
 def snapshot_witness(snapshots, windows, events, shard_id):
     """A successful admin reply must cover a synced publication on the measured shard."""
     for snap in snapshots:
-        if snap["status"] != 200 or not any(
-                snap["start_ns"] < w["end_ns"] and snap["end_ns"] > w["start_ns"] for w in windows):
+        require_snapshot_deadline(snap)
+    for snap in snapshots:
+        if snap["status"] != 200:
             continue
-        synced = {}
         for event in events:
-            if not snap["start_ns"] <= event["t_ns"] <= snap["end_ns"] or event["errno"]:
+            if event["op"] != "rename" or event["errno"] or shard_id not in event["path"]:
                 continue
-            path = event["path"]
-            if shard_id not in path:
+            if not snap["start_ns"] <= event["t_ns"] <= snap["end_ns"]:
                 continue
-            if event["op"] == "fsync":
-                synced[path] = event
-            elif event["op"] == "rename" and path in synced:
-                if any(synced[path]["t_ns"] < w["end_ns"] and event["t_ns"] >= w["start_ns"] for w in windows):
-                    return {"fsync": synced[path], "rename": event}
-    raise AssertionError("no successful snapshot with a synced rename overlapping measured load")
+            synced = snapshot_sync(events, event["path"], snap["start_ns"], event["t_ns"])
+            # The log timestamps successful rename completion. Its preceding
+            # sync must already have completed before the 6 s invocation limit.
+            if synced is None or synced["t_ns"] > snap["start_ns"] + 6_000_000_000:
+                continue
+            if any(synced["t_ns"] < w["end_ns"] and event["t_ns"] >= w["start_ns"] for w in windows):
+                return {"fsync": synced, "rename": event}
+    raise AssertionError("no successful snapshot with a synced rename in the observation window")
 
 
 def summarize(scenario, runs):

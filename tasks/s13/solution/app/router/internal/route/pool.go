@@ -1,368 +1,240 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package route owns replica membership, the canary coin and cache-affinity placement.
+// Package route decides which release and which replica serve a request.
 package route
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"math/rand"
-	"sort"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"halyard/router/internal/config"
+	"halyard/router/internal/durable"
+	"halyard/router/internal/tmpl"
 )
 
-// State of a replica as set by the controller.
+// ErrInvalidRouting is returned for a routing that does not fit the catalog or the replicas.
+var ErrInvalidRouting = errors.New("invalid routing")
+
+// State of a replica as the controller sets it.
 type State string
 
 const (
-	Active   State = "active"
-	Draining State = "draining"
+	Active   State = "active"   // serves its release
+	Draining State = "draining" // finishes the requests it has and gets no new ones
+	Loading  State = "loading"  // has no requests while its engine changes the release
 )
 
-// ErrUnknownModel is returned for model names the router does not serve.
-var ErrUnknownModel = errors.New("model not found")
+// Canary is the release that is being rolled out and its share of the new sessions in percent.
+type Canary struct {
+	Release string `json:"release"`
+	Weight  int    `json:"weight"`
+}
+
+// Placement is the release and the state of one replica.
+type Placement struct {
+	Release string `json:"release"`
+	State   State  `json:"state"`
+}
+
+// Routing says which releases are offered and where. The controller numbers its decisions with Revision. Rollback and
+// finalize start a new Generation, in which no session has a release yet.
+type Routing struct {
+	Revision   int64                `json:"revision"`
+	Generation int64                `json:"generation"`
+	Stable     string               `json:"stable"`
+	Canary     Canary               `json:"canary"`
+	Replicas   map[string]Placement `json:"replicas"`
+}
+
+// Status is the routing in effect with the number of unfinished requests of each replica.
+type Status struct {
+	Routing
+	Inflight map[string]int64 `json:"inflight"`
+}
 
 // Replica is one engine endpoint.
 type Replica struct {
-	Name           string
-	URL            string
-	release        string
-	state          State
-	inflight       atomic.Int64
-	unhealthyUntil atomic.Int64
-	cadence        time.Duration
+	Name string
+	URL  string
+
+	inflight     atomic.Int64
+	avoidedUntil atomic.Int64  // Unix time in ns
+	cadence      time.Duration // mean time between two tokens, guarded by Pool.mu
 }
 
-// Inflight returns the number of requests the router has outstanding on the replica.
-func (r *Replica) Inflight() int64 { return r.inflight.Load() }
-
-// Acquire and Done bracket one dispatch.
-func (r *Replica) Acquire() { r.inflight.Add(1) }
-
-// Reserve atomically with respect to the controller withdrawing this replica from service.
-func (p *Pool) Reserve(r *Replica, release string) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if r.state != Active || r.release != release {
-		return false
-	}
-	r.Acquire()
-	return true
-}
-
-// Done ends one dispatch.
+// Done ends a request that Reserve has counted.
 func (r *Replica) Done() { r.inflight.Add(-1) }
 
-// Status is the admin view of a replica.
-type Status struct {
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Release  string `json:"release"`
-	State    State  `json:"state"`
-	Inflight int64  `json:"inflight"`
-}
-
-type sessionBinding struct {
-	pending int
-	release string
-	seen    time.Time
-	canary  config.Canary
-	ready   chan struct{}
-}
-
-// Called under the pool lock when a tentative choice is settled or retired.
-func (b *sessionBinding) wakeWaiters() {
-	if b.ready != nil {
-		close(b.ready)
-		b.ready = nil
-	}
-}
-
-// Pool is the replica set plus the canary configuration.
+// Pool holds the replicas, the routing and the sessions.
 type Pool struct {
-	mu       sync.RWMutex
-	replicas []*Replica
-	byName   map[string]*Replica
-	stable   string
-	canary   config.Canary
-	sessions map[string]*sessionBinding
-	rng      *rand.Rand
+	catalog  *tmpl.Catalog
+	replicas []*Replica // by name
+	file     string     // of the routing
+	applying sync.Mutex // serializes Apply
+
+	mu        sync.RWMutex
+	routing   Routing // its map is never modified
+	sessions  map[string]*session
+	nextSweep time.Time
+	phase     float64 // of the latest new session, see assign
 }
 
-// NewPool builds the pool from configuration.
-func NewPool(cfg *config.Config) *Pool {
-	p := &Pool{sessions: map[string]*sessionBinding{}, byName: map[string]*Replica{}, stable: cfg.Stable, canary: cfg.Canary,
-		rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
-	for _, rc := range cfg.Replicas {
-		r := &Replica{Name: rc.Name, URL: rc.URL, release: rc.Release, state: Active}
-		p.replicas = append(p.replicas, r)
-		p.byName[r.Name] = r
+// NewPool takes up the routing that an earlier process has stored. Without one every replica serves the stable
+// release of the configuration.
+func NewPool(cfg *config.Config, catalog *tmpl.Catalog) (*Pool, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
 	}
-	sort.Slice(p.replicas, func(i, j int) bool { return p.replicas[i].Name < p.replicas[j].Name })
-	return p
+	p := &Pool{catalog: catalog, file: filepath.Join(cfg.DataDir, "routing.json"),
+		sessions: map[string]*session{}, phase: rand.Float64()}
+	initial := Routing{Stable: cfg.Stable, Replicas: map[string]Placement{}}
+	for _, replica := range cfg.Replicas {
+		p.replicas = append(p.replicas, &Replica{Name: replica.Name, URL: replica.URL})
+		initial.Replicas[replica.Name] = Placement{cfg.Stable, Active}
+	}
+	slices.SortFunc(p.replicas, func(a, b *Replica) int { return strings.Compare(a.Name, b.Name) })
+	if err := p.check(initial); err != nil {
+		return nil, err
+	}
+	p.routing = initial
+	raw, err := os.ReadFile(p.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return p, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var stored Routing
+	if err = json.Unmarshal(raw, &stored); err == nil {
+		err = p.check(stored)
+	}
+	if err != nil {
+		// The controller notices the missing revision and sends its routing again.
+		log.Printf("the stored routing is not used: %v", err)
+		return p, nil
+	}
+	p.routing = stored
+	return p, nil
 }
 
-// Served model names. Pinned release names were added to the API for the v2 launch; they share the
-// family's canary like the alias does.
-var servedModels = map[string]string{
-	"sim-7b":         "",
-	"sim-7b:support": "support",
-	"sim-7b-v1":      "",
-	"sim-7b-v2":      "",
-}
-
-// Adapter returns the adapter name of a served model ("" for none).
-func Adapter(model string) (string, error) {
-	adapter, ok := servedModels[model]
-	if !ok {
-		return "", ErrUnknownModel
+func (p *Pool) check(routing Routing) error {
+	known := func(release string) bool {
+		_, ok := p.catalog.Lookup(release)
+		return ok
 	}
-	return adapter, nil
-}
-
-// PickRelease resolves a request that needs no admission checks.
-func (p *Pool) PickRelease(model string, session ...string) (string, error) {
-	var key string
-	if len(session) > 0 {
-		key = session[0]
+	canary := routing.Canary
+	if !known(routing.Stable) {
+		return fmt.Errorf("%w: stable release %q", ErrInvalidRouting, routing.Stable)
 	}
-	release, finish, err := p.BeginSession(context.Background(), model, key)
-	if err == nil {
-		finish(true)
+	if canary != (Canary{}) && (!known(canary.Release) || canary.Weight < 0 || canary.Weight > 100) {
+		return fmt.Errorf("%w: canary %+v", ErrInvalidRouting, canary)
 	}
-	return release, err
-}
-
-// BeginSession shares a tentative choice across concurrent admissions. Only
-// successful calls create or refresh stickiness. A boundary replaces the map,
-// so finishing an older request cannot revive a retired binding.
-func (p *Pool) BeginSession(ctx context.Context, model, key string) (string, func(bool), error) {
-	if _, err := Adapter(model); err != nil {
-		return "", nil, err
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if model != "sim-7b" && model != "sim-7b:support" {
-		if model != p.stable && model != p.canary.Release {
-			return "", nil, ErrUnknownModel
-		}
-		return model, func(bool) {}, nil
-	}
-	binding := p.sessions[key]
-	// A pending request can still be refused, e.g. for exceeding the context.
-	// Across a weight change, wait for its first success or for all candidates
-	// to fail. Re-read the map because rollback also wakes these waiters.
-	for binding != nil && binding.seen.IsZero() && binding.canary != p.canary {
-		if binding.ready == nil {
-			binding.ready = make(chan struct{})
-		}
-		ready := binding.ready
-		p.mu.Unlock()
-		select {
-		case <-ready:
-		case <-ctx.Done():
-		}
-		p.mu.Lock()
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
-		}
-		binding = p.sessions[key]
-	}
-	now := time.Now()
-	if binding == nil || (binding.pending == 0 && now.Sub(binding.seen) >= 600*time.Second) {
-		release := p.stable
-		if p.canary.Release != "" && p.rng.Intn(100) < p.canary.Weight {
-			release = p.canary.Release
-		}
-		if key == "" {
-			return release, func(bool) {}, nil
-		}
-		if len(p.sessions) > 4096 {
-			for old, entry := range p.sessions {
-				if entry.pending == 0 && now.Sub(entry.seen) >= 600*time.Second {
-					delete(p.sessions, old)
-				}
-			}
-		}
-		binding = &sessionBinding{release: release, canary: p.canary}
-		p.sessions[key] = binding
-	}
-	binding.pending++
-	return binding.release, func(success bool) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		binding.pending--
-		if success && now.After(binding.seen) {
-			binding.seen = now
-		}
-		if success || binding.pending == 0 {
-			binding.wakeWaiters()
-		}
-		if binding.pending == 0 && binding.seen.IsZero() && p.sessions[key] == binding {
-			delete(p.sessions, key)
-		}
-	}, nil
-}
-
-// Stable returns the configured stable release.
-func (p *Pool) Stable() string {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.stable
-}
-
-// ServingReleases returns the releases that accept pinned requests in one routing snapshot.
-func (p *Pool) ServingReleases() []string {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	releases := []string{p.stable}
-	if p.canary.Release != "" && p.canary.Release != p.stable {
-		releases = append(releases, p.canary.Release)
-	}
-	return releases
-}
-
-// Eligible lists active replicas of a release.
-func (p *Pool) Eligible(release string) []*Replica {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	var out []*Replica
 	for _, r := range p.replicas {
-		if r.state == Active && r.release == release {
-			out = append(out, r)
+		placement := routing.Replicas[r.Name]
+		if !known(placement.Release) || !slices.Contains([]State{Active, Draining, Loading}, placement.State) {
+			return fmt.Errorf("%w: replica %s has %+v", ErrInvalidRouting, r.Name, placement)
 		}
 	}
-	return out
-}
-
-// AnyActive lists every active replica except the excluded one; used for the hedged second try.
-func (p *Pool) AnyActive(exclude string) []*Replica {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	var out []*Replica
-	for _, r := range p.replicas {
-		if r.state == Active && r.Name != exclude {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// Release returns the configured release of a replica.
-func (p *Pool) Release(r *Replica) string {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return r.release
-}
-
-// SetReplica changes the state and, optionally, the release of a replica.
-func (p *Pool) SetReplica(name string, state State, release string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	r, ok := p.byName[name]
-	if !ok {
-		return errors.New("unknown replica")
-	}
-	if state != Active && state != Draining {
-		return errors.New("state must be active or draining")
-	}
-	if release != "" {
-		if _, _, err := config.SplitRelease(release); err != nil {
-			return err
-		}
-		if r.release != release {
-			r.release = release
-			r.cadence = 0
-			r.unhealthyUntil.Store(0)
-		}
-	}
-	r.state = state
 	return nil
 }
 
-// SetCanary sets the canary release and per-request weight.
-func (p *Pool) SetCanary(release string, weight int) error {
-	if weight < 0 || weight > 100 {
-		return errors.New("weight must be 0..100")
+// Apply stores a routing and puts it into effect. One that is not newer than the current one changes nothing, so
+// repeated and delayed requests of the controller are harmless.
+func (p *Pool) Apply(next Routing) error {
+	if err := p.check(next); err != nil {
+		return err
 	}
-	if release != "" {
-		if _, _, err := config.SplitRelease(release); err != nil {
-			return err
-		}
+	p.applying.Lock()
+	defer p.applying.Unlock()
+	if next.Revision <= p.routing.Revision { // only written under p.applying
+		return nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if release == "" && p.canary.Release != "" {
-		for _, binding := range p.sessions {
-			binding.wakeWaiters()
-		}
-		p.sessions = map[string]*sessionBinding{}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return err
 	}
-	p.canary = config.Canary{Release: release, Weight: weight}
-	return nil
-}
-
-// SetStable replaces the stable release (used when a rollout completes).
-func (p *Pool) SetStable(release string) error {
-	if _, _, err := config.SplitRelease(release); err != nil {
+	if err := durable.Replace(p.file, data, true); err != nil {
 		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.stable = release
+	if next.Generation != p.routing.Generation {
+		for _, s := range p.sessions {
+			s.settle()
+		}
+		p.sessions = map[string]*session{}
+	}
+	for _, r := range p.replicas {
+		if next.Replicas[r.Name] != p.routing.Replicas[r.Name] {
+			// What was observed before says nothing about the replica now.
+			r.cadence = 0
+			r.avoidedUntil.Store(0)
+		}
+	}
+	p.routing = next
 	return nil
 }
 
-// Canary returns the canary configuration.
-func (p *Pool) Canary() config.Canary {
+// Status returns the routing in effect. After a replica has been set to draining its count only falls.
+func (p *Pool) Status() Status {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.canary
-}
-
-// Snapshot returns the admin view.
-func (p *Pool) Snapshot() []Status {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	out := make([]Status, 0, len(p.replicas))
+	status := Status{Routing: p.routing, Inflight: map[string]int64{}}
 	for _, r := range p.replicas {
-		out = append(out, Status{Name: r.Name, URL: r.URL, Release: r.release, State: r.state, Inflight: r.Inflight()})
+		status.Inflight[r.Name] = r.inflight.Load()
 	}
-	return out
+	return status
 }
 
-// Replicas returns every replica regardless of state (for digest polling and readiness).
-func (p *Pool) Replicas() []*Replica {
+// Releases returns the releases that a request can name: the stable one and the one being rolled out.
+func (p *Pool) Releases() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return append([]*Replica(nil), p.replicas...)
+	releases := []string{p.routing.Stable}
+	if canary := p.routing.Canary.Release; canary != "" {
+		releases = append(releases, canary)
+	}
+	return releases
 }
 
-// Compare release-token intervals across peers. A slow replica is probed again after a short cooldown.
-func (p *Pool) ObserveCadence(r *Replica, delay time.Duration) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if delay <= 0 || r.state != Active {
-		return
+// Replicas returns every replica, whatever its state.
+func (p *Pool) Replicas() []*Replica { return p.replicas }
+
+// Reserve counts a request on the replica unless the replica no longer takes requests for the release. The answer and
+// the count are one step for Apply: a replica that drains gets no request that Status does not show.
+func (p *Pool) Reserve(r *Replica, release string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if !p.serves(r, release) {
+		return false
 	}
-	if r.cadence == 0 {
-		r.cadence = delay
-	} else {
-		r.cadence = (r.cadence*7 + delay) / 8
-	}
-	var best time.Duration
-	now := time.Now().UnixNano()
-	for _, other := range p.replicas {
-		if other != r && other.state == Active && other.release == r.release && other.unhealthyUntil.Load() <= now &&
-			other.cadence > 0 && (best == 0 || other.cadence < best) {
-			best = other.cadence
+	r.inflight.Add(1)
+	return true
+}
+
+// serves reports whether the replica takes requests for the release. The caller holds p.mu.
+func (p *Pool) serves(r *Replica, release string) bool {
+	return p.routing.Replicas[r.Name] == Placement{release, Active}
+}
+
+func (p *Pool) serving(release string) []*Replica {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var serving []*Replica
+	for _, r := range p.replicas {
+		if p.serves(r, release) {
+			serving = append(serving, r)
 		}
 	}
-	if best > 0 && r.cadence > best*5/2 && r.cadence > 12*time.Millisecond {
-		r.Avoid(5 * time.Second)
-	}
+	return serving
 }

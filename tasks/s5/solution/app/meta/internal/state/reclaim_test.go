@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package state
 
 import "testing"
@@ -77,5 +79,35 @@ func TestReplicaCyclesDoNotFollowCurrentLayout(t *testing.T) {
 		b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, ReclaimComplete: true})
 		b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, FragmentsReclaimed: true})
 		previous = generation
+	}
+}
+
+func TestContainersOfEveryPlanAreReferenced(t *testing.T) {
+	b := &builder{t: t, st: New()}
+	b.put("k", 1, FirstObjectID, 1)
+	fragments := []string{"c01", "c02", "", "", "", "", "c05", "c06", "c09"}
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: Encoding,
+		Stripes: []StripeSet{{Index: 0, Generation: 2, Nodes: fragments}}})
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: ECDurable})
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: ReplicasReclaimed})
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: Rehydrating})
+	restored := [][]string{{"c01", "c07", "c11"}, {"c04", "c08", "c12"}}
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: Rehydrating, RestoreReplicas: restored})
+	obj, _ := b.st.Object(FirstObjectID)
+	if !obj.HasReplica("c01", 0, 0) || !obj.HasReplica("c01", 0, 2) || !obj.HasReplica("c12", 1, 2) {
+		t.Fatal("a retired or planned replica is not referenced")
+	}
+	if obj.HasReplica("c07", 0, 0) || obj.HasReplica("c05", 0, 2) || obj.HasReplica("c01", 2, 0) {
+		t.Fatal("a replica of another cycle or chunk is referenced")
+	}
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: Replicated, Replicas: restored, Stripes: []StripeSet{}})
+	obj, _ = b.st.Object(FirstObjectID)
+	if !obj.HasFragment("c05", 0, 2, 6) || obj.HasFragment("c05", 0, 1, 6) || obj.HasFragment("c05", 0, 2, 7) {
+		t.Fatal("retired fragments are not matched by their identity")
+	}
+	b.apply(RecLayoutSet, LayoutSet{ObjectID: FirstObjectID, State: Replicated, FragmentsReclaimed: true})
+	obj, _ = b.st.Object(FirstObjectID)
+	if obj.HasFragment("c05", 0, 2, 6) || !obj.HasReplica("c01", 0, 2) {
+		t.Fatal("references did not follow the completed rollback")
 	}
 }

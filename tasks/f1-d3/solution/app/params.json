@@ -28,10 +28,7 @@
         "OVERLOADED": 8,
         "NO_SPACE": 9,
         "INTERNAL": 10,
-        "UNAVAILABLE": 11,
-        "NOT_LEADER": 12,
-        "TIMEOUT": 13,
-        "SESSION_EXPIRED": 14
+        "UNAVAILABLE": 11
       }
     },
     "observability": {

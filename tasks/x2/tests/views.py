@@ -5,7 +5,7 @@ import uuid
 
 from common import need, require
 from cluster import write_json
-from faults import disconnected
+from isolation import disconnected
 from predicates import context
 from quality import frozen_devices
 from view_checks import exact, verify

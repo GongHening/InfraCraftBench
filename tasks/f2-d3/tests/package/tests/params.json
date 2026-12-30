@@ -276,92 +276,40 @@
     }
   },
   "calibration": {
-    "warmup_s": 60,
-    "slo_drain_s": 120,
-    "slo_decision": [
-      {
-        "min_requests": 459,
-        "max_misses": 0
-      },
-      {
-        "min_requests": 662,
-        "max_misses": 1
-      },
-      {
-        "min_requests": 838,
-        "max_misses": 2
-      },
-      {
-        "min_requests": 1001,
-        "max_misses": 3
-      },
-      {
-        "min_requests": 1157,
-        "max_misses": 4
-      },
-      {
-        "min_requests": 1307,
-        "max_misses": 5
-      },
-      {
-        "min_requests": 2010,
-        "max_misses": 10
-      },
-      {
-        "min_requests": 3304,
-        "max_misses": 20
-      },
-      {
-        "min_requests": 4533,
-        "max_misses": 30
-      },
-      {
-        "min_requests": 5727,
-        "max_misses": 40
-      },
-      {
-        "min_requests": 6898,
-        "max_misses": 50
-      },
-      {
-        "min_requests": 8053,
-        "max_misses": 60
-      },
-      {
-        "min_requests": 10328,
-        "max_misses": 80
-      }
-    ],
     "ttft_mult": 6,
     "tpot_mult": 5,
     "tpot_add_ms": 5,
     "tpot_min_tokens": 16,
+    "slo_requests": 459,
+    "slo_max_tokens": 32,
+    "slo_time_scale": 0.05,
+    "slo_decision": [
+      {
+        "min_requests": 459,
+        "max_misses": 0
+      }
+    ],
     "rate_conv": 0.25,
     "ttft_add_ms": 8000,
-    "slo_window_s": 3400,
-    "conv_max_tokens": 1024,
-    "event_lag_ms": 250,
-    "event_lag_pct": 99,
     "rate_bat": 0.5,
     "bat_ttft_add_ms": 1500,
-    "bat_window_s": 1700,
     "rate_code": 0.3,
     "code_ttft_add_ms": 20000,
-    "code_window_s": 2800,
+    "event_lag_ms": 250,
+    "event_lag_pct": 99,
     "earlystop_clients": 16,
-    "earlystop_warmup_s": 30,
-    "earlystop_window_s": 300,
+    "earlystop_requests": 464,
     "earlystop_ttft_ms": 1000,
-    "c_ref_code": 4.0,
+    "fair_ttft_ms": 2000,
+    "fair_max_tokens": 128,
+    "fair_complete_ms": 30000,
+    "resume_ms": 5000,
     "over_high_rate": 5.2,
-    "over_high_s": 600,
+    "over_high_s": 8,
     "over_low_rate": 2.0,
-    "over_low_s": 300,
+    "over_low_s": 5,
     "over_complete_ms": 600000,
-    "over_goodput": 2.0,
-    "soak_s": 3600,
-    "soak_interval_s": 600,
-    "soak_min_pct": 80
+    "over_goodput": 2.0
   },
   "hidden_canary": "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"
 }

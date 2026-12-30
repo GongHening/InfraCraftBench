@@ -155,6 +155,8 @@ class GlooTrace(TraceInstance):
 class CheckpointParserTrace(TraceInstance):
     """Observe actual safetensors parser calls and their nested checkpoint opens."""
 
+    buffer_kb = 256  # A job with three faults restores up to four cohorts.
+
     def __init__(self, library, output, *, checkpoint_prefix="/shared/ckpt", pids=()):
         super().__init__(library, output)
         if re.search(r'["\s*]', checkpoint_prefix) or not checkpoint_prefix.startswith("/"):

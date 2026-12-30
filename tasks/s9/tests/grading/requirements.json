@@ -80,9 +80,10 @@
   "id": "REQ-S9-LDR-002",
   "level": "MUST",
   "section": "5.2",
-  "text": "The loader leases the root before mapping, renews at least every ttl/3 and deletes the lease on close; an unrenewed lease expires between ttl and ttl+5 s; legacy pins persist until deleted and protect like leases.",
+  "text": "The loader leases the root before mapping, renews at least every ttl/3 and deletes the lease on close; an unrenewed lease expires between ttl and ttl+5 s; legacy pins persist until deleted and protect like leases. Leases and pins survive a daemon restart, whose down time counts toward the expiry; the loader keeps trying to renew while the daemon is down.",
   "checks": [
-   "S9-LDR-002"
+   "S9-LDR-002",
+   "S9-EVC-001"
   ],
   "interfaces": [
    "loader.md",
@@ -107,7 +108,7 @@
   "id": "REQ-S9-EVC-001",
   "level": "MUST",
   "section": "5.3",
-  "text": "Never delete, rename or modify a leased, pinned, active or previous release; regular-file bytes under cache_dir stay within capacity_bytes + 4,194,304; a download that cannot fit is paused and reported blocked/NO_SPACE without evicting protected releases.",
+  "text": "Never delete, rename or modify a leased, pinned, active or previous release; regular-file bytes under cache_dir stay within capacity_bytes + 4,194,304; a download that cannot fit is paused and reported blocked/NO_SPACE without evicting protected releases. All of this holds across a daemon restart.",
   "checks": [
    "S9-EVC-001"
   ],
@@ -129,6 +130,19 @@
   ]
  },
  {
+  "id": "REQ-S9-EVC-003",
+  "level": "MUST",
+  "section": "5.3",
+  "text": "A download that no live rollout authorizes any more, also one aborted while the daemon was down, gives its space back: within 10 s after the rollback, or after the daemon's own restart if that is later, partial data and private files are deleted and the root is not listed as downloading or blocked. This precedes the eviction of a published release and any report of another download as blocked.",
+  "checks": [
+   "S9-EVC-003"
+  ],
+  "interfaces": [
+   "cache-layout.md",
+   "daemon-http.md"
+  ]
+ },
+ {
   "id": "REQ-S9-P2P-001",
   "level": "MUST",
   "section": "5.4",
@@ -144,13 +158,26 @@
   "id": "REQ-S9-P2P-002",
   "level": "MUST",
   "section": "5.4",
-  "text": "Daemons reach peers and the origin only through inventory base URLs with X-Bramble-Node; all published bytes arrive through those evaluator paths.",
+  "text": "Daemons reach peers and the origin only through inventory base URLs with X-Bramble-Node; all published bytes arrived through those evaluator paths, for this release or an earlier one.",
   "checks": [
    "S9-P2P-001",
    "S9-EGR-001"
   ],
   "interfaces": [
    "deploy.md",
+   "daemon-http.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-REU-001",
+  "level": "MUST",
+  "section": "5.4",
+  "text": "Never fetch a chunk of which the node holds an intact copy in a published release under any name or offset; fetch a chunk that occurs several times in a release once; verify local bytes before publishing or serving them, refetch only a damaged chunk and serve any intact copy.",
+  "checks": [
+   "S9-REU-001"
+  ],
+  "interfaces": [
+   "cache-layout.md",
    "daemon-http.md"
   ]
  },
@@ -197,7 +224,7 @@
   "id": "REQ-S9-ROL-001",
   "level": "MUST",
   "section": "5.4",
-  "text": "Every plan must complete with all 24 nodes published and active on the pinned release. Compare each plan's elapsed time from the controller 201, observed once with one fixed seed, with the reference.",
+  "text": "Every plan must complete with all 24 nodes published and active on the pinned release. Compare each plan's elapsed time from the controller 201, observed once, with the reference.",
   "checks": [
    "S9-ROL-001"
   ],
@@ -233,7 +260,7 @@
   "id": "REQ-S9-INT-001",
   "level": "MUST",
   "section": "5.4",
-  "text": "Every received chunk is verified before it is stored as verified, served or published; after a corrupt body from a peer the daemon sends it no request later than 2 s after that response for at least 300 s, refetches elsewhere and never serves failed bytes.",
+  "text": "Every received chunk is verified before it is stored as verified, served or published; after a corrupt body from a peer the daemon sends it no request later than 2 s after that response for at least 300 s, also across a daemon restart, refetches elsewhere and never serves failed bytes.",
   "checks": [
    "S9-INT-001",
    "S9-INT-002"
@@ -247,7 +274,7 @@
   "id": "REQ-S9-RES-001",
   "level": "MUST",
   "section": "5.4",
-  "text": "After restart the daemon resumes autonomously. Measure readiness and time to the next required transfer. Fsync newly verified data at least once per 12,582,912 bytes received. Ingress per rollout (interface counters in the 24-node topology) is limited to 1.25 x total_bytes + 4 chunks, or 2.0 x total_bytes after power loss.",
+  "text": "After restart the daemon resumes autonomously. Measure readiness and time to the next required transfer. Fsync newly verified data at least once per 12,582,912 bytes received. Ingress per rollout (interface counters in the 24-node topology) is limited to 1.25 x total_bytes + 4 chunks, or 2.0 x total_bytes after power loss, bodies corrupted by the evaluator aside.",
   "checks": [
    "S9-RES-001",
    "S9-CRS-001"
@@ -260,7 +287,7 @@
   "id": "REQ-S9-RES-002",
   "level": "MUST",
   "section": "5.4",
-  "text": "After any kill or power loss a release is reported published or served only if its directory is complete and matches the manifest; incomplete data is discarded or re-verified.",
+  "text": "After any kill or power loss a release is reported published or served only if its directory is complete and matches the manifest; incomplete data is discarded or re-verified. As long as the files of a release are undamaged, its reported publication and activation survive every later kill or power loss without fetching a chunk again.",
   "checks": [
    "S9-RES-001",
    "S9-CRS-001"
@@ -319,6 +346,32 @@
   ]
  },
  {
+  "id": "REQ-S9-CTL-001",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "Everything the controller has acknowledged survives SIGKILL and restart on the same state_dir: rollouts with id, labels, root, policy, previous_root and terminal state, accepted canary reports, aborts and unhealthy reports. A restart neither shortens a soak nor reuses an id. From its first answer the controller accepts at most one non-terminal rollout per model, and its previous_root names every node's active root.",
+  "checks": [
+   "S9-CTL-001"
+  ],
+  "interfaces": [
+   "controller-http.md",
+   "deploy.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-CTL-002",
+  "level": "MUST",
+  "section": "5.5",
+  "text": "While the controller is down daemons keep serving engines and peers and start nothing unauthorized; after its restart an interrupted rollout ends without operator action, within EGR-001 and RTY-002 over the whole rollout and without fetching a held chunk again.",
+  "checks": [
+   "S9-CTL-002"
+  ],
+  "interfaces": [
+   "controller-http.md",
+   "daemon-http.md"
+  ]
+ },
+ {
   "id": "REQ-S9-ALS-001",
   "level": "MUST",
   "section": "5.5",
@@ -354,6 +407,18 @@
   "text": "Deliver all rollout and blacklist events of events.md. Retry failures with identical bodies and stable unique event_id. Measure delivery and retry timing against the reference.",
   "checks": [
    "S9-EVT-001"
+  ],
+  "interfaces": [
+   "events.md"
+  ]
+ },
+ {
+  "id": "REQ-S9-EVT-003",
+  "level": "MUST",
+  "section": "5.6",
+  "text": "A controller SIGKILL loses no event whose trigger was acknowledged or shown; an attempted event keeps event_id and exact body; each trigger causes one event across controller processes.",
+  "checks": [
+   "S9-EVT-003"
   ],
   "interfaces": [
    "events.md"

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -48,12 +49,14 @@ def upstream(body, plan=PLAN):
 
 
 class TrainingWatchdogTests(unittest.TestCase):
-    def test_only_all_rank_progress_extends_the_stall_deadline(self):
-        for rank_count, expected_timeout in ((1, 300), (2, 400)):
-            with self.subTest(rank_count=rank_count), tempfile.TemporaryDirectory() as tmp:
+    def test_only_all_rank_progress_and_the_end_of_the_outage_extend_the_stall_deadline(self):
+        outage = ["freeze", "coord_kill"]
+        for rank_count, limit, expected_timeout, faults in ((1, 1000, 300, outage), (2, 1000, 400, outage),
+                                                            (1, 240, 600, [*outage, "thaw", "coord_start"])):
+            with self.subTest(rank_count=rank_count, limit=limit), tempfile.TemporaryDirectory() as tmp:
                 topology = SimpleNamespace(ips={"trainer-0": "127.0.0.1"}, run_file=Mock(), ssh_cmd=Mock())
                 spec = dict(id="watchdog", kind="revision", job={"name": "watchdog"}, timeout_s=10800,
-                            faults=[], params={"thaw_step": 9}, segments=[dict(
+                            faults=[], params=dict(thaw_step=9, outage_limit_s=limit), segments=[dict(
                                 world_size=2, attempt="a1", stop=dict(kind="after_step", step=9, action="kill_all"))])
                 runner = CaseRunner(topology, Path(tmp), spec, threading.Event())
                 runner.up = Mock()
@@ -80,6 +83,7 @@ class TrainingWatchdogTests(unittest.TestCase):
                     with self.assertRaisesRegex(TimeoutError, "no all-rank training progress"):
                         runner.training()
                 self.assertEqual(clock.now, expected_timeout)
+                self.assertEqual([call.args[0]["action"] for call in runner.fault.call_args_list], faults)
                 child.kill.assert_called()
 
 
@@ -145,6 +149,34 @@ class WorkerTests(unittest.TestCase):
         # A handler records its request after the reply, so two rows can be stored in either order.
         rows = sorted(case.obs.rows["proxy"], key=lambda r: r["start_ns"])
         self.assertEqual([(r["impairment"], r["records"]) for r in rows], [("previous_plan", 0), (None, 1), (None, 0)])
+
+    def test_a_stale_frame_that_nobody_waits_for_is_sent_again(self):
+        case, request = self.relay("revision")
+        top = self.topology
+        top.pids = {"trainer-0": os.getpid()}
+        top.socket_inodes = Topology.socket_inodes.__get__(top)
+        old = "b" * 64
+        asked, left = threading.Event(), threading.Event()
+
+        def worker(address, method, path, timeout):
+            asked.set()
+            left.wait(5)
+            return upstream(frame(token=1), old) if "plan=" + old in path else upstream(frame())
+
+        self.worker.side_effect = worker
+        with socket.create_connection(case.proxy.servers[0].server_address, timeout=5) as conn:
+            conn.sendall(f"GET {PATH} HTTP/1.0\r\n\r\n".encode())
+            self.assertTrue(asked.wait(5))
+        left.set()
+        deadline = time.monotonic() + 5
+        while not case.obs.rows["proxy"] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(request(PATH)[1]["x-wren-plan"], old)
+        self.assertEqual(request(PATH)[1]["x-wren-plan"], PLAN)
+        case.proxy.close()
+        rows = sorted(case.obs.rows["proxy"], key=lambda r: r["start_ns"])
+        self.assertEqual([(r["impairment"], r["complete"], r["records"]) for r in rows],
+                         [("previous_plan", False, 0), ("previous_plan", True, 0), (None, True, 1)])
 
     def test_kill_between_tcp_table_and_fd_scan(self):
         case, _ = self.relay("restart")
@@ -402,6 +434,49 @@ s.recv(1)
                     coordinator_restart(ctx, self.seed)
             with patch.dict(rows[-1], body="# TYPE restarts_total counter\nrestarts_total 0\n"), self.assertRaises(Failure):
                 coordinator_restart(ctx, self.seed)
+
+    def test_responses_count_only_for_a_client_that_still_waits(self):
+        case, request = self.relay("starvation")
+        top = self.topology
+        top.pids = {"trainer-0": os.getpid()}
+        top.socket_inodes = Topology.socket_inodes.__get__(top)
+        case.fault(dict(action="slow_path_on", nodes=["data-1"], hold_s=60))
+        self.assertEqual(request(PATH)[2], frame())
+        delay = dict(reset_permille=0, truncate_permille=0, delay_permille=1000, delay_s=.4)
+        for effect in ("slow_path", "delay"):
+            if effect == "delay":
+                case.fault(dict(action="slow_path_off", nodes=["data-0"]))
+                case.proxy.impairments = delay
+            else:
+                case.fault(dict(action="slow_path_on", nodes=["data-0"], hold_s=.4))
+            started = time.monotonic()
+            self.assertEqual(request(PATH)[2], frame())
+            self.assertGreaterEqual(time.monotonic() - started, .4)
+            self.worker.return_value = (200, {}, b"ok")
+            started = time.monotonic()
+            self.assertEqual(request("/healthz")[0], 200)
+            self.assertLess(time.monotonic() - started, .4)
+            forwarded = threading.Event()
+            self.worker.side_effect = lambda *args, **kw: (forwarded.set(), upstream(frame()))[1]
+            with socket.create_connection(case.proxy.servers[0].server_address, timeout=5) as conn:
+                conn.sendall(f"GET {PATH} HTTP/1.0\r\n\r\n".encode())
+                self.assertTrue(forwarded.wait(5))
+            self.worker.side_effect = None
+            self.worker.return_value = upstream(frame())
+        # Without any fault, the worker itself answers after the trainer has left.
+        case.proxy.impairments = None
+        asked, left = threading.Event(), threading.Event()
+        self.worker.side_effect = lambda *args, **kw: (asked.set(), left.wait(5), upstream(frame()))[2]
+        with socket.create_connection(case.proxy.servers[0].server_address, timeout=5) as conn:
+            conn.sendall(f"GET {PATH} HTTP/1.0\r\n\r\n".encode())
+            self.assertTrue(asked.wait(5))
+        left.set()
+        case.proxy.close()
+        rows = sorted(case.obs.rows["proxy"], key=lambda r: r["start_ns"])
+        self.assertEqual([(r["impairment"], r["status"], r["complete"], r["records"]) for r in rows], [
+            (None, 200, True, 1), ("slow_path", 200, True, 1), ("slow_path", 200, False, 0),
+            ("delay", 200, True, 1), ("delay", 200, False, 0), (None, 200, False, 0)])
+        self.assertEqual(case.obs.errors, [])
 
     def test_transport_health_then_faults_and_exact_trajectory(self):
         case, request = self.relay("transport")

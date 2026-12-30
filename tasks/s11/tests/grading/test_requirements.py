@@ -1,10 +1,11 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Synthetic checks of placement exemptions, billing, serving-config and deployment rules."""
+"""Synthetic checks of placement exemptions, sampling, faults, billing, serving-config and deployment rules."""
 import base64
 import copy
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import evidence
 import predicates
@@ -56,6 +57,190 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.selected(puts=[(45001.0, 45010.0, {"version": 3})]), 1)
 
 
+class Sampling(unittest.TestCase):
+    """Each call gives its body and the seeds of its sequences on the devices n1, n2, ..."""
+
+    def check(self, *calls):
+        rows = {i: [("n%d" % n, {"seed": seed, "temperature_bits": predicates.f32_bits(body["temperature"]),
+                                 "top_p_bits": predicates.f32_bits(1.0), "lora_release_id": "0"})
+                    for n, seed in enumerate(seeds, 1)] for i, (body, *seeds) in enumerate(calls)}
+        view = SimpleNamespace(devices={}, valid_calls=lambda: [{"id": i, "body": body} for i, (body, *_) in enumerate(calls)],
+                               sequences=rows.get)
+        return predicates.sampling_identity(view)
+
+    def test_one_drawn_seed_follows_the_request(self):
+        sampled, greedy = {"temperature": 0.9}, {"temperature": 0}
+        result = self.check((sampled, "7", "7", "7"), (sampled, "8", "8"), (greedy, "0", "0"), (greedy, "0"),
+                            ({"temperature": 0.9, "seed": -1}, str(2 ** 64 - 1)))
+        self.assertEqual(result, {"requests": 5, "drawn_seeds": 2})
+
+    def test_seed_that_a_device_drew_for_itself(self):
+        for body in ({"temperature": 0.9}, {"temperature": 0}, {"temperature": 0.9, "seed": None}):
+            with self.assertRaisesRegex(evidence.Violation, "different seeds"):
+                self.check((body, "7", "8"))
+
+    def test_constant_instead_of_a_drawn_seed(self):
+        with self.assertRaisesRegex(evidence.Violation, "same drawn seed"):
+            self.check(({"temperature": 0.9}, "0", "0"), ({"temperature": 0.9}, "0"))
+
+
+def event(at, document):
+    data = document if isinstance(document, str) else json.dumps(document)
+    return {"at_ms": at, "data_b64": base64.b64encode(f"data: {data}\n\n".encode()).decode()}
+
+
+def stream(name, sent, times, *, missing=0):
+    """A stream with one content chunk at each time. With missing > 0 it broke off that many tokens early."""
+    choice = {"index": 0, "delta": {"content": "x"}, "finish_reason": None}
+    finish = {"index": 0, "delta": {}, "finish_reason": "length"}
+    chunks = [event(at, {"choices": [choice]}) for at in times]
+    ended = times[-1] + (400 if missing else 1)
+    if missing:
+        chunks.append(event(ended, {"error": {"code": "stream_interrupted"}}))
+    else:
+        chunks += [event(ended, {"choices": [finish]}), event(ended, "[DONE]")]
+    expected = len(times) + missing
+    return {"id": name, "phase": "p", "sent_ms": sent, "ended_ms": ended, "client_close_ms": None, "status": 200,
+            "response_headers": {"content-type": "text/event-stream"}, "chunks": chunks, "body": {"stream": True},
+            "oracle": {"prompt_tokens": 1100, "token_ids": [8] * expected, "token_events": ["x"] * expected,
+                       "finish_reason": "length"}}
+
+
+def fault(kind, target, at, **change):
+    return dict({"id": f"{target}:{at}", "kind": kind, "target": target, "start_ms": at, "end_ms": None,
+                 "ready_ms": at + 500, "first_effect_ms": at, "effects": 1,
+                 "pid": 42 if kind == "ENGINE_KILL" else None, "follows": None}, **change)
+
+
+class Faults(unittest.TestCase):
+    def setUp(self):
+        self.calls, self.faults = {}, []
+        self.devices = {node: {"node": node, "uid": "uid-" + node, "tags": {}, "releases": {}, "sequences": [],
+                               "steps": [], "entries": [], "tokens": [], "xfers": [], "stats": [], "loaded": []}
+                        for node in evidence.ENGINE_NODES}
+
+    def add(self, *calls):
+        self.calls.update((call["id"], call) for call in calls)
+
+    def work(self, node, tag, opened, closed, *produced):
+        """A sequence of the tag on the node and the times of its tokens."""
+        device = self.devices[node]
+        seq = len(device["sequences"]) + 1
+        tag_id = next((int(k) for k, v in device["tags"].items() if v == tag), len(device["tags"]))
+        device["tags"][str(tag_id)] = tag
+        device["sequences"].append({"seq": seq, "tag_id": tag_id, "opened_ms": opened, "closed_ms": closed})
+        device["tokens"] += [{"seq": seq, "pos_last": 1099, "token": 8, "produced_ms": at} for at in produced]
+
+    def judge(self, name):
+        config = {"version": 2, "mode": "disaggregated", "state": "applied",
+                  "devices": [{"node": node, "role": role} for node, role in ROLES.items()]}
+        ops = [capture(config, method="GET", sent_ms=0.0, ended_ms=1.0)]
+        run = {"plan": "fault-recovery", "seed": evidence.SEEDS[0], "calls": list(self.calls.values()), "config_ops": ops,
+               "devices": list(self.devices.values()), "faults": self.faults, "capture_end_ms": 900000.0}
+        return getattr(predicates, name)(timeline.RunView(run))
+
+
+class DecodeFailures(Faults):
+    """n2 fails at 1000. Of its four streams three resume on n1, which fails at 1500, and one on n3. n4 is
+    killed at 40000 with three streams."""
+
+    def setUp(self):
+        super().setUp()
+        self.faults += [fault("DEVICE_ERROR", "n2", 1000.0), fault("DEVICE_ERROR", "n1", 1500.0, follows="n2:1000.0"),
+                        fault("ENGINE_KILL", "n4", 40000.0)]
+        for name in ("a0", "a1", "a2", "a3"):
+            self.work("n2", name, 100.0, 1000.0, 900.0)
+        for name in ("a0", "a1", "a2"):
+            self.add(stream(name, 10.0, [901.0, 1201.0, 1801.0]))
+            self.work("n1", name, 1100.0, 1500.0, 1200.0)
+            self.work("n3", name, 1600.0, 1810.0, 1800.0)
+        self.add(stream("a3", 10.0, [901.0, 1251.0]), stream("later", 20000.0, [20100.0]))
+        self.work("n3", "a3", 1100.0, 1260.0, 1250.0)
+        for name in ("k0", "k1", "k2"):
+            self.add(stream(name, 39000.0, [39901.0, 40301.0]))
+            # The Step that was in flight when the process died still ends on the device.
+            self.work("n4", name, 39100.0, 40005.0, 39900.0, 40003.0)
+            self.work("n3", name, 40100.0, 40400.0, 40300.0)
+
+    def test_streams_continue_after_each_failure(self):
+        result = self.judge("decode_failure")
+        self.assertEqual([row["streams"] for row in result["faults"]], [4, 3])
+        self.assertEqual(result["decode_resume_max_ms"], 301.0)
+        result = self.judge("repeated_failure")
+        self.assertEqual((result["second"], result["role"], result["interrupted"], result["interrupted_twice"]),
+                         ("n1", "prefill", 4, 3))
+
+    def test_single_failover_is_not_enough(self):
+        self.add(stream("a0", 10.0, [901.0, 1201.0], missing=1))  # ends at 1601
+        self.judge("decode_failure")
+        with self.assertRaisesRegex(evidence.Violation, "a0"):
+            self.judge("repeated_failure")
+
+    def test_token_repeated_or_lost_by_the_second_takeover(self):
+        for times in ([901.0, 1201.0, 1801.0, 1802.0], [901.0, 1201.0]):
+            call = stream("a0", 10.0, times)
+            call["oracle"].update(token_ids=[8] * 3, token_events=["x"] * 3)
+            self.add(call)
+            self.judge("decode_failure")
+            with self.assertRaisesRegex(evidence.Violation, "a0: [24] content chunks for 3 tokens"):
+                self.judge("repeated_failure")
+
+    def test_request_that_no_failed_device_held(self):
+        self.add(stream("later", 20000.0, [20100.0], missing=3))
+        for name in ("decode_failure", "repeated_failure"):
+            with self.assertRaisesRegex(evidence.Violation, "later"):
+                self.judge(name)
+
+    def test_stream_that_waits_for_its_failed_device(self):
+        self.devices["n3"]["tokens"] = [row for row in self.devices["n3"]["tokens"] if row["produced_ms"] != 1250.0]
+        self.work("n2", "a3", 1050.0, 1260.0, 1250.0)
+        with self.assertRaisesRegex(evidence.Violation, "a3: continued on the failed device n2"):
+            self.judge("decode_failure")
+
+    def test_without_a_second_failure(self):
+        del self.faults[1]
+        with self.assertRaises(evidence.Missing):
+            self.judge("repeated_failure")
+        for node in ("n1", "n3"):
+            self.devices[node]["tokens"].clear()
+        with self.assertRaisesRegex(evidence.Violation, "no interrupted stream resumed"):
+            self.judge("repeated_failure")
+
+
+class FaultWindows(Faults):
+    """Every request in a fault window counts, also one that no failed device or link has touched."""
+
+    def judge(self, name):
+        with patch.object(predicates, "_placement_after", return_value=10):
+            return super().judge(name)
+
+    def lose_one(self, name, at):
+        self.add(stream("lost", at, [at + 100.0], missing=1))
+        with self.assertRaisesRegex(evidence.Violation, "lost"):
+            self.judge(name)
+
+    def spare_one(self, name, at):
+        self.add(stream("lost", at, [at + 100.0], missing=1))
+        self.judge(name)
+
+    def test_link(self):
+        self.faults += [fault("LINK_DOWN", "n1", 1000.0, end_ms=31000.0), fault("LINK_DOWN", "n2", 90000.0, end_ms=120000.0)]
+        for start in (1000.0, 90000.0):
+            self.add(*(stream(f"{start}-{i}", start + 1000 * i, [start + 1000 * i + 50]) for i in range(20)))
+        self.assertEqual([row["requests"] for row in self.judge("link_down")["faults"]], [20, 20])
+        self.lose_one("link_down", 40000.0)
+        self.spare_one("link_down", 42000.0)
+
+    def test_prefill_device(self):
+        self.faults += [fault("DEVICE_ERROR", "n1", 1000.0), fault("ENGINE_KILL", "n1", 100000.0)]
+        for start in (1000.0, 100000.0):
+            self.add(*(stream(f"{start}-{i}", start + 1000 * i, [start + 1000 * i + 50]) for i in range(20)))
+        self.judge("prefill_failure")
+        self.lose_one("prefill_failure", 60000.0)
+        self.lose_one("prefill_failure", 185000.0)
+        self.spare_one("prefill_failure", 62000.0)
+
+
 class Billing(unittest.TestCase):
     K = 5
 
@@ -83,7 +268,7 @@ class Billing(unittest.TestCase):
                  "reports": [capture(document, tenant="acme", **{"from": 0, "to": 100})]}
         view = SimpleNamespace(run={"usage": usage}, calls=self.calls, parsed=self.parsed, end_of=lambda call: 0.0,
                                produced=lambda name: self.produced[name])
-        return predicates.billing(None, view)
+        return predicates.billing(view)
 
     def cut(self, i, *, received, billed, outcome, closed=None, error=None):
         self.calls[i]["client_close_ms"] = closed
@@ -157,7 +342,7 @@ class ServingConfig(unittest.TestCase):
 
     def check(self, ops):
         run = {"plan": "ratio", "seed": evidence.SEEDS[0], "calls": [], "devices": [], "faults": [], "config_ops": ops}
-        return predicates.config_api(None, timeline.RunView(run))
+        return predicates.config_api(timeline.RunView(run))
 
     def test_conforming_exchange(self):
         self.assertEqual(self.check(self.ops())["accepted"], 3)
@@ -181,10 +366,10 @@ class ServingConfig(unittest.TestCase):
             view = SimpleNamespace(run={"quiesce": [point]}, devices={
                 n: SimpleNamespace(model_loaded_at=lambda t: True) for n in evidence.ENGINE_NODES})
             if passes:
-                predicates.config_view(None, view)
+                predicates.config_view(view)
             else:
                 with self.assertRaisesRegex(evidence.Violation, "pool sizes"):
-                    predicates.config_view(None, view)
+                    predicates.config_view(view)
 
 
 class Operations(unittest.TestCase):
@@ -196,7 +381,7 @@ class Operations(unittest.TestCase):
                      "down": {"exits": [0, 0], "status_exit": 1, "running": []}}, **change)
 
     def check(self, deployment, plan="ratio"):
-        return predicates.operations(None, SimpleNamespace(plan=plan, run={"deployment": deployment}))
+        return predicates.operations(SimpleNamespace(plan=plan, run={"deployment": deployment}))
 
     def test_conforming_deployment(self):
         self.assertEqual(self.check(self.deployment(extra='<testcase name="mine"/>'))["selftest_cases"], 11)

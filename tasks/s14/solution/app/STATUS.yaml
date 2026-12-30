@@ -1,0 +1,168 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Evidence names the code and the tests that support a claim. The probabilities are estimates.
+task: S14
+claims:
+- req: REQ-S14-OPS-001
+  status: done
+  p_pass: 0.9
+  evidence: ["build.sh", "deploy.sh", "lanternfish/deploy/deploy.py"]
+- req: REQ-S14-REG-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/proxy.go", "lanternfish/gateway/proxy_test.go", "tests/public_test.py"]
+- req: REQ-S14-OUT-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/sched.rs", "lanternfish/gateway/proxy.go"]
+- req: REQ-S14-OUT-002
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/gateway/proxy.go", "lanternfish/gateway/dispatch_test.go"]
+- req: REQ-S14-CACHE-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-CACHE-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/cache.rs"]
+- req: REQ-S14-ID-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/main.rs", "lanternfish/engine/src/policy.rs", "lanternfish/control/store.py", "tests/test_units.py", "lanternfish/gateway/auth_test.go"]
+- req: REQ-S14-SHR-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/sched.rs", "lanternfish/gateway/proxy.go"]
+- req: REQ-S14-SHR-002
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/gateway/prompts.go", "lanternfish/gateway/leases.go", "lanternfish/gateway/leases_test.go", "lanternfish/engine/src/policy.rs"]
+- req: REQ-S14-SHR-003
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/control/store.py", "lanternfish/engine/src/sched.rs", "tests/test_units.py"]
+- req: REQ-S14-SHR-004
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/policy.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-SNP-001
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/control/store.py", "lanternfish/gateway/proxy.go", "lanternfish/gateway/leases_test.go", "lanternfish/billing/rating.py", "tests/test_units.py"]
+- req: REQ-S14-TIM-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-TIM-002
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs", "lanternfish/gateway/route.go"]
+- req: REQ-S14-TIM-003
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/policy.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-HIT-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/gateway/route.go", "lanternfish/gateway/route_test.go"]
+- req: REQ-S14-HIT-002
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/sched.rs", "lanternfish/gateway/proxy.go", "lanternfish/gateway/route.go"]
+- req: REQ-S14-EVC-001
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-EVC-002
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-EVC-003
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/engine/src/queue.rs", "lanternfish/engine/src/sched.rs", "lanternfish/gateway/dispatch_test.go"]
+- req: REQ-S14-EVC-004
+  status: done
+  p_pass: 0.85
+  evidence: ["lanternfish/engine/src/policy.rs", "lanternfish/engine/src/cache.rs", "lanternfish/engine/src/sched.rs", "lanternfish/control/store.py", "tests/test_units.py"]
+- req: REQ-S14-EVC-005
+  status: done
+  p_pass: 0.85
+  evidence: ["lanternfish/engine/src/queue.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-REV-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/auth.go", "lanternfish/gateway/leases.go", "lanternfish/gateway/auth_test.go", "lanternfish/gateway/leases_test.go"]
+- req: REQ-S14-REV-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/auth.go", "lanternfish/gateway/leases.go", "lanternfish/gateway/leases_test.go"]
+- req: REQ-S14-REV-003
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/gateway/leases.go", "lanternfish/gateway/leases_test.go"]
+- req: REQ-S14-REV-004
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/proxy.go", "lanternfish/gateway/dispatch_test.go", "lanternfish/sdk/python/lanternfish.py", "lanternfish/sdk/typescript/src/client.ts"]
+- req: REQ-S14-REV-005
+  status: done
+  p_pass: 0.9
+  evidence: ["lanternfish/gateway/leases.go"]
+- req: REQ-S14-BIL-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/billing/rating.py", "lanternfish/billing/ledger.py", "lanternfish/billing/export.py", "tests/test_units.py"]
+- req: REQ-S14-BIL-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/billing/ledger.py", "lanternfish/gateway/usage.go", "tests/test_units.py"]
+- req: REQ-S14-BIL-003
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/usage.go"]
+- req: REQ-S14-AUD-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/billing/ledger.py", "tests/test_units.py"]
+- req: REQ-S14-AUD-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/billing/ledger.py"]
+- req: REQ-S14-BIL-004
+  status: done
+  p_pass: 0.85
+  evidence: ["lanternfish/gateway/outbox.go", "lanternfish/gateway/outbox_test.go", "lanternfish/gateway/dispatch_test.go", "lanternfish/billing/ledger.py", "tests/test_units.py"]
+- req: REQ-S14-OBS-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/gateway/metrics.go", "lanternfish/engine/src/metrics.rs", "lanternfish/billing/service.py", "lanternfish/control/keyd.py"]
+- req: REQ-S14-OBS-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/engine/src/metrics.rs", "lanternfish/engine/src/sched.rs"]
+- req: REQ-S14-OBS-003
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/control/keyd.py", "lanternfish/billing/service.py", "lanternfish/engine/src/main.rs", "lanternfish/gateway/main.go"]
+- req: REQ-S14-SDK-001
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/sdk/python/lanternfish.py", "lanternfish/sdk/typescript/src/client.ts", "tests/test_units.py", "lanternfish/sdk/typescript/test/client.test.ts"]
+- req: REQ-S14-SDK-002
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/sdk/python/lanternfish.py", "lanternfish/sdk/typescript/src/client.ts"]
+- req: REQ-S14-SDK-003
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/sdk/python/testee.py", "lanternfish/sdk/typescript/src/client.ts", "lanternfish/sdk/typescript/src/testee.ts"]
+- req: REQ-S14-SDK-004
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/sdk/python/lanternfish.py", "lanternfish/sdk/typescript/src/client.ts"]
+- req: REQ-S14-SDK-005
+  status: done
+  p_pass: 0.95
+  evidence: ["lanternfish/sdk/python/testee.py", "lanternfish/sdk/typescript/src/testee.ts"]

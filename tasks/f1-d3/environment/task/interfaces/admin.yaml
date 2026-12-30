@@ -46,8 +46,8 @@ paths:
         mean that an earlier request of yours started the snapshot; the grader retries. A completed
         snapshot increases the snapshots counter by 1, and the counter has already increased when the 200
         is returned. Every request is answered within 120 s, and a client that repeats the request after
-        each 409 gets a 200 within 120 s. Under the load of REQ-F1-SNP-002, at least one request is
-        answered with 200 before the measurement window ends.
+        each 409 gets a 200 within 120 s, if the data volume has room for the snapshot. Under the load of
+        REQ-F1-SNP-002, at least one request is answered with 200 before the measurement window ends.
       responses:
         "200":
           description: snapshot persisted
@@ -55,6 +55,10 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/SnapshotResult"}
         "409": {description: a snapshot is already in progress}
+        "5XX":
+          description: >-
+            the snapshot could not be persisted because the data volume has no room for it: the snapshots
+            counter and snapshot_index have not changed, and the server keeps running (REQ-F1-SNP-006)
 components:
   schemas:
     Stats:

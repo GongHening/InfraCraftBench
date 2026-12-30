@@ -1,7 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 // Juniper checkpoint transport v0. Local POSIX shared memory -> TCP -> disk + BlobStore.
-// This service acknowledges durable files. Directory existence was historically
-// treated as a checkpoint commit by the controller; there is no transaction here.
+// The service acknowledges a file after both writes.
 #include <arpa/inet.h>
 #include <algorithm>
 #include <cerrno>
@@ -98,7 +97,6 @@ void serve_file(int connection) {
     auto r = request(connection);
     fs::path root = env("IDD_CKPT_ROOT", "/shared/ckpt"), target = root / r.key;
     fs::create_directories(target.parent_path());
-    // Legacy in-place writes are intentionally visible before the final fsync.
     FD output(open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
     std::vector<char> buffer(1024 * 1024);
     for (uint64_t offset = 0; offset < r.bytes;) {

@@ -62,7 +62,7 @@ def warmup(r, label, paths):
             info["warmup"] = {"nodes": nodes, "end": r.clock.now()}
             if all(v["published"] and v["active"].get("root") == rel.root for v in nodes.values()):
                 return True
-        time.sleep(0.2)
+        time.sleep(0.05)
     if info.get("warmup"):
         for node, sample in info["warmup"]["nodes"].items():
             if not sample["published"] or ("http_error" not in sample["active"]
@@ -162,10 +162,10 @@ def plan_shared_root(r):
                     r.fatal(f"shared-root {phase}: {key} reached {state}")
                     return False
             if phase == "rollback" and row["status"]["A"].get("state") != "rolled_back":
-                time.sleep(0.2)
+                time.sleep(0.05)
                 continue
             if phase == "bulk" and row["status"]["B"].get("state") != "completed":
-                time.sleep(0.2)
+                time.sleep(0.05)
                 continue
             ready = True
             for n, active in row["nodes"].items():
@@ -184,7 +184,7 @@ def plan_shared_root(r):
             if ready:
                 row["files"] = {n: identity(p["paths"][n]["A"]) for n in c.ids}
                 return True
-            time.sleep(0.2)
+            time.sleep(0.05)
         # A terminal claim contradicted by a successful independent read
         # is still a functional failure, even if the phase cannot advance.
         for key, doc in row["status"].items():
@@ -204,16 +204,15 @@ def plan_shared_root(r):
         live[key] = r.begin(key, {"canary": canaries[key], "soak_seconds": 3})
         if r.obs["fatal"]:
             return
-        if key == "A" and r.seed & 2:  # alternate warm reuse and concurrent cold fetches
-            if not wait("first"):
-                return
+        if key == "A" and not wait("first"):  # B then finds R published on one of its canaries
+            return
     if not wait("overlap"):
         return
     for key in ("A", "B"):
         for active in (True, False):
             p["loads"][f"overlap-{key}-{active}"] = r.load(both, key, shared.root, active=active)
 
-    p["kill"] = dict(c.kill_node(both), node=both)
+    p["kill"] = dict(c.kill(both), node=both)
     if not p["kill"]["listener_down"]:
         return r.fatal(f"{both}: the pid file does not name the process owning the node listener")
     abort = live["A"]["abort"] = {"t_send": r.clock.now()}
@@ -221,7 +220,7 @@ def plan_shared_root(r):
     abort.update(t_ack=r.clock.now(), status=status, body=as_json(raw))
     sample("down")
     time.sleep(max(0.0, abort["t_ack"] + 5 - r.clock.now()))
-    p["restart"] = dict(c.start_node(both), node=both)
+    p["restart"] = dict(c.start(both), node=both)
     if status != 202 or p["restart"]["t_ready"] is None:
         return r.fatal("shared-root abort rejected or overlap daemon did not restart")
     if not wait("rollback"):

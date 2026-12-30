@@ -28,6 +28,19 @@ class SurveyTests(unittest.TestCase):
         self.body = {"items": [self.item]}
         self.done = threading.Event()
 
+    def publish(self):
+        stage = self.root / "staging"
+        stage.mkdir()
+        records = []
+        for name in ckpt.SHARDS:
+            (stage / name).write_bytes(b"fixture")
+            records.append({"path": name, "bytes": 7, "sha256": ckpt.file_digest(stage / name)})
+        manifest = dict(self.item, format="f3-checkpoint-v2", job_id="j", files=records)
+        (stage / "manifest.json").write_text(json.dumps(manifest))
+        dest = self.root / "ckpt/j/24"
+        dest.parent.mkdir(parents=True)
+        stage.rename(dest)
+
     def run_survey(self, command, http, error=None):
         def execute(*args, **kwargs):
             try:
@@ -51,17 +64,7 @@ class SurveyTests(unittest.TestCase):
         def execute(*args, **kwargs):
             self.assertEqual(kwargs["timeout"], 10)
             if self.controller.command.call_count == 1:
-                stage = self.root / "staging"
-                stage.mkdir()
-                records = []
-                for name in ckpt.SHARDS:
-                    (stage / name).write_bytes(b"fixture")
-                    records.append({"path": name, "bytes": 7, "sha256": ckpt.file_digest(stage / name)})
-                manifest = dict(self.item, format="f3-checkpoint-v2", job_id="j", files=records)
-                (stage / "manifest.json").write_text(json.dumps(manifest))
-                dest = self.root / "ckpt/j/24"
-                dest.parent.mkdir(parents=True)
-                stage.rename(dest)
+                self.publish()
                 self.assertTrue(copied.wait(1))
                 raise subprocess.TimeoutExpired(args, 10)
             self.survey.stop.set()
@@ -96,6 +99,23 @@ class SurveyTests(unittest.TestCase):
         # The real disagreement must remain visible to the verifier.
         self.assertEqual(self.survey.views[0]["cli_steps"], [])
         self.assertEqual(self.survey.views[0]["http_steps"], [24])
+
+    def test_a_reply_that_is_no_json_is_neither_a_view_nor_an_error(self):
+        def command(*args, **kwargs):
+            if self.controller.command.call_count == 2:
+                self.survey.stop.set()
+            return {"exit_code": 0, "stdout": json.dumps(self.body)}
+
+        rows = self.run_survey(command, [(200, '{"items": ['), (200, self.body), (200, self.body), (200, self.body)])
+        self.assertEqual((len(rows), len(self.survey.views)), (2, 1))
+        self.assertEqual(self.survey.listed, {(24, "a"): rows[0]["at_ns"]})
+
+    def test_a_copy_that_was_cut_short_does_not_block_the_next_one(self):
+        (self.survey.out / "snapshots").mkdir(parents=True)
+        self.publish()
+        with patch.object(ckpt.shutil, "copyfile", side_effect=FileNotFoundError):
+            self.assertEqual(self.survey.inspect(), ([], [24]))
+        self.assertEqual(self.survey.inspect(), ([24], []))
 
     def test_unrecovered_timeout_preserves_missing_evidence(self):
         def command(*args, **kwargs):

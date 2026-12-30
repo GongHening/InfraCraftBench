@@ -67,19 +67,23 @@ def http(url, method, path):
     try:
         connection.request(method, path, body=b"{}" if method != "GET" else None,
                            headers={"Content-Type": "application/json"})
-        response = connection.getresponse()
         limit = 16 << 20
-        observed = response.read(limit + 1)
+        try:
+            response = connection.getresponse()
+            observed = response.read(limit + 1)
+        except HTTPException as error:
+            raise ConnectionError(f"incomplete HTTP response: {type(error).__name__}: {error}") from error
         if len(observed) > limit:
             raise RuntimeError("public response exceeded evaluator capture capacity")
+        # A bounded read may return short without raising IncompleteRead.
+        if type(response.length) is int and response.length > 0:
+            raise ConnectionError("public response ended before its declared Content-Length")
         payload = observed.decode(errors="replace")
         try:
             body = decode_json(payload)
         except ValueError:
             body = payload
         return response.status, body
-    except HTTPException as error:
-        raise OSError(f"incomplete HTTP response: {type(error).__name__}: {error}") from error
     finally:
         connection.close()
 
@@ -95,7 +99,7 @@ def readiness(nodes, seconds):
                 raise SubmissionFailure(f"{node.name} advertised an endpoint outside its namespace")
             health, health_body = http(url, "GET", "/healthz")
             ready, ready_body = http(url, "GET", "/readyz")
-        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, ConnectionError, TimeoutError, TypeError, ValueError) as error:
             raise SubmissionFailure(f"{node.name} is not reachable as status describes it: "
                                     f"{type(error).__name__}: {error}") from error
         return {"api_url": url, "pids": sorted(node.pids()), "health_status": health, "ready_status": ready,
@@ -356,7 +360,8 @@ def mounted_environment(nodes, runtime, lock, dataset, workload):
 
 
 @contextmanager
-def started_nodes(args, root, app, network, runtime, *, directory, gates=None, cpus=None):
+def started_nodes(args, root, app, network, runtime, *, directory, gates=(), cpus=None):
+    """A running deployment. The gates belong to the view of worker-0, whose rank writes every checkpoint."""
     cpus = cpus or os.environ.get("CB_F3_D3_CPUSET")
     from .multinode_resources import DeploymentResources
     with ExitStack() as stack:
@@ -364,7 +369,7 @@ def started_nodes(args, root, app, network, runtime, *, directory, gates=None, c
         nodes = {
             name: stack.enter_context(Node(root / "nodes", name, network, app, args.canonical_workload,
                                            runtime, args.runtime_lock, args.dataset,
-                                           storage.add_proxy(name, gate=(gates or {}).get(name)),
+                                           storage.add_proxy(name, gates=gates if name == "worker-0" else ()),
                                            cpuset=topology_cpu_mask(name, cpus)))
             for name in NODE_IDS
         }

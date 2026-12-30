@@ -5,11 +5,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	pb "f2ref/internal/pb"
 	"f2ref/internal/shared"
 )
 
@@ -50,7 +52,6 @@ func closedWithoutEvents(t *testing.T, h *shared.Handle) {
 
 func TestCancelQueued(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.FormWindow = 20 * time.Millisecond
 	release := gateStep(v, 1)
 	defer release()
 	v.start()
@@ -58,7 +59,7 @@ func TestCancelQueued(t *testing.T) {
 	ha := v.submit(a)
 	v.waitFor("the first Step", func() bool { return v.dev.countOf("Step") == 1 })
 	b := v.job("b", 40, 6)
-	hb := v.submit(b) // queued behind the batch that runs
+	hb := v.submit(b) // queued until the Step ends
 	v.waitFor("queue depth 1", func() bool { return v.obs.qdepth.Load() == 1 })
 	v.eng.Cancel(hb)
 	closedWithoutEvents(t, hb)
@@ -75,18 +76,14 @@ func TestCancelQueued(t *testing.T) {
 			}
 		}
 	}
-	if a, s := v.settle(); s != 0 || a != (40+6-1+15)/16 {
-		t.Fatalf("device holds %d blocks, %d sequences", a, s)
-	}
+	v.checkEmpty()
 }
 
 // A job of the batch that is cancelled while a Step runs: no Step includes it afterwards, its sequence is closed in the next
-// round, its blocks go to the reserve, its event channel is closed. (This is the test that fails when the cancel path forgets the
+// round, its blocks are free again, its event channel is closed. (This is the test that fails when the cancel path forgets the
 // device state instead of releasing it.)
 func TestCancelInBatch(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.FormWindow = 50 * time.Millisecond
-	v.cfg.IdlePoll = time.Hour
 	release := gateStep(v, 1)
 	defer release()
 	v.start()
@@ -105,13 +102,7 @@ func TestCancelInBatch(t *testing.T) {
 	if len(evsA) > 1 {
 		t.Fatalf("the cancelled job got %d events", len(evsA))
 	}
-	alloc, seqs := v.settle()
-	if seqs != 0 {
-		t.Fatalf("%d sequences left open on the device", seqs)
-	}
-	if want := 2 * ((40 + 30 - 1 + 15) / 16); alloc != want { // both jobs' blocks are in the reserve
-		t.Fatalf("%d blocks allocated, want %d (the reserve)", alloc, want)
-	}
+	v.checkEmpty()
 	if n := v.dev.stepsWithSeq(seqA); n != 1 {
 		t.Fatalf("the cancelled sequence is in %d Steps, want 1 (the one in flight)", n)
 	}
@@ -130,42 +121,28 @@ func TestCancelInBatch(t *testing.T) {
 	if v.obs.tokens.Load() != int64(v.dev.producedFor("a")+v.dev.producedFor("b")) { // the token of the cancelled job counts
 		t.Fatalf("tokens generated %d, device produced %d", v.obs.tokens.Load(), v.dev.producedFor("a")+v.dev.producedFor("b"))
 	}
-	if n := v.flush(); n != 0 {
-		t.Fatalf("flush: %d blocks held", n)
-	}
-	if a, _, _, _ := v.dev.snapshot(); a != 0 {
-		t.Fatalf("%d blocks allocated after the flush", a)
-	}
 }
 
-// The whole batch disconnects at once: one CloseSeq and one FreeBlocks serve them all.
+// All clients leave at once: one CloseSeq and one FreeBlocks serve them all. What they have written of their prompts stays in the cache.
 func TestCancelWholeBatchAtOnce(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.ReserveCap = 1 // the rest of the blocks go back to the pool in one call
-	releaseBlocker := gateStep(v, 1)
-	defer releaseBlocker()
-	releaseBatch := gateStep(v, 2)
-	defer releaseBatch()
+	release := gateStep(v, 1)
+	defer release()
 	v.start()
-	// a first job holds the engine in its Step while the twenty jobs queue up, so that they form one batch
-	hb := v.submit(v.job("blocker", 30, 1))
-	v.waitFor("the first Step", func() bool { return v.dev.countOf("Step") == 1 })
-	var hs []*shared.Handle
+	var js []*shared.Job
 	for i := 0; i < 20; i++ {
-		hs = append(hs, v.submit(v.job("j-"+string(rune('a'+i)), 30+i, 200)))
+		js = append(js, v.job("j-"+string(rune('a'+i)), 30+i, 200))
 	}
-	releaseBlocker()
-	v.collect(hb)
-	v.waitFor("the Step of the batch", func() bool { return v.dev.countOf("Step") == 2 })
+	hs := v.submitTogether(js...)
+	v.waitFor("the Step of the batch", func() bool { return v.dev.countOf("Step") == 1 })
 	for _, h := range hs {
 		v.eng.Cancel(h)
 	}
-	releaseBatch()
-	v.waitFor("idle", v.eng.Idle)
-	v.waitFor("the engine to rest", v.eng.parked.Load)
+	release()
+	v.checkRest()
 	calls := v.dev.callList()
 	var tail []fcall
-	for _, c := range calls[idx(calls, "Step", 2)+1:] {
+	for _, c := range calls[idx(calls, "Step", 1)+1:] {
 		if c.op != "GetStats" {
 			tail = append(tail, c)
 		}
@@ -173,13 +150,11 @@ func TestCancelWholeBatchAtOnce(t *testing.T) {
 	if len(tail) != 2 || tail[0].op != "CloseSeq" || len(tail[0].seqs) != 20 || tail[1].op != "FreeBlocks" {
 		t.Fatalf("after the Step of the batch: %s; want one CloseSeq with 20 sequences, then one FreeBlocks", dump(tail))
 	}
-	if a, s, _, _ := v.dev.snapshot(); a != 1 || s != 0 {
-		t.Fatalf("the device holds %d blocks and %d sequences, want the 1 of the reserve and none", a, s)
-	}
+	v.checkEmpty()
 }
 
-// A job that is cancelled while its sequences are being opened never reaches a Step.
-func TestCancelDuringFormation(t *testing.T) {
+// A job that is cancelled while its sequence is being opened never reaches a Step.
+func TestCancelDuringAdmission(t *testing.T) {
 	v := newEnv(t)
 	entered, gate := make(chan struct{}), make(chan struct{})
 	v.dev.before = func(ctx context.Context, op string, n int) {
@@ -198,178 +173,146 @@ func TestCancelDuringFormation(t *testing.T) {
 	v.eng.Cancel(ha)
 	close(gate)
 	closedWithoutEvents(t, ha)
-	alloc, seqs := v.settle()
-	if seqs != 0 {
-		t.Fatalf("%d sequences left open", seqs)
-	}
-	if want := (40 + 30 - 1 + 15) / 16; alloc != want {
-		t.Fatalf("%d blocks allocated, want the %d of the reserve", alloc, want)
-	}
+	v.checkEmpty()
 	if n := len(v.dev.steps()); n != 0 {
 		t.Fatalf("%d Steps were sent for a job that was cancelled before its first Step", n)
 	}
-	if v.obs.qdepth.Load() != 0 || !v.eng.Idle() {
-		t.Fatalf("queue depth %d, idle %v", v.obs.qdepth.Load(), v.eng.Idle())
-	}
 }
 
-// A job that waits for blocks and is cancelled meanwhile is dropped when it would go back to the queue.
-func TestCancelWhileWaitingForBlocks(t *testing.T) {
+// A client that leaves while its job waits for memory: the job ends at once, not when it would get its place, and the device never sees
+// it.
+func TestCancelWhileWaitingForMemory(t *testing.T) {
 	v := newEnv(t)
-	ready := make(chan struct{})
-	var h *shared.Handle
-	v.dev.before = func(ctx context.Context, op string, n int) {
-		if op == "AllocBlocks" && n == 1 {
-			<-ready
-			v.eng.Cancel(h)
-		}
-	}
-	v.dev.injectOOM(1)
+	v.dev.poolBlocks = 40
+	release := gateStep(v, 3)
+	defer release()
 	v.start()
-	h = v.submit(v.job("a", 40, 30))
-	close(ready)
-	closedWithoutEvents(t, h)
-	v.waitFor("idle", v.eng.Idle)
-	for _, c := range v.dev.callList() {
-		if c.op == "OpenSeq" {
-			t.Fatal("the cancelled job got a sequence")
-		}
-	}
-	if v.obs.qdepth.Load() != 0 {
-		t.Fatalf("queue depth %d", v.obs.qdepth.Load())
-	}
-	if a, s := v.settle(); a != 0 || s != 0 {
-		t.Fatalf("device holds %d blocks, %d sequences", a, s)
+	runs, waits, next := v.job("runs", 400, 30), v.job("waits", 300, 5), v.job("next", 320, 5)
+	hs := v.submitTogether(runs, waits, next)
+	v.waitFor("the third Step", func() bool { return v.dev.countOf("Step") == 3 })
+	v.eng.Cancel(hs[1])
+	closedWithoutEvents(t, hs[1]) // the Step is still in flight
+	release()
+	v.checkEvents(runs, v.collect(hs[0]))
+	v.checkEvents(next, v.collect(hs[2]))
+	v.checkEmpty()
+	if got := v.dev.openings(); len(got) != 2 || !slices.Equal(got[0], []string{"runs"}) || !slices.Equal(got[1], []string{"next"}) {
+		t.Fatalf("OpenSeq calls %v", got)
 	}
 }
 
-func TestOOMWaitsAndTriesAgain(t *testing.T) {
+// A client that leaves while its job is preempted: the job ends at once with the tokens it had, gets no other place, and nothing is
+// recomputed.
+func TestCancelWhilePreempted(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.IdlePoll = 30 * time.Millisecond
-	v.dev.injectOOM(1)
-	v.dev.injectOOM(2)
+	v.dev.poolBlocks = 12
+	release := gateStep(v, 18) // token 18 would need the seventh block of both jobs
+	defer release()
+	v.start()
+	stays, leaves := v.job("stays", 80, 100), v.job("leaves", 80, 100)
+	hs := v.submitTogether(stays, leaves)
+	v.waitFor("the Step after the preemption", func() bool { return v.dev.countOf("Step") == 18 })
+	if v.dev.seqOf("leaves") != 0 {
+		t.Fatal("the younger job still has a sequence")
+	}
+	v.eng.Cancel(hs[1])
+	got := v.collect(hs[1]) // the Step is still in flight
+	release()
+	v.checkEvents(stays, v.collect(hs[0]))
+	v.checkEmpty()
+	want := v.expected(leaves)[:17]
+	if !slices.Equal(tokensOf(got), tokensOf(want)) || len(got) != len(want) || v.dev.producedFor("leaves") != len(want) {
+		t.Fatalf("the job that was cancelled has the events %+v, want its first %d tokens", got, len(want))
+	}
+	if opened := v.dev.openings(); len(opened) != 1 || v.obs.preempted.Load() != 0 {
+		t.Fatalf("OpenSeq calls %v, %d recomputations", opened, v.obs.preempted.Load())
+	}
+}
+
+// A queue or a limit of the device that is full: the call is repeated until it is accepted, and no job notices.
+func TestRefusedCallsAreRepeated(t *testing.T) {
+	v := newEnv(t)
+	full := func(op string) map[int]error {
+		err := appError(op, pb.Code_LIMIT_EXCEEDED, pb.Reason_REASON_QUEUE_FULL, -1, "")
+		return map[int]error{1: err, 2: err, 4: err}
+	}
+	v.dev.failOn["OpenSeq"], v.dev.failOn["AllocBlocks"] = full("OpenSeq"), full("AllocBlocks")
+	v.cfg.IdlePoll = time.Hour // nothing but the engine itself brings it back to the jobs that wait
+	v.start()
+	for i := 0; i < 2; i++ {
+		js := []*shared.Job{v.job(fmt.Sprintf("a-%d", i), 40, 6), v.job(fmt.Sprintf("b-%d", i), 50, 6)}
+		for k, h := range v.submitTogether(js...) {
+			v.checkEvents(js[k], v.collect(h))
+		}
+	}
+	if n := v.dev.countOf("Reset"); n != 1 { // that of the start-up
+		t.Fatalf("%d Resets: the engine took a full queue for a failure", n)
+	}
+}
+
+// The engine asks only for blocks that it knows to be free. A device that has not got them does not fit the bookkeeping: the engine
+// starts over from a Reset, and the jobs do not notice.
+func TestOutOfMemoryStartsOver(t *testing.T) {
+	v := newEnv(t)
+	v.dev.failOn["AllocBlocks"] = map[int]error{1: appError("AllocBlocks", pb.Code_OUT_OF_MEMORY, pb.Reason_REASON_NO_FREE_BLOCKS, -1, "")}
 	v.start()
 	j := v.job("a", 40, 6)
-	h := v.submit(j)
-	v.checkEvents(j, v.collect(h))
-	if n := v.dev.countOf("AllocBlocks"); n != 3 {
-		t.Fatalf("%d AllocBlocks calls, want 3 (two refused)", n)
+	v.checkEvents(j, v.collect(v.submit(j)))
+	if n := v.dev.resetCount(); n != 2 {
+		t.Fatalf("%d Resets", n)
 	}
-	if v.dev.countOf("Reset") != 1 { // the start-up Reset only: out of memory is not a fault
-		t.Fatal("the engine reset the device because of OUT_OF_MEMORY")
-	}
-}
-
-func TestOOMDoesNotSpin(t *testing.T) {
-	v := newEnv(t)
-	v.cfg.IdlePoll = 50 * time.Millisecond
-	for i := 1; i < 200; i++ {
-		v.dev.injectOOM(i)
-	}
-	v.start()
-	h := v.submit(v.job("a", 40, 6))
-	time.Sleep(300 * time.Millisecond)
-	if n := v.dev.countOf("AllocBlocks"); n > 12 {
-		t.Fatalf("%d AllocBlocks calls in 300 ms: the engine spins", n)
-	}
-	v.eng.Cancel(h)
-	closedWithoutEvents(t, h)
+	v.checkEmpty()
 }
 
 func TestOpenSeqRefusesOneJob(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.FormWindow = 50 * time.Millisecond
-	v.cfg.IdlePoll = time.Hour
 	v.start()
 	a, bad, c := v.seeded("a", 30, 5, 1), v.seeded("bad tag", 30, 5, 2), v.seeded("c", 30, 5, 3)
 	hh := v.submitTogether(a, bad, c)
-	ha, hb, hc := hh[0], hh[1], hh[2]
-	evsBad := v.collect(hb)
+	evsBad := v.collect(hh[1])
 	if len(evsBad) != 1 || !errors.Is(evsBad[0].Err, shared.ErrDevice) {
 		t.Fatalf("the refused job got %+v", evsBad)
 	}
-	v.checkEvents(a, v.collect(ha))
-	v.checkEvents(c, v.collect(hc))
-	var opens [][]string
-	for _, call := range v.dev.callList() {
-		if call.op == "OpenSeq" {
-			var tags []string
-			for _, s := range call.specs {
-				tags = append(tags, s.RequestTag)
-			}
-			opens = append(opens, tags)
-		}
+	v.checkEvents(a, v.collect(hh[0]))
+	v.checkEvents(c, v.collect(hh[2]))
+	if opens := v.dev.openings(); len(opens) != 2 || len(opens[0]) != 3 || !slices.Equal(opens[1], []string{"a", "c"}) {
+		t.Fatalf("OpenSeq calls %v", opens)
 	}
-	if len(opens) != 2 || len(opens[0]) != 3 || !slices.Equal(opens[1], []string{"a", "c"}) {
-		t.Fatalf("OpenSeq batches %v", opens)
-	}
-	if v.obs.qdepth.Load() != 0 {
-		t.Fatalf("queue depth %d", v.obs.qdepth.Load())
-	}
-	if n := v.flush(); n != 0 {
-		t.Fatalf("flush: %d held", n)
-	}
-	if a, s := v.settle(); a != 0 || s != 0 {
-		t.Fatalf("leak: %d blocks, %d sequences", a, s)
-	}
+	v.checkEmpty()
 }
 
-func TestFlushIdle(t *testing.T) {
-	v := newEnv(t)
-	v.start()
-	for i := 0; i < 3; i++ {
-		j := v.job("j-"+string(rune('a'+i)), 40, 10)
-		v.checkEvents(j, v.collect(v.submit(j)))
-	}
-	if a, _ := v.settle(); a == 0 {
-		t.Fatal("the reserve is empty: the test checks nothing")
-	}
-	if n := v.flush(); n != 0 {
-		t.Fatalf("flush says %d blocks are held", n)
-	}
-	if a, s := v.settle(); a != 0 || s != 0 {
-		t.Fatalf("after the flush the device holds %d blocks and %d sequences", a, s)
-	}
-	if v.obs.kv.Load() != 0 {
-		t.Fatalf("llm_kv_blocks_used %d after the flush", v.obs.kv.Load())
-	}
-	time.Sleep(100 * time.Millisecond) // the reserve is not refilled in the background
-	if a, _, _, _ := v.dev.snapshot(); a != 0 {
-		t.Fatalf("%d blocks allocated 100 ms after the flush", a)
-	}
-}
-
+// A flush while a job runs gives the free blocks back and answers with those that the job holds; the job goes on, and nothing of it is
+// cached afterwards.
 func TestFlushWhileJobsRun(t *testing.T) {
 	v := newEnv(t)
-	v.cfg.FormWindow = 20 * time.Millisecond
-	release := gateStep(v, 11) // the first Step of the second job (the first job takes 10)
+	release := gateStep(v, 2)
 	defer release()
 	v.start()
-	// a first job leaves blocks in the reserve
-	first := v.job("first", 40, 10)
-	v.checkEvents(first, v.collect(v.submit(first)))
-	v.settle()
-	running := v.job("running", 40, 10)
+	running := v.job("running", 40, 20)
 	h := v.submit(running)
-	v.waitFor("the Step that blocks", func() bool { return v.dev.countOf("Step") >= 11 })
-	var held int
-	done := make(chan error, 1)
+	v.waitFor("the Step that blocks", func() bool { return v.dev.countOf("Step") == 2 })
+	held := make(chan int, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		n, err := v.eng.Flush(ctx)
-		held = n
-		done <- err
+		if err != nil {
+			t.Error(err)
+		}
+		held <- n
 	}()
-	time.Sleep(20 * time.Millisecond)
+	v.waitFor("the flush to arrive", func() bool { return len(v.eng.flushCh) == 1 })
 	release()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if want := (40 + 10 - 1 + 15) / 16; held != want { // the blocks of the running job stay
-		t.Fatalf("flush says %d blocks are held, want the %d of the job that runs", held, want)
+	if n := <-held; n != 3 { // 41 tokens are written
+		t.Fatalf("flush says %d blocks are held, want the 3 of the job that runs", n)
 	}
 	v.checkEvents(running, v.collect(h))
+	if n := v.dev.countOf("AllocBlocks"); n != 2 { // the fourth block had to be taken again
+		t.Fatalf("%d AllocBlocks calls, want 2", n)
+	}
+	if n := v.checkRest(); n != 0 {
+		t.Fatalf("%d blocks are cached", n)
+	}
 }
 
 func TestFlushTimesOutWhenTheEngineIsBusy(t *testing.T) {

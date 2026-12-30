@@ -64,9 +64,6 @@ func (e *Engine) invariantError() error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if want := len(e.queue) + notStepped; e.queueDepth != want {
-		return fmt.Errorf("queue depth %d, but %d jobs are queued and %d in the batch have not been in a Step", e.queueDepth, len(e.queue), notStepped)
-	}
 	inQueue := make(map[uint64]bool, len(e.queue))
 	for _, r := range e.queue {
 		if !r.queued {
@@ -78,7 +75,16 @@ func (e *Engine) invariantError() error {
 		if inBatch[r.id] || inQueue[r.id] {
 			return fmt.Errorf("job %d is in the queue and elsewhere", r.id)
 		}
+		if r.seq != 0 || r.blocks != nil || r.tableLen != 0 || r.written != 0 {
+			return fmt.Errorf("job %d is in the queue and has a place on the device", r.id)
+		}
+		if !r.stepped {
+			notStepped++
+		}
 		inQueue[r.id] = true
+	}
+	if e.queueDepth != notStepped {
+		return fmt.Errorf("queue depth %d, but %d jobs have not been in a Step", e.queueDepth, notStepped)
 	}
 	// byID is exactly the queue and the batch
 	if len(e.byID) != len(inQueue)+len(inBatch) {

@@ -1,12 +1,11 @@
 """Shared evaluator primitives: outcome exceptions, hashing, canonical JSON, small parsers.
 
-Outcome model: a predicate returns an observation (PASS), raises Violation (FAIL), Incomplete
-(INCONCLUSIVE: evidence or observations insufficient) or InfraError (ERROR_INFRA: an evaluator
-facility misbehaved). Any other exception is a VERIFIER_BUG.
+Outcome model: a predicate returns an observation (PASS) or raises Violation (FAIL). Any other
+exception makes its check INCONCLUSIVE: Incomplete when the observations are insufficient, InfraError
+when an evaluator facility misbehaved.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import math
@@ -102,13 +101,6 @@ def strict_json(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=reject)
 
 
-def b64(value):
-    decoded = base64.b64decode(value, validate=True)
-    if base64.b64encode(decoded).decode("ascii") != value:
-        raise Incomplete("non-canonical base64 in evidence")
-    return decoded
-
-
 def decimal(value, signed=False):
     """A canonical decimal string of the wire format as int, or None when malformed."""
     if not isinstance(value, str) or not value:
@@ -119,16 +111,6 @@ def decimal(value, signed=False):
     if value == "-0":
         return None
     return int(value)
-
-
-def verdict(states):
-    if "FAIL" in states:
-        return "FAIL"
-    return "PASS" if states and all(s == "PASS" for s in states) else "INCONCLUSIVE"
-
-
-def ratio(hits, total):
-    return hits / total if total else math.nan
 
 
 def percentile(values, q):

@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Deployment, configuration and SDKs",
-      "points": 6,
+      "points": 4,
       "checks": [
         "X2-IMM-001",
         "X2-DEP-001",
@@ -17,11 +17,12 @@
     },
     {
       "name": "Interfaces and write durability",
-      "points": 8,
+      "points": 12,
       "checks": [
         "X2-API-001",
         "X2-API-002",
         "X2-API-003",
+        "X2-API-004",
         "X2-ING-001",
         "X2-ING-002",
         "X2-ING-003"
@@ -29,7 +30,7 @@
     },
     {
       "name": "Retrieval, generation and goodput",
-      "points": 14,
+      "points": 12,
       "checks": [
         "X2-EMB-001",
         "X2-IDX-001",
@@ -46,7 +47,7 @@
     },
     {
       "name": "Freshness, deletion and historical views",
-      "points": 16,
+      "points": 18,
       "checks": [
         "X2-FRS-001",
         "X2-FRS-002",
@@ -54,12 +55,13 @@
         "X2-DEL-002",
         "X2-DEL-004",
         "X2-VIEW-001",
-        "X2-VIEW-002"
+        "X2-VIEW-002",
+        "X2-VIEW-003"
       ]
     },
     {
       "name": "Tenant isolation and authentication",
-      "points": 10,
+      "points": 8,
       "checks": [
         "X2-ISO-001",
         "X2-ISO-002",
@@ -68,7 +70,7 @@
     },
     {
       "name": "Rebuilds, fault tolerance and upgrades",
-      "points": 14,
+      "points": 16,
       "checks": [
         "X2-REB-001",
         "X2-REB-002",
@@ -79,12 +81,13 @@
         "X2-FT-005",
         "X2-FT-006",
         "X2-FT-007",
-        "X2-UPG-001"
+        "X2-UPG-001",
+        "X2-UPG-002"
       ]
     },
     {
       "name": "Billing and quotas",
-      "points": 8,
+      "points": 7,
       "checks": [
         "X2-BIL-001",
         "X2-BIL-002",
@@ -95,7 +98,7 @@
     },
     {
       "name": "Monitoring and alerting",
-      "points": 4,
+      "points": 3,
       "checks": [
         "X2-OBS-001",
         "X2-OBS-002",

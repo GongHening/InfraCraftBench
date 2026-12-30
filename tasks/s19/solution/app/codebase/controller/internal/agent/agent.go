@@ -6,16 +6,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"os/exec"
-	"strconv"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,52 +23,75 @@ import (
 	"heron/internal/topology"
 )
 
+const (
+	repeatInterval = 250 * time.Millisecond // of a report that the controller has not accepted
+	probeTimeout   = 2 * time.Second
+	probeTries     = 3
+)
+
 // Config configures an agent.
 type Config struct {
-	NodeID        string
-	StateDir      string
-	Topology      *topology.Topology
-	TrainerDir    string
-	WatchdogBin   string
-	HangThreshold time.Duration
-	StallTimeout  time.Duration
+	NodeID       string
+	StateDir     string
+	Topology     *topology.Topology
+	TrainerDir   string
+	WatchdogBin  string
+	StallTimeout time.Duration // time without progress after which the reason is looked for
+}
+
+// launchID names one stage process that a controller can ask for.
+type launchID struct {
+	job         string
+	attempt     int
+	stage       int
+	incarnation int
 }
 
 type stageProc struct {
-	jobID     string
+	launchID
 	attemptID string
-	stage     int
+	nodes     []string // worker of every stage of the attempt
 	cmd       *exec.Cmd
 	watchdog  *exec.Cmd
 	started   time.Time
-	done      chan struct{}
+	done      chan struct{} // closed when the process has been reaped
+	examining atomic.Bool   // an examination of a stall is running
+}
+
+func (p *stageProc) pid() int {
+	return p.cmd.Process.Pid
+}
+
+// report prepares an observation of the process.
+func (p *stageProc) report(kind string) agentapi.StageReport {
+	return agentapi.StageReport{Kind: kind, JobID: p.job, AttemptID: p.attemptID, Stage: p.stage,
+		Incarnation: p.incarnation, PID: p.pid()}
 }
 
 // Agent supervises the stage processes of one worker node.
 type Agent struct {
 	cfg    Config
-	client *http.Client
+	client *http.Client // to the controller
+	prober *http.Client // to other agents, over a new connection each time
 
-	launchMu sync.Mutex
-	launches map[string]int
-	fenced   map[string]bool
+	// Requests can be repeated, overtake each other and arrive long after the
+	// controller gave them up. What has been executed is therefore remembered
+	// for good: the PID of every launch, and the newest attempt of each job
+	// that was stopped.
 	mu       sync.Mutex
-	procs    map[string]*stageProc
+	launched map[launchID]int
+	fenced   map[string]int
+	procs    map[int]*stageProc
 }
 
 // New returns an agent with defaults applied.
 func New(cfg Config) *Agent {
-	if cfg.HangThreshold == 0 {
-		cfg.HangThreshold = 30 * time.Second
-	}
 	if cfg.StallTimeout == 0 {
-		cfg.StallTimeout = 30 * time.Second
+		cfg.StallTimeout = 3 * time.Second
 	}
-	return &Agent{cfg: cfg, client: &http.Client{Timeout: 2 * time.Second}, procs: map[string]*stageProc{}, launches: map[string]int{}, fenced: map[string]bool{}}
-}
-
-func procKey(jobID string, stage int) string {
-	return jobID + "/" + strconv.Itoa(stage)
+	return &Agent{cfg: cfg, client: &http.Client{Timeout: 2 * time.Second},
+		prober:   &http.Client{Timeout: probeTimeout, Transport: &http.Transport{DisableKeepAlives: true}},
+		launched: map[launchID]int{}, fenced: map[string]int{}, procs: map[int]*stageProc{}}
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -85,7 +108,8 @@ func httpError(w http.ResponseWriter, status int, err error) {
 func (a *Agent) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/launch", a.handleLaunch)
-	mux.HandleFunc("POST /v1/kill", a.handleKill)
+	mux.HandleFunc("POST /v1/stop", a.handleStop)
+	mux.HandleFunc("GET /v1/reach", a.handleReach)
 	mux.HandleFunc("GET /v1/status", a.handleStatus)
 	mux.HandleFunc("POST /v1/watchdog", a.handleWatchdog)
 	mux.HandleFunc("POST /v1/stage-metrics", a.handleStageMetrics)
@@ -100,83 +124,72 @@ func (a *Agent) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	a.launchMu.Lock()
-	defer a.launchMu.Unlock()
-	key := req.JobID + "/" + req.AttemptID
-	if a.fenced[key] {
-		httpError(w, http.StatusConflict, fmt.Errorf("attempt fenced"))
-		return
-	}
-	key += "/stage/" + strconv.Itoa(req.Stage)
-	// A retry of a replacement names the same failed process, including
-	// when the controller lost the first launch response. An ordinary
-	// request can never acquire a fresh slot by replaying the attempt ID.
-	if req.ReplacesPID != 0 {
-		if a.launches[key] != req.ReplacesPID {
-			httpError(w, http.StatusConflict, fmt.Errorf("unknown replacement target"))
-			return
-		}
-		key += "/replacement/" + strconv.Itoa(req.ReplacesPID)
-	}
-	if pid, exists := a.launches[key]; exists {
-		writeJSON(w, http.StatusOK, agentapi.LaunchResponse{PID: pid, NodeID: a.cfg.NodeID, Started: false})
-		return
-	}
 	a.mu.Lock()
-	busy := len(a.procs) != 0
-	a.mu.Unlock()
-	if busy {
-		httpError(w, http.StatusConflict, fmt.Errorf("stage slot occupied"))
+	defer a.mu.Unlock()
+	id := launchID{job: req.JobID, attempt: req.Attempt, stage: req.Stage, incarnation: req.Incarnation}
+	if pid, known := a.launched[id]; known {
+		writeJSON(w, http.StatusOK, agentapi.LaunchResponse{PID: pid, NodeID: a.cfg.NodeID})
 		return
 	}
-	proc, err := a.launch(req)
+	if req.Attempt <= a.fenced[req.JobID] {
+		httpError(w, http.StatusGone, fmt.Errorf("attempt %d of %s has been stopped", req.Attempt, req.JobID))
+		return
+	}
+	if len(a.procs) > 0 {
+		httpError(w, http.StatusConflict, errors.New("another stage process is still running"))
+		return
+	}
+	proc, err := a.start(id, req)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
-	a.launches[key] = proc.cmd.Process.Pid
-	writeJSON(w, http.StatusOK, agentapi.LaunchResponse{PID: proc.cmd.Process.Pid, NodeID: a.cfg.NodeID, Started: true})
+	a.launched[id] = proc.pid()
+	a.procs[proc.pid()] = proc
+	writeJSON(w, http.StatusOK, agentapi.LaunchResponse{PID: proc.pid(), NodeID: a.cfg.NodeID, Started: true})
 }
 
-func (a *Agent) handleKill(w http.ResponseWriter, r *http.Request) {
-	var req agentapi.KillRequest
+func (a *Agent) handleStop(w http.ResponseWriter, r *http.Request) {
+	var req agentapi.StopRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	a.launchMu.Lock()
-	defer a.launchMu.Unlock()
-	a.fenced[req.JobID+"/"+req.AttemptID] = true
 	a.mu.Lock()
-	proc, ok := a.procs[procKey(req.JobID, req.Stage)]
+	a.fenced[req.JobID] = max(a.fenced[req.JobID], req.Attempt)
+	var ending []*stageProc
+	for _, proc := range a.procs {
+		if proc.job == req.JobID && proc.attempt <= req.Attempt {
+			proc.kill()
+			ending = append(ending, proc)
+		}
+	}
 	a.mu.Unlock()
-	if !ok || proc.attemptID != req.AttemptID {
-		writeJSON(w, http.StatusOK, map[string]any{"killed": false})
+	for _, proc := range ending {
+		select {
+		case <-proc.done:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *Agent) handleReach(w http.ResponseWriter, r *http.Request) {
+	if err := a.reach(r.Context(), r.URL.Query().Get("node")); err != nil {
+		httpError(w, http.StatusBadGateway, err)
 		return
 	}
-	sig := syscall.SIGTERM
-	if req.Signal != 0 {
-		sig = syscall.Signal(req.Signal)
-	}
-	if err := syscall.Kill(-proc.cmd.Process.Pid, sig); err != nil && err != syscall.ESRCH {
-		httpError(w, http.StatusInternalServerError, err)
-		return
-	}
-	select {
-	case <-proc.done:
-	case <-r.Context().Done():
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"killed": true, "pid": proc.cmd.Process.Pid})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *Agent) handleStatus(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := make([]map[string]any, 0, len(a.procs))
-	for _, proc := range a.procs {
-		out = append(out, map[string]any{"job_id": proc.jobID, "attempt_id": proc.attemptID, "stage": proc.stage,
-			"pid": proc.cmd.Process.Pid, "started_unix_ms": proc.started.UnixMilli()})
+	for pid, proc := range a.procs {
+		out = append(out, map[string]any{"job_id": proc.job, "attempt_id": proc.attemptID, "stage": proc.stage,
+			"incarnation": proc.incarnation, "pid": pid, "started_unix_ms": proc.started.UnixMilli()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": a.cfg.NodeID, "stages": out})
 }
@@ -188,43 +201,13 @@ func (a *Agent) handleWatchdog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	proc := a.procs[procKey(rep.Job, rep.Stage)]
+	proc := a.procs[rep.PID]
 	a.mu.Unlock()
-	if proc == nil || proc.cmd.Process.Pid != rep.PID {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if rep.State == "stalled" && time.Duration(rep.StalledForMs)*time.Millisecond >= a.cfg.HangThreshold {
-		report := agentapi.StageReport{Kind: agentapi.ReportHung, JobID: rep.Job, AttemptID: proc.attemptID,
-			Stage: rep.Stage, PID: rep.PID, StalledForMs: rep.StalledForMs}
-		status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", rep.PID))
-		if strings.Contains(string(status), "State:\tT") {
-			report.Reason = "process_frozen"
-		} else {
-			workers := a.cfg.Topology.Workers()
-			for _, peer := range []int{rep.Stage - 1, rep.Stage + 1} {
-				if peer < 0 || peer >= len(workers) {
-					continue
-				}
-				url := fmt.Sprintf("http://%s:%d/healthz", workers[peer].Address, agentapi.AgentPort)
-				resp, err := a.client.Get(url)
-				if err == nil {
-					io.Copy(io.Discard, resp.Body)
-					resp.Body.Close()
-					continue
-				}
-				report.Reason = "link_stall"
-				if peer < rep.Stage {
-					report.Link = []int{peer, rep.Stage}
-				} else {
-					report.Link = []int{rep.Stage, peer}
-				}
-				break
-			}
-		}
-		if report.Reason != "" {
-			a.report(report)
-		}
+	if proc != nil && rep.State == "stalled" && proc.examining.CompareAndSwap(false, true) {
+		go func() {
+			defer proc.examining.Store(false)
+			a.examine(proc)
+		}()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -235,9 +218,8 @@ func (a *Agent) handleStageMetrics(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	a.report(agentapi.StageReport{Kind: agentapi.ReportMetrics, JobID: m.JobID, AttemptID: m.AttemptID,
-		Stage: m.Stage, Step: m.Step, StepTimeMs: m.StepTimeMs, BusyMs: m.BusyMs, PeakRSSBytes: m.PeakRSSBytes,
-		Loss: m.Loss})
+	a.send(agentapi.StageReport{Kind: agentapi.ReportMetrics, JobID: m.JobID, AttemptID: m.AttemptID, Stage: m.Stage,
+		Step: m.Step, StepTimeMs: m.StepTimeMs, BusyMs: m.BusyMs, PeakRSSBytes: m.PeakRSSBytes})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -245,28 +227,80 @@ func (a *Agent) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// report forwards an observation to the controller (best effort).
-func (a *Agent) report(r agentapi.StageReport) {
+// examine looks for the reason of a stall. Most stalls have none that matters:
+// the stage computes for a long time, or waits for a peer that does. Only a
+// neighbour whose node no longer answers explains one. sample reports a process
+// that is frozen itself.
+func (a *Agent) examine(proc *stageProc) {
+	if status, err := readStatus(proc.pid()); err != nil || status.stopped {
+		return
+	}
+	for _, peer := range []int{proc.stage - 1, proc.stage + 1} {
+		if peer < 0 || peer >= len(proc.nodes) || !a.linkDown(proc.nodes[peer]) {
+			continue
+		}
+		report := proc.report(agentapi.ReportHung)
+		report.Reason = agentapi.ReasonLinkStall
+		report.Link = []int{min(peer, proc.stage), max(peer, proc.stage)}
+		a.send(report)
+		return
+	}
+}
+
+// linkDown reports whether several connections in a row to a node came to
+// nothing. A refused connection is an answer, so the link carried it.
+func (a *Agent) linkDown(nodeID string) bool {
+	for try := 0; try < probeTries; try++ {
+		err := a.reach(context.Background(), nodeID)
+		if err == nil || errors.Is(err, syscall.ECONNREFUSED) {
+			return false
+		}
+	}
+	return true
+}
+
+// reach makes one request to the agent of another node.
+func (a *Agent) reach(ctx context.Context, nodeID string) error {
+	node, ok := a.cfg.Topology.Node(nodeID)
+	if !ok {
+		return fmt.Errorf("unknown node %q", nodeID)
+	}
+	target := fmt.Sprintf("http://%s:%d/healthz", node.Address, agentapi.AgentPort)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := a.prober.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+// send makes one try to deliver a report and tells whether the controller has
+// accepted it.
+func (a *Agent) send(r agentapi.StageReport) bool {
 	r.NodeID = a.cfg.NodeID
 	data, err := json.Marshal(r)
 	if err != nil {
 		log.Printf("encode report: %v", err)
-		return
+		return false
 	}
-	deadline := time.Now().Add(65 * time.Second)
-	for {
-		resp, postErr := a.client.Post(a.cfg.Topology.ControllerAPI+"/internal/v1/reports", "application/json", bytes.NewReader(data))
-		if postErr == nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
-			}
-		}
-		if r.Kind != agentapi.ReportExited || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(250 * time.Millisecond)
+	resp, err := a.client.Post(a.cfg.Topology.ControllerAPI+"/internal/v1/reports", "application/json",
+		bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent
+}
+
+// deliver repeats a report until the controller has accepted it, however long
+// the controller is away: nobody else knows about the exit of a stage.
+func (a *Agent) deliver(r agentapi.StageReport) {
+	for !a.send(r) {
+		time.Sleep(repeatInterval)
 	}
 }
 
@@ -275,9 +309,6 @@ func (a *Agent) StopAll() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, proc := range a.procs {
-		_ = syscall.Kill(-proc.cmd.Process.Pid, syscall.SIGKILL)
-		if proc.watchdog != nil && proc.watchdog.Process != nil {
-			_ = proc.watchdog.Process.Kill()
-		}
+		proc.kill()
 	}
 }

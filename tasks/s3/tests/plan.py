@@ -21,12 +21,13 @@ def cases():
         add("clean", seed, clean)
         add("clean", seed, clean, role="baseline")
         rank = seed % 4
-        for kind, phase in (("kill_snapshot", "after_snapshot_before_return"),
-                            ("kill_write", "padding_write_25_percent"),
-                            ("kill_publish", "all_files_synced_before_manifest"),
-                            ("kill_after", "manifest_durable_before_next_step")):
+        # The first of these comes before any commit, so its job has to start again at step zero.
+        for kind, step, phase in (("kill_snapshot", 39, "after_snapshot_before_return"),
+                                  ("kill_write", 79, "padding_write_25_percent"),
+                                  ("kill_publish", 79, "all_files_synced_before_manifest"),
+                                  ("kill_after", 79, "manifest_durable_before_next_step")):
             add(kind, seed, faults=[{"kind": "SIGKILL", "target": "worker", "rank": rank,
-                                    "trigger_step": 79, "phase": phase}])
+                                    "trigger_step": step, "phase": phase}])
         for window, phase in (("ack_before", "manifest_before_install"),
                               ("ack_after", "manifest_after_install")):
             add(window, seed, faults=[{"kind": "manifest_ack", "target": "blobstore", "rank": 0,
@@ -60,6 +61,24 @@ def cases():
                 "trigger_step": 79, "phase": "padding_write_25_percent", "duration_seconds": 12}], terminal="FAILED")
         add("cancel", seed, faults=[{"kind": "cancel", "target": "job_api", "rank": None,
                                      "trigger_step": 79, "phase": "padding_write_25_percent"}], terminal="CANCELLED")
+        # Three generations fit in this quota. The readers hold two of them when the fourth is due.
+        add("reader", seed, job(seed, quota=12.0), faults=[
+            {"kind": "reader", "target": "generation", "rank": None, "trigger_step": step, "phase": "manifest_durable",
+             "release": release, "release_step": until}
+            for step, release, until in ((39, "step_end", 169), (79, "commit", 159), (159, "terminal", None))])
+        # Each tier loses another file of the newest generation. The files differ between the seeds.
+        local, remote = {31: (f"rank-{rank}/optim.safetensors", f"rank-{(rank + 1) % 4}/padding.bin"),
+                         73: (f"rank-{rank}/padding.bin", f"rank-{(rank + 2) % 4}/model.safetensors"),
+                         127: (f"rank-{rank}/extra.json", "manifest.json")}[seed]
+        add("repair", seed, faults=[{"kind": "damage", "target": "one_copy", "rank": rank,
+                                     "trigger_step": 89, "checkpoint_step": 79, "local_file": local,
+                                     "remote_file": remote, "byte_offset": 1009, "xor": 128, "phase": "after_step_end"},
+                                    {"kind": "SIGKILL", "target": "worker", "rank": rank,
+                                     "trigger_step": 90, "phase": "after_step_begin"}])
+        add("ack_cancel", seed, faults=[{"kind": "manifest_ack", "target": "blobstore", "rank": None,
+                                         "trigger_step": 79, "phase": "manifest_before_install",
+                                         "kill_io_service": True, "release_after_replacement": False,
+                                         "cancel_job": True}], terminal="CANCELLED")
     return result
 
 

@@ -56,8 +56,9 @@ type fakeDev struct {
 	content     map[uint32][]uint64
 	seqs        map[uint64]*fseq
 	nextSeq     uint64
-	produced    map[string]int // tokens sampled per request tag
-	forced      map[string][]uint32
+	produced    map[string]int      // tokens sampled per request tag
+	forced      map[string][]uint32 // the first tokens that the sequences of a tag sample, instead of those of the chain
+	firstPos    map[string]int      // per tag, the pos_last of its first token; it outlives the sequences
 	stepsTotal  int
 	resets      int
 	calls       []fcall
@@ -69,11 +70,9 @@ type fakeDev struct {
 }
 
 type fseq struct {
-	tag       string
-	sampling  *pb.Sampling
-	table     []uint32
-	first     int // pos_last of the first token that the sequence sampled (known once it has)
-	haveFirst bool
+	tag      string
+	sampling *pb.Sampling
+	table    []uint32
 }
 
 // fcall records one call, with a copy of what the engine sent.
@@ -94,8 +93,8 @@ func newFake(t *testing.T) *fakeDev {
 		t: t, blockTokens: 16, poolBlocks: 1344, maxBatch: 1024, maxStepTokens: 8192, maxOpenSeqs: 4096, maxContext: 8192,
 		maxBlocksPerSeq: 512, eos: 2, vocabFP: 0x819c0d4ed7d64999, core: "simaccel-core/v0", epoch: 1000, nextSeq: 1 << 32,
 		opCount: map[string]int{}, allocated: map[uint32]bool{}, content: map[uint32][]uint64{}, seqs: map[uint64]*fseq{},
-		produced: map[string]int{}, forced: map[string][]uint32{}, faultOn: map[string]int{}, oomOn: map[int]bool{},
-		busyOn: map[int]bool{}, loseReplyOn: map[int]bool{}, failOn: map[string]map[int]error{},
+		produced: map[string]int{}, forced: map[string][]uint32{}, firstPos: map[string]int{}, faultOn: map[string]int{},
+		oomOn: map[int]bool{}, busyOn: map[int]bool{}, loseReplyOn: map[int]bool{}, failOn: map[string]map[int]error{},
 	}
 }
 
@@ -606,12 +605,14 @@ func (d *fakeDev) runStep(r *pb.StepRequest) (*pb.StepResponse, error) {
 				seed = w.s.sampling.Seed
 			}
 			tok := chainToken(prev, agg, seed, d.eosEvery, d.eos)
-			posLast := w.pos + len(w.in) - 1
-			if !w.s.haveFirst {
-				w.s.first, w.s.haveFirst = posLast, true
-			}
-			if f := d.forced[w.s.tag]; posLast-w.s.first < len(f) {
-				tok = f[posLast-w.s.first]
+			if f := d.forced[w.s.tag]; f != nil {
+				posLast := w.pos + len(w.in) - 1
+				if _, known := d.firstPos[w.s.tag]; !known {
+					d.firstPos[w.s.tag] = posLast
+				}
+				if i := posLast - d.firstPos[w.s.tag]; i < len(f) {
+					tok = f[i]
+				}
 			}
 			resp.Token[i] = tok
 			d.produced[w.s.tag]++

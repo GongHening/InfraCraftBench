@@ -97,6 +97,7 @@ class Proxy:
     def __init__(self, upstream, clock, rows):
         self.upstream, self.clock, self.rows = upstream, clock, rows
         self.attempts = defaultdict(int)
+        self.begun, self.ended = set(), set()  # Calls that have received a part of a body, and calls with an ended attempt.
         self.lock = threading.Lock()
         owner = self
 
@@ -147,6 +148,7 @@ class Proxy:
                 handler.wfile.write(chunk)
                 handler.wfile.flush()
                 chunks.append(chunk)
+                self.begun.add(ident)
         except (HTTPException, OSError):
             pass
         finally:
@@ -155,6 +157,7 @@ class Proxy:
                                   first_byte_ms=first, ended_ms=self.clock.now(), status=status,
                                   request_headers=headers, request_body_b64=b64(raw), response_headers=response_headers,
                                   body_gzip_b64=b64(gzip.compress(b"".join(chunks), mtime=0))))
+            self.ended.add(ident)
 
 
 class Adapter:

@@ -183,7 +183,7 @@ def native_arm(function, args, archive, raw_id, file, infra):
 
 
 def pacing_receipts(out, sends_on, control_on):
-    """Report CPU placement and actual send clock observations for all new captures."""
+    """Report the CPU placement and the observed send times of the mixed captures."""
     rows = []
     arms = [f"mixed-{seed}" for seed in evidence.SEEDS]
     for name in arms:
@@ -245,7 +245,7 @@ def performance_floor(directory):
         with gzip.open(capture, "rt", encoding="utf-8") as reader:
             run = json.load(reader)
         start = next(p["start_ms"] for p in run["phases"] if p["name"] == "disagg")
-        eligible = predicates._population(run["calls"], {}, "disagg", start)
+        eligible = predicates._population(run["calls"], "disagg", start)
         floors = []
         for call in eligible:
             oracle = call["oracle"]

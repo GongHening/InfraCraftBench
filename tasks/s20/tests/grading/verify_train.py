@@ -1,7 +1,7 @@
 """Trajectory predicates: order, mixture, exactly-once, loader state, numerical replay."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 
 import measure
@@ -87,9 +87,12 @@ class Run:
 
     def check_resume_points(self) -> None:
         commits = self.commits()
+        damages = [row["at_ns"] for row in self.lifecycle("checkpoint_damaged")]
         for attempt in self.ordered_attempts():
             resumed = attempt.resumed_from_step
-            durable = [c["step"] for c in commits if c["at_ns"] < attempt.started_ns]
+            # Damage hits every checkpoint of a stopped job. Only commits after it are usable.
+            damaged = max((at for at in damages if at < attempt.started_ns), default=0)
+            durable = [c["step"] for c in commits if damaged < c["at_ns"] < attempt.started_ns]
             latest = max(durable) if durable else None
             require(resumed == latest, f"{self.case.id}: attempt {attempt.id} resumed from {resumed}, latest durable "
                                        f"commit before its launch was {latest}")
@@ -180,12 +183,8 @@ def _retained(run: Run) -> None:
         require(set(directories[str(step)]) == files, f"{run.case.id}: checkpoint {step} holds {directories[str(step)]}")
 
 
-def exactly_once_restart(ctx, seed):
-    run = Run(ctx, "restart", seed)
-    needed(run.lifecycle("kill_all") and run.lifecycle("kill_rank"), f"{run.case.id}: planned kills not recorded")
-    require(len(run.attempts) >= 3, f"{run.case.id}: expected three attempts, saw {len(run.attempts)}")
-    run.check_resume_points()
-    run.check_exact()
+def _recomputed(run: Run) -> int:
+    """Compare every step that a later attempt computed again at the same world size. Returns their number."""
     recomputed = 0
     ordered = run.ordered_attempts()
     for index, later in enumerate(ordered):
@@ -204,9 +203,72 @@ def exactly_once_restart(ctx, seed):
                     require(earlier.ends[(step, rank)]["loss_hex"] == later.ends[(step, rank)]["loss_hex"],
                             f"step {step} rank {rank}: recomputed loss bits differ")
     needed(recomputed, f"{run.case.id}: kills did not force any recomputation")
+    return recomputed
+
+
+def exactly_once_restart(ctx, seed):
+    run = Run(ctx, "restart", seed)
+    needed(run.lifecycle("kill_all") and run.lifecycle("kill_rank"), f"{run.case.id}: planned kills not recorded")
+    require(len(run.attempts) >= 3, f"{run.case.id}: expected three attempts, saw {len(run.attempts)}")
+    run.check_resume_points()
+    run.check_exact()
+    recomputed = _recomputed(run)
     _retained(run)
     return (f"{len(run.attempts)} attempts, {recomputed} recomputed steps identical, final trajectory exact, "
             f"newest checkpoints retained")
+
+
+def _committed_state(run: Run, commit: dict) -> tuple[str, str]:
+    """Tensor digests of a captured checkpoint whose manifest describes its files."""
+    directory, step = run.ctx.need_bundle().path(commit["artifact"]), commit["step"]
+    manifest = json.loads((directory / "manifest.json").read_text())
+    # Each attempt's final directory scan precedes the next launch. A damaged
+    # step may be committed twice, so the final trajectory cannot identify its first writer.
+    writer = next((a for a in reversed(run.ordered_attempts()) if a.started_ns <= commit["at_ns"]), None)
+    require(writer is not None and isinstance(manifest, dict)
+            and manifest.get("format") == "s20-checkpoint-v1" and manifest.get("attempt_id") == writer.id
+            and manifest.get("job") == run.job["name"] and type(manifest.get("step")) is int
+            and manifest["step"] == step and type(manifest.get("world_size")) is int
+            and manifest["world_size"] == writer.world_size,
+            f"{run.case.id}: checkpoint {step} has an invalid manifest or names the wrong attempt")
+    files = []
+    for name in ("extra.json", "model.safetensors", "optim.safetensors"):
+        data = (directory / name).read_bytes()
+        files.append({"path": name, "sha256": sha256_hex(data), "bytes": len(data)})
+    listed = manifest.get("files")
+    require(isinstance(listed, list) and sorted(map(canonical, listed)) == sorted(map(canonical, files)),
+            f"{run.case.id}: the manifest of checkpoint {step} does not describe its files")
+    return file_digest(directory / "model.safetensors"), file_digest(directory / "optim.safetensors")
+
+
+def damaged_checkpoints(ctx, seed):
+    """All checkpoints of the first attempt are damaged. None of them may be restored, counted or kept."""
+    run = Run(ctx, "checkpoint", seed)
+    attempts = run.ordered_attempts()
+    needed(len(run.lifecycle("kill_all")) == 2 and len(attempts) == 3, f"{run.case.id}: planned kills not recorded")
+    damaged = {row["detail"]["step"]: row["at_ns"] for row in run.lifecycle("checkpoint_damaged")}
+    require(damaged, f"{run.case.id}: the first attempt was stopped without a checkpoint directory")
+    interval = run.job["checkpoint"]["interval_steps"]
+    due = [step for step in attempts[1].complete_steps()[:-1] if (step + 1) % interval == 0]
+    needed(due, f"{run.case.id}: the second attempt was stopped before its first checkpoint")
+    resumed = attempts[2].resumed_from_step
+    require(resumed is not None and resumed >= due[-1],
+            f"{run.case.id}: the last attempt resumed from {resumed}, the second one had committed step {due[-1]}")
+    run.check_resume_points()
+    run.check_exact()
+    recomputed = _recomputed(run)
+    captured = defaultdict(list)
+    for commit in run.commits():
+        captured[commit["step"]].append((commit["at_ns"], _committed_state(run, commit)))
+    for step, at in sorted(damaged.items()):
+        require(any(committed > at for committed, _ in captured[step]),
+                f"{run.case.id}: step {step} was not committed again after its checkpoint was damaged")
+    for step, rows in captured.items():
+        require(len({state for _, state in rows}) == 1, f"{run.case.id}: commits of step {step} differ")
+    check_states(ctx, seed, ["checkpoint"])
+    _retained(run)
+    return (f"damaged checkpoints {sorted(damaged)} neither restored nor counted, resumed from {resumed}, "
+            f"{recomputed} recomputed steps identical, trajectory and retained checkpoints exact")
 
 
 def exactly_once_rescale(ctx, seed):

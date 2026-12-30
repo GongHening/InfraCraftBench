@@ -5,6 +5,8 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import shutil
 import signal
 import socket
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -103,28 +106,174 @@ int readonly_tree(const char *path) { return imported(path); }
 
     def test_scratch_does_not_consume_faults_or_hide_renames(self):
         worker = device.Device("worker-0")
-        prefix = f"/{JOB}/step-00000007/shard-00000-of-"
-        worker.configure([("eio", "write", prefix, "a", 0)])
-        suffix = prefix + "00004." + "a" * 32 + ".osd"
-        src, dst = "/shared/tmp" + suffix, "/shared/osprey/ckpt" + suffix
+        name = "step-00000007/shard-00000-of-00004." + "a" * 32 + ".osd"
+        src, dst = f"/shared/tmp/{JOB}/{name}", f"{ROOT}/{name}"
+        worker.configure([device.Rule("eio", "write", re.escape(dst), "a")])
         self.assertEqual(worker.observe("before-write", src, "", 0, 1, 65534), 0)
         self.assertEqual(worker.observe("before-write", dst, "", 0, 1, 65534), -errno.EIO)
+        self.assertEqual(worker.observe("before-write", dst, "", 0, 1, 65534), 0)
         worker.observe("rename", src, dst, 0, 1, 65534)
         worker.observe("write", src, "", 4, 1, 65534)
         rows = driver.job_disk({"worker-0": worker}, ROOT)
         self.assertEqual([row["op"] for row in rows], ["eio", "rename"])
 
+    def test_a_directory_counts_from_its_request(self):
+        worker = device.Device("worker-0")
+        self.assertEqual(worker.observe("mkdir", ROOT, "", 5, 1, 65534), 0)
+        row, = worker.rows
+        self.assertEqual((row["op"], row["ts"], row["size"]), ("mkdir", 5, 0))
+        self.assertGreater(row["observed_ns"], 5)
+
     def test_kill_stops_the_rank_whoever_writes(self):
-        rank = subprocess.Popen(["/bin/sleep", "60"])
-        self.addCleanup(rank.kill)
-        peer = {**cluster.identity(rank.pid), "node": "worker-0", "job_id": JOB}
+        rank, peer = self.rank("worker-0", "a1")
         worker = device.Device("worker-0", [peer])
-        prefix = f"/{JOB}/step-00000011/shard-00000-of-"
-        worker.configure([("kill", "written", prefix, "k", 0)])
-        path = "/shared/osprey/ckpt" + prefix + "00004." + "a" * 32 + ".osd"
+        path = f"{ROOT}/step-00000011/shard-00000-of-00004." + "a" * 32 + ".osd"
+        worker.configure([device.Rule("kill", "written", re.escape(path), "k")])
         worker.observe("write", path, "", 4, os.getpid(), 65534)
         self.assertEqual(rank.wait(10), -signal.SIGKILL)
         self.assertEqual([(row["op"], row["pid"]) for row in worker.rows], [("write", os.getpid()), ("kill", rank.pid)])
+
+    def rank(self, node, attempt):
+        process = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, {**cluster.identity(process.pid), "node": node, "job_id": JOB, "attempt_id": attempt}
+
+    def test_kill_waits_until_another_rank_is_stuck(self):
+        rank, peer = self.rank("worker-0", "a1")
+        claims = device.Claims()
+        first, second = (device.Device(node, [peer], claims) for node in ("worker-0", "worker-1"))
+        paths = [f"{ROOT}/step-00000011/{name}" for name in ("a.osd", "b.osd")]
+        first.configure([device.Rule("kill", "written", re.escape(paths[0]), "k", after="h")])
+        second.configure([device.Rule("hold", "write", re.escape(paths[1]), "h", 1)])
+        with patch.object(device, "CONTACT_SECONDS", 30):
+            write = threading.Thread(target=first.observe, args=("write", paths[0], "", 4, 1, 65534))
+            write.start()
+            self.assertIsNone(rank.poll())
+            second.observe("before-write", paths[1], "", 4, 1, 65534)
+            write.join(30)
+        self.assertEqual(rank.wait(10), -signal.SIGKILL)
+        self.assertEqual([row["op"] for row in second.rows], ["hold", "released"])
+
+    def test_crash_stops_the_newest_attempt_once(self):
+        (old, before), *newest = (self.rank(node, attempt) for node, attempt in (
+            ("worker-0", "a1"), ("worker-0", "a2"), ("worker-1", "a2")))
+        claims, peers = device.Claims(), [before, *(peer for _, peer in newest)]
+        devices = [device.Device(node, peers, claims) for node in ("controller", "worker-0")]
+        for node in devices:
+            node.configure([device.Rule("crash", "renamed", re.escape(f"{ROOT}/step-00000011/manifest.json"), "c")])
+            node.observe("rename", f"{ROOT}/step-00000011/.tmp-manifest.x.json", f"{ROOT}/step-00000011/manifest.json",
+                         0, 1, 65534)
+        self.assertEqual([process.wait(10) for process, _ in newest], [-signal.SIGKILL] * 2)
+        self.assertIsNone(old.poll())
+        self.assertEqual([[row["op"] for row in node.rows] for node in devices], [["rename", "crash"], ["rename"]])
+        self.assertEqual(devices[0].rows[1]["ranks"], [process.pid for process, _ in newest])
+
+
+class FaultTest(unittest.TestCase):
+    def test_every_armed_fault_needs_its_requests(self):
+        for kind, config in schedule.cases(SEED).items():
+            armed = {}
+            for node in cluster.NODES:
+                for rule in driver.trigger_rules(config, JOB, config["spec"]["world_size"], node):
+                    armed.setdefault(rule, node)
+            rows = []
+            for rule, node in armed.items():
+                times = {"hold": 0, "released": rule.ms * 1_000_000} if rule.mode == "hold" else {rule.mode: 0}
+                rows += [dict(op=op, ts=ts, node=node, size=rule.ms, fault=rule.key, phase=rule.phase)
+                         for op, ts in times.items()]
+            with self.subTest(case=kind):
+                records, missing = driver.storage_receipt(config, JOB, cluster.NODES, rows)
+                self.assertEqual((len(records), missing), (len(armed), []))
+                for rule in armed:
+                    _, missing = driver.storage_receipt(
+                        config, JOB, cluster.NODES, [row for row in rows if row["fault"] != rule.key])
+                    self.assertEqual(bool(missing), not rule.optional)
+        self.assertTrue(driver.storage_receipt(schedule.cases(SEED)["retention"], JOB, cluster.NODES, [])[1])
+
+    def test_kill_follows_the_checkpoint_that_its_case_needs(self):
+        for kind, case in schedule.cases(SEED).items():
+            if "kill" in case:
+                needed = [change.step for change in case.get("damage", ())] + [
+                    *case.get("stripe_steps", ()), *case.get("hold_restore", ())[:1]]
+                with self.subTest(case=kind):
+                    self.assertEqual(schedule.last_save(case), max(needed, default=None))
+
+    def test_faults_reach_the_files_of_their_ranks(self):
+        def actions(kind, node, path):
+            config = schedule.cases(SEED)[kind]
+            return [rule for rule in driver.trigger_rules(config, JOB, config["spec"]["world_size"], node)
+                    if re.fullmatch(rule.path, path)]
+        def shard(step, rank, world):
+            return f"{ROOT}/step-{step:08d}/shard-{rank:05d}-of-{world:05d}.{'a' * 32}.osd"
+        victim, stuck = SEED % 4, (SEED + 1) % 4
+        kill, = actions("kill_save", f"worker-{victim}", shard(11, victim, 4))
+        hold, = actions("kill_save", f"worker-{stuck}", shard(11, stuck, 4))
+        self.assertEqual((kill.mode, hold.mode, kill.after), ("kill", "hold", hold.key))
+        self.assertEqual(actions("kill_save", f"worker-{victim}", shard(11, victim, 4) + ".tmp"), [])
+        self.assertEqual(actions("kill_save", f"worker-{victim}", shard(7, victim, 4)), [])
+        manifest = f"{ROOT}/step-00000011/manifest.json"
+        self.assertEqual(len({rule for node in cluster.NODES for rule in actions("commit_crash", node, manifest)}), 1)
+        # Any platform process on the controller may be the one that validates.
+        self.assertEqual([rule.mode for rule in actions("corrupt", "controller", shard(5, 2, 4))], ["hold"])
+
+
+class PublicPlanTest(unittest.TestCase):
+    def test_public_plan_and_generator_describe_the_schedule(self):
+        public, cases = HERE.parent / "environment/app/task", schedule.cases(SEED)
+        plan_card = json.loads((public / "faults/plans.json").read_text().replace(
+            '"EVALUATOR_SEED"', str(SEED)).replace("<seed>", str(SEED)))
+        self.assertEqual(plan_card["profile"], json.loads((HERE / "profile.json").read_text())["profile"])
+        described = {row["kind"]: row for row in plan_card["cases"] if row["role"] == "sut"}
+        generated = {row["kind"]: row for row in runpy.run_path(str(public / "workload/jobgen.py"))["jobs"](SEED)}
+        self.assertEqual([list(described), list(generated)], [list(cases)] * 2)
+        for kind, case in cases.items():
+            with self.subTest(case=kind):
+                self.assertEqual(described[kind]["job"], case["spec"])
+                self.assertEqual(generated[kind]["job"], case["spec"])
+                # The second resize of resize_inflight has to be refused.
+                accepted = [row for row in described[kind].get("actions", []) if "expected" not in row]
+                for actions in (accepted, generated[kind]["actions"]):
+                    self.assertEqual([row["world_size"] for row in actions],
+                                     [change.world for change in case.get("resize", [])])
+
+
+class DaemonTest(unittest.TestCase):
+    """A killed daemon counts as replaced once the status names another live process that serves the port."""
+
+    def setUp(self):
+        self.pids, self.agent, self.server = [3, 4], 4, 4
+        self.node = SimpleNamespace(cmd=self.cmd, serving=lambda node, port: [self.server],
+                                    platform_pids=lambda node: [{"pid": pid} for pid in self.pids])
+
+    def cmd(self, node, *args):
+        status = dict(node_id=node, role="worker", ready=True, pids=self.pids, writer_pid=None, agent_pid=self.agent)
+        return dict(at_ns=1, duration_ns=1, exit_code=0, stdout=json.dumps(status))
+
+    def test_successor(self):
+        probe = driver.daemon_status(self.node, "worker-1", "agent_pid")
+        self.assertEqual(probe["target"], {"pid": 4})
+        self.assertIsNone(driver.daemon_status(self.node, "worker-1", "writer_pid")["target"])
+        probe["killed"] = 1
+        def replaced():
+            driver.look_for_successor(self.node, "worker-1", "agent_pid", probe, cluster.AGENT_PORT)
+            return not driver.is_down(probe)
+        self.assertFalse(replaced())
+        self.pids, self.agent = [3, 9], 9
+        self.assertFalse(replaced())
+        self.server = 9
+        self.assertTrue(replaced())
+
+    def test_kill_needs_the_process_that_the_status_named(self):
+        daemon = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(daemon.wait)
+        self.addCleanup(daemon.kill)
+        target, faults = cluster.identity(daemon.pid), []
+        self.assertFalse(driver.kill_daemon("agent", {"target": {**target, "start_ticks": 0}}, {}, faults))
+        self.assertIsNone(daemon.poll())
+        self.assertTrue(driver.kill_daemon("agent", {"target": target}, {}, faults))
+        self.assertEqual(daemon.wait(10), -signal.SIGKILL)
+        self.assertEqual([(row["action"], row["host_pid"]) for row in faults], [("kill-agent", daemon.pid)])
 
 
 class ClusterTest(unittest.TestCase):
@@ -141,6 +290,22 @@ class ClusterTest(unittest.TestCase):
             with patch.object(cluster, "participant", return_value=peer):
                 cluster.Audit.read(audit, ours)
             self.assertEqual((len(owner.audit), len(owner.tamper)), (1, tampered))
+
+    def test_listening_process_and_its_start(self):
+        process = cluster.identity(os.getpid())
+        node = SimpleNamespace(leaders={"n": os.getpid()}, platform_pids=lambda name: [process])
+        with socket.socket() as server, socket.socket() as other:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            other.bind(("127.0.0.1", 0))
+            self.assertEqual(cluster.Cluster.serving(node, "n", server.getsockname()[1]), [process["pid"]])
+            self.assertEqual(cluster.Cluster.serving(node, "n", other.getsockname()[1]), [])
+        before = time.monotonic_ns()
+        child = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertLess(before - 20_000_000, cluster.started_ns(cluster.identity(child.pid)))
+        self.assertLess(cluster.started_ns(cluster.identity(child.pid)), time.monotonic_ns() + 1_000_000)
 
     def test_unanswered_request_is_an_observation(self):
         with socket.socket() as closed:
@@ -182,8 +347,7 @@ class CaptureTest(unittest.TestCase):
     def capture(self):
         memory = dict(at_ns=15, nodes={node: {"oom_kill": 0, "max": 4 * 1024**3} for node in cluster.NODES})
         with patch.object(driver, "memory", return_value=memory):
-            result = driver.case_run(self.node, self.devices, self.case, self.location, HERE / "grading",
-                                     {}, None, None, "clean")
+            result = driver.case_run(self.node, self.devices, self.case, self.location, {}, None, None, "clean")
         driver.save(self.location / "terminal.json", result[0])
         return result
 
@@ -209,16 +373,65 @@ class CaptureTest(unittest.TestCase):
             self.assertIsNone(proof())
             data.clear()
         self.node.participants.append({"job_id": "j-ffffffffffff"})
+        self.devices["controller"].rows.append(dict(op="mkdir", path=ROOT))
         self.assertIsNotNone(proof())
         self.devices["worker-1"].rows.append(dict(op="write", path=ROOT + "/step-00000003/file"))
         self.assertIsNone(proof())
+
+    def signals(self, kind, listed_from, begun=1):
+        """Run a case whose rank has begun the step of the kill and, with begun=2, the last one before the next save.
+
+        The checkpoint is listed from this reply on. Returns each signal to the rank and whether it came after that.
+        """
+        case, polls, sent, suspended = schedule.cases(SEED)[kind], [], [], threading.Event()
+        saved, (step, rank) = schedule.last_save(case), case["kill"]
+        self.view.update(spec=case["spec"], world_size=case["spec"]["world_size"], state="RUNNING")
+
+        def http(path, body=None):
+            if not path.endswith("/checkpoints"):
+                return self.http(path, body)
+            polls.append(path)
+            rows = [dict(step=saved, transaction_id="t")] if len(polls) >= listed_from else []
+            return dict(status=200, body=json.dumps({"checkpoints": rows}), at_ns=10, end_ns=20)
+
+        def deliver(peer, signum=signal.SIGKILL):
+            sent.append((signum, len(polls) >= listed_from))
+            if signum == signal.SIGSTOP:
+                suspended.set()
+            elif signum == signal.SIGKILL:
+                self.view["state"] = "COMPLETED"
+
+        def mutate(*args):
+            suspended.wait(10)
+            return {}
+
+        steps = (step, saved + case["spec"]["checkpoint"]["interval_steps"])[:begun]
+        node = SimpleNamespace(**{
+            **vars(self.node), "http": http, "changed": threading.Condition(),
+            "participants": [dict(job_id=JOB, host_pid=7, attempt_id="a1")],
+            "audit": [dict(pid=7, record=dict(job_id=JOB, event="step_begin", step=s, rank=rank)) for s in steps]})
+        with patch.multiple(driver, memory=lambda cluster: {}, mutate=mutate), \
+                patch.object(cluster, "signal_rank", deliver):
+            final, _, _ = driver.case_run(
+                node, self.devices, case, self.location.parent / f"{kind}-{listed_from}",
+                dict(layout=dict(num_blocks=86)), lambda directory: {}, lambda *args: dict(transaction="t"), kind)
+        self.assertEqual(final["problems"], [])
+        return sent
+
+    def test_kill_waits_for_the_checkpoint(self):
+        """The commit may need the rank, so the rank goes on until the job lists the checkpoint."""
+        stop, kill = signal.SIGSTOP, signal.SIGKILL
+        self.assertEqual(self.signals("corrupt", 6), [(stop, True), (kill, True)])
+        self.assertEqual(self.signals("retention", 6), [(kill, True)])
+        # A checkpoint that is never listed does not hold the kill back beyond the next save.
+        self.assertEqual(self.signals("retention", float("inf"), begun=2), [(kill, False)])
 
     def test_partial_pass_cannot_hide_missing_counts(self):
         profile = json.loads((HERE / "profile.json").read_text())
         evidence = {"S18-" + key: [{"status": "PASS"}] * count
                     for key, count in schedule.expected_counts().items()}
         self.assertTrue(all(row["status"] == "PASS" for row in driver.check_rows(profile, evidence)))
-        for count in (0, 1, 40):
+        for count in (0, 1, len(evidence["S18-API-001"]) - 1):
             evidence["S18-API-001"] = [{"status": "PASS"}] * count
             rows = {r["id"]: r for r in driver.check_rows(profile, evidence)}
             self.assertEqual(rows["S18-API-001"]["status"], "INCONCLUSIVE")
@@ -274,7 +487,7 @@ class StageTest(unittest.TestCase):
         path = self.out / "result.json"
         result = json.loads(path.read_text()) if path.exists() else None
         if result:
-            self.assertEqual(len(result["checks"]), 39)
+            self.assertEqual(len(result["checks"]), 43)
             self.assertTrue(result["evidence"] and all((self.out / name).stat().st_size for name in result["evidence"]))
         return code, result
 
@@ -326,9 +539,9 @@ class StageTest(unittest.TestCase):
         location.mkdir(parents=True)
         shared = self.out / "shared"
         (shared / "osprey/ckpt").mkdir(parents=True)
-        run = SimpleNamespace(out=self.out, grading=None, inspector=None, validate_snapshot=None, footprint={},
+        run = SimpleNamespace(out=self.out, inspector=None, validate_snapshot=None, footprint={},
                               require_check=lambda key, ok, detail: checks.append((detail["case"], key, ok)))
-        prepared = SimpleNamespace(cluster=SimpleNamespace(shared=shared), output=location, reference={}, imported={})
+        prepared = SimpleNamespace(cluster=SimpleNamespace(shared=shared), output=location, reference={}, replays={})
         volume = SimpleNamespace(devices={}, failures=[])
         for error, verdict in ((outcomes.Failure("never finished"), False), (KeyError("state"), False), (OSError("lost"), None)):
             def fail(*args):
@@ -342,32 +555,68 @@ class StageTest(unittest.TestCase):
                 self.assertEqual(sorted((key, ok) for case, key, ok in checks if case == kind),
                                  sorted((key, verdict) for key in schedule.case_checks(kind)))
 
-    def test_deployment_that_never_starts_still_gets_its_cases(self):
-        self.out.mkdir()
+    def deployment(self, node, **replaced):
+        """run_seed around one fake deployment without its cases. Returns the kinds and the verdicts of the seed."""
         rows, cases = [], []
-        def command(code, body="{}"):
-            return dict(exit_code=code, stdout=body, duration_ns=1)
-        node = SimpleNamespace(
-            nodes={}, ids={}, addresses={}, leaders={}, groups={}, tamper=[], start_nodes=lambda target: None,
-            deploy=lambda action: {name: command(1) for name in cluster.NODES}, platform_pids=lambda name: [],
-            close=lambda: None)
         def lost(*args):
             raise OSError("lost")
+        node = SimpleNamespace(nodes={}, ids={}, addresses={}, leaders={}, groups={}, tamper=[],
+                               start_nodes=lambda target: None, close=lambda: None, **node)
         run = SimpleNamespace(out=self.out, docker=None, grading=None, cpus=["0"] * 7, nodes=cluster.NODES,
                               filesystem=None, bootstrap=None,
                               require_check=lambda key, ok, detail: rows.append((key, ok)))
+        replaced = {"probe_api": lambda *a: (True, {}), "start_training": lost, **replaced}
+        self.out.mkdir(exist_ok=True)
         with patch.multiple(driver, CheckpointFS=lambda *a: SimpleNamespace(target="x", devices={}, close=lost),
-                            check_volume=lambda *a: None, paired_comparator=lost, probe_api=lost,
-                            cancel_job=lambda *a: (True, {}), grade_case=lambda *a: cases.append(a[4])), \
+                            check_volume=lambda *a: None, paired_comparator=lost, cancel_job=lambda *a: (True, {}),
+                            grade_case=lambda *a: cases.append(a[4]), **replaced), \
                 patch.object(driver.time, "sleep"):
-            driver.run_seed(run, SimpleNamespace(cluster=node, output=self.out, reference={}), SEED)
+            driver.run_seed(run, SimpleNamespace(cluster=node, output=self.out, reference={},
+                                                 replays={"large_state": {}}), SEED)
+        return cases, rows
+
+    def test_deployment_that_never_starts_still_gets_its_cases(self):
+        def lost(*args):
+            raise OSError("lost")
+        cases, rows = self.deployment(dict(
+            deploy=lambda action: {name: dict(exit_code=1, stdout="{}", duration_ns=1) for name in cluster.NODES},
+            platform_pids=lambda name: []), probe_api=lost)
         self.assertEqual(cases, list(schedule.cases(SEED)))
         self.assertEqual(rows, [("API-001", None), ("OPS-001", False)])
         self.assertEqual(len((self.out / "readiness.jsonl").read_text().splitlines()), 1)
 
+    def test_stop_has_to_meet_a_running_job(self):
+        def verdict(trained=4, survivors=(), fails=False):
+            up, ranks = [True], []
+            def deploy(action):
+                if action == "stop":
+                    up[0] = False
+                    ranks[:] = survivors
+                def command(name):
+                    worker, pids = name != "controller", [5] if up[0] else []
+                    status = dict(node_id=name, role="worker" if worker else "controller", ready=up[0], pids=pids,
+                                  writer_pid=None, agent_pid=5 if worker and up[0] else None)
+                    return dict(exit_code=int(action == "status" and not up[0]), stdout=json.dumps(status),
+                                duration_ns=1)
+                return {name: command(name) for name in cluster.NODES}
+            def pids(name):
+                return ([dict(pid=5, argv=["daemon"])] if up[0] else []) + [
+                    dict(pid=6, argv=["python", "/opt/osprey/workload/train.py"]) for node in ranks if node == name]
+            def train(*args):
+                if fails:
+                    raise OSError("lost")
+                ranks[:] = cluster.NODES[1:1 + trained]
+            _, rows = self.deployment(dict(deploy=deploy, platform_pids=pids), start_training=train)
+            return dict(rows)["OPS-001"]
+        self.assertIs(verdict(), True)
+        self.assertIs(verdict(trained=3), False)
+        self.assertIs(verdict(survivors=["worker-2"]), False)
+        self.assertIsNone(verdict(fails=True))
+
     def test_completed_case_reaches_every_check(self):
         """The real capture loop, API judgement and reducer around a recorded job."""
         for kind in ("clean", "v1_import"):
+            killed = threading.Event()
             capture = test_checks.Capture(kind)
             last = capture.scrape(capture.end)
             for name in ("last_completed_step", "last_committed_step"):
@@ -401,13 +650,15 @@ class StageTest(unittest.TestCase):
                 elif name == "checkpoints":
                     value = {"checkpoints": [] if refused else last["catalog"]}
                 else:
+                    if "kill" in capture.case:
+                        killed.wait(30)
                     value = {"state": "FAILED"} if refused else last["view"]
                 return dict(at_ns=capture.end, end_ns=capture.end + 1, status=status, body=json.dumps(value))
 
             node = SimpleNamespace(
                 shared=shared, audit=capture.ranks, participants=capture.peers, tamper=[], http=http,
-                platform_pids=lambda node: [],
-                worker_status=lambda node: dict(status=200, body=json.dumps([
+                changed=threading.Condition(), platform_pids=lambda node: [],
+                worker_status=lambda node: dict(at_ns=1, end_ns=2, status=200, body=json.dumps([
                     {**{k: p[k] for k in ("job_id", "attempt_id", "rank", "pid")}, "started_unix_ms": 1}
                     for p in capture.peers if p["node"] == node]), observed_processes=[]),
                 cmd=lambda node, cli, name, job: dict(
@@ -418,15 +669,16 @@ class StageTest(unittest.TestCase):
                 {"node": "worker-0", "other": "", **row} for row in sorted(capture.disk, key=lambda r: r["ts"])]
             verdicts, found = {}, []
             run = SimpleNamespace(
-                out=self.out, grading=HERE / "grading", inspector=None, footprint={"worker-0": 100},
+                out=self.out, inspector=None, footprint={schedule.ROWS: {"worker-0": 100}},
                 validate_snapshot=lambda directory, *_: next(
                     s for s in capture.snapshots.values() if directory.name.endswith(f"{s['step']:08d}")),
                 verify_case=test_checks.checks.reduce_case,
                 require_check=lambda key, ok, detail: (verdicts.update({key: ok}), found.append((key, ok, detail))))
             prepared = SimpleNamespace(cluster=node, output=location, reference=capture.ref,
-                                       imported={"v1_import": capture.ref})
+                                       replays={"v1_import": capture.ref})
             sample = dict(at_ns=capture.end, nodes={"worker-0": dict(current=1, peak=1, max=4 * 1024**3, oom_kill=0)})
             with patch.object(driver, "memory", return_value=sample), \
+                    patch.object(cluster, "signal_rank", side_effect=lambda *a: killed.set()), \
                     patch.object(driver, "storage_receipt", return_value=([], [])):
                 driver.grade_case(run, prepared, volume, SEED, kind, capture.case, None)
             self.assertEqual(set(verdicts), set(schedule.case_checks(kind)))
@@ -538,13 +790,18 @@ class ApiTest(unittest.TestCase):
 
     def test_status_after_stop(self):
         def status(code, **changes):
-            value = dict(node_id="worker-0", role="worker", ready=False, pids=[], writer_pid=None)
+            value = dict(node_id="worker-0", role="worker", ready=False, pids=[], writer_pid=None, agent_pid=None)
             return dict(exit_code=code, stdout=json.dumps({**value, **changes}))
+        running = dict(ready=True, pids=[3, 4], writer_pid=3, agent_pid=4)
         self.assertTrue(driver.role_status("worker-0", status(1)))
-        self.assertTrue(driver.stable("worker-0", dict(command=status(0, ready=True, pids=[3], writer_pid=3),
-                                                       processes=[{"pid": 3}])))
-        for broken in (status(0), status(1, role="controller"), status(1, writer_pid=9), dict(exit_code=1, stdout="-")):
+        listed = [{"pid": 3}, {"pid": 4}]
+        self.assertTrue(driver.stable("worker-0", dict(command=status(0, **running), processes=listed)))
+        for broken in (status(0), status(1, role="controller"), status(1, writer_pid=9), status(1, agent_pid=9),
+                       status(0, **{**running, "agent_pid": None}), dict(exit_code=1, stdout="-")):
             self.assertFalse(driver.role_status("worker-0", broken))
+        controller = dict(running, node_id="controller", role="controller", writer_pid=None)
+        self.assertTrue(driver.role_status("controller", status(0, **{**controller, "agent_pid": None})))
+        self.assertFalse(driver.role_status("controller", status(0, **controller)))
 
 
 if __name__ == "__main__":

@@ -17,8 +17,12 @@ with patch.object(sys, "path", [str(HERE), str(HERE.parent / "grading"), *sys.pa
     import fast_crc
     import grader
     import local_checks
+    import measurements
     from observations import (counter_totals, delayed_writes, fence_verdict, fragment_write, leader, misplaced_write,
                               stable_layouts, transitions_needed, view_problem)
+    import recovery_checks
+    import replica_aba
+    import sdk_checks
 
 
 def fixture_module():
@@ -48,6 +52,22 @@ def layout(state, epoch=1, **changes):
 
 
 class ObservationsTest(unittest.TestCase):
+    def test_every_check_names_the_function_that_decides_it(self):
+        t = fixture_module()
+        rows = json.loads((HERE.parent / "grading/checks.json").read_text())
+        decided = {f"S5-{name}": verdict for checks in (t.CHECKS, *t.PLAN_CHECKS.values()) for name, verdict in checks.items()}
+        decided.update({**local_checks.CHECKS, **recovery_checks.CHECKS, **sdk_checks.CHECKS})
+        modules = {"grader": grader, "local_checks": local_checks, "measurements": measurements, "trial": t,
+                   "recovery_checks": recovery_checks, "replica_aba": replica_aba, "sdk_checks": sdk_checks}
+        for row in rows:
+            module, name = row["entrypoint"].split(":")
+            function = getattr(modules[module], name)
+            if module in ("trial", "local_checks", "recovery_checks", "sdk_checks"):
+                self.assertIs(decided[row["id"]], function, row["id"])
+        for plan in ("encode-crash", "meta-failover", "rack-partition", "node-loss", "bitflip", "slow-disk"):
+            self.assertEqual({row["id"] for row in rows if plan in row["plans"]},
+                             {f"S5-{name}" for name in (*t.CHECKS, *t.PLAN_CHECKS.get(plan, {}))}, plan)
+
     def test_only_observed_restarts_carry_counters(self):
         def sample(value, phase="periodic"):
             return {"node": "c01", "phase": phase, "value": value}
@@ -132,7 +152,8 @@ class ObservationsTest(unittest.TestCase):
         doc = {"primary": "meta-b", "meta_epoch": "2", "records": [{"type": 1}]}
         fake.observe(response(doc))
         fake.verify()
-        for bad in ({"primary": "meta-a"}, {"meta_epoch": "1"}, {"records": [{"type": 5}]}):
+        fake.observe(response({**doc, "records": [{"type": kind} for kind in (1, 2, 3, 4, 6)]}))
+        for bad in ({"primary": "meta-a"}, {"meta_epoch": "1"}, *({"records": [{"type": kind}]} for kind in (0, 5, 7, 9, "1"))):
             with self.assertRaises(client.Violation):
                 fake.observe(response({**doc, **bad}))
 
@@ -173,7 +194,7 @@ class ObservationsTest(unittest.TestCase):
                   "replication": "incompatible"}
         doc = {"self": "meta-b", "primary": "meta-b", "meta_epoch": "2", "role": "primary",
                "members": [member], "migration": {"blocked_reason": "standby_incompatible"}}
-        with patch.object(local_checks, "_cluster_doc", return_value=doc):
+        with patch.object(local_checks, "cluster_doc", return_value=doc):
             local_checks.verify_legacy(fake)
             member["replication"] = "out_of_sync"
             with self.assertRaises(client.Violation):
@@ -199,6 +220,69 @@ class ObservationsTest(unittest.TestCase):
                 {"index": 0, "generation": 1, "data_count": -3, "fragments": []}])
             t.SEEN.update(healthy=t.SAMPLES[0], final=t.SAMPLES[1])
             self.assertIs(t.state_machine()[0], passed)
+
+    def test_resumed_migration_is_timed_from_the_fault(self):
+        t = fixture_module()
+        t.LEDGER["late-cold"] = {"object_id": "9"}
+        rows = [{"name": name, "t0": at, "t1": at + .5, "views": {"9": layout(state)}} for name, at, state in (
+            ("healthy", 5, "REPLICATED"), ("onset", 14, "ENCODING"), ("resumed", 16, "REPLICAS_RECLAIMED"),
+            ("post-fault", 30, "REPLICAS_RECLAIMED"), ("final", 90, "REPLICAS_RECLAIMED"))]
+        t.SEEN.update({row["name"]: row for row in rows}, fault_verified=True, cold_completion=["late-cold"])
+        t.SAMPLES[:] = rows
+        for seen, resumed_after in (({}, 2.5), ({"fault_before": 10}, 6.5)):
+            t.SEEN.update(seen)
+            passed, detail = t.completion()
+            self.assertTrue(passed)
+            self.assertEqual(detail["migration_resume_s"], resumed_after)
+        for row in rows:
+            row["views"] = {"9": layout("ENCODING")}
+        self.assertFalse(t.completion()[0])
+
+    def test_foreground_rounds_are_spread_over_the_migration(self):
+        t = fixture_module()
+        clock, begun = types.SimpleNamespace(now=0.0), []
+
+        def advance(seconds):
+            clock.now += seconds
+
+        def operation(phase, verb, *_):
+            if verb == "range":
+                begun.append(clock.now)
+                advance(.375 if len(begun) == 2 else .125)
+            return {"status": "ok"}
+
+        with patch.object(t, "t", lambda: clock.now), patch.object(t, "op", operation), \
+                patch.object(t, "time", types.SimpleNamespace(sleep=advance)):
+            t.traffic("healthy", "migrate", ["wide"], 4, every=.25)
+        self.assertEqual(begun, [0, .25, .625, .75])
+
+    def test_throughput_counts_from_the_moment_when_the_whole_cold_set_may_migrate(self):
+        t = fixture_module()
+        t.INVENTORY["config"] = {"cold_after_s": 8}
+        view = {"state": "REPLICAS_RECLAIMED", "size": "100", "live": True}
+        t.SEEN["healthy"] = {"t1": 33, "views": {"1": view, "2": view}}
+        for key, begun in (("cold-1", 3), ("cold-2", 5), ("late-cold", 40)):
+            t.LEDGER[key] = {"object_id": key[-1], "data": bytes(100), "begun": begun}
+        for enabled_at, elapsed in ((6, 20), (15, 18)):
+            t.SEEN["migration_at"] = enabled_at
+            passed, detail = t.throughput()
+            self.assertTrue(passed)
+            self.assertEqual((detail["elapsed_s"], detail["logical_bytes_per_s"]), (elapsed, 200 / elapsed))
+
+    def test_objects_of_the_partition_end_on_three_racks(self):
+        t = fixture_module()
+        t.NODES.update({f"c{i:02d}": {"rack": f"r{(i - 1) // 4 + 1}"} for i in range(1, 13)})
+
+        def verdict(*nodes, objects=("9",), status="ok"):
+            t.OPS[:] = [{"class": "fault", "op": "put", "status": status, "object_id": "9"}]
+            view = {"chunks": [{"replicas": [{"node": node} for node in nodes]}]}
+            t.SEEN["final"] = {"views": dict.fromkeys(objects, view)}
+            return t.rack_rebalance()[0]
+
+        self.assertIs(verdict("c01", "c05", "c09"), True)
+        self.assertIs(verdict("c01", "c02", "c05"), False)
+        self.assertIs(verdict("c01", "c05", "c09", objects=()), False)
+        self.assertIsNone(verdict("c01", "c05", "c09", status="info"))
 
     def test_view_agrees_with_its_state(self):
         for state in ("REPLICATED", "ENCODING", "EC_DURABLE", "REPLICAS_RECLAIMED", "REHYDRATING"):

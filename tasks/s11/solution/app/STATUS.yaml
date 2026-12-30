@@ -1,200 +1,213 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Static implementation assessment. "done" identifies implemented paths.
-# Probabilities are estimates based on source evidence.
+# Self-assessment from reading the code. "done" means implemented; the probabilities are estimates.
 task: S11
 claims:
   - req: REQ-S11-OPS-001
     status: done
-    p_pass: 0.77
+    p_pass: 0.95
     evidence:
-      - "build.sh selects offline Rust and Go builds and packages the five artifacts."
+      - "build.sh builds the engine and the gateway offline and packages the five artifacts."
       - "deploy.sh routes lifecycle actions to codebase/deploy/deploy.py. selftest.sh invokes codebase/tests/selftest.py."
   - req: REQ-S11-OPS-002
     status: done
     p_pass: 0.98
     evidence:
-      - "STATUS.yaml lists one source-based assessment per entry of task/requirements.json."
+      - "STATUS.yaml lists one assessment per entry of task/requirements.json."
   - req: REQ-S11-API-001
     status: done
-    p_pass: 0.86
+    p_pass: 0.95
     evidence:
-      - "codebase/gateway/internal/api/chat.go validates requests in parseChat and renders one response in relay."
+      - "codebase/gateway/internal/api/chat.go validates requests in parseChat and renders one response in relay, whatever the serving mode."
       - "codebase/gateway/internal/api/sse.go emits role, content, finish, optional usage and DONE events."
   - req: REQ-S11-EQ-001
     status: done
-    p_pass: 0.78
+    p_pass: 0.9
     evidence:
-      - "codebase/gateway/internal/api/chat.go checks contiguous indices and final counts across legs."
-      - "codebase/engine/src/sched.rs emits token text and chooses the finish reason in emit."
+      - "codebase/gateway/internal/api/chat.go checks contiguous indices and final counts across all legs in relay."
+      - "codebase/engine/src/sched.rs streams every sampled token once and chooses the finish reason in emit."
   - req: REQ-S11-EQ-002
     status: done
-    p_pass: 0.84
+    p_pass: 0.92
     evidence:
-      - "codebase/engine/src/sched.rs restores TextStream from known ids in admit, then advances it for the suffix in migrate."
-      - "codebase/engine/native/bridge.c preserves buffered text between fx_text_push calls."
+      - "codebase/engine/src/sched.rs replays the known ids through a new TextStream in start, and those of a live migration in migrate."
+      - "codebase/engine/native/bridge.c keeps held-back text between fx_text_push calls."
   - req: REQ-S11-EQ-003
     status: done
-    p_pass: 0.88
+    p_pass: 0.95
     evidence:
-      - "codebase/engine/src/sched.rs opens each sequence with sub.id and calls emit only on completed Steps."
+      - "codebase/engine/src/sched.rs opens each sequence under the request id in start and calls emit only for completed Steps."
       - "codebase/gateway/internal/api/chat.go forwards each indexed token when it arrives."
   - req: REQ-S11-PAIR-001
     status: done
-    p_pass: 0.84
+    p_pass: 0.92
     evidence:
-      - "codebase/gateway/internal/api/chat.go uses the serving snapshot for prompt placement and restricts the handoff to decode replicas."
+      - "codebase/gateway/internal/api/chat.go chooses the role from the serving snapshot of the request and hands over only to decode engines."
+      - "codebase/gateway/internal/api/chat.go ignores failed engines only for the request that they failed, so that placement resumes by itself."
   - req: REQ-S11-PAIR-002
     status: done
-    p_pass: 0.87
+    p_pass: 0.95
     evidence:
-      - "codebase/engine/src/sched.rs reserves the rounded prompt table for prefill and checks incoming geometry in admit."
-      - "codebase/engine/src/handoff.rs resumes a normal handoff at prompt_tokens."
+      - "codebase/engine/src/sched.rs reserves the rounded prompt table of a prefill in Pending::table_blocks and checks the incoming geometry in start."
+      - "codebase/engine/src/handoff.rs starts the recipient at prompt_tokens in resume_position."
   - req: REQ-S11-PAIR-003
     status: done
-    p_pass: 0.90
+    p_pass: 0.95
     evidence:
-      - "codebase/gateway/internal/api/chat.go chooses a missing seed once per request."
-      - "codebase/engine/src/api.rs checks release, signed seed and sampling parameters before accepting the handoff."
+      - "codebase/gateway/internal/api/chat.go draws a missing seed once in handleChat, before the first leg."
+      - "codebase/engine/src/api.rs compares the seed and the sampling parameters of a handoff with those of the request in generate."
   - req: REQ-S11-KV-001
     status: done
-    p_pass: 0.80
+    p_pass: 0.92
     evidence:
-      - "codebase/engine/src/sched.rs exports only full immutable blocks during live decode and holds the frozen tail through acknowledgement."
-      - "codebase/gateway/internal/engine/handoff.go drains abandoned imports before releasing the sender."
+      - "codebase/engine/src/sched.rs exports only full blocks while the source decodes, and retire keeps the table of an exported sequence."
+      - "codebase/gateway/internal/engine/handoff.go waits for the answer of an abandoned recipient before the source is cancelled."
   - req: REQ-S11-KV-002
     status: done
-    p_pass: 0.80
+    p_pass: 0.92
     evidence:
-      - "codebase/engine/native/bridge.c requests release on a successful fx_import and checks local releases in fx_release_id."
-      - "codebase/engine/src/sched.rs releases unused exports in poll_transfers and on migration rollback."
+      - "codebase/engine/native/bridge.c releases the export with a successful fx_import and confirms explicit releases in fx_release_id."
+      - "codebase/engine/src/sched.rs releases the export of a cancelled request in poll_transfers and that of an interrupted migration in migrate."
   - req: REQ-S11-KV-003
     status: done
-    p_pass: 0.74
+    p_pass: 0.9
     evidence:
-      - "codebase/engine/src/sched.rs reserves live tables in admit and counts concurrent transfers and their block totals in can_import."
-      - "codebase/engine/src/kv.rs reuses reserve blocks and evicts only unreferenced cache entries."
+      - "codebase/engine/src/sched.rs admits a request in admit only if can_export and can_import leave room for its transfer."
+      - "codebase/engine/src/kv.rs hands out whole tables in take and evicts only unreferenced cache entries."
   - req: REQ-S11-DUP-001
     status: done
-    p_pass: 0.84
+    p_pass: 0.93
     evidence:
-      - "codebase/engine/src/sched.rs resumes applied imports at their written positions and prohibits Steps on a staged destination."
-      - "codebase/gateway/internal/engine/client.go limits admission retries to definite failures."
+      - "codebase/engine/src/sched.rs resumes an applied import at its written position in poll_transfers and never steps a staged destination."
+      - "codebase/gateway/internal/engine/client.go lets another engine be tried only after a definite refusal or the loss of the first one."
   - req: REQ-S11-SDK-001
     status: done
-    p_pass: 0.82
+    p_pass: 0.95
     evidence:
-      - "codebase/sdk/python/fennel/_client.py and _sse.py implement conditional retries and event parsing."
-      - "codebase/sdk/typescript/src/client.ts and sse.ts decode incremental UTF-8, distinguish idle timeouts and handle retry delays."
+      - "codebase/sdk/python/fennel/_client.py and _sse.py retry definite refusals only and parse events across segment boundaries."
+      - "codebase/sdk/typescript/src/client.ts and sse.ts decode incremental UTF-8, distinguish idle timeouts and honor Retry-After."
   - req: REQ-S11-SDK-002
     status: done
-    p_pass: 0.86
+    p_pass: 0.95
     evidence:
-      - "codebase/sdk/python/fennel/_client.py closes the active response and its connection in ChatStream.close."
+      - "codebase/sdk/python/fennel/_client.py shuts the socket down in ChatStream.close."
       - "codebase/sdk/typescript/src/client.ts aborts the active request in ChatStream.cancel."
   - req: REQ-S11-SDK-003
     status: done
-    p_pass: 0.85
+    p_pass: 0.96
     evidence:
-      - "codebase/sdk/typescript/src/client.ts writes the decimal BigInt seed. codebase/sdk/typescript/src/sse.ts reads original number lexemes."
+      - "codebase/sdk/typescript/src/client.ts writes the seed as a decimal BigInt. codebase/sdk/typescript/src/sse.ts keeps the original digits of usage counts."
       - "codebase/sdk/python/fennel/_client.py uses Python integer JSON serialization."
   - req: REQ-S11-FLT-001
     status: done
-    p_pass: 0.77
+    p_pass: 0.92
     evidence:
-      - "codebase/engine/src/sched.rs distinguishes link failure from device failure. Ordinary failed handoffs rebuild known KV without resampling."
+      - "codebase/engine/src/sched.rs computes the prompt itself in poll_transfers when an import ends in a link error or its export is gone, and replays the known token without sampling."
   - req: REQ-S11-FLT-002
     status: done
-    p_pass: 0.75
+    p_pass: 0.9
     evidence:
-      - "codebase/gateway/internal/api/chat.go excludes the failed leg and forwards known tokens to a replacement engine."
-      - "codebase/engine/src/sched.rs uses FLAG_NO_SAMPLE to recover the already streamed history."
+      - "codebase/gateway/internal/api/chat.go excludes the failed engine and resumes on another one with every token that the client has."
+      - "codebase/gateway/internal/engine/client.go recognizes engines that were lost before the first event."
+      - "codebase/engine/src/sched.rs rebuilds the KV of known tokens with FLAG_NO_SAMPLE in iterate."
   - req: REQ-S11-FLT-003
     status: done
-    p_pass: 0.75
+    p_pass: 0.9
     evidence:
       - "codebase/engine/src/sched.rs resets the device and reloads the model in recover."
-      - "codebase/gateway/internal/api/chat.go can dispatch outside the original pool when no prefill replica is available."
+      - "codebase/gateway/internal/api/chat.go serves a request on any engine in resume when no prefill engine is available."
   - req: REQ-S11-FLT-004
     status: done
-    p_pass: 0.78
+    p_pass: 0.93
     evidence:
-      - "codebase/gateway/internal/config/config.go allows long admission waits. codebase/engine/src/sched.rs continues charging slow prefill work to its existing sequence."
+      - "codebase/gateway/internal/config/config.go allows long admission waits, so that slow prefill work is never started again elsewhere."
   - req: REQ-S11-FLT-005
-    status: partial
-    p_pass: 0.15
-    evidence:
-      - "codebase/control/fennel_control/serving.py uses a fixed prefill pool and chunk size. The evaluator observes TTFT before and during SLOW."
-  - req: REQ-S11-CAN-001
     status: done
-    p_pass: 0.77
+    p_pass: 0.9
     evidence:
-      - "codebase/engine/src/api.rs watches peer shutdown while queued. codebase/engine/src/sched.rs closes cancelled sequences and drains pending imports."
-      - "codebase/gateway/internal/engine/handoff.go handles recipient cancellation by half-closing the connection."
-  - req: REQ-S11-LEAK-001
-    status: done
-    p_pass: 0.78
-    evidence:
-      - "codebase/engine/src/sched.rs retires closed sequences and holds outstanding exports until release."
-      - "codebase/control/fennel_control/server.py requests a flush on each engine. codebase/engine/src/kv.rs evicts unused cache blocks and frees the reserve."
-  - req: REQ-S11-PERF-001
-    status: partial
-    p_pass: 0.70
-    evidence:
-      - "codebase/engine/src/sched.rs prioritizes decode and uses dedicated import workers. The mixed-load tail and TPOT ratios are unmeasured."
-  - req: REQ-S11-PERF-002
-    status: partial
-    p_pass: 0.55
-    evidence:
-      - "codebase/control/fennel_control/serving.py configures larger chunks for prefill workers. codebase/engine/src/sched.rs emits the first token before export. TTFT ratios are unmeasured."
-  - req: REQ-S11-PERF-003
-    status: partial
-    p_pass: 0.70
-    evidence:
-      - "codebase/engine/src/sched.rs keeps the colocated chunk and Step budgets. Relative latency has not been measured."
-  - req: REQ-S11-BIL-001
-    status: done
-    p_pass: 0.86
-    evidence:
-      - "codebase/gateway/internal/api/chat.go records one committed admission from the whole relay."
-      - "codebase/control/fennel_control/ledger.py deduplicates writes by tenant, request id and admission time and aggregates usage."
-  - req: REQ-S11-OBS-001
+      - "The serving path stays up during a slowdown (REQ-S11-FLT-004). The evaluator observes TTFT before and during it."
+  - req: REQ-S11-FLT-006
     status: done
     p_pass: 0.88
     evidence:
-      - "codebase/engine/src/metrics.rs adds bytes only for successful imports. codebase/gateway/internal/metrics/metrics.go renders gateway counters separately."
-  - req: REQ-S11-OBS-002
+      - "codebase/gateway/internal/api/chat.go accumulates the delivered tokens over all legs in relay and gives every failure after progress a new recovery period."
+      - "codebase/gateway/internal/api/recovery_test.go covers a second failure with and without progress in between."
+  - req: REQ-S11-CAN-001
     status: done
-    p_pass: 0.84
+    p_pass: 0.9
     evidence:
-      - "codebase/engine/src/metrics.rs classifies transfer results. codebase/engine/src/sched.rs counts open sender exports in publish."
-  - req: REQ-S11-OBS-003
+      - "codebase/engine/src/api.rs watches the peer in run_stream, also while the request is queued. codebase/engine/src/sched.rs closes cancelled sequences and waits for pending imports in poll_transfers."
+      - "codebase/gateway/internal/engine/handoff.go cancels a recipient by closing the write half of its connection."
+  - req: REQ-S11-LEAK-001
+    status: done
+    p_pass: 0.92
+    evidence:
+      - "codebase/engine/src/sched.rs retires finished sequences, and keeps blocks reserved while an export or an unanswered import may use them."
+      - "codebase/control/fennel_control/server.py flushes every engine. codebase/engine/src/kv.rs returns the cache and the reserve to the device in flush."
+  - req: REQ-S11-PERF-001
     status: done
     p_pass: 0.85
+    evidence:
+      - "codebase/engine/src/sched.rs plans decodes before prefill chunks in iterate and waits for imports on worker threads."
+  - req: REQ-S11-PERF-002
+    status: done
+    p_pass: 0.85
+    evidence:
+      - "codebase/control/fennel_control/serving.py gives prefill engines larger chunks. codebase/engine/src/sched.rs streams the first token before the export."
+  - req: REQ-S11-PERF-003
+    status: done
+    p_pass: 0.85
+    evidence:
+      - "codebase/engine/src/sched.rs keeps the chunk size and the Step budget of the colocated mode."
+  - req: REQ-S11-BIL-001
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/gateway/internal/api/chat.go records one committed admission for the whole relay."
+      - "codebase/control/fennel_control/ledger.py stores one record per tenant, request id and admission time."
+  - req: REQ-S11-OBS-001
+    status: done
+    p_pass: 0.95
+    evidence:
+      - "codebase/engine/src/metrics.rs adds bytes only for successful imports in observe_import. codebase/gateway/internal/metrics/metrics.go renders no engine series."
+  - req: REQ-S11-OBS-002
+    status: done
+    p_pass: 0.93
+    evidence:
+      - "codebase/engine/src/metrics.rs classifies every import result in observe_import. codebase/engine/src/sched.rs counts open exports in publish."
+  - req: REQ-S11-OBS-003
+    status: done
+    p_pass: 0.93
     evidence:
       - "codebase/engine/src/metrics.rs observes successful transfers in seconds and renders the per-reason fallback counters."
   - req: REQ-S11-CFG-001
     status: done
-    p_pass: 0.82
+    p_pass: 0.95
     evidence:
-      - "codebase/control/fennel_control/serving.py validates sizes and serializes version changes. codebase/control/fennel_control/server.py maps conflicts to HTTP responses."
+      - "codebase/control/fennel_control/serving.py validates sizes and serializes version changes in put. codebase/control/fennel_control/server.py maps conflicts to HTTP responses."
   - req: REQ-S11-CFG-002
     status: done
-    p_pass: 0.83
+    p_pass: 0.95
     evidence:
       - "codebase/control/fennel_control/serving.py tracks per-version acknowledgements and lists the configured roles of ready nodes."
   - req: REQ-S11-CFG-003
     status: done
-    p_pass: 0.79
+    p_pass: 0.93
     evidence:
-      - "codebase/gateway/internal/api/chat.go retains the admission snapshot throughout relay. codebase/engine/src/sched.rs updates serving parameters without clearing active requests."
+      - "codebase/gateway/internal/api/chat.go keeps the serving snapshot of a request throughout relay. codebase/engine/src/sched.rs changes its parameters without touching active requests."
   - req: REQ-S11-CFG-004
     status: done
-    p_pass: 0.79
+    p_pass: 0.93
     evidence:
-      - "codebase/gateway/internal/route/registry.go snapshots role maps. codebase/gateway/internal/pd/handoff.go checks the pinned version before forwarding."
+      - "codebase/gateway/internal/route/registry.go snapshots the role map with its version. codebase/gateway/internal/pd/handoff.go refuses a handoff of another version."
   - req: REQ-S11-MIG-001
-    status: partial
-    p_pass: 0.70
+    status: done
+    p_pass: 0.85
     evidence:
-      - "codebase/engine/src/sched.rs detects sustained slow decode, stages a read-only prefix and applies the exact tail before allowing destination Steps."
-      - "codebase/gateway/internal/api/chat.go retries interrupted pre-copy on another decoder while the original relay streams. The evaluator measures gaps and cutover latency."
+      - "codebase/engine/src/sched.rs detects sustained slow decodes in slow_decode, stages a read-only prefix and installs the exact tail before the destination may step."
+      - "codebase/gateway/internal/api/chat.go offers the prefix to the next decode engine in precopy while relay keeps streaming the source."
+  - req: REQ-S11-MIG-002
+    status: done
+    p_pass: 0.88
+    evidence:
+      - "codebase/gateway/internal/api/chat.go cancels the migration in relay when the client leaves, waits for the recipient and then cancels the source."
+      - "codebase/engine/src/sched.rs closes the sequence of an abandoned import at once and releases the export of a cancelled source in poll_transfers."

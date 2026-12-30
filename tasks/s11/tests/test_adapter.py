@@ -3,7 +3,6 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -79,16 +78,17 @@ class FaultEvidence(Scratch):
     metric = "decode_resume_max_ms"
 
     def decode(self, last_at):
-        faults = [dict(kind=kind, target="n1", start_ms=at, first_effect_ms=at, effects=1, pid=42)
+        faults = [dict(id=kind, kind=kind, target="n1", start_ms=at, first_effect_ms=at, effects=1, pid=42, follows=None)
                   for kind, at in (("DEVICE_ERROR", 10), ("ENGINE_KILL", 20))]
         oracle = dict(token_ids=[1, 2], token_events=["a", "b"], finish_reason="length")
-        calls = {i: dict(id=i, body={"stream": True}, client_close_ms=None, oracle=oracle) for i in range(3)}
+        calls = {i: dict(id=i, body={"stream": True}, sent_ms=0, client_close_ms=None, oracle=oracle) for i in range(3)}
         parsed = {i: SimpleNamespace(stream=True, complete=True, finish_reason="length",
                                      contents=[("a", 1), ("b", last_at if i == 0 else 2)]) for i in calls}
-        device = SimpleNamespace(sequences={i: [dict(opened_ms=0, closed_ms=30)] for i in calls}, imports=[])
+        device = SimpleNamespace(sequences={i: [dict(seq=i, opened_ms=0, closed_ms=30)] for i in calls}, imports=[],
+                                 tokens={})
         view = SimpleNamespace(faults=faults, devices={"n1": device}, roles_at=lambda at: (None, None, {"n1": "decode"}),
-                               by_id=calls, parsed=parsed)
-        return evaluate.predicates.decode_failure(None, view)
+                               by_id=calls, parsed=parsed, valid_calls=lambda: list(calls.values()), end_of=lambda call: 30)
+        return evaluate.predicates.decode_failure(view)
 
     def run_fixture(self, detail, submission=False, failed=False):
         def collect(args, recorder, checks, infra):

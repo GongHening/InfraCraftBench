@@ -18,7 +18,8 @@ import (
 
 // Snapshot file snap-<S>.dat, where S is the LSN up to which the snapshot is
 // complete (every mutation <= S is reflected; later ones may be too, which
-// replaying the WAL after S makes harmless):
+// replaying the WAL after S makes harmless: they are durable in the WAL before
+// the file gets this name):
 //
 //	"KVSNAP01" | S u64 | entries (len u32 | record) ... | 0xFFFFFFFF | count u64 | crc32c u32 (of everything before) | "SNAPEND1"
 const (
@@ -29,88 +30,81 @@ const (
 
 func snapName(s uint64) string { return fmt.Sprintf("snap-%020d.dat", s) }
 
-// writeSnapshot writes the engine state with chunked iteration and returns
-// once the file is durable under its final name.
-func writeSnapshot(dir string, eng *engine.Engine, s uint64) (string, error) {
+// snapStep is how much of a snapshot is written before it is synced. The log's fdatasync shares the file system journal
+// with this file, so it waits for whatever snapshot data is dirty. With steps of 32 MiB PUT p99 under WL-F1-A reaches
+// 60 ms on a slow volume; with 1 MiB it stays at 2-4 ms (REQ-F1-SNP-002).
+const snapStep = 1 << 20
+
+// writeSnapshot writes the engine state as snapshot s, a part of the keys at a time, and returns once the file is
+// durable under its final name. Of a snapshot that the volume has no room for, nothing stays (REQ-F1-SNP-006).
+//
+// The snapshot also shows writes that were applied while it was written. settle makes the log durable up to the last of
+// them before the snapshot counts. Otherwise a power loss could bring back a write without an earlier one, such as a
+// key without the DELETE that had made room for it.
+func writeSnapshot(dir string, eng *engine.Engine, s uint64, settle func()) (err error) {
 	tmp := filepath.Join(dir, fmt.Sprintf("snap-%020d.tmp", s))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return "", err
+		return err
 	}
-	ok := false
 	defer func() {
-		if !ok {
+		if err != nil {
 			f.Close()
 			os.Remove(tmp)
 		}
 	}()
-	crc := crc32.New(castagnoli)
-	bw := bufio.NewWriterSize(io.MultiWriter(f, crc), 1<<20)
-	var hdr [16]byte
-	copy(hdr[:], snapMagic)
-	binary.BigEndian.PutUint64(hdr[8:], s)
-	bw.Write(hdr[:])
-	var count uint64
-	var rec []byte
-	after, first := "", true
-	written, synced := int64(0), int64(0)
-	for {
-		chunk, last, done := eng.SnapshotChunk(after, first, 1024)
-		first = false
-		for i := range chunk {
-			rec = encodeRecord(rec[:0], &chunk[i])
-			var l [4]byte
-			binary.BigEndian.PutUint32(l[:], uint32(len(rec)))
-			bw.Write(l[:])
-			if _, err := bw.Write(rec); err != nil {
-				return "", err
-			}
-			count++
-			written += int64(4 + len(rec))
-			// Sync every 1 MiB: the log's fdatasync shares the file system
-			// journal with this file, so it waits for whatever snapshot data is
-			// dirty. With 32 MiB steps PUT p99 under WL-F1-A reached 60 ms on
-			// the pilot host; with 1 MiB it stays at 2-4 ms (REQ-F1-SNP-002).
-			if written-synced >= 1<<20 {
-				if err := bw.Flush(); err != nil {
-					return "", err
-				}
-				if err := syscall.Fdatasync(int(f.Fd())); err != nil {
-					return "", err
-				}
-				synced = written
-			}
-		}
-		if done || len(chunk) == 0 {
-			break
-		}
-		after = last
+	var (
+		buf   = make([]byte, 0, 2*snapStep) // encoded, not written yet
+		crc   uint32                        // of what is written
+		count uint64
+	)
+	write := func() error {
+		_, err := f.Write(buf)
+		crc = crc32.Update(crc, castagnoli, buf)
+		buf = buf[:0]
+		return err
 	}
-	var c [12]byte
-	binary.BigEndian.PutUint32(c[:], endOfEntries)
-	binary.BigEndian.PutUint64(c[4:], count)
-	bw.Write(c[:])
-	if err := bw.Flush(); err != nil {
-		return "", err
+	encode := func(m *engine.Mutation) {
+		at := len(buf)
+		buf = encodeRecord(append(buf, 0, 0, 0, 0), m)
+		binary.BigEndian.PutUint32(buf[at:], uint32(len(buf)-at-4))
+		count++
 	}
-	var tail [12]byte
-	binary.BigEndian.PutUint32(tail[:], crc.Sum32())
-	copy(tail[4:], snapEnd)
-	if _, err := f.Write(tail[:]); err != nil {
-		return "", err
+	buf = append(buf, snapMagic...)
+	buf = binary.BigEndian.AppendUint64(buf, s)
+	for after, done := "", false; !done; {
+		after, done = eng.SnapshotChunk(after, encode)
+		if len(buf) < snapStep {
+			continue
+		}
+		if err := write(); err != nil {
+			return err
+		}
+		if err := syscall.Fdatasync(int(f.Fd())); err != nil {
+			return err
+		}
+	}
+	buf = binary.BigEndian.AppendUint32(buf, endOfEntries)
+	buf = binary.BigEndian.AppendUint64(buf, count)
+	if err := write(); err != nil {
+		return err
+	}
+	buf = binary.BigEndian.AppendUint32(buf, crc)
+	buf = append(buf, snapEnd...)
+	if err := write(); err != nil {
+		return err
 	}
 	if err := f.Sync(); err != nil {
-		return "", err
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return err
 	}
-	final := filepath.Join(dir, snapName(s))
-	if err := os.Rename(tmp, final); err != nil {
-		return "", err
+	settle()
+	if err := os.Rename(tmp, filepath.Join(dir, snapName(s))); err != nil {
+		return err
 	}
-	ok = true
-	return final, syncDir(dir)
+	return syncDir(dir)
 }
 
 type snapFile struct {
@@ -186,7 +180,7 @@ func loadSnapshot(path string, eng *engine.Engine) (uint64, error) {
 		if !ok || len(rest) != 0 {
 			return 0, bad("bad snapshot entry")
 		}
-		eng.Load(&m, 0)
+		load(eng, &m, 0)
 		n++
 	}
 	var cnt [8]byte

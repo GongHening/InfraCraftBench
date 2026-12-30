@@ -1,10 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Shared, format-independent machinery for the independent F1-D3 verifier.
+"""Shared helpers for direct member probes, fault workloads and recovery checks.
 
-Only the explicitly documented Inconclusive exception is imported from context;
-no implementation or other verifier is imported. All wire numbers come from kvp.
-
-The exact binomial bound is validated by the local suite module _b2_load.
+KVP supplies the wire constants. The local _b2_load module provides the exact
+binomial bound for workload sampling.
 """
 
 import concurrent.futures
@@ -18,6 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from cbtools import kvp
 from native_grader.context import Inconclusive
 
 from _b2_load import exact_bound
@@ -271,6 +270,27 @@ class Ledger:
                               "bytes": len(v[0]) if v[0] is not None else 0,
                               "sha256": hashlib.sha256(v[0]).hexdigest() if v[0] is not None else None}
                              for k, v in sorted(self.rows.items())])
+
+
+def probe_member(ctx, member, ledger, ready):
+    """Inspect answers from this member itself, without following redirects to a healthy peer."""
+    try:
+        conn = kvp.connect(ctx.schema, ctx.node_addr(member), timeout=5 if ready else 0.25)
+    except (OSError, RuntimeError):
+        ctx.check(not ready, f"ready member {member} did not accept KVP")
+        return
+    replies = {}
+    with conn:
+        for key, (value, version, _) in ledger.rows.items():
+            try:
+                reply = conn.get(key)
+            except OSError:
+                ctx.check(not ready, f"ready member {member} stopped answering KVP")
+                break
+            replies[reply.status] = replies.get(reply.status, 0) + 1
+            if reply.status not in ("UNAVAILABLE", "TIMEOUT", "NOT_LEADER"):
+                assert_read(ctx, reply, value, version, key)
+    ctx.note(f"direct_replies_{member}", replies)
 
 
 def assert_read(ctx, response, value, version, key=b""):

@@ -1,20 +1,24 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Juniper I/O node. The v2 wire format is documented in checkpoint-transport.md."""
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import threading
 import urllib.request
 
 from juniper_store import Blob, Fenced, IDENTITY, ROLES, Store, encoded
 
 
 def live_cohort(topology, job, attempt):
+    """Whether all four training processes of the attempt are alive right now."""
     def live(node):
         url = "http://%s:%d/worker/status" % (node["address"], node["api_port"])
         with urllib.request.urlopen(url, timeout=2) as reply:
             status = json.load(reply)
-        return status["job_id"] == job and status["attempt_id"] == attempt and status["running"]
+        return status["job_id"] == job and status["attempt_id"] == attempt and status["alive"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         return all(pool.map(live, [n for n in topology["nodes"] if n["role"] == "worker"]))
 
@@ -22,6 +26,8 @@ def live_cohort(topology, job, attempt):
 def handler(store):
     class Service(BaseHTTPRequestHandler):
         disable_nagle_algorithm = True
+        # A producer that vanished without closing its connection must not keep its lease forever.
+        timeout = 60
 
         def log_message(self, *_):
             pass
@@ -54,6 +60,9 @@ def handler(store):
                 if attempt is not None and not IDENTITY.fullmatch(attempt):
                     raise ValueError("invalid attempt ID")
                 return store.switch(job, attempt, body.get("spec"))
+            if parts == ["end"] and self.command == "POST":
+                self.json_body()
+                return store.end(job)
             attempt, *parts = parts
             if not IDENTITY.fullmatch(attempt):
                 raise ValueError("invalid attempt ID")
@@ -87,7 +96,7 @@ def handler(store):
                 self.respond(409, {"error": str(error)})
             except (TypeError, ValueError, KeyError) as error:
                 self.respond(400, {"error": str(error)})
-            except (OSError, EOFError) as error:
+            except (OSError, EOFError, HTTPException) as error:
                 self.respond(503, {"error": str(error)})
             else:
                 self.respond(200, value)
@@ -107,6 +116,7 @@ def main():
     store = Store(os.environ.get("IDD_CKPT_ROOT", "/shared/ckpt"), os.environ.get("IDD_DATA_DIR", "/data"),
                   Blob(os.environ["IDD_BLOBSTORE_URL"], os.environ["IDD_BLOBSTORE_TOKEN"]),
                   lambda job, attempt: live_cohort(topology, job, attempt))
+    threading.Thread(target=store.janitor, name="janitor", daemon=True).start()
     port = int(topology["io_address"].rsplit(":", 1)[1])
     CheckpointServer(("", port), handler(store)).serve_forever()
 

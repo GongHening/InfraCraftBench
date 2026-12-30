@@ -77,11 +77,12 @@ The body is a serving config (Section 1). The server decides in this order:
   failed, a device that is being reset or reloaded), the server MAY serve it without disaggregation,
   for example by prefilling it again on a decode-role device. Fallback is temporary: once the fault
   is over, placement resumes (`task/spec.md`, requirements of domain FLT).
-- **Live decode migration.** Only for the leading stream in `task/spec.md` Section 4.12,
-  keep the original P→D1 pairing, then allow D1 and D3 to decode sequentially and require
-  the interrupted D1→D2 and two applied D1→D3 imports. This overrides the single-decoder,
-  single-import and fallback clauses for that stream. D2 is the first migration target
-  selected by the service. It does no Step for this tag. No serving version or device role
+- **Live decode migration.** Only for the two migration streams of `task/spec.md` Section 4.12.
+  The leading stream keeps the original P→D1 pairing. Then D1 and D3 may decode it
+  sequentially, and the interrupted D1→D2 and two applied D1→D3 imports are required. This
+  overrides the single-decoder, single-import and fallback clauses for that stream. D2 is the
+  first migration target selected by the service. It does no Step for this tag. The second
+  stream follows the same rules until its client leaves. No serving version or device role
   changes during migration. All other placements and fault plans keep their original rules.
 
 ## 5. KV movement rules restated from simaccel.md

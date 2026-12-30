@@ -37,7 +37,7 @@ def example(origin=SECOND):
 
 class DiagnosticTests(unittest.TestCase):
     def test_end_includes_completion_not_claimed_time_or_last_step_end(self):
-        self.assertEqual(len(request()["cases"]), 7)
+        self.assertEqual(len(request()["cases"]), 8)
         plan, case, audit = example()
         case["prometheus"] = "train_samples_per_second 0.001"
         row = trial.measure(plan, case, audit)

@@ -135,9 +135,8 @@ def write_result(out, results, requirements, source_hash, stage, infrastructure,
     for req in requirements:
         states = [results.rows[cid]["status"] for cid in req["checks"]]
         req_rows.append({"id": req["id"], "level": req["level"], "checks": req["checks"], "status": reduce_states(states)})
-    result = {"schema": "infracraftbench-standalone-result-v1", "task": "S8", "version": "1.0.0-dev",
-              "status": overall, "success": overall == "PASS", "release_eligible": False,
-              "source_sha256": source_hash, "stage": stage,
+    result = {"schema": "infracraftbench-standalone-result-v1", "task": "S8",
+              "status": overall, "success": overall == "PASS", "source_sha256": source_hash, "stage": stage,
               "performance_metrics": performance.collect(results.rows),
               "performance_diagnostics": performance.diagnostics(results.rows),
               "checks": [results.rows[c["id"]] for c in checks], "requirements": req_rows,

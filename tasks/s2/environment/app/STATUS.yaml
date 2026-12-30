@@ -57,6 +57,18 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S2-KEY-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S2-SET-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S2-MIG-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S2-LIM-001
   status: not_done
   p_pass: 0.0
@@ -74,6 +86,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S2-FENCE-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S2-ISO-001
   status: not_done
   p_pass: 0.0
   evidence: []

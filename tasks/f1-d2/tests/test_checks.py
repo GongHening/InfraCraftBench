@@ -10,12 +10,19 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 from cbtools import kvp
 from native_grader.context import TestContext, TestFailure
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS / "package/tests/suites"))
+import _key_history  # noqa: E402
+import _probe  # noqa: E402
+import d2_capacity  # noqa: E402
 import d2_checks  # noqa: E402
+import d2_expiry  # noqa: E402
+import d2_shutdown  # noqa: E402
 
 SCHEMA = kvp.Schema.load(TESTS / "package/tests/kvp.json")
 VALUE = bytes(range(256)) * 4096
@@ -38,7 +45,8 @@ class Context:
 
 class Server:
     """Answers HELLO, GET and PUT. "blocking" stops reading while a response does not fit, "ahead" executes
-    PUTs before the responses in front of them are written, "greedy" queues every request it can read."""
+    PUTs before the responses in front of them are written, "greedy" queues every request it can read. "in place"
+    is "blocking", but a PUT overwrites the memory from which a response to a GET may still be sent."""
 
     def __init__(self, kind):
         self.kind, self.rows = kind, {}
@@ -56,20 +64,30 @@ class Server:
 
     def execute(self, name, fields):
         if name == "PUT":
-            self.rows[fields["Key"]] = fields["Value"]
-            return {"Version": 1}
+            version, memory = self.rows.get(fields["Key"], (0, None))
+            if memory is None or self.kind != "in place":
+                memory = bytearray(len(fields["Value"]))
+            memory[:] = fields["Value"]
+            self.rows[fields["Key"]] = version + 1, memory
+            return {"Version": version + 1}
         if name == "GET":
-            return {"Version": 1, "Value": self.rows[fields["Key"]]} if fields["Key"] in self.rows else None
+            return dict(zip(("Version", "Value"), self.rows[fields["Key"]])) if fields["Key"] in self.rows else None
         return {spec["name"]: 1 if spec["type"] != "bytes" else b"" for spec in SCHEMA.messages[name]["response"]["fields"]}
 
     def answer(self, sock, item):
         name, rid, fields, out = item
         out = self.execute(name, fields) if out is None else out
-        sock.sendall(SCHEMA.response(name, rid, "NOT_FOUND" if out is None else "OK", out))
+        frame = SCHEMA.response(name, rid, "NOT_FOUND" if out is None else "OK", out)
+        if self.kind == "in place" and name == "GET" and out is not None:
+            value = out["Value"]                # the end of the frame
+            sock.sendall(frame[:len(frame) - len(value)])
+            sock.sendall(value)                 # reads the memory of the store for as long as it sends
+        else:
+            sock.sendall(frame)
 
     def serve(self, sock):
         work = queue.Queue()
-        if self.kind != "blocking":
+        if self.kind in ("ahead", "greedy"):
             threading.Thread(target=self.writer, args=(sock, work), daemon=True).start()
         buf = bytearray()
         try:
@@ -84,7 +102,7 @@ class Server:
                     fields, _ = SCHEMA.decode_fields(message["request"]["fields"], frame.body)
                     item = (message["name"], frame.request_id, fields,
                             self.execute("PUT", fields) if self.kind == "ahead" and message["name"] == "PUT" else None)
-                    if self.kind == "blocking":
+                    if self.kind in ("blocking", "in place"):
                         self.answer(sock, item)
                     else:
                         work.put(item)
@@ -99,11 +117,38 @@ class Server:
             pass
 
 
+class ContractTest(unittest.TestCase):
+    def test_checks_use_the_numbers_of_the_contract(self):
+        contract = yaml.safe_load((TESTS / "package/hidden/contract_constants.yaml").read_text())
+        semantics, resources, robustness, operations = (
+            contract[name] for name in ("semantics", "resources", "robustness", "operations"))
+        for used, stated in (
+            (1000 * _key_history.EARLY_S, semantics["ttl_early_tolerance_ms"]),
+            (1000 * _key_history.LATE_S, semantics["ttl_late_tolerance_ms"]),
+            (1000 * d2_expiry.RETAINED_S, semantics["tombstone_min_retention_ms"]),
+            (d2_expiry.KEYS, robustness["expiring_keys"]),
+            (d2_expiry.SETS * d2_expiry.KEYS, robustness["scanned_tombstones"]),
+            (d2_expiry.STORE_S, robustness["store_expiring_keys_s"]),
+            (1000 * _probe.LIMIT_S, robustness["other_keys_ms"]),
+            (d2_capacity.CHANNELS * d2_capacity.RENEWED, resources["rewritten_keys"]),
+            (d2_capacity.ROUNDS, resources["rewrite_rounds"]),
+            (3 * d2_capacity.CYCLES * resources["rewritten_keys"], resources["rewrites_per_round"]),
+            (d2_capacity.HOUR_MS, resources["rewrite_ttl_ms"]),
+            (d2_capacity.GROWTH, resources["rss_rewrite_growth_bytes"]),
+            (d2_shutdown.EXIT_MS, operations["sigterm_exit_ms"]),
+        ):
+            self.assertEqual(used, stated)
+        self.assertLessEqual(d2_expiry.LOADED + d2_expiry.PROBED + d2_expiry.SETS * d2_expiry.KEYS, semantics["max_keys"])
+        self.assertLessEqual(d2_shutdown.IDLE, robustness["idle_connections"])
+        self.assertLessEqual(d2_shutdown.SLOW, robustness["slowloris_connections"])
+        self.assertLess(1000 * d2_shutdown.RESUME_S, operations["sigterm_resume_reading_ms"])
+
+
 class ReadingStopsTest(unittest.TestCase):
     def check(self, kind):
         server = Server(kind)
         keys = [b"big%02d" % i for i in range(d2_checks.GETS)]
-        server.rows.update(dict.fromkeys(keys, VALUE))
+        server.rows.update((key, (1, bytearray(VALUE))) for key in keys)
         ctx = Context(connect=lambda timeout=10: kvp.connect(SCHEMA, server.addr, timeout=timeout))
         try:
             with patch.object(d2_checks, "_on_node", lambda ctx, *_: Path("/proc/net/tcp").read_text()):
@@ -119,6 +164,10 @@ class ReadingStopsTest(unittest.TestCase):
     def test_server_that_goes_on_reading_fails(self):
         with self.assertRaisesRegex(TestFailure, "had not processed"):
             self.check("greedy")
+
+    def test_server_that_changes_a_value_while_sending_it_fails(self):
+        with self.assertRaisesRegex(TestFailure, "GET 20.. returned version 1 with bytes that are not the value"):
+            self.check("in place")
 
 
 class DeployContractTest(unittest.TestCase):

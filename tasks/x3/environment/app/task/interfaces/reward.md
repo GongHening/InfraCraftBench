@@ -59,11 +59,15 @@ Errors are `{"error":{"code","message","retryable"}}`.
 Retry rule: retry only retryable outcomes, always with the same key and byte-identical
 body; before retry n (n = 1, 2, ...) wait at least `min(2000, 100 * 2^(n-1))` ms after the
 previous attempt ended, and at least `Retry-After` seconds when present. Retries
-continue while the outcome stays retryable (the evaluator's outages are bounded). Within
-one generation attempt of a group, never request a key again after a delivered success.
+continue while the outcome stays retryable, however long an outage lasts, unless the job
+stops: after a cancellation, or when another call has failed the job, `rlrt.reward`
+returns no value and the group stays incomplete. Within one generation attempt of a
+group, never request a key again after a delivered success.
+
 A non-retryable outcome is never turned into a reward value, a default value or a silent
-drop: the job fails with REWARD_FAILED and the affected group is never
-trained. The evaluator may inject `unavailable`, `rate_limited`, `internal` (retryable or
+drop. The first one fails the job with REWARD_FAILED (platform-api.md). Until the job is
+resumed its key is not requested again, and no update consumes a group with this sample.
+The evaluator may inject `unavailable`, `rate_limited`, `internal` (retryable or
 not), `delay` and `ambiguous` (computed and billed, then the connection is reset).
 
 In the paired adaptive runs, one sample of an old prefetched group is billed and

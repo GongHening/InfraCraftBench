@@ -50,7 +50,9 @@ class RejectedStreamsTest(unittest.TestCase):
             self.edges.append(dict(id=f'edge-{i}', layer='sdk', logical_id=row['id'], method='POST',
                                    sent_ms=100, ended_ms=200,
                                    path='/v1/chat/completions', headers=headers, request_body=json.dumps(row['body']),
-                                   status=404, body_b64=base64.b64encode(b'{"error":{"code":"not_found"}}').decode()))
+                                   status=404, body_b64=base64.b64encode(json.dumps(
+                                       # The API leaves the code to the platform.
+                                       {'error': {'code': ('not_found', 'unknown_model')[i % 2]}}).encode()).decode()))
         (self.root / 'settlement-wire.jsonl').write_text('{}\n')
         self.facts = dict(seed=self.seed, plan=self.plan, source_sha256='a'*64, fault_samples=[{'slow_factor': 4}], gaps={PHASE: 'PrefixUnavailable: 0/20'},
                           epoch_ms=1000, clock_offset_error_ms=0.1,
@@ -101,6 +103,7 @@ class RejectedStreamsTest(unittest.TestCase):
         self.assertEqual(proof['wire_sha256'], hashlib.sha256((self.root / 'incident-wire.jsonl').read_bytes()).hexdigest())
         self.assertEqual([edge['id'] for edge in proof['requests']], [row['id'] for row in self.rows])
         self.assertNotIn('Bearer', json.dumps(proof))
+        self.assertEqual({edge['code'] for edge in proof['requests']}, {'not_found', 'unknown_model'})
         self.assertEqual(json.loads((self.out / 'acquired-cases.json').read_text())['cases'], [])
 
     def test_worker_failure_is_not_a_barrier_receipt(self):
@@ -144,6 +147,7 @@ class RejectedStreamsTest(unittest.TestCase):
     def test_no_proof_for_missing_or_contradictory_observations(self):
         edge = self.edges[0]
         for field, value in (('status', 200), ('status', 503), ('body_b64', '!'),
+                             ('body_b64', base64.b64encode(b'{"error":"unknown model"}').decode()),
                              ('request_body', '{"model":"bad"}'), ('layer', 'backend'),
                              ('headers', {**edge['headers'], 'authorization': 'Bearer wrong'}),
                              ('logical_id', self.edges[1]['logical_id'])):

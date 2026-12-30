@@ -122,8 +122,8 @@ bound; empty means unbounded), Limit (1–1000),
 Cursor (empty for the first page).
 
 - If End is non-empty and End ≤ Start, the result is empty.
-- Each page holds at most Limit entries, in strictly increasing key order. Each entry carries the
-  key, its version and its value.
+- Under REQ-F1-SEM-004 each page holds at most Limit entries, in strictly increasing key order.
+  Each entry carries the key, its version and its value.
 - A page MAY hold fewer than Limit entries, for example to keep the response frame within
   2097152 bytes; it MUST hold at least one entry unless the scan is complete.
 - An empty NextCursor means that the scan is complete. A server MAY return a non-empty NextCursor on a
@@ -131,10 +131,11 @@ Cursor (empty for the first page).
 - To continue, send the same Start and End (otherwise the behaviour is undefined; Limit MAY differ from page to page) with Cursor set to the previous page's NextCursor. The
   server continues strictly after the position encoded in the cursor, within the Start and End of
   the current request.
-- Cursors are opaque, at most 4096 bytes, and **stateless**: the server keeps
-  no per-scan state, so a cursor stays valid on any connection and across server
-  restarts. A cursor the server cannot decode is answered with BAD_REQUEST.
-- Consistency of a paginated scan, from the first page request until the last page response:
+- Cursors are opaque, at most 4096 bytes, and **stateless**. The server keeps no per-scan state,
+  so a cursor stays valid on any connection and across server restarts (REQ-F1-SEM-010).
+  A cursor the server cannot decode is answered with BAD_REQUEST.
+- From the first page request until the last page response, REQ-F1-SEM-004 governs ordering across
+  pages and REQ-F1-SEM-009 governs the inclusion of stable keys.
   - no key appears twice, and keys appear in strictly increasing order across pages;
   - a key that is live and unmodified for the whole scan, and inside [Start, End), appears exactly
     once with its current version and value;
@@ -154,7 +155,8 @@ The deployment configures a capacity C in bytes (`config.capacity_bytes` in the 
 - A PUT is rejected with NO_SPACE if applying it would make `used` exceed C. Replacing a value counts
   the difference between the new and the old value; writing to a tombstoned key adds the value's
   length (the key is already counted).
-- A PUT that keeps `used` ≤ C is not rejected with NO_SPACE.
+- A PUT that keeps `used` ≤ C is not rejected for lack of logical capacity. A full data volume can
+  still prevent a durable PUT or DELETE under REQ-F1-DUR-003.
 - DELETE never returns NO_SPACE for lack of capacity (a DELETE that cannot be made durable because the data volume is full is answered NO_SPACE, REQ-F1-DUR-003). It releases the value's bytes at once; the key's bytes are released
   when the tombstone is reclaimed.
 - When a key expires, its value's bytes stop counting no later than 1000 ms after the expiry time.
@@ -201,6 +203,8 @@ DELETE with the SESSION flag, which carries ClientId and Seq.
 - **Retention.** For every ClientId whose latest session write is less than 600000 ms old, the server
   retains the results of at least the 1024 highest Seqs it has executed for that ClientId. It MAY
   retain more, and MAY forget a ClientId 600000 ms after its latest session write.
+  Measure the 600000 ms interval from the most recent newly executed session write for that ClientId.
+  Replaying a cached result for the same (ClientId, Seq) does not restart the interval.
 - A session write whose (ClientId, Seq) was executed before, and whose result is retained, is
   answered with the recorded result and does not take effect again — on any member, after any
   leader change, crash or restart. The body of the repeated request is not checked (the grader's
@@ -481,8 +485,8 @@ NOT_LEADER responses append one more field after Message: `LeaderHint (bytes, at
 | KEY_TOO_LARGE | 5 | yes | no | see 3.4 | Fix the request. | Key longer than 1024 bytes. |
 | VALUE_TOO_LARGE | 6 | yes | no | see 3.4 | Fix the request. | Value longer than 1 MiB. |
 | UNSUPPORTED | 7 | yes | no | see 3.4 | The capability or operation is not available. | Unknown opcode; a flag or operation whose capability was not granted on this connection; a first HELLO with no common protocol version (this one closes the connection). |
-| OVERLOADED | 8 | yes | yes | see 3.4 | Back off with jitter, then retry. | The server shed the request before executing it because its own queues reached their limits. The grader's functional tests run at a load far below the workload rates of Section 7 (REQ-F1-SLO-001), so they never see it. |
-| NO_SPACE | 9 | yes | no | see 3.4 | Retry only after space has been freed; back off. | The write would exceed the capacity budget (D2: memory accounting; D3: also the disk is full). |
+| OVERLOADED | 8 | yes | yes | see 3.4 | Back off with jitter, then retry. | The server shed the request before executing it because its own queues reached their limits. The response requirements of each workload still apply. |
+| NO_SPACE | 9 | yes | no | see 3.4 | Retry only after space has been freed; back off. | A PUT would exceed logical capacity, or full data volumes prevent a durable PUT or DELETE (Section 1.7, REQ-F1-DUR-003). |
 | INTERNAL | 10 | **no (indefinite)** | no | see 3.4 | Surface to the caller. | Unexpected server-side failure. |
 | UNAVAILABLE | 11 | **no (indefinite)** | see retry rule | see 3.4 | See the retry rule (Section 5). | The server cannot serve the request right now (for example, recovery has not finished). |
 | NOT_LEADER | 12 | yes | yes | see 3.4 | Resend to the member at LeaderHint, or to another member if LeaderHint is empty. | This member does not execute data operations at the moment (it is not the leader, or it is not a member). The operation had no effect. |

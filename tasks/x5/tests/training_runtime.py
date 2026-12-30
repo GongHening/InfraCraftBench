@@ -25,7 +25,6 @@ HERE = Path(__file__).resolve().parent
 TRAIN_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MKL_CBWR": "AVX2",
              "ATEN_CPU_CAPABILITY": "avx2", "ONEDNN_MAX_CPU_ISA": "AVX2", "PYTHONHASHSEED": "0"}
 TRAIN_DATASET = "d63b07cad7ed32b7722dbe5d5ded9874d66882bc4315b806b7f4902156185df7"
-UNIT = re.compile(r"twl-train-[a-f0-9]{20}")
 IDENTITY = re.compile(r"[a-f0-9]{32}")
 
 

@@ -3,6 +3,7 @@
 import copy
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 import unittest
@@ -18,23 +19,25 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parent / "grading")
 SEED = schedule.SEEDS[0]
 JOB = "j-000000000001"
 ROOT = f"/shared/osprey/ckpt/{JOB}"
-BLOCKS = L.layout(schedule.ROWS).num_blocks
 SECOND = 1_000_000_000
 LAST = schedule.STEPS - 1
+CODES = {"checksum": "shard_checksum_mismatch", "size": "shard_size_mismatch", "missing": "shard_missing"}
 # (world size, first step, last completed step, checkpoints committed) of each attempt.
 ATTEMPTS = {
     "clean": [(4, 0, 23, (3, 7, 11, 15, 19, 23))],
     "reshard": [(4, 0, 5, (3, 5)), (3, 6, 13, (7, 11, 13)), (6, 14, 23, (15, 19, 23))],
     "kill_save": [(4, 0, 11, (3, 7)), (4, 8, 23, (11, 15, 19, 23))],
-    "kill_ckptd": [(4, 0, 23, (3, 7, 11, 15, 19, 23))],
+    "commit_crash": [(6, 0, 11, (3, 7, 11)), (6, 12, 11, ()), (4, 12, 23, (15, 19, 23))],
+    "kill_daemons": [(4, 0, 6, (3,)), (4, 4, 23, (7, 11, 15, 19, 23))],
     "eio_retry": [(6, 0, 23, (3, 7, 11, 15, 19, 23))],
     "corrupt": [(4, 0, 13, (5, 11)), (4, 6, 23, (11, 17, 23))],
-    "truncate": [(6, 0, 13, (5, 11)), (6, 6, 23, (11, 17, 23))],
+    "truncate": [(6, 0, 13, (5, 11)), (6, 0, 23, (5, 11, 17, 23))],
     "resize_inflight": [(4, 0, 8, (3, 7, 8)), (6, 9, 23, (11, 15, 19, 23))],
-    "v1_import": [(3, 8, 23, (11, 15, 19, 23))],
+    "v1_import": [(3, 8, 9, ()), (3, 8, 23, (11, 15, 19, 23))],
     "retention": [(6, 0, 18, (2, 5, 8, 11, 14, 17)), (6, 18, 23, (20, 23))],
     "stripe_import": [(3, 8, 13, (11, 13)), (6, 14, 23, (15, 19, 23))],
     "stripe_fallback": [(4, 0, 13, (5, 11)), (4, 6, 23, (11, 17, 23))],
+    "large_state": [(6, 0, 4, (4,)), (4, 5, 8, (8,))],
 }
 
 
@@ -42,17 +45,17 @@ def loss(step):
     return 1 + step / 64
 
 
-def reference(start):
+def reference(start, count, blocks):
     steps = []
-    for step in range(start, schedule.STEPS):
+    for step in range(start, count):
         row = dict(step=step, loss_global_hex=struct.pack("<f", loss(step)).hex(), dense_sha256=f"d{step}",
                    full_sha256=f"f{step}", slots=[dict(loss_hex=f"l{step}.{s}", sample_digest=f"s{s}",
                                                        noise_digest=f"n{step}.{s}") for s in range(12)])
-        if step in (9, LAST):
+        if step in (9, count - 1):
             row["evaluation"] = dict(loss_hex=f"e{step}", sample_digest="s")
         steps.append(row)
     return dict(start_step=start, steps=steps, runtime="lock", initial=dict(dense_sha256=f"d{start - 1}",
-                full_sha256=f"f{start - 1}"), layout=dict(num_blocks=BLOCKS, block_elems=L.BLOCK))
+                full_sha256=f"f{start - 1}"), layout=dict(num_blocks=blocks, block_elems=L.BLOCK))
 
 
 class Capture:
@@ -62,17 +65,21 @@ class Capture:
         self.kind, self.case = kind, schedule.cases(SEED)[kind]
         self.spec = self.case["spec"]
         self.v3 = "parity" in self.spec["checkpoint"]
-        self.ref = reference(ATTEMPTS[kind][0][1])
-        self.ranks, self.peers, self.disk, self.events, self.faults = [], [], [], [], []
+        self.last = self.spec["max_steps"] - 1
+        self.blocks = L.layout(self.spec["model"]["memory_log2_rows"]).num_blocks
+        self.ref = reference(ATTEMPTS[kind][0][1], self.spec["max_steps"], self.blocks)
+        self.ranks, self.peers, self.disk, self.events, self.faults, self.polls = [], [], [], [], [], []
         self.snapshots, self.catalog, self.timeline = {}, {}, []
+        self.writer = self.agent = None
         self.flushed = 0
+        self.worker_bytes = 100
         self.event(0, "submitted", world_size=self.spec["world_size"])
         now = 10 * SECOND
         plan = ATTEMPTS[kind]
         for index, (world, first, last, commits) in enumerate(plan):
             now = self.attempt(now, index, world, first, last, commits, index + 1 == len(plan))
         self.end = now + 2 * SECOND
-        self.event(self.end - SECOND, "completed", final_step=LAST)
+        self.event(self.end - SECOND, "completed", final_step=self.last)
         self.damage()
 
     def event(self, now, kind, attempt=None, **detail):
@@ -92,32 +99,30 @@ class Capture:
     def attempt(self, now, index, world, first, last, commits, final):
         name, resume = f"a{index + 1}", first - 1 if first else None
         nodes = [f"worker-{r}" for r in range(world)]
-        if index:
-            old, new = ATTEMPTS[self.kind][index - 1][0], world
-            if "resize" in self.case:
-                sent = self.held if self.kind == "resize_inflight" else now - SECOND // 2
-                request = dict(at_ns=sent, status=202,
-                               body=json.dumps({"accepted": True, "from": old, "to": new}))
-                self.faults.append(dict(action="resize", reply=request))
-                self.event(now - SECOND // 2, "resize_requested", **{"from": old, "to": new})
-            else:
-                self.event(now, "attempt_failed", rank=0, reason="killed")
-                self.recover(now, first)
-        self.event(now, "attempt_started", name, world_size=world, resume_step=resume, nodes=nodes)
-        if index and "resize" in self.case:
-            self.event(now, "resize_completed", name, **{"from": old, "to": new, "resumed_step": resume})
+        old = ATTEMPTS[self.kind][index - 1][0] if index else world
+        if old != world:
+            sent = self.held if self.kind == "resize_inflight" else now - SECOND // 2
+            request = dict(at_ns=sent, status=202, body=json.dumps({"accepted": True, "from": old, "to": world}))
+            self.faults.append(dict(action="resize", reply=request))
+            self.event(now - SECOND // 2, "resize_requested", **{"from": old, "to": world})
+        elif index:
+            self.event(now, "attempt_failed", rank=0, reason="killed")
+            self.recover(now)
+        self.event(now + 9, "attempt_started", name, world_size=world, resume_step=resume, nodes=nodes)
+        if old != world:
+            self.event(now + 9, "resize_completed", name, **{"from": old, "to": world, "resumed_step": resume})
         begin = now + 2 * SECOND
         pids = [1000 * (index + 1) + r for r in range(world)]
         state = dict(dense_sha256=f"d{first - 1}", full_sha256=f"f{first - 1}")
         for rank, pid in enumerate(pids):
             self.peers.append(dict(job_id=JOB, attempt_id=name, rank=rank, world_size=world, node=nodes[rank],
-                                   pid=pid, host_pid=pid, observed_ns=begin, prior_attempt_pids=[],
+                                   pid=pid, host_pid=pid, started_ns=now + 10, observed_ns=begin, prior_attempt_pids=[],
                                    workload_sha256="w", job_spec={**self.spec, "world_size": world}))
             self.record(begin, "process_start", rank, pid, name, world, restored_step=resume, seed=SEED,
                         runtime="lock", backend="gloo", threads=1, workload_sha256="w", **state)
         if resume is not None:
-            source = self.spec.get("init_from", {}).get("path") if not index and "init_from" in self.spec else \
-                f"{ROOT}/step-{resume:08d}"
+            imported = "init_from" in self.spec and first == ATTEMPTS[self.kind][0][1]
+            source = self.spec["init_from"]["path"] if imported else f"{ROOT}/step-{resume:08d}"
             self.io(begin - SECOND, "read", source + "/shard-00000-of-00004.x.osd", pid=pids[0])
             if self.v3:
                 self.io(begin - SECOND, "read", source + "/parity.t5.xor", pid=pids[0])
@@ -137,18 +142,40 @@ class Capture:
                     for offset, phase in ((10, "checkpoint_call"), (20, "checkpoint_return")):
                         self.record(done + offset, phase, rank, pid, name, world, step=step, due=True)
             if step in commits:
-                self.commit(done, name, world, step)
+                self.commit(done, name, world, step, pids)
         end = begin + (last - first + 1) * SECOND + 3 * SECOND
-        if not final and "resize" not in self.case:
-            when = end - 3 * SECOND + 30
-            if self.kind == "kill_save":
-                self.io(when, "write", f"{ROOT}/step-00000011/shard-00001-of-00004.t9.osd")
-                self.io(when + 1, "kill", f"{ROOT}/step-00000011/shard-00001-of-00004.t9.osd")
-            else:
-                self.faults.append(dict(action="kill", at_ns=when))
+        if final or ATTEMPTS[self.kind][index + 1][0] != world:
+            return end
+        when = end - 3 * SECOND + 30
+        if self.kind == "kill_save":
+            # Rank 1 dies in its save. Rank 2 is stuck in a write and exits when the volume answers.
+            writing, stuck = (f"{ROOT}/step-00000011/shard-{r:05d}-of-00004.t9.osd" for r in (1, 2))
+            self.io(when, "write", writing, pid=pids[1])
+            self.io(when + 1, "hold", stuck, pid=pids[2])
+            self.io(when + 2, "kill", writing, pid=pids[1])
+            self.io(when + 3 * SECOND, "released", stuck, pid=pids[2])
+            self.io(when + 3 * SECOND + 1, "write", stuck, pid=pids[2])
+            return end + SECOND
+        if self.kind == "kill_daemons":
+            self.lose_agent(when)
+        elif self.kind != "commit_crash":
+            self.faults.append(dict(action="kill", at_ns=when))
         return end
 
-    def commit(self, now, attempt, world, step):
+    def lose_agent(self, now):
+        """The node agent dies. Another one serves the port a second later and lists the ranks of its node."""
+        self.writer = dict(exit_code=0, reported={"writer_pid": None}, os_pids=[])
+        self.agent = dict(killed=now, recovery=dict(at_ns=now + SECOND, duration_ns=SECOND // 10))
+
+    def poll_agent(self):
+        node = f"worker-{self.case['agent'][0]}"
+        for now in range(self.agent["killed"] + SECOND * 3 // 2, self.end, SECOND):
+            ranks = [{**{key: p[key] for key in ("job_id", "attempt_id", "rank", "pid")}, "started_unix_ms": 1}
+                     for p in self.peers if p["node"] == node and p["started_ns"] <= now <= max(
+                         r["at_ns"] for r in self.ranks if r["pid"] == p["pid"])]
+            self.polls.append(dict(node=node, at_ns=now, end_ns=now + 1, status=200, body=json.dumps(ranks)))
+
+    def commit(self, now, attempt, world, step, pids):
         txn = f"r{step}" if f"t{step}" in self.snapshots else f"t{step}"
         base = f"{ROOT}/step-{step:08d}"
         shards = [dict(file=f"shard-{r:05d}-of-{world:05d}.{txn}.osd", rank=r, bytes=100, first_block=0, block_count=1)
@@ -162,48 +189,79 @@ class Capture:
             [manifest["parity"]["file"]] if self.v3 else [])
         ts = max(now, self.flushed) + 100
         held = step in self.case.get("holds", []) or (self.kind, step) in (("eio_retry", 15), ("resize_inflight", 7))
+        self.io(ts - 3, "mkdir", base, pid=pids[0])
         for number, file in enumerate(files):
+            pid = pids[number % world]
+            self.io(ts - 2, "create", f"{base}/{file}", pid=pid)
             if (self.kind, step, number) == ("eio_retry", 7, 1):
-                self.io(ts, "eio", f"{base}/{file}")
-            self.io(ts + 1, "write", f"{base}/{file}")
+                self.io(ts, "eio", f"{base}/{file}", pid=pid, phase="write")
+            if (self.kind, step, number) == ("eio_retry", 11, 1):
+                self.io(ts - 1, "write", f"{base}/{file}", size=100, pid=pid)
+                self.io(ts, "eio", f"{base}/{file}", pid=pid, phase="fsync")
+            self.io(ts + 1, "write", f"{base}/{file}", size=100, pid=pid)
             if held and number == 0:
-                self.io(ts + 2, "hold", f"{base}/{file}")
+                self.io(ts + 2, "hold", f"{base}/{file}", pid=pid)
                 self.held = ts + 3
                 ts += SECOND * 3 // 2
-                self.io(ts + 2, "released", f"{base}/{file}")
-            self.io(ts + 3, "fsync", f"{base}/{file}")
+                self.io(ts + 2, "released", f"{base}/{file}", pid=pid)
+            self.io(ts + 3, "fsync", f"{base}/{file}", pid=pid)
         tmp = f"{base}/.tmp-manifest.{txn}.json"
-        self.io(ts + 4, "write", tmp)
-        self.io(ts + 5, "fsync", tmp)
-        self.io(ts + 6, "fsync", base)
-        self.io(ts + 7, "fsync", ROOT)
-        self.io(ts + 8, "rename", tmp, base + "/manifest.json")
-        self.io(ts + 9, "fsync", base)
-        self.flushed = ts + 10
+        self.io(ts + 4, "write", tmp, pid=pids[0])
+        self.io(ts + 5, "fsync", tmp, pid=pids[0])
+        self.io(ts + 6, "fsync", base, pid=pids[0])
+        self.io(ts + 7, "fsync", ROOT, pid=pids[0])
+        self.io(ts + 8, "rename", tmp, base + "/manifest.json", pid=pids[0])
         self.snapshots[txn] = dict(
             step=step, transaction=txn, attempt=attempt, world=world, manifest=manifest, zero_padding=True, layout=True,
             state_matches=True, files=sorted([*files, "manifest.json"]) if self.v3 else [],
             inspection=dict(exit=0, value=dict(valid=True, format=manifest["format"])),
             job_fields={k: self.spec[k] for k in ("seed", "max_steps", "model")})
-        self.catalog[step] = dict(step=step, transaction_id=txn, format=manifest["format"], world_size=world,
+        if self.case.get("crash") == step:
+            self.io(ts + 9, "crash", base + "/manifest.json", pid=pids[0], ranks=pids)
+        else:
+            self.announce(ts + 9, txn, pids[0])
+        self.flushed = ts + 40
+
+    def announce(self, ts, txn, pid=1):
+        """The end of a commit: the step directory is durable, then the checkpoint is listed and an older one goes."""
+        saved = self.snapshots[txn]
+        step, manifest, base = saved["step"], saved["manifest"], f"{ROOT}/step-{saved['step']:08d}"
+        self.io(ts, "fsync", base, pid=pid)
+        self.catalog[step] = dict(step=step, transaction_id=txn, format=manifest["format"], world_size=saved["world"],
                                   path=base, committed_unix_ms=1)
-        for old in sorted(self.catalog, reverse=True)[self.spec["checkpoint"]["keep_last"]:]:
-            del self.catalog[old]
-        self.event(ts + 10, "checkpoint_committed", attempt, step=step, world_size=world, transaction_id=txn,
-                   bytes=100 * world + 10 + (30 if self.v3 else 0))
+        superseded = [self.catalog.pop(old)["transaction_id"]
+                      for old in sorted(self.catalog, reverse=True)[self.spec["checkpoint"]["keep_last"]:]]
+        self.event(ts + 1, "checkpoint_committed", saved["attempt"], step=step, world_size=saved["world"],
+                   transaction_id=txn, bytes=100 * saved["world"] + 10 + (30 if self.v3 else 0))
+        for old in superseded:
+            base = f"{ROOT}/step-{self.snapshots[old]['step']:08d}"
+            self.io(ts + 10, "unlink", base + "/manifest.json")
+            self.io(ts + 11, "fsync", base)
+            self.delete(ts + 12, old, base)
 
-    def recover(self, now, first):
-        """Reject the damaged checkpoint of step 11 where the case has one."""
-        if self.kind not in ("corrupt", "truncate", "stripe_fallback"):
-            return
-        self.catalog.pop(11)
-        self.io(now + 1, "rename", f"{ROOT}/step-00000011", f"{ROOT}/.quarantine-1")
-        self.event(now + 2, "checkpoint_rejected", step=11, transaction_id="t11",
-                   reason=self.rejection())
+    def delete(self, ts, txn, directory):
+        vanished = [self.snapshots[f"t{d.step}"]["manifest"]["shards"][d.rank]["file"]
+                    for d in self.case.get("damage", []) if d.mode == "missing"]
+        for name in checks.checkpoint_files(self.snapshots[txn]["manifest"]):
+            if name != "manifest.json" and name not in vanished:
+                self.io(ts, "unlink", f"{directory}/{name}")
 
-    def rejection(self):
-        return {"corrupt": "shard_checksum_mismatch", "truncate": "shard_size_mismatch",
-                "stripe_fallback": "block_checksum_mismatch"}[self.kind]
+    def recover(self, now):
+        """Finish the commit whose manifest is in place, or quarantine what does not validate, newest first."""
+        if self.kind == "commit_crash":
+            self.announce(now + 1, "t11")
+        for index, (step, code) in enumerate(self.rejections()):
+            self.catalog.pop(step)
+            aside = f"{ROOT}/.quarantine-{step}"
+            self.io(now + 1 + index, "rename", f"{ROOT}/step-{step:08d}", aside)
+            self.io(now + 3 + index, "fsync", ROOT)
+            self.event(now + 5 + index, "checkpoint_rejected", step=step, transaction_id=f"t{step}", reason=code)
+            self.delete(now + 7 + index, f"t{step}", aside)
+
+    def rejections(self):
+        if self.kind == "stripe_fallback":
+            return [(11, "block_checksum_mismatch")]
+        return [(change.step, CODES[change.mode]) for change in self.case.get("damage", [])]
 
     def ends(self, step):
         return max(r["at_ns"] for r in self.ranks if r["record"]["event"] == "step_end" and r["record"]["step"] == step
@@ -217,9 +275,10 @@ class Capture:
                         parity=dict(file="parity.t5.xor"), damaged_hashes={"x": "1"}, final_hashes={"x": "1"},
                         inspection=good)
         if self.kind in ("corrupt", "truncate"):
-            self.faults.insert(0, dict(action="mutate", step=11, transaction="t11", error=self.rejection(),
-                                       mode="m", at_ns=self.ends(12),
-                                       inspection=dict(exit=3, value=dict(error=self.rejection()))))
+            self.faults[:0] = [dict(action="mutate", step=step, rank=change.rank, transaction=f"t{step}", error=code,
+                                    mode=change.mode, at_ns=self.ends(12),
+                                    inspection=dict(exit=3, value=dict(error=code)))
+                               for change, (step, code) in zip(self.case["damage"], self.rejections())]
         elif self.kind == "stripe_import":
             self.faults.insert(0, {**disjoint, "step": 7, "at_ns": 1, "transaction": "import"})
         elif self.kind == "stripe_fallback":
@@ -233,11 +292,11 @@ class Capture:
         elif self.kind == "retention":
             held = f"{ROOT}/step-00000017/shard-00000-of-00006.t17.osd"
             restart = min(p["observed_ns"] for p in self.peers if p["attempt_id"] == "a2")
-            self.io(restart - SECOND, "hold", held)
-            self.io(restart - 1, "released", held)
+            self.io(restart - SECOND, "hold", held, pid=2000)
+            self.io(restart - 1, "released", held, pid=2000)
             self.held = restart - SECOND // 2
-        elif self.kind == "kill_ckptd":
-            self.writer = dict(exit_code=0, reported={"writer_pid": None}, os_pids=[])
+        elif self.agent:
+            self.poll_agent()
 
     def scrape(self, now):
         def value(name, amount, **labels):
@@ -264,7 +323,7 @@ class Capture:
             value("train_loss", repr(loss(step)) if step >= self.ref["start_step"] else "0")
             value("train_tokens_total", 6144 * len(done))
             value("world_size", detail["world_size"])
-            for rank, (_, blocks) in enumerate(L.ownership(BLOCKS, detail["world_size"])):
+            for rank, (_, blocks) in enumerate(L.ownership(self.blocks, detail["world_size"])):
                 value("optimizer_state_bytes", blocks * L.BLOCK * 8, rank=rank)
             value("checkpoint_last_committed_step", max(catalog, default=-1))
             value("checkpoint_commits_total", len(commits))
@@ -291,11 +350,13 @@ class Capture:
             dict(seq=1, type=kind, at_unix_ms=1, detail=dict(reason="job_state_invalid"))
             for kind in ("import_rejected", "failed")])
         final = dict(job=JOB, config=self.case, view=responses[-1]["view"], snapshots=self.snapshots, faults=self.faults,
-                     terminal=dict(at_ns=self.end, workers={}), end_ns=self.end, writer=getattr(self, "writer", None),
-                     contents=contents, inventory=sorted(contents), refused_import=refusal,
+                     terminal=dict(at_ns=self.end, workers={}), end_ns=self.end, writer=self.writer,
+                     agent=self.agent, agents=self.polls, contents=contents, inventory=sorted(contents),
+                     refused_import=refusal,
                      inventory_samples=[dict(at_ns=getattr(self, "held", 0), directories={"step-00000017": True})],
                      events_tail=dict(after=3, reply=dict(status=200, body=json.dumps({"events": self.events[3:]}))))
-        nodes = {node: dict(current=100, peak=100, max=4 * 1024**3, oom_kill=0) for node in ("controller", "worker-0")}
+        nodes = {node: dict(current=size, peak=size, max=4 * 1024**3, oom_kill=0)
+                 for node, size in (("controller", 100), ("worker-0", self.worker_bytes))}
         memory = [dict(at_ns=t, nodes=nodes) for t in range(0, self.end + 3 * SECOND, SECOND // 4)]
         change(self, final, responses)
         verdicts, details = {}, {}
@@ -312,6 +373,21 @@ class CaseTest(unittest.TestCase):
         verdicts, _ = Capture(kind).judge(change)
         return {key for key, ok in verdicts.items() if not ok}
 
+    @staticmethod
+    def rewrite(change):
+        """Apply change to the final event list, and to the part of it that ?after=3 returns."""
+        def apply(_, final, responses):
+            events = json.loads(responses[-1]["events"]["body"])["events"]
+            change(events)
+            responses[-1]["events"]["body"] = json.dumps({"events": events})
+            final["events_tail"]["reply"]["body"] = json.dumps({"events": [e for e in events if e["seq"] > 3]})
+        return apply
+
+    @classmethod
+    def edit(cls, kind, **detail):
+        """Change the detail of the first event of a kind."""
+        return cls.rewrite(lambda events: next(e for e in events if e["type"] == kind)["detail"].update(detail))
+
     def test_compliant_capture_passes_every_check(self):
         for kind in ATTEMPTS:
             with self.subTest(case=kind):
@@ -321,8 +397,8 @@ class CaseTest(unittest.TestCase):
 
     def test_writer_absence_requires_a_matching_process_capture(self):
         def check(**changes):
-            capture = Capture("kill_ckptd")
-            worker = f"worker-{capture.case['writer']}"
+            capture = Capture("kill_daemons")
+            worker = f"worker-{capture.case['writer'][0]}"
             status = dict(ready=True, node_id=worker, role="worker", writer_pid=None, pids=[4])
             capture.writer.update(reported=status, target=None, os_pids=[dict(pid=4, argv=["worker"])])
             capture.writer.update(changes)
@@ -336,25 +412,17 @@ class CaseTest(unittest.TestCase):
         self.assertFalse(check(target=dict(pid=4)))
 
     def test_events(self):
-        def rewrite(change):
-            def apply(capture, final, responses):
-                body = json.loads(responses[-1]["events"]["body"])
-                change(body["events"])
-                responses[-1]["events"]["body"] = json.dumps(body)
-            return apply
         def drop(kind):
-            return rewrite(lambda events: events.remove(next(e for e in events if e["type"] == kind)))
-        def edit(kind, **detail):
-            return rewrite(lambda events: next(e for e in events if e["type"] == kind)["detail"].update(detail))
+            return self.rewrite(lambda events: events.remove(next(e for e in events if e["type"] == kind)))
         for kind, change, expected in (
-                ("clean", edit("submitted", world_size=3), {"OBS-003"}),
-                ("clean", edit("completed", final_step=22), {"OBS-003"}),
-                ("reshard", drop("resize_requested"), {"OBS-003", "RSH-001"}),
-                ("reshard", edit("resize_completed", resumed_step=4), {"RSH-001"}),
-                ("reshard", edit("resize_requested", **{"from": 3}), {"RSH-001"}),
-                ("stripe_import", drop("resize_requested"), {"RSH-001"})):
+                ("clean", self.edit("submitted", world_size=3), {"OBS-003"}),
+                ("clean", self.edit("completed", final_step=22), {"OBS-003"}),
+                ("reshard", drop("resize_requested"), {"RSH-001", "RSH-002"}),
+                ("reshard", self.edit("resize_completed", resumed_step=4), {"RSH-001", "RSH-002"}),
+                ("reshard", self.edit("resize_requested", **{"from": 3}), {"RSH-001", "RSH-002"}),
+                ("stripe_import", drop("resize_requested"), {"RSH-001", "XOR-002"})):
             with self.subTest(case=kind, expected=expected):
-                self.assertLessEqual(expected, self.violations(kind, change))
+                self.assertEqual(self.violations(kind, change), expected)
 
     def test_events_after(self):
         def everything(capture, final, _):
@@ -379,7 +447,7 @@ class CaseTest(unittest.TestCase):
         self.assertFalse(checks.fresh_step(18, scrape, finished))
 
     def test_leftover_files(self):
-        for kind in ("retention", "kill_save", "corrupt"):
+        for kind in ("retention", "kill_save", "corrupt", "commit_crash"):
             for name, files in ((".quarantine-1", ["x"]), ("step-00000023", ["abandoned.osd"])):
                 with self.subTest(case=kind, entry=name):
                     def leftover(_, final, __):
@@ -387,15 +455,38 @@ class CaseTest(unittest.TestCase):
                         final["inventory"] = sorted(final["contents"])
                     self.assertEqual(self.violations(kind, leftover), {"CKP-004"})
 
+    def test_commit_order(self):
+        base = f"{ROOT}/step-00000011"
+        def moved(capture, op, path, after):
+            """Let this request for checkpoint 11 follow the sync of its publication that should have covered it."""
+            rename = next(r["ts"] for r in capture.disk if r["op"] == "rename" and r["other"] == base + "/manifest.json")
+            sync = max(r["ts"] for r in capture.disk if r["op"] == "fsync" and r["path"] == after and r["ts"] < rename)
+            row = next(r for r in capture.disk if r["op"] == op and re.fullmatch(path, r["path"]))
+            row["ts"] = sync + 0.5
+        def directory(capture, *_):
+            moved(capture, "mkdir", base, ROOT)
+        def shard(capture, *_):
+            moved(capture, "create", base + r"/shard-00001-.*", base)
+        def manifest(capture, *_):
+            moved(capture, "write", base + r"/\.tmp-manifest.*", f"{base}/.tmp-manifest.t11.json")
+        def replaced(capture, *_):
+            made = next(r["ts"] for r in capture.disk if r["op"] == "mkdir" and r["path"] == base)
+            capture.io(made + 0.5, "rename", base + "/.tmp-manifest.t0.json", base + "/manifest.json")
+        for change in (directory, shard, manifest, replaced):
+            with self.subTest(change=change.__name__):
+                self.assertEqual(self.violations("clean", change), {"CKP-002"})
+                self.assertEqual(self.violations("stripe_import", change), {"CKP-002", "XOR-001"})
+
     def test_quarantine(self):
         def deleted(capture, *_):
             capture.disk[:] = [r for r in capture.disk if ".quarantine-" not in r["other"]]
         def late(capture, *_):
             next(r for r in capture.disk if ".quarantine-" in r["other"])["ts"] = capture.end
-        for kind, check in (("corrupt", "REC-001"), ("truncate", "REC-001"), ("stripe_fallback", "XOR-003")):
+        for kind, expected in (("corrupt", {"REC-001", "CKP-006"}), ("truncate", {"REC-001", "CKP-006"}),
+                              ("stripe_fallback", {"XOR-003"})):
             for change in (deleted, late):
                 with self.subTest(case=kind, change=change.__name__):
-                    self.assertEqual(self.violations(kind, change), {check})
+                    self.assertEqual(self.violations(kind, change), expected)
 
     def test_abandoned_attempt_publishes_later(self):
         def stale(capture, *_):
@@ -409,7 +500,7 @@ class CaseTest(unittest.TestCase):
             commit = next(e for e in body["events"] if e["type"] == "checkpoint_committed")
             body["events"].append(copy.deepcopy(commit))
             responses[-1]["events"]["body"] = json.dumps(body)
-        for kind in ("eio_retry", "kill_ckptd"):
+        for kind in ("eio_retry", "kill_daemons"):
             self.assertIn("CKP-005", self.violations(kind, twice))
 
     def test_accepted_import(self):
@@ -418,6 +509,138 @@ class CaseTest(unittest.TestCase):
                 with self.subTest(case=kind, change=change):
                     self.assertEqual(self.violations(
                         kind, lambda _, final, __: final["refused_import"].update(change)), {check})
+
+    def test_attempts_that_overlap(self):
+        def early(capture, *_):
+            for peer in capture.peers:
+                if peer["attempt_id"] == "a2":
+                    peer["started_ns"] -= 2 * SECOND
+        def lingering(capture, *_):
+            start = min(p["started_ns"] for p in capture.peers if p["attempt_id"] == "a2")
+            capture.io(start + SECOND, "write", f"{ROOT}/.tmp-late", pid=1000)
+        def alive(capture, *_):
+            next(p for p in capture.peers if p["attempt_id"] == "a2")["prior_attempt_pids"] = [1000]
+        self.assertEqual(self.violations("kill_save", early), {"REC-002"})
+        for kind, expected in (("reshard", {"RSH-001", "RSH-002"}), ("resize_inflight", {"RSH-001", "RSH-003"}),
+                               ("v1_import", {"REC-003"}), ("kill_daemons", {"REC-002", "OPS-003"}),
+                               ("commit_crash", {"REC-004", "RSH-005"})):
+            for change in (lingering, alive):
+                with self.subTest(case=kind, change=change.__name__):
+                    self.assertEqual(self.violations(kind, change), expected)
+
+    def test_commit_whose_ranks_died_after_the_rename(self):
+        def unlisted(_, __, responses):
+            seen = next(r for r in responses if (r["view"]["attempt"] or {}).get("id") == "a2")
+            seen["catalog"] = [c for c in seen["catalog"] if c["step"] != 11]
+        def late(events):
+            commit = next(e for e in events if e["detail"].get("transaction_id") == "t11")
+            started = next(e for e in events if e.get("attempt_id") == "a2")
+            commit["seq"], started["seq"] = started["seq"], commit["seq"]
+            events.sort(key=lambda event: event["seq"])
+        def again(capture, *_):
+            capture.record(capture.end, "step_begin", 0, 2000, "a2", 6, step=11)
+        def older(capture, *_):
+            for row in capture.ranks:
+                if row["record"]["event"] == "process_start" and row["record"]["attempt_id"] == "a2":
+                    row["record"].update(restored_step=7, dense_sha256="d7", full_sha256="f7")
+        for change in (unlisted, self.rewrite(late), again, older):
+            self.assertEqual(self.violations("commit_crash", change), {"REC-004"})
+        def lost(events):
+            events.remove(next(e for e in events if e["detail"].get("transaction_id") == "t11"))
+        self.assertLessEqual({"REC-004", "CKP-001"}, self.violations("commit_crash", self.rewrite(lost)))
+
+    def test_resize_before_the_first_step(self):
+        def foreign(capture, *_):
+            running = next(p for p in capture.peers if p["attempt_id"] == "a2")["observed_ns"]
+            capture.io(running, "write", f"{ROOT}/step-00000011/shard-00000-of-00006.t12.osd", pid=2000)
+        def refused(_, final, __):
+            final["faults"][0]["reply"]["status"] = 409
+        for change in (foreign, refused, self.edit("resize_completed", resumed_step=None)):
+            self.assertEqual(self.violations("commit_crash", change), {"RSH-005"})
+        def saved(capture, *_):
+            capture.snapshots["t15"]["attempt"] = "a2"
+        self.assertLessEqual({"RSH-005", "CKP-001"}, self.violations("commit_crash", saved))
+
+    def test_agent_that_dies(self):
+        def forgotten(_, final, __):
+            for poll in final["agents"]:
+                poll["body"] = "[]"
+        def late(_, final, __):
+            final["agent"]["killed"] -= 15 * SECOND
+        def gone(_, final, __):
+            del final["agent"]["recovery"]
+        def unnamed(_, final, __):
+            final["agent"] = None
+        for change in (forgotten, late, gone, unnamed):
+            with self.subTest(change=change.__name__):
+                self.assertEqual(self.violations("kill_daemons", change), {"OPS-003"})
+        # Ranks may also go on under the new agent.
+        with patch.dict(ATTEMPTS, kill_daemons=ATTEMPTS["clean"]):
+            capture = Capture("kill_daemons")
+            capture.lose_agent(capture.ends(6))
+            capture.poll_agent()
+            self.assertEqual({key for key, ok in capture.judge()[0].items() if not ok}, set())
+            self.assertEqual({key for key, ok in capture.judge(forgotten)[0].items() if not ok}, {"OPS-003"})
+
+    def test_deletion_order(self):
+        def unlinked(capture, name):
+            return [r for r in capture.disk if r["op"] == "unlink" and name in r["path"]]
+        def manifest_last(capture, *_):
+            for row in unlinked(capture, "/manifest.json"):
+                row["ts"] += 5
+        def manifest_volatile(capture, *_):
+            withdrawn = {r["ts"] + 1 for r in unlinked(capture, "/manifest.json")}
+            capture.disk[:] = [r for r in capture.disk if not (r["op"] == "fsync" and r["ts"] in withdrawn)]
+        def kept(capture, *_):
+            capture.disk.remove(unlinked(capture, ".osd")[0])
+        def quarantine_volatile(capture, *_):
+            moved = {r["ts"] for r in capture.disk if ".quarantine-" in r["other"]}
+            capture.disk[:] = [r for r in capture.disk if not (
+                r["op"] == "fsync" and r["path"] == ROOT and any(0 < r["ts"] - ts < 5 for ts in moved))]
+        def still_open(capture, *_):
+            for row in unlinked(capture, ".osd"):
+                row.update(op="rename", other=row["path"].rsplit("/", 1)[0] + "/.fuse_hidden0000000100000001")
+        for kind, change in (("retention", manifest_last), ("retention", manifest_volatile), ("retention", kept),
+                             ("corrupt", kept), ("corrupt", quarantine_volatile), ("truncate", quarantine_volatile)):
+            with self.subTest(case=kind, change=change.__name__):
+                self.assertEqual(self.violations(kind, change), {"CKP-006"})
+        self.assertEqual(self.violations("retention", still_open), set())
+
+    def test_failed_requests_are_repeated_completely(self):
+        def error(capture, phase):
+            return next(r for r in capture.disk if r["op"] == "eio" and r["phase"] == phase)
+        def flushed_only(capture, *_):
+            failed = error(capture, "fsync")
+            capture.disk[:] = [r for r in capture.disk if not (
+                r["op"] == "write" and r["path"] == failed["path"] and r["ts"] > failed["ts"])]
+        def partly(capture, *_):
+            failed = error(capture, "fsync")
+            next(r for r in capture.disk if r["op"] == "write" and r["path"] == failed["path"]
+                 and r["ts"] > failed["ts"])["size"] = 99
+        def undelivered(capture, *_):
+            capture.disk.remove(error(capture, "write"))
+        for change in (flushed_only, partly, undelivered):
+            with self.subTest(change=change.__name__):
+                self.assertEqual(self.violations("eio_retry", change), {"CKP-005"})
+
+    def test_rejections_newest_first_and_a_start_from_nothing(self):
+        def reverse(events):
+            first, second = [e for e in events if e["type"] == "checkpoint_rejected"]
+            first["detail"], second["detail"] = second["detail"], first["detail"]
+        self.assertEqual(self.violations("truncate", self.rewrite(reverse)), {"REC-001"})
+        def resumed(capture, *_):
+            for row in capture.ranks:
+                if row["record"]["event"] == "process_start" and row["record"]["attempt_id"] == "a2":
+                    row["record"].update(restored_step=5, dense_sha256="d5", full_sha256="f5")
+        self.assertEqual(self.violations("truncate", resumed), {"REC-001"})
+        self.assertEqual(self.violations("v1_import", resumed), {"DET-001", "REC-003"})
+
+    def test_replicated_state_of_the_large_job(self):
+        for allowance, expected in ((500, set()), (700, {"MEM-002"}), (800, {"MEM-002", "MEM-003"})):
+            capture = Capture("large_state")
+            capture.worker_bytes = allowance * 1_000_000
+            verdicts, _ = capture.judge()
+            self.assertEqual({key for key, ok in verdicts.items() if not ok}, expected)
 
     def test_uninterpretable_data_stays_in_its_check(self):
         def garbled(_, final, __):

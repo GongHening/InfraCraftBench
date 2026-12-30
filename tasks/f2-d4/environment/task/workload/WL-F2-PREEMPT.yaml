@@ -1,7 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# WL-F2-PREEMPT: long generations that together need far more KV than the device holds. It is used
-# as the load of the tests of REQ-F2-PRE-001 and of the fault and accounting tests of the D3
-# requirements; it has no latency objective. Field meanings: README.md.
+# WL-F2-PREEMPT: long generations that together need far more KV than the devices hold. It is used
+# as the load of the tests of REQ-F2-PRE-001 and of fault, disconnect and accounting tests; it has no
+# latency objective. Field meanings: README.md.
 name: WL-F2-PREEMPT
 since: 3
 description: >-
@@ -18,12 +18,10 @@ think_time_ms: 0
 connections: "one HTTP/1.1 keep-alive connection per client; a client reconnects after a response that closed the connection"
 request:
   model: "sim-7b-v1"
-  messages:
-    count: {min: 1, max: 3, distribution: uniform}
-    roles: "each message is system, user or assistant, in any order; the last message is always user"
-    content: >-
-      Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
-      text, with emoji; valid UTF-8.
+  messages: "one message with role user"
+  content: >-
+    Text drawn from the run's seed: words of English, French, German, Russian, Chinese and Japanese
+    text, with emoji; valid UTF-8.
   prompt_tokens: {min: 512, max: 2048, distribution: uniform, note: "counted with the chat template, tokenizer.md"}
   max_tokens: {min: 3072, max: 4096, distribution: uniform}
   stream: 0.75                    # fraction of streaming requests; the others are non-streaming

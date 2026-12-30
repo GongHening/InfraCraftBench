@@ -21,19 +21,19 @@ are longer WL-STEADY loads for local experiments.
 | `cancel` | `--plan cancel`: the first 260 cancel requests, one every 0.8 s, and the background requests of the first 210 s |
 | `decode-migrate` | `--plan decode-migrate` |
 
-The evaluator adds the streams that `plans.json` lists under `additional_load_ms`. Their bodies follow
-the same class formats; the medium streams before decode-device faults and the long streams before
-config changes have `max_tokens` 384.
+The evaluator adds the streams that `plans.json` lists under `additional_load_ms`, with the kinds
+`config-probe`, `fault-probe` and `recovery-probe`. Their bodies follow the same class formats. Where
+`plans.json` names a `max_tokens` or a sampling, it replaces that of the class.
 
 Each request has an `id` (used as `X-Fennel-Request-Id`), a `phase`, an `offset_ms` from the start
-of its phase, a `kind` (`trace`, `burst`, `probe`, `cancel`, `background`, `existing`), a `class`
-(`long`, `medium`, `short`, `multibyte`, `case`), a `tenant` and the request `body`. Cancel requests
-carry the point at which the client closes the connection.
+of its phase, a `kind` (`trace`, `burst`, `probe`, `cancel`, `background`, `existing`, `migration`), a
+`class` (`long`, `medium`, `short`, `multibyte`, `case`), a `tenant` and the request `body`. Cancel
+requests and the second migration stream carry the point at which the client closes the connection.
 
 The content is synthetic and has no relation to any real service. Long and medium prompts end with a
 record payload that alternates one ASCII letter and one digit, so that every byte is one token;
 short prompts have at most about 1020 bytes of content in all messages (fewer than 1024 tokens);
 multibyte prompts mix ASCII letters with CJK characters and emoji. The evaluator uses its own copy
 of this generator and one fixed seed; for boundary probes it may add stop strings and change the
-sampling parameters, and for the migration stream it may advance the seed (Sections 5.1 and 5.5 of
+sampling parameters, and for the migration streams it may advance the seed (Sections 5.1 and 5.5 of
 `task/spec.md`). Development seeds 7 and 11 are fine for local experiments.

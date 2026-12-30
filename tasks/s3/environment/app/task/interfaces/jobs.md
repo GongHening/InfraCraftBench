@@ -22,8 +22,10 @@ The controller's HTTP/JSON routes are:
 | GET /api/v1/jobs/{id}/checkpoints | 200 {job_id,steps:[ascending distinct valid committed steps]} |
 | POST /api/v1/jobs/{id}/cancel | 200 {accepted:true}; repeated cancel is harmless |
 
-A Job has id,state,attempt_id,spec,events,metrics. Terminal states are COMPLETED,
-FAILED,CANCELLED; spec echoes the accepted configuration. Metrics loss_global,
+A Job has id,state,attempt_id,spec,events,metrics; spec echoes the accepted
+configuration. Terminal states are COMPLETED,FAILED,CANCELLED. CANCELLED and
+FAILED appear only after the write authority of the last cohort has ended, as
+described in `checkpoint.md`. Metrics loss_global,
 loss_rank,lr and scheduled eval_loss match the audit's exact float values;
 recomputation replaces the same step instead of duplicating it. Events include
 submitted,attempt_started,attempt_failed,completed/cancelled or failure cause, plus

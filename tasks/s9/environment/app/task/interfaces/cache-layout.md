@@ -24,6 +24,11 @@ directories directly, so this layout is public.
 * Models sharing a root use a single directory with the first seal's manifest.
   Protection by any model applies to the whole publication. Activating another
   alias does not replace any file or the directory.
+* Releases may share chunks, under the same or under other file names and offsets. A
+  new release is assembled from verified local bytes where the node has them
+  (REQ-S9-REU-001). The published files that the bytes come from stay as they are.
+* When a download is abandoned (REQ-S9-EVC-003) all private files that belong to it
+  are deleted, also those that an earlier process of the daemon left behind.
 * Published files are never opened for writing again. Eviction renames the whole
   directory out of `releases/` (into private trash) and then deletes it.
   Engines that still map a deleted file keep valid pages (the inode lives on).

@@ -44,8 +44,8 @@ is compact UTF-8 JSON plus one newline, at most 65536 bytes. The collector obtai
 SO_PEERCRED, validates executable/cmdline/script/import provenance, and records a
 monotonic timestamp and PID. It never exposes its evidence directory to the SUT.
 The participant must neither open this socket nor substitute its client; only
-the immutable workload uses it. D3 has no in-process fault socket: process kills,
-delayed worker availability, ENOSPC, corruption, and flush tracing are external
-evaluator operations.
+the immutable workload uses it. D3 has no in-process fault socket: process kills and
+stops, losses of power, delayed worker availability, ENOSPC, corruption, and flush
+tracing are external evaluator operations.
 
 Every node must match the same lock and CPU dispatch. The real Gloo backend is required; a fake collective or a different gradient reduction is prohibited. Oracle processes run outside participant allocations with the same locked wheel and ISA.

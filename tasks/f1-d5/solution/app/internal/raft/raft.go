@@ -1,7 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package raft is the consensus core of the replicated reference server
-// (F1-D4): leader election with pre-vote and check-quorum, log replication
+// Package raft implements consensus for shard and catalog replicas.
+// It supports leader election with pre-vote and check-quorum, log replication
 // with batching and pipelining, single-server membership changes, ReadIndex
 // reads and leader transfer, after the Raft paper and Ongaro's thesis.
 //

@@ -7,11 +7,12 @@
 
 What it uses: the HTTP endpoints of the endpoints file (llm, admin, metrics) and, when it is installed, the oracle
 (simaccel-oracle on PATH, or the program named by $SIMACCEL_ORACLE). It does not read the device: the accounting of the device is not
-reachable from here (selftest.md). During the grader's evaluation the device uses the public dev salt, so some cases compare with the
-worked examples of openai-subset.md Sections 8.4 and 18, which were computed with that salt; the oracle cases use the dev salt too.
+reachable from here (selftest.md). The device under test must use the public dev salt: some cases compare with the worked examples of
+openai-subset.md Sections 8.4 and 18, which were computed with that salt, and the oracle cases use it too.
 
-The requests are sent one after the other by a small HTTP/1.1 client over plain sockets (the cases need to send an empty header, a
-header with a non-ASCII byte, a body that the server answers before it has read it, and a response that is read as it comes).
+Most requests are sent one after the other by a small HTTP/1.1 client over plain sockets (the cases need to send an empty header, a
+header with a non-ASCII byte, and a body that the server answers before it has read it). The cases of the class `together` have several
+requests in flight and time their token events as they arrive (Live).
 """
 import argparse
 import json
@@ -26,6 +27,7 @@ import threading
 import time
 import traceback
 import xml.etree.ElementTree as ET
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -879,14 +881,14 @@ def _(e):
 
 @case("context.Limit", "default_max_tokens")
 def _(e):
-    # max_tokens absent or null counts as 256 (openai-subset.md Section 4): a prompt of 7936 tokens is served, one of 7937 is not
+    # max_tokens absent or null counts as 256 (openai-subset.md Section 4): the longest prompt that is served leaves room for 256 tokens
     c = Checks()
     default = PARAMS["limits"]["max_tokens_default"]
     n = CONTEXT_LIMIT - default - 4
-    check_error(c, "absent max_tokens, 7937 tokens", e.post(req(messages=the_prompt(n + 1), max_tokens=MISSING)), 400, code="context_length_exceeded")
-    check_error(c, "null max_tokens, 7937 tokens", e.post(req(messages=the_prompt(n + 1), max_tokens=None)), 400, code="context_length_exceeded")
+    check_error(c, "absent max_tokens, one token over", e.post(req(messages=the_prompt(n + 1), max_tokens=MISSING)), 400, code="context_length_exceeded")
+    check_error(c, "null max_tokens, one token over", e.post(req(messages=the_prompt(n + 1), max_tokens=None)), 400, code="context_length_exceeded")
     r = e.post(req(messages=the_prompt(n), max_tokens=MISSING))
-    _, _, usage = check_completion(c, "absent max_tokens, 7936 tokens", r)
+    _, _, usage = check_completion(c, "absent max_tokens, at the limit", r)
     if usage is not None:
         c(usage["prompt_tokens"] == n + 4, f"prompt_tokens {usage['prompt_tokens']}, want {n + 4}")
         c(0 < usage["completion_tokens"] <= default, f"completion_tokens {usage['completion_tokens']} with the default max_tokens {default}")
@@ -1103,7 +1105,7 @@ def _(e):
 # ---------------------------------------------------------------------------------------------------------------------------------
 
 METRICS = (("requests_total", "counter"), ("ttft_seconds", "histogram"), ("tpot_seconds", "histogram"), ("tokens_generated_total", "counter"),
-           ("queue_depth", "gauge"), ("kv_blocks_used", "gauge"))
+           ("queue_depth", "gauge"), ("kv_blocks_used", "gauge"), ("preemptions_total", "counter"))
 
 
 @case("metrics.Names", "present")
@@ -1140,7 +1142,7 @@ def snapshot(e):
         "tokens": total("tokens_generated_total"),
         "ttft": total("ttft_seconds_count"), "tpot": total("tpot_seconds_count"),
         "ttft_sum": total("ttft_seconds_sum"), "tpot_sum": total("tpot_seconds_sum"),
-        "queue": total("queue_depth"), "kv": total("kv_blocks_used"),
+        "queue": total("queue_depth"), "kv": total("kv_blocks_used"), "preemptions": total("preemptions_total"),
     }
 
 
@@ -1189,7 +1191,7 @@ def _(e):
 def _(e):
     c = Checks()
     e.post(req(max_tokens=3))
-    time.sleep(1.0)
+    c(snapshot(e)["kv"] == 0, "blocks are held after the last response, before any flush")
     t0 = time.monotonic()
     r = e.flush()
     c(time.monotonic() - t0 < 5.0, f"flush took {time.monotonic() - t0:.2f} s")
@@ -1214,6 +1216,129 @@ def _(e):
     c = Checks()
     c(e.get("admin", "/readyz").status == 200, "GET /readyz is not 200 on an idle, loaded server")
     c(e.get("admin", "/healthz").status == 200, "GET /healthz is not 200")
+    c.done()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# together: several requests in flight (REQ-F2-BAT-001, REQ-F2-PRE-001, REQ-F2-PRE-003, REQ-F2-OBS-004, REQ-F2-ERR-001, REQ-F2-CAN-001)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+class Live(threading.Thread):
+    """A streaming request that runs beside others. `times` has the arrival time of each token event, `ended` that of the finish event."""
+
+    def __init__(self, e, body):
+        super().__init__(daemon=True)
+        self.conn = HTTPConnection(e.addr("llm"), timeout=60)
+        self.headers = {"Content-Type": "application/json", REQUEST_ID: e.tag("live")}
+        self.body = json.dumps(dict(body, stream=True)).encode()
+        self.sent, self.times, self.text, self.finish, self.ended, self.error = None, [], "", None, None, None
+        self.start()
+
+    def run(self):
+        try:
+            self.conn.request("POST", "/v1/chat/completions", self.body, self.headers)
+            self.sent = time.monotonic()
+            resp = self.conn.getresponse()
+            if resp.status != 200:
+                raise HttpError(f"HTTP {resp.status} {resp.read(160)!r}")
+            for line in resp:
+                if not line.startswith(b"data: {"):
+                    continue
+                choice = json.loads(line[len(b"data: "):])["choices"][0]
+                if choice["finish_reason"] is not None:
+                    self.finish, self.ended = choice["finish_reason"], time.monotonic()
+                elif "role" not in choice["delta"]:
+                    self.text += choice["delta"]["content"]
+                    self.times.append(time.monotonic())
+        except (OSError, HTTPException, HttpError, ValueError, LookupError) as ex:
+            self.error = f"{type(ex).__name__}: {ex}"
+        finally:
+            self.conn.close()
+
+    def wait(self, tokens):
+        """Until so many token events have arrived."""
+        while len(self.times) < tokens:
+            if not self.is_alive():
+                raise AssertionError(f"a stream ended after {len(self.times)} token events: {self.finish or self.error}")
+            time.sleep(0.005)
+
+    def leave(self):
+        """The client closes the connection in the middle of the response."""
+        self.conn.sock.shutdown(socket.SHUT_RDWR)
+
+
+def check_live(c, label, live):
+    live.join(120)
+    return c(live.finish is not None, f"{label}: no finish event ({live.error or 'the stream ended'}, {len(live.times)} token events)")
+
+
+@case("together.Batching", "late_request_joins")
+def _(e):
+    c = Checks()
+    long = Live(e, req(messages=the_prompt(100), max_tokens=400))
+    long.wait(1)
+    short = Live(e, req(max_tokens=8))
+    if check_live(c, "short", short) and check_live(c, "long", long):
+        c(short.times[0] < long.ended, "the short request had to wait for the end of the long one")
+    c.done()
+
+
+@case("together.Memory", "output_survives_preemption")
+def _(e):
+    # The prompts of the four requests fill 300 of the 320 KV blocks of the device; with their outputs they need 376.
+    c = Checks()
+    bodies = [req(messages=msgs(("user", str(i) + " the" * 1190)), max_tokens=300, temperature=1.0, seed=i) for i in range(4)]
+    alone = [check_completion(c, f"request {i} alone", e.post(b))[0] for i, b in enumerate(bodies)]
+    before = snapshot(e)["preemptions"]
+    for i, live in enumerate([Live(e, b) for b in bodies]):
+        if check_live(c, f"request {i} beside the others", live):
+            c(live.text == alone[i], f"request {i} has another text beside the others than alone")
+    c(snapshot(e)["preemptions"] > before, f"{PREFIX}preemptions_total did not increase")
+    c.done()
+
+
+@case("together.Memory", "small_request_passes_large_ones")
+def _(e):
+    c = Checks()
+    runs = Live(e, req(messages=the_prompt(3000), max_tokens=400))
+    runs.wait(1)
+    waits = Live(e, req(messages=the_prompt(3001), max_tokens=16))  # it does not fit beside the first one
+    time.sleep(0.2)
+    small = Live(e, req(max_tokens=8))
+    if check_live(c, "small", small):
+        c(small.times[0] - small.sent <= 2.0, f"the small request got its first token after {small.times[0] - small.sent:.2f} s")
+    for label, live in (("the large one that runs", runs), ("the large one that waits", waits)):
+        check_live(c, label, live)
+    c.done()
+
+
+@case("together.Overload", "refused_at_once")
+def _(e):
+    c = Checks()
+    lives = [Live(e, req(messages=the_prompt(20), max_tokens=120)) for _ in range(PARAMS["limits"]["max_in_flight"])]
+    for live in lives:
+        live.wait(1)
+    r = e.post(req())
+    check_error(c, "a request over the in-flight limit", r, 503, etype=PARAMS["errors"]["overloaded"])
+    c((r.header("retry-after") or "").isdigit(), f"Retry-After {r.header('retry-after')!r}")
+    c(r.elapsed < 0.5, f"the refusal took {r.elapsed:.2f} s")
+    for i, live in enumerate(lives):
+        check_live(c, f"request {i} within the limit", live)
+    check_completion(c, "a request after the burst", e.post(req()))
+    c.done()
+
+
+@case("together.Disconnect", "memory_comes_back")
+def _(e):
+    c = Checks()
+    lives = [Live(e, req(messages=the_prompt(500 + i), max_tokens=500)) for i in range(4)]
+    for live in lives:
+        live.wait(2)
+    for live in lives:
+        live.leave()
+    time.sleep(1.5)
+    s = snapshot(e)
+    c(s["kv"] == 0 and s["queue"] == 0, f"1.5 s after every client has left: {PREFIX}kv_blocks_used {s['kv']}, {PREFIX}queue_depth {s['queue']}")
     c.done()
 
 

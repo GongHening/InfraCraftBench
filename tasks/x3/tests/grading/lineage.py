@@ -130,13 +130,13 @@ class JobView:
 
     # ------------------------------------------------------------------ lineage
     def final_attempt(self) -> Attempt:
-        finished = [a for a in self.attempts.values() if a.end_ns is not None and not a.stopped
-                    and a.start["start_update"] <= self.total
+        complete = [a for a in self.attempts.values() if not a.stopped and a.start["start_update"] <= self.total
                     and all(u in a.executions and a.executions[u].commit_done_ns is not None
                             for u in range(a.start["start_update"], self.total))]
-        if not finished:
-            raise Violation("no trainer attempt finished all %d updates (trainer_end)" % self.total)
-        return max(finished, key=lambda a: a.start_ns)
+        if not complete:
+            raise Violation("no trainer attempt committed all %d updates" % self.total)
+        # A kill can take the trainer_end record of a job that has just ended.
+        return max(complete, key=lambda a: (a.end_ns is not None, a.start_ns))
 
     def lineage(self) -> list[Execution]:
         """Executions of updates 0..K-1 that produced the final state, oldest first."""

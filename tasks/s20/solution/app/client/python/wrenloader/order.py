@@ -15,6 +15,10 @@ MUL = 0x2360ED051FC65DA44385DF649FCCF645
 INC = 0x5851F42D4C957F2D14057B7EF767814F
 
 
+class Unpublished(ValueError):
+    """The answer depends on the revised plan, which is not attached yet."""
+
+
 def permutation(size, tag, *fields):
     digest = hashlib.sha256(tag + b"\0" + struct.pack(f"<{len(fields)}Q", *fields)).digest()
     seed = int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
@@ -139,7 +143,7 @@ class Order:
         n = self.original.totals[source]
         if self.revision and position >= self.boundary and q >= self.cuts[source]:
             if self.revised is None:
-                raise ValueError("revision is not published")
+                raise Unpublished("the revision is not published")
             cut = self.cuts[source]
             epoch, offset = divmod(q - cut, self.revised.totals[source])
             return self.revised, cut // n + epoch, offset

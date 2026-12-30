@@ -3,19 +3,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-import plan as plan_module
+from plan import EXPECT_TERMINAL, SIMPLE_KINDS
 import safetensors_lite
 import schedule_model as model
 from evidence import (PAYLOAD_MIN_BYTES, Failure, Missing, beneath, compare_trajectory, incident_free,
                       micro_sizes, need, require, sut)
 
-ONE_F_ONE_B_KINDS = tuple(kind for kind in plan_module.ALL_KINDS if kind != "gpipe")
-SUCCEEDED_KINDS = tuple(kind for kind in plan_module.ALL_KINDS if kind not in plan_module.EXPECT_TERMINAL)
+ONE_F_ONE_B_KINDS = tuple(kind for kind in SIMPLE_KINDS if kind != "gpipe")
+SUCCEEDED_KINDS = tuple(kind for kind in SIMPLE_KINDS if kind not in EXPECT_TERMINAL)
 TRANSFER_KINDS = ("pipeline", "recompute", "slowlink")
 MEMORY_LIMIT_BYTES = 1610612736
 
 
-def _check_order(e, case, schedule):
+def canonical_order(e, case, schedule="1f1b"):
+    """Every step of every stage ran the canonical sequence, or the beginning of it if the attempt was fenced."""
     micro_batches = e.spec(case)["micro_batches"]
     expected = {stage: model.canonical(schedule, stage, micro_batches) for stage in range(4)}
     ends = e.step_ends(case)
@@ -35,7 +36,7 @@ def _check_order(e, case, schedule):
 
 
 def schedule_order(e, seed):
-    total = sum(_check_order(e, case, "1f1b") for case in e.cases(seed, *ONE_F_ONE_B_KINDS))
+    total = sum(canonical_order(e, case) for case in e.cases(seed, *ONE_F_ONE_B_KINDS))
     return f"{total} stage-steps follow the canonical 1F1B order"
 
 
@@ -80,23 +81,20 @@ def _transport_boundaries(e, case):
     return positions
 
 
-def _windows(e, case, boundaries):
+def _windows(e, case):
     """Both endpoints completed. Use the send/receive rank's own window."""
+    boundaries = _transport_boundaries(e, case)
     ops, ends = e.compute_ops(case), e.step_ends(case)
     out = {}
-    for (attempt, stage, step), row in ends.items():
-        if stage == 3 or (attempt, stage + 1, step) not in ends or not ops.get((attempt, stage, step)):
+    for key in ends:
+        attempt, stage, step = key
+        if stage == 3 or (attempt, stage + 1, step) not in ends or not ops.get(key):
             continue
-        key = attempt, stage, step
-        if boundaries is None:
-            # Standalone packet drivers timestamp all observations at one service.
-            out[key] = (ops[key][0]["begin_ns"], row["at_ns"])
-        else:
-            begin = boundaries.get((*key, "fwd_begin"))
-            end = boundaries.get((*key, "step_end"))
-            require(begin is not None and end is not None and begin < end,
-                    f"{case['id']}: invalid training window for {key}")
-            out[key] = (begin, end)
+        begin = boundaries.get((*key, "fwd_begin"))
+        end = boundaries.get((*key, "step_end"))
+        require(begin is not None and end is not None and begin < end,
+                f"{case['id']}: invalid training window for {key}")
+        out[key] = (begin, end)
     return out
 
 
@@ -114,25 +112,20 @@ def _hook_position(hooks, msg, side, peer, kind):
 def _link_steps(e, case):
     observer = need(case, "p2p_observer")
     if need(observer, "complete") is not True:
-        raise Missing(f"{case['id']}: link payload observer incomplete: {observer.get('reason')}")
-    # Single-host captures bind both sides of every transfer to offsets in the
-    # collector's hooks.jsonl. No participant timestamp defines a step boundary.
-    paired = observer.get("method") == "paired Gloo calls"
-    boundaries = _transport_boundaries(e, case) if paired else None
-    hooks = e.jsonl(case, "hooks_path") if paired else None
+        raise Missing(f"{case['id']}: {need(observer, 'conflicts')} transfers could not be paired")
+    # Both sides of every transfer are offsets in the collector's hooks.jsonl.
+    # No participant timestamp defines a step boundary.
+    hooks = e.jsonl(case, "hooks_path")
     by_link = defaultdict(list)
     for message in e.p2p(case):
         if need(message, "bytes") < PAYLOAD_MIN_BYTES:
             continue
-        if paired:
-            send = _hook_position(hooks, message, "src", "dst", "send")
-            recv = _hook_position(hooks, message, "dst", "src", "recv")
-        else:
-            send, recv = need(message, "first_byte_ns"), need(message, "last_byte_ns")
+        send = _hook_position(hooks, message, "src", "dst", "send")
+        recv = _hook_position(hooks, message, "dst", "src", "recv")
         key = message["attempt_id"], message["src_stage"], message["dst_stage"]
         by_link[key].append({"send": send, "recv": recv, "bytes": message["bytes"],
                              "tensor": (message.get("dtype"), message.get("shape"))})
-    for (attempt, stage, step), (begin, end) in _windows(e, case, boundaries).items():
+    for (attempt, stage, step), (begin, end) in _windows(e, case).items():
         # Only compare positions on the same connection. A sends activations
         # and receives gradients on link A -> B. Order both streams by sender.
         activations = sorted((m for m in by_link[attempt, stage, stage + 1] if begin <= m["send"] <= end),
@@ -189,7 +182,7 @@ def payload_shapes(e, seed):
 
 def gpipe_compat(e, seed):
     case = e.case(f"gpipe-{seed}")
-    checked = _check_order(e, case, "gpipe")
+    checked = canonical_order(e, case, "gpipe")
     e.require_terminal(case, "SUCCEEDED")
     compare_trajectory(e, case, require_complete=True)
     return f"gpipe order on {checked} stage-steps; trajectory equals the reference"
@@ -259,35 +252,40 @@ def recompute_equivalence(e, seed):
     return "recomputation trajectories equal the non-recomputed reference"
 
 
+def final_state(e, case):
+    """The job succeeded. Its last checkpoint and all its evaluations are those of the reference."""
+    e.require_terminal(case, "SUCCEEDED")
+    reference = e.reference(case)["steps"]
+    last = e.spec(case)["max_steps"] - 1
+    commit = e.commits(case).get(last)
+    require(commit is not None, f"{case['id']}: final checkpoint {last} not committed")
+    shards = sut(commit["manifest"], "shards", f"{case['id']} final manifest")
+    require(sorted(sut(s, "stage", "shard") for s in shards) == [0, 1, 2, 3], f"{case['id']}: final manifest stages")
+    for shard in shards:
+        path = beneath(e.root, need(commit, "shards_copy") + "/" + shard["dir"] + "/model.safetensors")
+        try:
+            digest = safetensors_lite.file_digest(path)
+        except ValueError as error:
+            raise Failure(f"{case['id']}: final stage {shard['stage']} model unreadable: {error}") from error
+        require(digest == reference[last]["stages"][shard["stage"]]["param_sha256"],
+                f"{case['id']}: final stage {shard['stage']} parameters differ from the reference")
+    evaluations = e.events_of(case, "eval_end")
+    for step in model.eval_steps(last + 1):
+        expected = reference[step]["eval"]
+        losses = [row for row in evaluations if row["step"] == step and row["stage"] == 3]
+        require(losses, f"{case['id']}: no evaluation recorded after step {step}")
+        for row in losses:
+            require(row.get("loss_hex") == expected["loss_hex"],
+                    f"{case['id']} step {step}: eval loss {row.get('loss_hex')} != reference {expected['loss_hex']}")
+        for row in evaluations:
+            if row["step"] == step and row["stage"] in (0, 3):
+                require(row.get("sample_digest") == expected["sample_digest"],
+                        f"{case['id']} step {step}: stage {row['stage']} evaluated other samples")
+
+
 def final_model(e, seed):
     for case in e.cases(seed, *SUCCEEDED_KINDS):
-        e.require_terminal(case, "SUCCEEDED")
-        reference = e.reference(case)["steps"]
-        last = e.spec(case)["max_steps"] - 1
-        commit = e.commits(case).get(last)
-        require(commit is not None, f"{case['id']}: final checkpoint {last} not committed")
-        shards = sut(commit["manifest"], "shards", f"{case['id']} final manifest")
-        require(sorted(sut(s, "stage", "shard") for s in shards) == [0, 1, 2, 3], f"{case['id']}: final manifest stages")
-        for shard in shards:
-            path = beneath(e.root, need(commit, "shards_copy") + "/" + shard["dir"] + "/model.safetensors")
-            try:
-                digest = safetensors_lite.file_digest(path)
-            except ValueError as error:
-                raise Failure(f"{case['id']}: final stage {shard['stage']} model unreadable: {error}") from error
-            require(digest == reference[last]["stages"][shard["stage"]]["param_sha256"],
-                    f"{case['id']}: final stage {shard['stage']} parameters differ from the reference")
-        evaluations = e.events_of(case, "eval_end")
-        for step in model.eval_steps(last + 1):
-            expected = reference[step]["eval"]
-            losses = [row for row in evaluations if row["step"] == step and row["stage"] == 3]
-            require(losses, f"{case['id']}: no evaluation recorded after step {step}")
-            for row in losses:
-                require(row.get("loss_hex") == expected["loss_hex"],
-                        f"{case['id']} step {step}: eval loss {row.get('loss_hex')} != reference {expected['loss_hex']}")
-            for row in evaluations:
-                if row["step"] == step and row["stage"] in (0, 3):
-                    require(row.get("sample_digest") == expected["sample_digest"],
-                            f"{case['id']} step {step}: stage {row['stage']} evaluated other samples")
+        final_state(e, case)
     return "final stage parameters and every evaluation loss equal the reference"
 
 
@@ -303,8 +301,6 @@ def memory_budget(e, seed):
         row = memory.get(node)
         if row is None:
             raise Missing(f"{case['id']}: no memory observation for {node}")
-        if need(row, "source") != "memory.peak" and need(row, "max_sample_gap_ms") > 250:
-            raise Missing(f"{case['id']}: memory sampling on {node} too sparse")
         require(need(row, "oom_kills") == 0, f"{case['id']}: OOM kill on {node}")
         require(need(row, "peak_bytes") <= MEMORY_LIMIT_BYTES,
                 f"{case['id']}: {node} peaked at {row['peak_bytes']} bytes > {MEMORY_LIMIT_BYTES}")

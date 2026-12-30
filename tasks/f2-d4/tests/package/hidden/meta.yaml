@@ -1,7 +1,7 @@
 $comment: INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae.
 task: F2-D4
 variant: p000
-environment: formal (spec §16-19)
+environment: single-host deployment and fault model in spec.md
 structure:
   D: 4
   b:
@@ -12,8 +12,8 @@ structure:
     root/replica/kv: 3
   N_leaf: 11
   nodes: 16
-  coupling_edges: 39
-  kappa: 2.44
+  coupling_edges: 43
+  kappa: 2.69
   reference_loc: {}
   languages: []
 human_baseline:
@@ -84,6 +84,7 @@ traps:
   - F2-D4-FLT-014
   - F2-D4-FLT-016
   - F2-D4-FLT-018
+  - F2-D4-FLT-022
 - id: F2-D4:T4
   between:
   - root/replica/prefix/evict
@@ -131,7 +132,7 @@ traps:
   kind: cancellation and cleanup
   inherited: false
   reqs:
-  - REQ-F2-CAN-001#s3
+  - REQ-F2-CAN-001#s4
   - REQ-F2-PFX-001#s1
   - REQ-F2-KV-003#s1
   - REQ-F2-PFX-003#s4
@@ -145,6 +146,7 @@ traps:
   - F2-D4-COMP-017
   - F2-D4-FLT-021
   - F2-D4-OPS-009
+  - F2-D4-E2E-012
 - id: F2-D4:T14b
   between:
   - root/replica/prefix
@@ -191,6 +193,7 @@ traps:
   tests:
   - F2-D4-OPS-001
   - F2-D4-OPS-006
+  - F2-D4-FLT-024
 - id: F2-D4:T1
   between:
   - root/router/front
@@ -333,7 +336,6 @@ traps:
   - REQ-F2-ERR-002#s1
   - REQ-F2-ERR-002#s2
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-003#s1
   tests:
@@ -500,7 +502,6 @@ traps:
   inherited: false
   reqs:
   - REQ-F2-ERR-002#s3
-  - REQ-F2-ERR-002#s4
   - REQ-F2-KV-003#s1
   tests:
   - F2-D4-FLT-001
@@ -611,26 +612,81 @@ traps:
   - F2-D4-COMP-007
   - F2-D4-COMP-010
   - F2-D4-E2E-001
+- id: F2-D4:T15
+  between:
+  - root/replica/sched
+  - root/replica/kv
+  - root/router/place
+  kind: scheduling fairness
+  inherited: false
+  reqs:
+  - REQ-F2-PRE-003#s1
+  - REQ-F2-PRE-003#s2
+  tests:
+  - F2-D4-SUB-002
+  - F2-D4-E2E-011
+- id: F2-D4:T16
+  between:
+  - root/replica/prefix
+  - root/replica/kv
+  - root/router/place
+  kind: concurrent prefix reuse
+  inherited: false
+  reqs:
+  - REQ-F2-PFX-004#s1
+  - REQ-F2-PFX-004#s2
+  tests:
+  - F2-D4-COMP-016
+  - F2-D4-E2E-012
+- id: F2-D4:T17
+  between:
+  - root/router/place
+  - root/replica/sched
+  - devices
+  kind: pause and resumption
+  inherited: false
+  reqs:
+  - REQ-F2-RTR-005#s1
+  - REQ-F2-RTR-005#s2
+  - REQ-F2-RTR-005#s3
+  - REQ-F2-RTR-005#s4
+  tests:
+  - F2-D4-FLT-022
+  - F2-D4-FLT-023
+- id: F2-D4:T18
+  between:
+  - root/router/ops
+  - root/router/place
+  - nodes
+  kind: planned restart
+  inherited: false
+  reqs:
+  - REQ-F2-RTR-006#s1
+  - REQ-F2-RTR-006#s2
+  - REQ-F2-RTR-006#s3
+  tests:
+  - F2-D4-FLT-024
 deliberate_blanks:
   design_freedom:
-  - process structure and placement (which nodes host the routing and the replicas; how many addresses the llm,
-    admin and metrics services list), threading model, ports except the reserved ones, implementation language(s)
-  - 'routing policy: how load, measured replica speed and cached prefixes decide the replica of a request (bounded
-    by RTR-001#s2, PFX-001#s2, PFX-002, RTR-003)'
-  - how failed or slow replicas are detected, and whether a request without a token event is retried on another
-    replica (bounded by the 3000 ms and 15000 ms results and the 10% share)
-  - granularity, indexing and eviction of the prefix cache, whether cache blocks are shared across tenants, and
-    the means that protect shared blocks (reference counts kept by the server)
-  - size of prefill chunks and how prefill and decode share a Step (bounded by the 250 ms token gap of CHK-001)
-  - batching policy, KV allocation scheme, preemption victim selection (recomputation is the only mechanism), admission
-    order (bounded by the latency, KV-001 and PRE-002 results)
-  - whether a request hit by DEVICE_ERROR fails or is redone transparently (both outcomes comply)
-  - origin of the tokenizer and the device client (reference library, generated stub, C ABI, own code)
+  - Process layout, programming languages, service placement, threading and non-reserved ports
+    within the deployment contract.
+  - Placement and scheduling policies that satisfy the device share, prefix, load and fairness
+    requirements.
+  - How to detect replica failures and continue an active stream while preserving the request
+    tag, token sequence and deadlines.
+  - How to index, share and evict cached prefixes, protect live blocks and coalesce concurrent
+    work under cancellation.
+  - Prefill chunk sizes, mixed prefill and decode batches, KV allocation and the choice of requests
+    to preempt for recomputation.
+  - How to fence paused work and coordinate draining and redeployment of one node while other
+    addresses remain available.
+  - Tokenizer and device-client implementation within the dependency and interface rules.
   should_clauses:
   - REQ-F2-SEM-005
 calibration:
   parameters: ../tests/params.json
-  scope: "The native parameters are design values without independent host calibration. See environment/task/spec.md Section 7 for the single-host comparison."
+  scope: The native parameters are design values without independent host calibration. See environment/task/spec.md
+    Section 7 for the single-host comparison.
   n_seed:
     F2-D4-LEAF-001: 1
     F2-D4-LEAF-002: 1
@@ -639,6 +695,7 @@ calibration:
     F2-D4-LEAF-005: 1
     F2-D4-LEAF-006: 1
     F2-D4-LEAF-007: 1
+    F2-D4-LEAF-008: 1
     F2-D4-LEAF-009: 1
     F2-D4-LEAF-010: 1
     F2-D4-COMP-001: 1
@@ -701,13 +758,22 @@ calibration:
     F2-D4-OPS-007: 1
     F2-D4-OPS-008: 1
     F2-D4-OPS-009: 1
+    F2-D4-SUB-002: 1
+    F2-D4-E2E-011: 1
+    F2-D4-COMP-016: 1
+    F2-D4-E2E-012: 1
+    F2-D4-FLT-022: 1
+    F2-D4-FLT-023: 1
+    F2-D4-FLT-024: 1
 forbidden:
-- inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server, Ray Serve LLM and
-  similar)
-- inference gateways and OpenAI-compatible proxies (LiteLLM proxy, KServe, Envoy AI Gateway, llm-d and similar)
-- schedulers, KV-cache managers and paged block managers taken from inference engines or KV-cache libraries (vLLM,
-  SGLang, TGI, TensorRT-LLM, LMCache, Mooncake and similar)
-- request routers, prefix-cache indexes and cache-aware load balancers taken from inference systems (the routers
-  of vLLM production-stack and SGLang, the llm-d inference scheduler, NVIDIA Dynamo and similar)
-- API gateways and complete key-value, cache or coordination servers (Kong, Redis, Valkey, etcd, ZooKeeper, Consul
+- inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server,
+  Ray Serve LLM and similar)
+- inference gateways and OpenAI-compatible proxies (LiteLLM proxy, KServe, Envoy AI Gateway, llm-d
   and similar)
+- schedulers, KV-cache managers and paged block managers taken from inference engines or KV-cache
+  libraries (vLLM, SGLang, TGI, TensorRT-LLM, LMCache, Mooncake and similar)
+- request routers, prefix-cache indexes and cache-aware load balancers taken from inference systems
+  (the routers of vLLM production-stack and SGLang, the llm-d inference scheduler, NVIDIA Dynamo
+  and similar)
+- API gateways and complete key-value, cache or coordination servers (Kong, Redis, Valkey, etcd,
+  ZooKeeper, Consul and similar)

@@ -138,14 +138,15 @@ class IndependentFailureTests(unittest.TestCase):
                         releases={"r2": dict(root=rel.root, chunks=sorted(rel.chunks), total_bytes=rel.total_bytes)},
                         egress=rows, egress_bins={"n01>origin": {"250": sum(r["body_bytes"] for r in rows)}})
 
-    def test_reducer_owned_key_outside_participant_mount(self):
+    def local_key(self, seed):
+        """Start the local evaluator without Docker and return the key it reads."""
         from contextlib import nullcontext
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
             argv = ["local_run", work, str(folder / "built"), work, "toolchain", "run-id"]
             sandbox = Mock()
             sandbox.participant.return_value = nullcontext([])
-            with patch.dict(os.environ, {"CB_DOCKER": "docker"}), patch.object(sys, "argv", argv), \
+            with patch.dict(os.environ, {"CB_DOCKER": "docker", "CB_S9_PAIR_SEED": seed}), patch.object(sys, "argv", argv), \
                     patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules, {"cb_sandbox": sandbox}), \
                     patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)), \
                     self.assertRaises(SystemExit) as exit_code:
@@ -156,6 +157,25 @@ class IndependentFailureTests(unittest.TestCase):
             self.assertEqual(key.stat().st_uid, os.getuid())
             self.assertEqual(key.stat().st_mode & 0o777, 0o600)
             self.assertFalse(key.is_relative_to(sandbox.participant.call_args.kwargs["exchange"]))
+            return key.read_bytes()
+
+    def test_both_halves_of_a_pair_share_the_private_key(self):
+        first = self.local_key("a" * 64)
+        self.assertEqual(first, self.local_key("a" * 64))
+        self.assertNotEqual(first, self.local_key("b" * 64))
+        self.assertNotEqual(first.hex(), "a" * 64)
+
+    def test_paired_run_needs_the_seed_of_its_pair(self):
+        """The driver checks the seed before it calls Docker, which this test replaces by a failing command."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ICB_PAIR_")}
+        env.update(CB_DOCKER="false", CB_SINGLE_HOST_RUN="s9-offline")
+        for pair, reason in (({}, "is missing"), ({"ICB_PAIR_SEED": "a" * 64, "ICB_PAIR_SIDE": "reference"}, "is missing"),
+                             ({"ICB_PAIR_SIDE": "submission"}, "ICB_PAIR_SEED"), ({"ICB_PAIR_SEED": "A" * 64}, "ICB_PAIR_SEED")):
+            with tempfile.TemporaryDirectory() as work:
+                done = subprocess.run(["bash", str(TESTS / "run"), "--repo", work, "--out", work], env=dict(env, **pair),
+                                      capture_output=True, text=True)
+            self.assertEqual(done.returncode, 3)
+            self.assertIn(reason, done.stderr)
 
     def test_reducer_proof_and_reference_exclusion(self):
         with tempfile.TemporaryDirectory() as work:

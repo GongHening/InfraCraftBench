@@ -71,9 +71,11 @@ Counting rules:
 - `llm_kv_blocks_used` is the number of KV blocks that the server holds allocated on the device,
   those of finished sequences that it keeps in a reserve or a cache included. The device reports
   the same quantity as `kv_blocks_allocated` in GetStats (`interfaces/simaccel.md` Section 6).
-- `llm_prefix_cache_hit_tokens_total` increases by n when the server admits a request to a Step and
-  takes n of its prompt tokens from the prefix cache instead of prefilling them; the server writes every other prompt token,
-  the last one included, with a PREFILL entry (REQ-F2-OBS-005).
+- `llm_prefix_cache_hit_tokens_total` increases, for every request, by the number of its prompt tokens that the
+  server takes from the prefix cache instead of prefilling them, at the latest when the device has returned the
+  first token of the request; the server writes every other prompt token,
+  the last one included, with a PREFILL entry (REQ-F2-OBS-005). KV that another request in flight has
+  computed counts like KV of an earlier request.
 - The gauges `llm_queue_depth` and `llm_kv_blocks_used` are sums over all devices of the deployment and over
   all addresses of the `metrics` service (`spec.md` Section 3).
 - `llm_preemptions_total` increases by 1 each time a preemption of a request (`spec.md`
@@ -86,14 +88,15 @@ Counting rules:
 <a id="accuracy"></a>
 
 The grader checks the numbers above against its own records only in a **quiescent window**: it waits
-until every request it sent has been answered and its load connections are closed, then waits
-another 2000 ms. Within such a window:
+until every request it sent has been answered or given up by its client and its load connections are
+closed, then waits another 2000 ms. Overload, cancelled requests and a device fault (DEVICE_ERROR or SLOW) may
+lie between two windows. Within such a window:
 
 - for every model value and status code, the increase of `llm_requests_total` since an earlier
   quiescent window equals the number of chat completion responses the grader received since then (the
-  grader compares increases; responses to requests whose connection broke before the response arrived
-  may be counted or not). Do not send chat completion requests from your own probes, for example from
-  `deploy.sh status`, because the grader does not count them;
+  grader compares increases; the response to a request whose client closed the connection without
+  having read the status line may be counted or not). Do not send chat completion requests from your
+  own probes, for example from `deploy.sh status`, because the grader does not count them;
 - the increase of `llm_tokens_generated_total` since an earlier quiescent window, added up over
   the model values, equals the number of tokens that the device produced in the same interval under
   request tags that start with neither `sys:` nor `spec:` (REQ-F2-OBS-001);
@@ -105,21 +108,22 @@ another 2000 ms. Within such a window:
 - the mean of the observations added to `llm_ttft_seconds` (increase of `_sum` divided by
   increase of `_count`) lies between 0.5 and 1.5 times the mean of the grader's TTFT values for the
   same requests, and the same holds for `llm_tpot_seconds` and the grader's TPOT values
-  (REQ-F2-OBS-003).
+  (REQ-F2-OBS-003);
 - the increase of `llm_preemptions_total` lies between the number of preempted requests and
-  the number of preemption records of the interval, as defined below (REQ-F2-OBS-004).
+  the number of preemption records of the interval, as defined below, when no device fault was injected in
+  the interval (REQ-F2-OBS-004);
 - the increase of `llm_prefix_cache_hit_tokens_total`, added up over the addresses of the `metrics`
   service, equals the sum, over the chat completion requests of the interval, of prompt_tokens minus the prefill
   tokens that the devices account to the request's tag; the grader makes this comparison only for intervals in
-  which every request succeeded, no request was preempted and no replica fault was injected (REQ-F2-OBS-005);
+  which every request succeeded, no request was preempted and no replica fault was injected (REQ-F2-OBS-005).
 
-**Replica faults.** A process that is killed, or that runs on a node that goes down, loses its counters, and so may
-the process that replaces it. The grader therefore compares the increase of a counter, and the mean of the observations
-added to a histogram, only between two quiescent windows with no replica fault (`spec.md` Section 3) injected between
-them, and the gauges only in a quiescent window that starts at least 15000 ms after the end of the last
-replica fault. Across a replica fault it checks only that every metric of Section 1 is present at every address of the
-`metrics` service. "No device fault was injected" below also means that no other replica fault was injected
-(`spec.md` Section 3).
+**Processes that end.** A process that is killed, that runs on a node that goes down or that exits in a planned
+restart loses its counters, and so may the process that replaces it. The grader therefore compares the increase
+of a counter, and the mean of the observations added to a histogram, only between two quiescent windows between which
+no node went down, no server process was killed or paused and no planned restart took place (`spec.md` Section 3),
+and the gauges only in a quiescent window that starts at least 15000 ms after the end of the last such event.
+Across such an event it checks only that every metric of Section 1 is present at every address of the
+`metrics` service.
 
 The grader's values of a request are taken on the grading VM's clock, starting at the moment the
 grader has completely sent the request. For a streaming request, its TTFT ends at the arrival of the
@@ -127,12 +131,13 @@ first token event, and its TPOT is (arrival of the last token event − arrival 
 event) / (completion_tokens − 1). For a non-streaming request, the grader uses the device's log of
 produced tokens (`interfaces/simaccel.md` Section 6.3) in place of arrival times: its TTFT ends at the
 production of the first token of the response, and its TPOT is (production of the last token −
-production of the first token) / (completion_tokens − 1). The grader makes this comparison only
-between quiescent windows in which no device fault was injected.
+production of the first token) / (completion_tokens − 1). The grader compares these means only
+between quiescent windows without a device fault in between; the counts must agree across a device fault too.
 
 **Preemption records.** In an interval between two quiescent windows in which no device fault was
 injected, the grader finds a preemption record for each Step entry under a request tag that writes a
-position that an earlier Step entry under the same tag wrote in the same epoch (a recomputation). A request is preempted in the interval if the interval holds at
+position that an earlier Step entry under the same tag wrote on the same device in the same epoch (a
+recomputation). A request is preempted in the interval if the interval holds at
 least one preemption record of its tag. Tags that start with `sys:` or `spec:` are ignored.
 REQ-F2-OBS-004 compares the increase of `llm_preemptions_total` with the number of preempted
 requests (lower bound) and the number of preemption records (upper bound).
@@ -145,14 +150,14 @@ Served by the `admin` service (`admin.yaml`):
 - `GET /healthz` returns 200 while the process can answer HTTP.
 - `GET /readyz` returns 200 or 503 at every address of the `admin` service, as `admin.yaml` specifies. The server is
   **ready** while, for at least the preceding 15000 ms, the model sim-7b-v1 has been loaded on every
-  device, every node has been up, no device has been faulted and no server process has been killed, and while the
-  server is not shutting down; then `/readyz` returns 200 (REQ-F2-DEP-001). A device is faulted from a DEVICE_ERROR
+  device, every node has been up, no device has been faulted and no server process has been killed, paused or told
+  to shut down, and while the server is not shutting down; then `/readyz` returns 200 (REQ-F2-DEP-001). A device is faulted from a DEVICE_ERROR
   until the server's Reset and LoadModel calls on it have returned; a SLOW fault does not make a device faulted
   (`spec.md` Section 3). `/readyz` does not return 200 while the model is loaded on no device, which includes the time
   until the first LoadModel call of `interfaces/simaccel.md` Section 7.2 has returned, even if the device sockets
   already accept connections (REQ-F2-DEP-001). In every other state, which includes a replica that is down, being
   restarted, recovering from a DEVICE_ERROR, or back for less than 15000 ms, either status is allowed.
-  From 500 ms after SIGTERM until the processes exit it does not return 200 (REQ-F2-OPS-001). If the process
+  From 500 ms after a SIGTERM to all services until the processes exit it does not return 200 (REQ-F2-OPS-001). If the process
   that serves HTTP has exited, there is no answer.
 - While the model is not loaded on any device of the deployment, chat completion requests are answered with the 503 of the error table
   in `interfaces/openai-subset.md` Section 10 (REQ-F2-DEP-001).

@@ -4,11 +4,11 @@ package persist
 
 // Deterministic crash tests for the write-ahead log (REQ-F1-REC-001, REC-004).
 //
-// The fault model is the one of the grader's idfs volume: write(2) data stays in a volatile cache until the file is
-// fsync'ed; a power loss drops it ("drop") or keeps, for each file on its own, a prefix in write order ("torn");
-// creating, renaming, removing, truncating and fallocating are durable when they return. The log's writers are
-// sequential (one pwrite of a whole batch, then fdatasync), so what a cut before an fsync leaves of that batch is a
-// prefix of its bytes by offset, and everything after it is still zero because segments are preallocated.
+// The fault model: write(2) data stays in a volatile cache until the file is fsync'ed; a power loss drops it
+// ("drop") or keeps, for each file on its own, a prefix in write order ("torn"); creating, renaming, removing,
+// truncating and fallocating are durable when they return. The log's writers are sequential (one pwrite of a whole
+// batch, then fdatasync), so what a cut before an fsync leaves of that batch is a prefix of its bytes by offset, and
+// everything after it is still zero because segments are preallocated.
 //
 // The tests run the real writer on a real directory, keep an image of the files after every acknowledged write,
 // and build from those images the disks a power loss at each fsync boundary can leave: the durable files up to

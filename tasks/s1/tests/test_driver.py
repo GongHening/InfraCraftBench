@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 DRIVER = runpy.run_path(str(HERE/"driver.py"))
 RUN = DRIVER["run_trials"].__globals__
 PROFILE, behavior, relay, scenario = (DRIVER[name] for name in ("PROFILE", "behavior", "relay", "scenario"))
-import runtime  # noqa: E402  (run puts evaluator/ on the path)
+import runtime  # noqa: E402  (driver.py puts evaluator/ on the path)
 
 
 def tree(folder):
@@ -46,7 +46,7 @@ class DriverTests(unittest.TestCase):
         stubs = {"reserved_cores":Mock(return_value=([], set())), "check_host":Mock(), "build_evaluator":Mock(),
                  "probe_host":Mock(), "docker":Mock(), "run_trials":trials, "run_regression":Mock(return_value=good),
                  "run_sdk":Mock(return_value=good), "image_id":Mock(return_value="local-toolchain"), **stubs}
-        argv = ["run", "--repo", ".", "--out", str(out), "--submission", str(tree(tempfile.mkdtemp(dir=self.folder)))]
+        argv = ["driver.py", "--repo", ".", "--out", str(out), "--submission", str(tree(tempfile.mkdtemp(dir=self.folder)))]
         with patch.dict(RUN, stubs), patch.object(sys, "argv", argv), patch("builtins.print"), \
              patch.object(DRIVER["signal"], "signal"), patch.dict(os.environ, {"CB_S1_WORK_ROOT":str(self.folder/"work")}):
             code = DRIVER["main"]()
@@ -79,7 +79,7 @@ class DriverTests(unittest.TestCase):
         states = self.check_shape(code, result)
         self.assertEqual((states["S1-BLD-001"], states["S1-DET-002"], states["S1-SDK-001"]), ("PASS", "FAIL", "INCONCLUSIVE"))
 
-    def test_relay_workload_is_private_and_paired_by_trial(self):
+    def test_scripted_workloads_are_private_and_paired_by_trial(self):
         def collect(pair, side):
             assigned = {}
             def trials(names, cores, cpus, done, *args):
@@ -94,7 +94,7 @@ class DriverTests(unittest.TestCase):
 
         left = collect("ab"*32, "submission")
         self.assertEqual(left, collect("ab"*32, "reference"))
-        self.assertEqual(set(left), set(PROFILE["seeds"]))
+        self.assertEqual(set(left), {f"{plan}-{seed}" for plan in DRIVER["SCRIPTED"] for seed in PROFILE["seeds"]})
         self.assertEqual(len(set(left.values())), len(left))
         self.assertTrue(set(left.values()).isdisjoint(collect("cd"*32, "reference").values()))
         with patch.dict(os.environ, ICB_PAIR_SEED="invalid"):
@@ -107,7 +107,8 @@ class DriverTests(unittest.TestCase):
                 relay.exercise(None, seed, evidence, [], nonce)
             self.assertNotIn(nonce, json.dumps(evidence))
             return evidence
-        seed, nonce = next(iter(left.items()))
+        seed = PROFILE["seeds"][0]
+        nonce = left[f"relay-{seed}"]
         self.assertEqual(workload(seed, nonce), workload(seed, nonce))
         self.assertNotEqual(workload(seed, nonce)["workload_sha256"], workload(seed, "other")["workload_sha256"])
 
@@ -126,8 +127,8 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(states(), ("FAIL", {"ALR-002", "RPR-002", "RLY-001"}))
 
     def test_a_dead_trial_process_costs_one_trial(self):
-        def trial(work, raw, tag, image, evaluator, plan, seed, cores, lock, relay_nonce):
-            if plan == "a":
+        def trial(work, raw, tag, image, evaluator, plan, seed, cores, lock, nonce):
+            if plan == "relay":
                 lock.__enter__()    # dies while it holds the startup lock
                 os._exit(9)
             with lock:
@@ -135,11 +136,11 @@ class DriverTests(unittest.TestCase):
         trials = {}
         with patch.dict(RUN, {"run_trial":trial, "docker":Mock(return_value=Mock(stdout=b"")), "STATE_ROOT":self.folder}), \
              patch("builtins.print"):
-            DRIVER["run_trials"](["a-1", "b-2", "c-3"], ["x", "y"], os.sched_getaffinity(0), trials,
+            DRIVER["run_trials"](["relay-1", "jitter-2", "control-3"], ["x", "y"], os.sched_getaffinity(0), trials,
                                  self.folder, self.folder, "tag", "image", "evaluator")
-        self.assertEqual({trials["b-2"]["plan"], trials["c-3"]["plan"]}, {"b", "c"})
-        self.assertEqual(set(trials["a-1"]), set(DRIVER["CODES"]))
-        self.assertFalse(any("pass" in row for row in trials["a-1"].values()))
+        self.assertEqual((trials["jitter-2"]["plan"], trials["control-3"]["plan"]), ("jitter", "control"))
+        self.assertEqual(set(trials["relay-1"]), set(relay.CODES))
+        self.assertFalse(any("pass" in row for row in trials["relay-1"].values()))
 
     def test_submission_tree(self):
         source = tree(self.folder)
@@ -251,19 +252,27 @@ class ObservationTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.durability(forget=[number])
 
-    def test_nodes_stop_after_sigterm(self):
+    def test_nodes_stop_in_order_after_sigterm(self):
         def regression(code):
             cluster = Mock(root=self.folder, raw=self.folder, endpoints={"controls":[]},
                            info={role:dict(exit=0) for role in (*runtime.DATA, *runtime.CONTROLS, "g1")})
             cluster.utility.return_value = Mock(stdout=b'<testsuite tests="1"/>', stderr=b"")
             cluster.info["d2"]["exit"] = code
             stub = Mock()
-            with patch.dict(RUN, {"new_cluster":Mock(return_value=cluster), "behavior":stub, "write":Mock()}):
-                return DRIVER["run_regression"](self.folder, self.folder, "tag", "image", "evaluator"), stub
-        result, stub = regression(0)
+            stub.write_until_gone.return_value = [("request", "answer")]
+            with patch.dict(RUN, {"new_cluster":Mock(return_value=cluster), "behavior":stub, "write":Mock()}), \
+                 patch.object(DRIVER["time"], "sleep"):
+                return DRIVER["run_regression"](self.folder, self.folder, "tag", "image", "evaluator"), stub, cluster
+        result, stub, cluster = regression(0)
         self.assertIs(result["pass"], True)
         self.assertEqual(stub.persisted.call_count, 3)
-        self.assertIs(regression(137)[0]["pass"], False)
+        self.assertEqual(stub.kept.call_args.args[1], [("request", "answer")]*16)
+        # The disks are slow when the signal arrives, and never while the nodes start again.
+        names = [(call[0], *call.args[1:2]) for call in cluster.method_calls if call[0] in ("record_fault", "terminate", "restart")]
+        self.assertEqual(names[:11], [("record_fault", True)]*5+[("terminate", 30)]+[("record_fault", False)]*5)
+        # 137: killed after 30 s. 2: a fault in the middle of the shutdown.
+        for code in (137, 2):
+            self.assertIs(regression(code)[0]["pass"], False)
 
     def test_changing_views_are_read_again(self):
         def collect(answers):
@@ -294,6 +303,25 @@ class ObservationTests(unittest.TestCase):
              patch.object(scenario, "thread_connections", threading.local()):
             row = scenario.invoke("http://h:1", "p", 1, dict(op="get", key="eA=="))
         self.assertEqual((row["status"], row["code"]), ("error", "PROTOCOL"))
+
+    def test_a_call_with_its_own_time_limit_has_its_own_connection(self):
+        connection = Mock()
+        connection.getresponse.side_effect = TimeoutError
+        with patch.object(scenario.http_client, "HTTPConnection", return_value=connection) as connect:
+            row = scenario.invoke("http://h:1", "p", 1, dict(op="get", key="eA=="), timeout=9)
+        connect.assert_called_once_with("h", 1, timeout=9)
+        connection.close.assert_called()
+        self.assertEqual((row["status"], row["code"], row["definite"]), ("info", "TIMEOUT", False))
+
+    def test_a_slow_disk_may_leave_some_operations_at_full_speed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = runtime.VirtualDisk(Path(folder)/"s", Path(folder)/"events.bin")
+            try:
+                for kinds, digit in ((("read",), b"1"), (("write",), b"2"), (("flush",), b"4"), (runtime.KINDS, b"7"), ((), b"0")):
+                    disk.set_delay(kinds)
+                    self.assertEqual(disk.mode.read_bytes(), digit)
+            finally:
+                disk.close()
 
     def test_crash_projection_waits_for_queued_sync_records(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -403,6 +431,28 @@ class InterfaceTests(unittest.TestCase):
         for defect in ("http 200", "retryable", "leading zero", "trailing", "torn", "no tombstone", "lost receipts"):
             with self.subTest(defect=defect), self.assertRaises(AssertionError):
                 self.exercise(defect)
+
+    def test_an_orderly_stop_keeps_what_was_acknowledged(self):
+        def rows(gateway):
+            left = iter(range(12))
+            def wire(base, body, timeout):
+                if next(left, None) is None:
+                    raise ConnectionRefusedError
+                return gateway(base, body)
+            with patch.object(behavior, "wire", wire), patch.object(behavior.time, "sleep"):
+                return behavior.write_until_gone("", 3)
+        def kept(lose=None):
+            gateway = Gateway()
+            written = rows(gateway)
+            self.assertEqual([answer is None for _, answer in written], [False]*12+[True])
+            if lose:
+                getattr(gateway, lose).popitem()
+            with patch.object(behavior, "wire", gateway):
+                behavior.kept("", written)
+        kept()
+        for lose in ("records", "receipts"):
+            with self.subTest(lose=lose), self.assertRaises(AssertionError):
+                kept(lose)
 
     def test_admin_views(self):
         members = [f"d{i}" for i in range(1, 6)]

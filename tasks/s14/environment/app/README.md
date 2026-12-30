@@ -2,8 +2,8 @@
 # Lanternfish
 
 Lanternfish serves OpenAI-style chat completions for many tenants on a pool of SimAccel devices
-(the F2 simulated accelerator). This repository is the system as it runs today, plus the security
-report and the change request that you are asked to implement.
+(the F2 simulated accelerator). This repository is the system as it runs today, plus a security
+report, an operations review and the change request that you are asked to implement.
 
 | Component | Language | Path | Role |
 |---|---|---|---|
@@ -31,12 +31,29 @@ Reported by a customer's red team and reproduced by the platform team:
    request had populated the cache, not to the tenant whose request hit it, and the discounted
    amount did not match the cached token counts.
 
-Platform decisions: tenant isolation of the cache is mandatory; the prefix cache must stay
-effective within a tenant; platform-published prompts may be shared across tenants that opt in,
-with their own capacity, accounting and audit trail. A live tenant update can change both sharing
-permission and token prices. In-flight completions retain the policy the gateway admitted them
-under, even if the change takes effect before a device sees the request. The normative change request is
-`task/spec.md` with `task/requirements.json`; interface cards are in `task/interfaces/`.
+## Operations review LF-OPS-2026-044 (summary)
+
+Compiled by the on-call team from customer complaints and the incidents of the same quarter:
+
+5. **Requests ran twice.** When a connection between a gateway and an engine broke, device records
+   showed the same request on two engines. Customers also paid for answers that had broken off.
+6. **The ledger did not match the traffic.** After interruptions of the billing service, invoices
+   lacked completed requests, and other requests were charged twice. After a gateway had crashed, the
+   usage of its last requests was missing.
+7. **Cache quotas had no effect.** Operators set and changed the quotas of tenants, but the caches of
+   the engines did not follow, neither for existing tenants nor for new ones.
+8. **One tenant's batch job stopped the others.** While a burst of one tenant waited for the engines,
+   short requests of other tenants waited until the burst had been served, or were refused.
+
+## Platform decisions
+
+Tenant isolation of the cache is mandatory; the prefix cache must stay effective within a tenant;
+platform-published prompts may be shared across tenants that opt in, with their own capacity,
+accounting and audit trail. A live tenant update can change sharing permission, token prices and
+cache quota. In-flight completions retain the policy the gateway admitted them under, even if the
+change takes effect before a device sees the request. Each request runs at most once. Every completed result
+received by a client incurs exactly one charge. The normative change request is `task/spec.md` with
+`task/requirements.json`; interface cards are in `task/interfaces/`.
 
 ## Build, deploy, test
 
@@ -64,7 +81,7 @@ reference performance for its measurements on the same host and configuration.
 
 ## Starter behavior
 
-The starter implements lf-api-1. Its unit tests and public regression test
-cover existing behavior. The S14 change request requires additional isolation
-and reuse guarantees. The incident report describes symptoms and provides no
-measured latency, hit rate or production telemetry.
+The shipped system implements lf-api-1 and lf-billing-1. Its unit tests and the public regression test
+(`tests/`) cover that behaviour. It does not meet the S14 change request: that is the task. No measured
+latency, hit rate or incident telemetry is included. The code is the source of truth for its
+behaviour; read it rather than assuming that the two reports list every cause.

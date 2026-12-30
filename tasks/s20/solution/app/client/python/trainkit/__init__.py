@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 import os
 from pathlib import Path
+import shutil
 
 from trainkit import ckptfs as layout
 
@@ -28,6 +29,7 @@ class Context:
 
 _ctx: Context | None = None
 _job: dict | None = None
+_trusted: set[int] = set()  # steps whose checkpoints this process has written or validated
 
 
 def _root() -> Path:
@@ -49,18 +51,26 @@ def init(job: dict) -> Context:
 
 
 def restore(state: dict) -> int:
+    import torch.distributed as dist
     from state import read_snapshot, restore_rank_rng, restore_shared
-    found = layout.latest_valid(_root())
-    if found is None:
+    # Rank 0 chooses for all: ranks that each look for themselves can see the shared volume at different moments.
+    choice = [None]
+    if _ctx.rank == 0:
+        found = layout.latest_valid(_root(), _ctx.job_name)
+        if found is not None:
+            choice = [found[0]]
+            _trusted.add(found[0])
+    dist.broadcast_object_list(choice, src=0)
+    if choice[0] is None:
         return 0
-    step, manifest = found
-    model, optim, extra = read_snapshot(_root() / str(step))
-    if extra["world_size"] != manifest["world_size"] or len(extra["rank_states"]) != extra["world_size"]:
+    model, optim, extra = read_snapshot(_root() / str(choice[0]))
+    ranks = extra["rank_states"]
+    if len(ranks) != extra["world_size"]:
         raise ValueError("checkpoint world size and rank state count disagree")
+    # The loader comes first, so that it prefetches while the rest is restored.
+    state["loader"].load_state_dict(ranks[0]["loader"])
     next_step = restore_shared(state, model, optim, extra)
-    rng_rank = _ctx.rank if _ctx.rank < extra["world_size"] else 0
-    restore_rank_rng(extra["rank_states"][rng_rank])
-    state["loader"].load_state_dict(extra["rank_states"][0]["loader"])
+    restore_rank_rng(ranks[_ctx.rank if _ctx.rank < len(ranks) else 0])
     _ctx.resumed_from_step = next_step - 1
     return next_step
 
@@ -68,6 +78,11 @@ def restore(state: dict) -> int:
 def _due(step: int) -> bool:
     interval = _job["checkpoint"]["interval_steps"]
     return (step + 1) % interval == 0 or step + 1 == _job["max_steps"]
+
+
+def _retain() -> None:
+    # The volume damages files only while the job is down, so a trusted checkpoint is still good.
+    layout.retain(_root(), _job["checkpoint"]["keep_last"], _ctx.job_name, _trusted)
 
 
 def checkpoint(step: int, state: dict) -> None:
@@ -87,13 +102,13 @@ def checkpoint(step: int, state: dict) -> None:
                     "scheduler": extra["scheduler"], "eval_rng_hex": extra["eval_rng_hex"],
                     "rank_states": gathered}
         if staging.exists():
-            import shutil
             shutil.rmtree(staging)
         files = write_snapshot(staging, (model, optim, combined))
         manifest = {"format": layout.FORMAT, "job": _ctx.job_name, "step": step, "world_size": _ctx.world_size,
                     "attempt_id": _ctx.attempt_id, **files}
         layout.publish(staging, root, step, manifest)
-        layout.retain(root, _job["checkpoint"]["keep_last"])
+        _trusted.add(step)
+        _retain()
     dist.barrier()
 
 
@@ -109,5 +124,6 @@ def finish(state: dict) -> None:
         layout.fsync_file(temporary)
         os.replace(temporary, root / "final.safetensors")
         layout.fsync_dir(root)
+        _retain()  # An attempt that had no checkpoint to write has not removed the damaged ones yet.
     dist.barrier()
     dist.destroy_process_group()

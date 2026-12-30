@@ -30,10 +30,14 @@ func (g *Engine) Advance() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	g.reapExpired(now)
+	for g.reapExpired(now, batchKeys) > 0 {
+		g.yield() // to readers: nobody but the owner writes
+	}
 	if step := now - now%int64(ReapInterval); step > g.reclaimedAt {
 		g.reclaimedAt = step
-		g.reclaimTombstones(step)
+		for g.reclaimTombstones(step, batchKeys) > 0 {
+			g.yield()
+		}
 	}
 }
 
@@ -46,8 +50,8 @@ func (g *Engine) NextDue() int64 {
 	if len(g.exp) > 0 {
 		due = g.exp[0].at
 	}
-	if len(g.tombQ) > 0 {
-		t := g.tombQ[0].at + int64(TombstoneRetention) + int64(ReapInterval)
+	if g.tombs.oldest != nil {
+		t := g.tombs.oldest.tombAt + int64(TombstoneRetention) + int64(ReapInterval)
 		if due == 0 || t < due {
 			due = t
 		}
@@ -61,7 +65,7 @@ func (g *Engine) Reset() {
 	defer g.mu.Unlock()
 	g.m = make(map[string]*entry, 1<<16)
 	g.idx = newSkiplist()
-	g.exp, g.tombQ = nil, nil
+	g.exp, g.tombs = nil, tombList{}
 	g.used, g.live, g.reclaimedAt = 0, 0, 0
 }
 
@@ -96,6 +100,7 @@ func (g *Engine) preserve(k string, e *entry) {
 		return
 	}
 	cp := *e
+	cp.next, cp.skip, cp.older, cp.newer = nil, nil, nil, nil // do not keep other entries alive
 	c.saved[k] = &cp
 	g.pinned.Add(int64(len(cp.value)))
 }
@@ -151,22 +156,16 @@ func (cur *Cursor) Next(n int) (out []Mutation, done bool) {
 	g, c := cur.g, cur.c
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	var node *slNode
+	node := g.idx.head.next
 	if c.begun {
 		node = g.idx.seekGE(c.pos + "\x00")
-	} else {
-		node = g.idx.head.next[0]
 	}
-	type kv struct {
-		key string
-		e   *entry
-	}
-	var batch []kv
+	var batch []*entry
 	size := 0
 	for node != nil && len(batch) < n && size < cur.chunkBytes {
-		batch = append(batch, kv{node.key, node.e})
-		size += len(node.e.value)
-		node = node.next[0]
+		batch = append(batch, node)
+		size += len(node.value)
+		node = node.next
 	}
 	// Keys removed since the cursor began, up to the last key read now.
 	var gone []string
@@ -178,9 +177,9 @@ func (cur *Cursor) Next(n int) (out []Mutation, done bool) {
 	sort.Strings(gone)
 	keys := make([]string, 0, len(batch)+len(gone))
 	cur2 := map[string]*entry{}
-	for _, b := range batch {
-		keys = append(keys, b.key)
-		cur2[b.key] = b.e
+	for _, e := range batch {
+		keys = append(keys, e.key)
+		cur2[e.key] = e
 	}
 	for _, k := range gone {
 		if _, ok := cur2[k]; !ok {

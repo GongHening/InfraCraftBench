@@ -30,8 +30,9 @@ Performance enters the raw score in one of three ways:
 | F3 (2 tasks) | `none` | Performance is not scored. Training throughput is a diagnostic |
 | S, X (16 tasks) | `separate` | Functional checks are worth 80 points. The applicable `perf:<ID>` items share the other 20 |
 
-*Example.* An S2 submission that fails only `S2-BIL-001` loses the 12 points of that group and the 20 performance points, which
-require all functional checks to pass. It scores 80 − 12 = **68** and does not pass.
+*Example.* An S2 submission that fails only `S2-BIL-001` loses 5 points from the billing group and 20 performance points.
+The four billing checks share 20 points, and performance credit requires all functional checks to pass.
+The submission scores 80 − 5 = **75** and does not pass.
 
 ## Same-host performance comparison
 
@@ -47,11 +48,13 @@ reference solution instead, on the same host and under the same load.
 4. **Verdict.** All applicable metrics of a check must pass. The write load of F1-D5 is the exception: it is measured in three windows,
    and throughput and latency must pass together in at least two of them. Several metrics on one check do not multiply its weight.
 
-The metrics of a task, their direction and the check that owns them are in `tests/performance.json`. There are 433 metrics on
-196 checks: 47 metrics on 21 F1 and F2 checks, and 386 metrics on 175 S and X checks.
+The metrics of a task, their direction and the check that owns them are in `tests/performance.json`. There are 434 metrics on
+199 checks. F1 and F2 have 47 metrics on 21 checks. S and X have 387 metrics on 178 checks.
 
 Special cases:
 
+- **Measurement floors.** Where a task specifies a minimum duration for comparison, its grader applies the same floor to
+  each valid measurement on both sides. A missing observation remains missing. Public operation deadlines still apply.
 - **Missing or invalid values.** If the submission's value is missing or unusable, the check fails. If the reference's is, the
   reference is run once more. If it is still unusable, the task has no score and must be graded again.
 - **Events that did not happen.** A metric marked `optional` is skipped only when the reference side proves that the event did not
@@ -113,33 +116,33 @@ take part in the same-host comparison.
 
 | Task | Cases | Required checks | Diagnostic checks | Comparable checks |
 | --- | ---: | ---: | ---: | ---: |
-| [F1-D2](../tasks/f1-d2/tests/profile.json) | 72 | 71 | 1 | 2 |
-| [F1-D3](../tasks/f1-d3/tests/profile.json) | 106 | 103 | 3 | 4 |
+| [F1-D2](../tasks/f1-d2/tests/profile.json) | 77 | 76 | 1 | 2 |
+| [F1-D3](../tasks/f1-d3/tests/profile.json) | 115 | 112 | 3 | 4 |
 | [F1-D4](../tasks/f1-d4/tests/profile.json) | 121 | 118 | 3 | 5 |
 | [F1-D5](../tasks/f1-d5/tests/profile.json) | 61 | 26 | 2 | 1 |
-| [F2-D2](../tasks/f2-d2/tests/profile.json) | 34 | 33 | 1 | 1 |
-| [F2-D3](../tasks/f2-d3/tests/profile.json) | 50 | 49 | 1 | 3 |
-| [F2-D4](../tasks/f2-d4/tests/profile.json) | 70 | 69 | 1 | 5 |
-| [F3-D2](../tasks/f3-d2/tests/profile.json) | 7 | 14 | 0 | 0 |
-| [F3-D3](../tasks/f3-d3/tests/profile.json) | 13 | 20 | 0 | 0 |
-| [S1](../tasks/s1/tests/profile.json) | 12 | 13 | 2 | 9 |
-| [S2](../tasks/s2/tests/profile.json) | 1 | 16 | 1 | 10 |
-| [S3](../tasks/s3/tests/profile.json) | 54 | 17 | 0 | 8 |
-| [S5](../tasks/s5/tests/profile.json) | 21 | 33 | 3 | 14 |
-| [S8](../tasks/s8/tests/profile.json) | 6 | 34 | 1 | 9 |
-| [S9](../tasks/s9/tests/profile.json) | 5 | 29 | 3 | 9 |
-| [S11](../tasks/s11/tests/profile.json) | 5 | 32 | 3 | 13 |
-| [S12](../tasks/s12/tests/profile.json) | 10211 | 33 | 2 | 17 |
-| [S13](../tasks/s13/tests/profile.json) | 6 | 28 | 3 | 7 |
-| [S14](../tasks/s14/tests/profile.json) | 47 | 30 | 3 | 5 |
-| [S18](../tasks/s18/tests/profile.json) | 51 | 36 | 3 | 9 |
-| [S19](../tasks/s19/tests/profile.json) | 147 | 35 | 3 | 14 |
-| [S20](../tasks/s20/tests/profile.json) | 13 | 34 | 3 | 11 |
-| [X2](../tasks/x2/tests/profile.json) | 56 | 54 | 2 | 11 |
-| [X3](../tasks/x3/tests/profile.json) | 4 | 33 | 3 | 11 |
-| [X5](../tasks/x5/tests/profile.json) | 5 | 52 | 4 | 18 |
+| [F2-D2](../tasks/f2-d2/tests/profile.json) | 36 | 35 | 1 | 1 |
+| [F2-D3](../tasks/f2-d3/tests/profile.json) | 54 | 53 | 1 | 3 |
+| [F2-D4](../tasks/f2-d4/tests/profile.json) | 77 | 76 | 1 | 5 |
+| [F3-D2](../tasks/f3-d2/tests/profile.json) | 8 | 17 | 0 | 0 |
+| [F3-D3](../tasks/f3-d3/tests/profile.json) | 14 | 24 | 0 | 0 |
+| [S1](../tasks/s1/tests/profile.json) | 18 | 16 | 2 | 9 |
+| [S2](../tasks/s2/tests/profile.json) | 1 | 20 | 1 | 10 |
+| [S3](../tasks/s3/tests/profile.json) | 63 | 20 | 0 | 8 |
+| [S5](../tasks/s5/tests/profile.json) | 21 | 38 | 2 | 14 |
+| [S8](../tasks/s8/tests/profile.json) | 6 | 38 | 1 | 9 |
+| [S9](../tasks/s9/tests/profile.json) | 5 | 34 | 3 | 9 |
+| [S11](../tasks/s11/tests/profile.json) | 5 | 34 | 3 | 13 |
+| [S12](../tasks/s12/tests/profile.json) | 10383 | 38 | 1 | 18 |
+| [S13](../tasks/s13/tests/profile.json) | 6 | 31 | 3 | 7 |
+| [S14](../tasks/s14/tests/profile.json) | 60 | 35 | 2 | 5 |
+| [S18](../tasks/s18/tests/profile.json) | 55 | 40 | 3 | 9 |
+| [S19](../tasks/s19/tests/profile.json) | 156 | 38 | 3 | 16 |
+| [S20](../tasks/s20/tests/profile.json) | 14 | 37 | 3 | 11 |
+| [X2](../tasks/x2/tests/profile.json) | 59 | 57 | 2 | 11 |
+| [X3](../tasks/x3/tests/profile.json) | 4 | 38 | 3 | 11 |
+| [X5](../tasks/x5/tests/profile.json) | 6 | 57 | 4 | 18 |
 
-In total there are 1,012 required and 51 diagnostic checks.
+In total there are 1,108 required and 48 diagnostic checks.
 
 ## Versions
 

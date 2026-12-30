@@ -23,9 +23,12 @@ DURATION = {"canary-rollback": 720000, "full-rollout-slow": 600000}
 TRANSITIONS = {"canary-rollback": (("create", 120000), ("weight", 240000), ("rollback", 420000)),
                "full-rollout-slow": (("create", 120000), ("weight", 240000), ("finalize", 360000))}
 WEIGHTS = {"canary-rollback": (20, 50), "full-rollout-slow": (25, 100)}
+# The transition that ends the rollout of the recovery subtrial.
+ENDING = {"canary-rollback": "rec-finalize", "full-rollout-slow": "rec-rollback"}
 HBM_BYTES = 51539607552
 SLOW_PROBES = range(165000, 375001, 5000)
 PHASES = ("main", "existing-api", "template-edge", "tenant-scope", "stop-strings", "billing-retry")
+CONTROL_PHASES = ("rec-transition", "rec-final")  # The other rec-* phases belong to edge-recovery.
 # The observations each check depends on. A gap in any other observation leaves the check unaffected.
 NEEDS = {
     "S13-REG-001": ("existing-api", "device", "oracle", "probes"),
@@ -44,11 +47,14 @@ NEEDS = {
     "S13-SLW-001": ("main", "slowdown", "device"),
     "S13-MEM-001": (*PHASES, "engine-kill", "device"),
     "S13-UNL-001": ("rollout", "polls", "device"),
-    "S13-BIL-001": (*PHASES, "engine-kill", "billing-fault", "device", "oracle", "ledger"),
+    "S13-BIL-001": (*PHASES, "control-recovery", "engine-kill", "billing-fault", "device", "oracle", "ledger"),
     "S13-MET-001": ("main", "oracle"),
     "S13-NAM-001": ("main", "rollout", "polls", "billing-retry", "ledger"),
     "S13-CTL-001": ("rollout", "polls", "probes"),
     "S13-RPL-001": ("replay", "device", "oracle", "ledger"),
+    "S13-RTR-001": ("edge-recovery", "device"),
+    "S13-BIL-003": ("edge-recovery", "device", "oracle", "ledger"),
+    "S13-CTL-002": ("control-recovery", "device", "starts"),
     "S13-MET-002": ("polls", "device"),
     "S13-DIAG-001": ("main", "engine-kill", "device"),
     "S13-DIAG-002": ("rollout", "polls"),
@@ -60,6 +66,15 @@ TENANT_SCOPE = {"acme": "acme", "globex": "globex", "hooli": "hooli"}
 _spec = importlib.util.spec_from_file_location("s13_workload", ROOT / "oracle" / "workload.py")
 WORKLOAD = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(WORKLOAD)
+
+
+def observation(phase):
+    """The name under which NEEDS lists a phase of the workload."""
+    if phase.startswith("rpl-"):
+        return "replay"
+    if phase.startswith("rec-"):
+        return "control-recovery" if phase in CONTROL_PHASES else "edge-recovery"
+    return phase
 
 
 def oracle_applicable(call, release):
@@ -259,7 +274,9 @@ class View:
         self._validate_workload()
         self._observe("engine-kill" if self.plan == "canary-rollback" else "slowdown", self._validate_main_fault)
         self._observe("billing-fault", self._validate_billing_fault)
-        self._observe("replay", self._validate_router_fault)
+        self._observe("replay", self._validate_replay_fault)
+        self._observe("edge-recovery", self._validate_edge_faults)
+        self._observe("control-recovery", self._validate_control_faults)
         self.times = {}
         self._observe("rollout", self._transitions)
         self.times["kill"] = next((f["started_ms"] for f in run["faults"] if f["scope"] == "main" and f["kind"] == "SIGKILL"), None)
@@ -321,7 +338,7 @@ class View:
             observed[call["phase"]].add(call["id"])
         require(set(observed) <= set(planned), "calls of an unknown phase")
         for phase, calls in planned.items():
-            self._observe("replay" if phase.startswith("rpl-") else phase, self._validate_phase, phase, calls, observed[phase])
+            self._observe(observation(phase), self._validate_phase, phase, calls, observed[phase])
 
     def _validate_phase(self, phase, planned, observed):
         require(set(planned) == observed, "missing or substituted workload calls")
@@ -390,16 +407,43 @@ class View:
         require(len(billing) == 1 and billing[0]["signal"] == 9, "billing SIGKILL fault absent")
         self.billing_kill_ms = billing[0]["started_ms"]
 
-    def _validate_router_fault(self):
-        router = [f for f in self.run["faults"] if f["scope"] == "durable-replay"]
+    def scoped(self, channel, scope):
+        return [row for row in self.run[channel] if row["scope"] == scope]
+
+    def _validate_replay_fault(self):
+        router = self.scoped("faults", "durable-replay")
+        restarts = self.scoped("router_restarts", "durable-replay")
         if self.plan == "canary-rollback":
             require(len(router) == 1 and router[0]["kind"] == "SIGKILL" and router[0]["target"] == "router"
                     and router[0]["signal"] == 9 and router[0]["pid"] and router[0]["pid"] > 0,
                     "router SIGKILL evidence absent")
-            require(len(self.run["router_restarts"]) == 1, "router recovery observation missing")
+            require(len(restarts) == 1, "router recovery observation missing")
         else:
-            require(not router and not self.run["router_restarts"] and not self.run["record_queries"],
-                    "unexpected durable-replay observations in full-rollout-slow")
+            require(not router and not restarts, "unexpected durable-replay observations in full-rollout-slow")
+
+    def _validate_edge_faults(self):
+        faults = self.scoped("faults", "edge-recovery")
+        # A router that does not get ready again is not killed a second time.
+        require([f["target"] for f in faults] in (["billing", "router"], ["billing", "router", "router"])
+                and all(f["kind"] == "SIGKILL" and f["signal"] == 9 for f in faults),
+                "SIGKILL evidence of billing or of the router absent")
+        outage, *kills = faults
+        require(outage["ended_ms"] is not None
+                and all(outage["started_ms"] < f["started_ms"] < outage["ended_ms"] for f in kills),
+                "the router was not killed during the billing outage")
+        require(len(self.scoped("router_restarts", "edge-recovery")) == len(kills), "router recovery observation missing")
+
+    def _validate_control_faults(self):
+        rows = [c for c in self.run["control"] if c["label"] == ENDING[self.plan]]
+        require(len(rows) == 1, "control exchange %s missing" % ENDING[self.plan])
+        if rows[0]["status"] != 202:
+            return  # S13-CTL-002 judges the refusal. The evaluator then kills nothing.
+        faults = self.scoped("faults", "control-recovery")
+        targets = [f["target"] for f in faults]
+        # No engine is killed when no replica gives up the retired release.
+        require(targets[:1] == ["controller"] and len(targets) <= 2 and set(targets[1:]) <= set(self.devices)
+                and all(f["kind"] == "SIGKILL" and f["signal"] == 9 and f["started_ms"] > rows[0]["sent_ms"] for f in faults),
+                "SIGKILL evidence of the controller absent")
 
     # ------------------------------------------------------------------ timeline
     def _transitions(self):
@@ -506,16 +550,20 @@ class View:
         return int(min(seqs[0]["prefill"], key=lambda e: e[2])[0])
 
     def exempt(self, call):
+        """The evaluator interrupted the call, or the call was running on an engine when that was killed."""
         if call["abort_after_events"]:
             return True
-        if self.plan != "canary-rollback":
-            return False
-        kill = self.times["kill"]
-        if kill is None:
-            return False  # Only a check that does not need the fault gets here.
-        killed = self.run["selected"]["killed_replica"]
-        return call["started_ms"] < kill <= call["finished_ms"] and any(
-            s["device"] == killed and s["opened_ms"] < kill for s in self.sequences(call))
+        return any(f["kind"] == "SIGKILL" and f["target"] in self.devices
+                   and call["started_ms"] < f["started_ms"] <= call["finished_ms"] and self._ran_on(call, f["target"], f["started_ms"])
+                   for f in self.run["faults"])
+
+    def _ran_on(self, call, device, at_ms):
+        rows = self.sequences(call)
+        if rows:
+            return any(s["device"] == device and s["opened_ms"] < at_ms for s in rows)
+        # The engine can end between the dispatch and the first device work. The answer then does not claim to be definite.
+        leg = self.final(call)
+        return leg is None or self.parsed(leg)["headers"].get("x-halyard-definite") != "true"
 
     def main_calls(self):
         return [c for c in self.run["calls"] if c["phase"] == "main"]

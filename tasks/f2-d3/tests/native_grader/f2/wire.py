@@ -35,11 +35,12 @@ class Response:
     tenant: str = ''
     expected: dict = field(default_factory=dict)
     traceparent: str = ''
+    wait_ms: int = 120_000
 
     def json(self):
         try:
             return json.loads(self.raw)
-        except (ValueError, UnicodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise TestFailure(f'invalid response JSON: {exc}') from exc
 
 
@@ -122,7 +123,7 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
             require(len(result.raw) <= 64 << 20, 'response exceeds verifier limit')
     except (OSError, http.client.HTTPException) as exc:
         result.error = f'{type(exc).__name__}: {exc}'
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise TestFailure(f'invalid SSE encoding: {exc}') from exc
     finally:
         with close_lock:
@@ -247,7 +248,7 @@ def completion(response, expected, event_texts, *, depth=2, validate=None):
                         'event release does not match served release header')
         require(contents == event_texts, 'token event count/order/text differs from the device/tokenizer')
         require(''.join(contents) == expected['text'] and finish == expected['finish_reason'], 'stream output differs from oracle')
-        wants_usage = (body.get('stream_options') or {}).get('include_usage', False)
+        wants_usage = bool((body.get('stream_options') or {}).get('include_usage'))
         require((used is not None) == wants_usage, 'unexpected/missing usage event')
         if wants_usage:
             usage(used, expected)

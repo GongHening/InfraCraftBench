@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package ns
 
 import (
@@ -8,54 +10,48 @@ import (
 	"lattice.local/meta/internal/kv"
 )
 
-func intentPrefix(handle string) string { return "intent/" + handle[2:] + "/" }
+func intentPrefix(handle string) string { return "intent/" + handle[len("h/"):] + "/" }
 
+// consumeIntents checks that the handle has allocated the chunks of a commit and hands them over to the layout.
 func (s *Service) consumeIntents(session string, handle uint64, refs []ChunkRef) error {
-	if len(refs) == 0 {
-		return nil
-	}
-	shard := sessionShard(session)
+	shard := hashShard(session)
 	prefix := intentPrefix(handleKey(session, handle))
-	deletes := make([]kv.Mutation, 0, len(refs))
+	consumed := make([]kv.Mutation, 0, len(refs))
 	for _, ref := range refs {
-		key := prefix + ref.ID
-		item, err := s.kv.Get(shard, key)
-		if errors.Is(err, kv.ErrNotFound) {
+		var expected ChunkRef
+		err := s.load(shard, prefix+ref.ID, &expected)
+		if errors.Is(err, StNoEnt) {
 			return StStale
 		}
 		if err != nil {
 			return err
 		}
-		var expected ChunkRef
-		if err = json.Unmarshal(item.Value, &expected); err != nil {
-			return err
-		}
 		if ref.Index != expected.Index || !slices.Equal(ref.Chain, expected.Chain) {
 			return StInval
 		}
-		deletes = append(deletes, del(key))
+		consumed = append(consumed, del(prefix+ref.ID))
 	}
-	_, err := s.kv.Txn(shard, nil, deletes)
-	return err
+	return s.write(shard, consumed...)
 }
 
+// retireIntents reclaims the chunks that a handle has allocated and not committed. Their replicas may exist on any
+// member of the chain.
 func (s *Service) retireIntents(session, handle string) error {
-	shard := sessionShard(session)
-	items, err := s.scanAll(shard, intentPrefix(handle))
+	shard := hashShard(session)
+	rows, err := s.scanAll(shard, intentPrefix(handle))
 	if err != nil {
 		return err
 	}
-	for _, item := range items {
-		var ref ChunkRef
-		if err = json.Unmarshal(item.Value, &ref); err != nil {
+	refs := make([]ChunkRef, len(rows))
+	retired := make([]kv.Mutation, len(rows))
+	for i, row := range rows {
+		if err = json.Unmarshal(row.Value, &refs[i]); err != nil {
 			return err
 		}
-		if err = s.retireChunks([]ChunkRef{ref}, nil); err != nil {
-			return err
-		}
-		if _, err = s.kv.Txn(shard, nil, []kv.Mutation{del(item.Key)}); err != nil {
-			return err
-		}
+		retired[i] = del(row.Key)
 	}
-	return nil
+	if err = s.retireChunks(refs, nil); err != nil {
+		return err
+	}
+	return s.write(shard, retired...)
 }

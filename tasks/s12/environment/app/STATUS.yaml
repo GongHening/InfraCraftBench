@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 task: S12
 variant: p000
 claims:
@@ -42,6 +43,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S12-DEL-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S12-DEL-004
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -105,6 +110,14 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S12-REC-005
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S12-REC-006
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S12-INT-001
   status: not_done
   p_pass: 0.0
@@ -118,6 +131,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S12-INT-004
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S12-INT-005
   status: not_done
   p_pass: 0.0
   evidence: []

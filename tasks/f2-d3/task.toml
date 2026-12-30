@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 3
 
 [verifier]
-profile = "single-host-v3-paired"
+profile = "single-host-v4-paired"
 performance = "inline"
 
 [environment]

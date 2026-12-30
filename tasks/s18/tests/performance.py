@@ -42,11 +42,12 @@ def collect(evidence):
 
     measure("start_ns", "OPS-001", (None,))
     measure("stop_ns", "OPS-001", (None,))
-    measure("terminal_drain_ns", "DET-003", schedule.cases(schedule.SEEDS[0]))
+    measure("terminal_drain_ns", "DET-003", set.intersection(*(set(schedule.cases(seed)) for seed in schedule.SEEDS)))
     measure("checkpoint_pause_ns", "ASY-001", ("clean",))
     measure("clean_tokens_per_second", "PRF-001", ("clean",))
-    measure("writer_restart_ns", "CKP-005", ("kill_ckptd",))
-    measure("rank_rejoin_ns", "REC-002", ("kill_save", "retention", "stripe_fallback"))
+    measure("writer_restart_ns", "CKP-005", ("kill_daemons",))
+    # The evaluator holds a write of a killed rank for seconds in kill_save, which would hide the platform's own time.
+    measure("rank_rejoin_ns", "REC-002", ("retention", "stripe_fallback"))
     measure("resize_ns", "RSH-001", ("reshard", "resize_inflight"))
     measure("stripe_resize_ns", "XOR-002", ("stripe_import",))
     measure("stripe_recovery_ns", "XOR-003", ("stripe_fallback",))
@@ -55,7 +56,7 @@ def collect(evidence):
 
 def exemptions(evidence, metrics):
     """A partial seed set or a missing restart observation never proves absence."""
-    rows = [row for row in evidence.get("S18-CKP-005", []) if row.get("case") == "kill_ckptd"]
+    rows = [row for row in evidence.get("S18-CKP-005", []) if row.get("case") == "kill_daemons"]
     if ("writer_restart_ns" not in metrics and len(rows) == len(schedule.SEEDS)
             and {row.get("seed") for row in rows} == set(schedule.SEEDS)
             and all(row.get("status") == "PASS" and row.get("writer_absence_verified") is True

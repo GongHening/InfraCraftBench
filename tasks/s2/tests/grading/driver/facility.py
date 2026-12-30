@@ -128,7 +128,7 @@ print(json.dumps({'executable': sys.executable, 'python': sys.version.split()[0]
             setattr(self, role + '_image', image)
         write(out / 'participant-image-toolchain.json', receipt)
 
-    def start(self, *, run_selftest=True, extra_tenants=()):
+    def start(self, *, run_selftest=True, extra_tenants=(), prepare_volume=None):
         self.scratch.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.data.mkdir()
         self.app = self.app.resolve()
@@ -163,6 +163,9 @@ print(json.dumps({'executable': sys.executable, 'python': sys.version.split()[0]
             self.private_tokens[name] = secrets.token_hex(24)
         for idx, node in enumerate(self.nodes):
             self._node(node, idx, params['device']['block_tokens'])
+        if prepare_volume is not None:
+            # What the release that ran before left on the volume of the billing node.
+            prepare_volume(self.data / self.nodes[0]['name'] / 'data')
         tenant_specs = [*self.spec['config']['tenants'], *extra_tenants]
         if len({x['id'] for x in tenant_specs}) != len(tenant_specs):
             raise ValueError('duplicate task tenant identity')
@@ -327,6 +330,20 @@ print(json.dumps({'executable': sys.executable, 'python': sys.version.split()[0]
                 return after
             time.sleep(.05)
         return None
+
+    def sigkill(self, node, name, prior, *, target, scope, epoch_ms):
+        """Kill the main process of a service that was seen running, and wait for its successor.
+        Returns the replies of the node agent and the fault that they show."""
+        killed = self.agent(node, 'POST', '/grader/signal', {'name': name, 'signal': 'KILL', 'group': False},
+                            private=True, timeout=2)
+        if killed['pid'] != prior['pid'] or killed['signal'] != 'KILL':
+            raise RuntimeError('node agent signaled a different process')
+        after = self.await_restart(node, name, prior['pid'])
+        events = self.agent(node, 'GET', '/grader/events', private=True)
+        fault = {'kind': 'SIGKILL', 'target': target, 'signal': 9, 'pid': prior['pid'], 'factor': 1, 'scope': scope,
+                 'started_ms': killed['time_ms'] - epoch_ms,
+                 'ended_ms': after['started_at_ms'] - epoch_ms if after else None}
+        return {'before': prior, 'signal': killed, 'after': after, 'events': events}, fault
 
     def close(self):
         for container in reversed(self.containers):

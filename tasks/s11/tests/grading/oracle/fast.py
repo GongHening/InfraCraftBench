@@ -64,8 +64,6 @@ def base_calls(plan, phase, seed, rows):
 
 
 def plan_calls(plan, seed):
-    if plan == "baseline":
-        return base_calls(plan, "base", seed, wl_mixed(seed))
     spec = PLANS[plan]
     if plan == "mixed":
         return base_calls(plan, "disagg", seed, wl_mixed(seed))
@@ -76,12 +74,16 @@ def plan_calls(plan, seed):
 
     rng = random.Random(f"s11-single-host-{plan}-{seed}")
 
-    def append_probes(calls, phase, label, index, when, offsets, cls, max_tokens=None):
+    def append_probes(calls, phase, label, index, when, offsets, cls, max_tokens=None, seedless=False):
         for i, offset in enumerate(offsets):
             body = canonical.make_body(rng, cls, stream=True, stops=False)
             if max_tokens is not None:
                 body["max_tokens"] = max_tokens
                 body["stream_options"] = {"include_usage": True}
+            if seedless and i % 2:
+                # Sampled with a seed that the server draws. The stream must keep it on every device.
+                body.pop("seed", None)
+                body["temperature"] = 0.9
             calls.append({
                 "id": f"s11-{seed}-{phase}-{label}-{index}-{i:02d}", "phase": phase,
                 "offset_ms": when + offset, "kind": label, "class": cls, "case": None,
@@ -106,7 +108,9 @@ def plan_calls(plan, seed):
             if kind != "LINK_DOWN" and target != "prefill-device":
                 # Every medium prompt has at least 1024 tokens, so these streams decode on decode-role devices.
                 # With 12 of them on 3 devices, one device decodes at least 4, whichever way they are placed.
-                append_probes(calls, name, "fault-probe", index, at, range(-3200, -1280, 160), "medium", 384)
+                # Where a second failure follows, they must still be decoding on the device that took them over.
+                append_probes(calls, name, "fault-probe", index, at, range(-3200, -1280, 160), "medium",
+                              768 if "then" in fault else 384, seedless=True)
                 continue
             if kind == "LINK_DOWN":
                 recovery = fault["end_ms"] + 31000

@@ -92,10 +92,15 @@ class MaterialTests(unittest.TestCase):
 
         # Files the evaluator consumes under other names or outside contracts/.
         for task, source, copy in (
+            ("s2", "task/faults/plans.json", "tests/grading/oracle/plans.json"),
+            ("s2", "task/requirements.json", "tests/grading/oracle/requirements.json"),
+            ("s2", "task/workload/metadata.json", "tests/grading/oracle/metadata.json"),
             ("s11", "task/faults/plans.json", "tests/grading/oracle/plans.json"),
             ("s12", "task/workload/metadata.json", "tests/grading/oracle/metadata.json"),
             ("x2", "task/workload/generate.py", "tests/grading/oracle/workload.py"),
             ("x2", "platform/Dockerfile", "solution/app/platform/Dockerfile"),
+            ("x3", "task/workload/gen_jobs.py", "tests/grading/contracts/gen_jobs.py"),
+            ("x3", "task/requirements.json", "tests/grading/requirements.json"),
             ("x5", "task/workload/generate.py", "tests/native/workload_gen.py"),
         ):
             with self.subTest(task=task, source=source):

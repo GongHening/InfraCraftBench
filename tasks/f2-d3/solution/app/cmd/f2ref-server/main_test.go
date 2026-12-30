@@ -268,8 +268,8 @@ func TestParseOptionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseOptions: %v\n%s", err, out.String())
 	}
-	if o.prefillChunk != 2048 || o.reserveCap != 0 || o.formWindow != 5*time.Millisecond || o.logLevel != slog.LevelInfo {
-		t.Errorf("defaults: chunk %d, reserve %d, window %v, level %v; want 2048, 0, 5ms, info", o.prefillChunk, o.reserveCap, o.formWindow, o.logLevel)
+	if o.prefillChunk != 2048 || o.logLevel != slog.LevelInfo {
+		t.Errorf("defaults: chunk %d, level %v; want 2048, info", o.prefillChunk, o.logLevel)
 	}
 	if o.vocab == "" {
 		t.Errorf("no default vocabulary path")
@@ -277,8 +277,8 @@ func TestParseOptionsDefaults(t *testing.T) {
 	if o.listen != "10.0.0.1:8000" || o.adminListen != "10.0.0.1:8001" || o.deviceSocket != "/run/idd/simaccel-0.sock" || o.modelPath != "/models/sim-7b-v1" {
 		t.Errorf("options %+v", o)
 	}
-	o, err = parseOptions(append(baseArgs("a:1", "b:2"), "--prefill-chunk", "512", "--reserve-cap", "100", "--form-window", "0s", "--log-level", "debug"), &out)
-	if err != nil || o.prefillChunk != 512 || o.reserveCap != 100 || o.formWindow != 0 || o.logLevel != slog.LevelDebug || o.vocab != "/nonexistent/merges" {
+	o, err = parseOptions(append(baseArgs("a:1", "b:2"), "--prefill-chunk", "512", "--log-level", "debug"), &out)
+	if err != nil || o.prefillChunk != 512 || o.logLevel != slog.LevelDebug || o.vocab != "/nonexistent/merges" {
 		t.Errorf("explicit options: %+v, %v", o, err)
 	}
 }
@@ -308,8 +308,6 @@ func TestParseOptionsErrors(t *testing.T) {
 		{"no model path", without("--model-path"), "--model-path is required"},
 		{"chunk 0", append(append([]string{}, good...), "--prefill-chunk", "0"), "--prefill-chunk"},
 		{"chunk too big", append(append([]string{}, good...), "--prefill-chunk", "8193"), "--prefill-chunk"},
-		{"negative reserve", append(append([]string{}, good...), "--reserve-cap", "-1"), "--reserve-cap"},
-		{"negative window", append(append([]string{}, good...), "--form-window", "-1ms"), "--form-window"},
 		{"bad level", append(append([]string{}, good...), "--log-level", "loud"), "--log-level"},
 		{"positional", append(append([]string{}, good...), "extra"), "unexpected argument"},
 		{"unknown flag", append(append([]string{}, good...), "--bogus"), "bogus"},

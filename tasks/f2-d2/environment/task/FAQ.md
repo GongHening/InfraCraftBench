@@ -4,23 +4,21 @@ Clarifications for task F2-D2, variant p000. Entries are numbered and never
 renumbered; a changed answer means a new task version.
 
 **FAQ-01 — Do I have to use a particular batching policy?** (REQ-F2-SLO-001)
-No. The batching policy is yours (Section 11, Design freedom). The 15000 ms
-allowance normalizes TTFT in the paired comparison. A static batch can make later requests
-wait for up to 1024 decode Steps. Continuous batching can admit requests earlier.
-Whatever the policy, the
-KV blocks of the sequences on the device must fit its 1344 blocks of
-16 tokens (`models.yaml`): the device answers an allocation that it
-cannot satisfy with OUT_OF_MEMORY (`interfaces/simaccel.md` Sections 3.1 and 10), and one request of
-8192 tokens needs 512 blocks.
+No. The batching policy is yours (Section 11, Design freedom). The 15000 ms in the TTFT budget only
+normalize the wait in the paired comparison. A static batch can make later requests wait for up to
+1024 decode Steps; continuous batching can admit them earlier. Whatever the policy, the KV blocks of the
+sequences on the device must fit its 1344 blocks of 16 tokens (`models.yaml`): the device answers an
+allocation that it cannot satisfy with OUT_OF_MEMORY (`interfaces/simaccel.md` Sections 3.1 and 10), and
+one request of 8192 tokens needs 512 blocks.
 
 **FAQ-02 — Which salt does the device use, and may I precompute or cache outputs?** (REQ-F2-SEM-001, REQ-F2-SEM-004, REQ-F2-SSE-004)
 The examples and test vectors of the interface cards use the public dev salt (`interfaces/simaccel.md`
-Section 14); graded cases use a private salt, shared by corresponding deployments
-of a performance pair. Public examples do not predict graded outputs. The grader matches every token event, by request tag, position and token
-value, with a production in the device's log of produced tokens, and checks that the event arrived
-after that production. Caching the results of earlier requests, calling the oracle from your server
-and computing outputs with your own copy of the device's function all violate REQ-F2-SEM-004 and
-REQ-F2-SSE-004. Reusing the KV cache of a prompt prefix is allowed (FAQ-11).
+Section 14); graded cases use a private salt, shared by corresponding deployments of a performance pair.
+Public examples do not predict graded outputs. The grader matches every token event, by request tag,
+position and token value, with a production in the device's log of produced tokens, and checks that the
+event arrived after that production. Caching the results of earlier requests, calling the oracle from
+your server and computing outputs with your own copy of the device's function all violate REQ-F2-SEM-004
+and REQ-F2-SSE-004. Reusing the KV cache of a prompt prefix is allowed (FAQ-11).
 
 **FAQ-03 — How exactly are TTFT and TPOT measured?** (REQ-F2-SLO-001)
 WL-F2-CONV is an open-loop load: every request has a scheduled send time, and TTFT runs from that
@@ -28,21 +26,22 @@ time, not from the time the grader managed to send it, to the arrival at the gra
 token event; the role event does not count. TPOT is the time from the first to the last token event
 divided by the oracle's completion_tokens minus 1. Every request of WL-F2-CONV streams. All times are
 taken by the grader on the grading VM's CLOCK_MONOTONIC, so a server that stops reading requests
-cannot hide the time they wait. Section 7 of spec.md defines the normalization
-budgets and compares one joint request statistic with the same-host reference.
+cannot hide the time they wait. Section 7 of spec.md says how the two are combined into one number per
+request and how a run is compared with the reference on the same host.
 
-**FAQ-04 — What counts as in flight, and what is X-IDD-Request-Id for?** (REQ-F2-ERR-001, REQ-F2-API-004)
+**FAQ-04 — What counts as in flight, and what is X-IDD-Request-Id for?** (REQ-F2-ERR-001, REQ-F2-CAN-001, REQ-F2-API-004)
 A chat completion request is in flight from the moment the server has received it completely until
 the server has sent the last byte of its response or has noticed that the client closed the
-connection (Section 3). Requests to `/healthz`, `/readyz`, `/metrics` and `/admin/v1/…`
-do not count. The grader cannot see the server's count; it judges REQ-F2-ERR-001 with its own count
-of open requests and the margins of `interfaces/openai-subset.md` Section 11, so that requests still
-in transit at a decision do not count against a correct server. The grader sets the `X-IDD-Request-Id` header of every chat completion
-request to a value that is unique within the run; the server uses that value as the request tag of every device
-sequence of the request (`interfaces/simaccel.md` Section 6.1), also when it retries the request
-after a device fault. When a request comes without the header (it never does from the grader), the
-server picks a tag of its own that starts with neither
-`sys:` nor `spec:` (`interfaces/openai-subset.md` Section 2).
+connection, at most 1000 ms after the close (Section 3). That holds for a request that still waits to be
+scheduled and for a non-streaming one too. Requests to `/healthz`, `/readyz`, `/metrics` and
+`/admin/v1/…` do not count. The grader cannot see the server's count; it judges REQ-F2-ERR-001 with its
+own count of open requests and the margins of `interfaces/openai-subset.md` Section 11, so that requests
+still in transit at a decision do not count against a correct server. The grader sets the
+`X-IDD-Request-Id` header of every chat completion request to a value that is unique within the run; the
+server uses that value as the request tag of every device sequence of the request
+(`interfaces/simaccel.md` Section 6.1), also for work that it repeats after a device fault. When a
+request comes without the header (it never does from the grader), the server picks a tag of its own that
+starts with neither `sys:` nor `spec:` (`interfaces/openai-subset.md` Section 2).
 
 **FAQ-05 — Which context limit applies?** (REQ-F2-API-003)
 The context limit is `context_limit_tokens` of `models.yaml`, the smaller of the model's
@@ -54,7 +53,7 @@ request that reaches it exactly is valid. When a request has no max_tokens, the 
 (it never feeds the last sampled token back, `interfaces/simaccel.md` Section 15); the API limit is
 the stricter one.
 
-**FAQ-06 — Is the model already loaded when my server starts?** (REQ-F2-DEP-001)
+**FAQ-06 — Is the model already loaded when my server starts?** (REQ-F2-DEP-001, REQ-F2-DEP-002)
 No. In graded runs the device starts every deployment with no model loaded and no block or sequence
 open; do not depend on the state in which a daemon of your own tests starts. The start-up
 sequence that brings the device into a known state and loads `sim-7b-v1` from
@@ -107,8 +106,8 @@ text ends before the earliest start of a stop string present at that moment
 Yes. Full KV blocks of a common prompt prefix may be shared between sequences or kept for later
 requests (`interfaces/simaccel.md` Section 1.2). Every token that a response returns must still be
 produced by the device under that request's own tag; reused KV only saves prefill work. POST
-`/admin/v1/kv/flush` must release every cached block that no in-flight request
-needs.
+`/admin/v1/kv/flush` must release every cached block that no in-flight request needs. It may come at any
+time; the requests in flight keep their blocks, and their output does not change (`interfaces/admin.yaml`).
 
 **FAQ-12 — Does prompt_tokens include the chat template?** (REQ-F2-USG-001)
 Yes. prompt_tokens is the length of `encode_chat(messages)` (`interfaces/tokenizer.md` Section 7),
@@ -121,24 +120,22 @@ ordinary text.
 Yes, while requests come in. The disconnect check of REQ-F2-CAN-001 looks at the tokens produced
 under the request's tag and at the device sequences open under it, not at blocks. The leak check
 of REQ-F2-KV-003 takes place when no request is in flight, which may be directly after the last
-response or 60 s later: the grader calls POST `/admin/v1/kv/flush` and then reads GetStats:
-kv_blocks_allocated and seqs_open must both be 0, reserve and prefix cache included, and sequences
-under `sys:` tags count as open sequences too. The metric `llm_kv_blocks_used` counts the reserve too
-(`interfaces/observability.md`).
+response has ended: the grader calls POST `/admin/v1/kv/flush` and then reads GetStats, at once and
+possibly again some seconds later. kv_blocks_allocated and seqs_open must be 0 each time, reserve and
+prefix cache included, and sequences under `sys:` tags count as open sequences too. The metric
+`llm_kv_blocks_used` counts the reserve too (`interfaces/observability.md`).
 
-**FAQ-14 — May I retry requests that a DEVICE_ERROR interrupted?** (REQ-F2-ERR-002)
-Yes. A DEVICE_ERROR destroys all KV on the device (`interfaces/simaccel.md` Section 7.1), so a retry
-uses the same request tag, sends the device the same seed as the interrupted attempt and starts with
-a new prefill. The whole response must still match the oracle. A stream that has already sent token
-events may also be continued after the recovery: no token event may be sent twice or skipped, and
-usage counts each token of the generation once (`interfaces/openai-subset.md` Section 12). For a
-request with temperature greater than 0 and no seed, the grader takes at each position the token of
-the earliest production under the request's tag; with the same seed the device reproduces it.
-Failing the request instead is equally compliant: HTTP status 500 with error type
-internal_error while the status line has not been sent, or an error event once it has
-(REQ-F2-SSE-005). Requests sent from 30000 ms after the injection must succeed (REQ-F2-ERR-002).
-Requests that were still waiting for the device when the fault happened have nothing on the device;
-they can be served after the recovery.
+**FAQ-14 — May a request fail because of a DEVICE_ERROR?** (REQ-F2-ERR-002)
+Not if it was in flight at the failure: it must succeed, whether it was waiting, in its prefill or in the
+middle of its generation, although the device has lost all KV (`interfaces/simaccel.md` Section 7.1). The
+client of a stream sees a pause of at most 5000 ms, then the next token event; none is sent twice or left
+out, the whole response matches the oracle, and usage counts each token of the generation once. The
+request tag stays the same (REQ-F2-API-004). In the device's log, a token may be produced again at a
+position that had one before the failure; the earliest production at each position counts. How the
+5000 ms are measured, and when they are judged, is in `interfaces/openai-subset.md` Section 12.
+Only a request that is sent after the injection may fail, for 30000 ms and only before its first token
+event: with HTTP status 500 or 503, or with an error event once the status line has been sent
+(REQ-F2-SSE-005).
 
 **FAQ-15 — Which processes receive SIGTERM, and when is a request accepted?** (REQ-F2-OPS-001)
 The grader has the node agent send SIGTERM to the process group of every service of the deployment,

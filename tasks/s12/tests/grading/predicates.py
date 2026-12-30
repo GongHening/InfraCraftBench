@@ -11,12 +11,31 @@ import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
-from evidence import DEVICES, Missing, Violation, WORKLOAD, b64, check, median, parse_ref, quantile, require
-from performance import ADAPTER_STREAM_MIN, RESET_STREAM_MIN, STEADY_GAP_MIN, VOLUME_WARM_MIN
+from evidence import (DEVICES, Missing, Violation, WORKLOAD, b64, bisect_count, check, median, parse_ref, quantile,
+                      require)
 
-DELETE_GC_MS = 120000  # Diagnostic only.
+DELETE_GC_MS = 120000
+DELETE_ACK_MS = 10000            # Also while a node is down.
 SLOT_WAIT_MS = 10000
 PREEMPT_EXTRA_INPUTS = 16
+LOADS_BETWEEN_TOKENS = 2         # Adapter loads of a device between two tokens of a stream that decodes there.
+SHARED_RELEASES = 4              # Steps are judged for sharing while this many releases decode on the device.
+SHARED_STEPS_MIN = 100
+SHARED_RATIO = 0.5
+RESIDENT_REQUESTS_MIN = 500
+RESIDENT_HIT_RATIO = 0.7         # Routing that ignores where a release is loaded reaches about 0.62 on this plan.
+SLOW_SHARE_MAX = 0.2             # An even share of the four devices is 0.25.
+RESAMPLED_POSITIONS = 16         # Output positions of a long stream that a loss may cost twice.
+LOSS_VISIBLE_MS = 2000           # Events that were on their way at a loss have arrived by then.
+RESET_STREAM_MIN = 4
+FAILOVER_STREAM_MIN = 2
+DISTURBED_TTFT_MS = 15000
+HEALTHY_TTFT_MS = 10000
+SERVICE_BACK_MS = 8000
+ADAPTER_STREAM_MIN = 20
+STEADY_GAP_MIN = 5000
+OUTAGE_RELEASES_MIN = 12         # The plan requests about 20 around the node outage.
+CACHED_RELEASES_MIN = 50
 VOLUME_BUDGET = 2147483648
 RETENTION_MS = 120000
 KILL_TOLERANCE_BEFORE_MS = 1000
@@ -85,13 +104,31 @@ def publish_times(view):
     return out
 
 
-def delete_times(view):
-    """(tenant, name, version) -> acknowledgement of the first successful delete."""
+def first_deletes(view):
+    """(tenant, name, version) -> the first successful delete."""
     out = {}
     for op in view.ops:
         if op["kind"] == "delete" and op["status"] == 200:
-            out.setdefault((op["tenant"], op["name"], op["version"]), op["ended_ms"])
+            out.setdefault((op["tenant"], op["name"], op["version"]), op)
     return out
+
+
+def delete_times(view):
+    """(tenant, name, version) -> acknowledgement of the first successful delete."""
+    return {key: op["ended_ms"] for key, op in first_deletes(view).items()}
+
+
+def raced_with_delete(view, call):
+    """Whether the version that the call names was deleted while the call was in progress."""
+    name, version = parse_ref(call["adapter_ref"]) or (None, "latest")
+    delete = first_deletes(view).get((call["tenant"], name, int(version))) if version != "latest" else None
+    return delete is not None and delete["sent_ms"] <= call["finished_ms"] and view.first_send(call) <= delete["ended_ms"]
+
+
+def ended_by_delete(view, call):
+    """Whether the call failed because of such a delete. The deletion checks judge what it delivered."""
+    response = view.final(call)
+    return response is not None and response.error_code == "adapter_version_deleted" and raced_with_delete(view, call)
 
 
 def alias_states(view, tenant, name):
@@ -159,6 +196,50 @@ def fault(view, kind):
 def ratio(good, total, name):
     require(total > 0, "no samples for " + name)
     return good / total
+
+
+def outcome(view, call):
+    response = view.final(call)
+    return "%s/%s" % (response.status, response.error_code) if response else "no response"
+
+
+def no_hasty_refusal(view, calls):
+    hasty = [call["id"] for call in calls if view.hasty_refusal(call, SLOT_WAIT_MS)]
+    check(not hasty, "503 adapter_capacity before a slot wait of %d ms: %s" % (SLOT_WAIT_MS, hasty[:5]))
+
+
+def availability(view, calls, name, floor=0.0):
+    """The share of successful calls. The others must be definite capacity refusals after a full slot wait."""
+    good = 0
+    for call in calls:
+        if view.success(call):
+            good += 1
+        else:
+            check(view.definite_capacity(call), "%s request %s ended with %s" % (name, call["id"], outcome(view, call)))
+    no_hasty_refusal(view, calls)
+    share = ratio(good, len(calls), name + " requests")
+    check(share >= floor, "only %.1f%% of the %s requests succeeded" % (100 * share, name))
+    return share
+
+
+def all_succeed(view, calls, name):
+    failed = ["%s: %s" % (call["id"], outcome(view, call)) for call in calls if not view.success(call)]
+    check(not failed, "%s requests failed: %s" % (name, failed[:5]))
+
+
+def oracle_prefix(view, call, release):
+    """Whether the content that the response delivered is the beginning of the oracle output of `release`."""
+    texts = [text for text, _ in view.final(call).events]
+    expected = view.oracle(call, release)
+    return not texts or expected is not None and texts == expected["token_events"][:len(texts)]
+
+
+def sse_frames(call, expected):
+    """The frames of a complete stream: one chunk per token between one role and one finish chunk."""
+    frames = ["role"] + ["content"] * len(expected["token_events"]) + ["finish"]
+    if (call["body"].get("stream_options") or {}).get("include_usage"):
+        frames.append("usage")
+    return frames
 
 
 # ------------------------------------------------------------------------------- predicates
@@ -352,14 +433,15 @@ def version_binding(view):
     for call in view.run["calls"]:
         if call["adapter_ref"] is None or parse_ref(call["adapter_ref"]) is None:
             continue
+        name, ref_version = parse_ref(call["adapter_ref"])
         response = view.final(call)
         if response is None or response.status != 200:
-            check(not (response is not None and response.status in (409, 404) and view.tokens.get(call["request_id"])
-                       and response.error_code in ("adapter_version_deleted", "adapter_version_not_found")),
-                  "refused request %s still produced device tokens" % call["id"])
+            if (response is not None and response.status in (409, 404) and view.tokens.get(call["request_id"])
+                    and response.error_code in ("adapter_version_deleted", "adapter_version_not_found")):
+                # Only a delete that came after the admission can refuse a request that a device already served.
+                check(raced_with_delete(view, call), "refused request %s still produced device tokens" % call["id"])
             continue
         checked += 1
-        name, ref_version = parse_ref(call["adapter_ref"])
         version, release = view.reported(call)
         check(version is not None and release is not None, "response of %s lacks the adapter version headers" % call["id"])
         check(view.versions.get((call["tenant"], name, version)) == release,
@@ -376,7 +458,8 @@ def version_binding(view):
             check(bound == release, "%s replayed a result of %s but reports %s" % (call["id"], bound, release))
         else:
             check(response.header("x-juniper-request-id") == call["request_id"], "%s: wrong X-Juniper-Request-Id header" % call["id"])
-            check(releases <= {release} and releases, "%s mixed or misbound releases %s (reported %s)" % (call["id"], releases, release))
+            check(releases <= {release} and (releases or not response.events),
+                  "%s mixed or misbound releases %s (reported %s)" % (call["id"], releases, release))
             check(view.device_matches(call, release) or not response.done, "%s device tokens are not the oracle of %s" % (call["id"], release))
         if call["client"].startswith("sdk-") and call.get("sdk_result"):
             value = call["sdk_result"].get("value")
@@ -420,24 +503,23 @@ def alias_visibility(view):
 def deletion(view):
     deletes = [op for op in view.ops if op["kind"] == "delete" and op["status"] == 200 and not op_body(op).get("already_deleted")]
     judged = 0
-    drain_ms = []
+    settle_ms = []
     for op in deletes:
         release = view.versions.get((op["tenant"], op["name"], op["version"]))
         if release is None:
             continue
         acknowledged = op["ended_ms"]
         # Removal can take time, but a deleted release must actually disappear.
-        drained = acknowledged
+        settled = acknowledged
         for (device, resident), spans in view.intervals.spans.items():
             if resident == release:
                 for begin, end in spans:
                     if end >= acknowledged:
                         check(end <= view.run["capture_end_ms"], f"{release} still loaded on {device}")
-                        drained = max(drained, end)
+                        settled = max(settled, end)
         late_loads = [e for e in view.load_events if e[4] == release and e[2] == "load_start" and e[1] > acknowledged]
         check(not late_loads, "%s loaded again after its delete" % release)
         inflight_tags = set()
-        inflight = 0
         for call in view.run["calls"]:
             parsed = parse_ref(call["adapter_ref"])
             if parsed is None or call["tenant"] != op["tenant"] or parsed[0] != op["name"]:
@@ -451,66 +533,88 @@ def deletion(view):
                       "%s for a deleted version not answered 409 adapter_version_deleted" % call["id"])
                 continue
             releases, _ = view.served(call)
-            if release in releases and start < acknowledged < call["finished_ms"]:
-                inflight += 1
+            if release in releases and start < acknowledged and call["finished_ms"] > op["sent_ms"]:
                 inflight_tags.add(call["request_id"])
-                check(view.success(call) or (response is not None and response.error_code == "adapter_version_deleted"),
+                check(view.success(call) or response is not None and response.error_code == "adapter_version_deleted"
+                      and not response.malformed and oracle_prefix(view, call, release),
                       "%s did not finish normally or report adapter_version_deleted" % call["id"])
-                drained = max(drained, response.ended_ms)
+                settled = max(settled, response.ended_ms)
         for tag, rows in view.tokens.items():
             for device, at, _, _, _, _, served in rows:
                 if served == release and at > acknowledged:
                     check(tag in inflight_tags and view.intervals.loaded(device, release, at),
                           "%s produced tokens after deletion outside an admitted stream" % release)
-                    drained = max(drained, at)
-        drain_ms.append(drained - acknowledged)
-        if inflight >= 2:
-            judged += 1
+                    settled = max(settled, at)
+        if op.get("case") == "delete":
+            settle_ms.append(settled - op["sent_ms"])
+            judged += len(inflight_tags) >= 2
     require(judged >= 4, "deletions with streams in flight were not exercised")
-    return {"deletions": len(deletes), "with_inflight": judged, "delete_drain_max_ms": max(drain_ms)}
+    return {"deletions": len(deletes), "with_inflight": judged, "delete_settle_max_ms": max(settle_ms)}
 
 
 def deletion_gc(view):
-    deletes = delete_times(view)
-    checked = outstanding = 0
-    for (tenant, name, version), acknowledged in deletes.items():
-        release = view.versions.get((tenant, name, version))
-        prefix = "juniper/adapters/%s/" % release
+    """Weights of a deleted version leave every volume, after the return of a node that was down."""
+    down = fault(view, "NODE_DOWN")
+    require(down["ended_ms"] is not None, "node-up time missing")
+    checked, left = 0, []
+    for key, acknowledged in delete_times(view).items():
+        prefix = "juniper/adapters/%s/" % view.versions.get(key)
+        absent = down["started_ms"] <= acknowledged <= down["ended_ms"]
         for snapshot in view.snapshots:
-            if snapshot["at_ms"] >= acknowledged + DELETE_GC_MS:
+            begin = down["ended_ms"] if absent and snapshot["node"] == down["target"] else acknowledged
+            if snapshot["at_ms"] >= begin + DELETE_GC_MS:
                 checked += 1
-                outstanding += any(f["path"].startswith(prefix) for f in snapshot["files"])
+                if any(f["path"].startswith(prefix) for f in snapshot["files"]):
+                    left.append("%s on %s %.0f s later" % (prefix, snapshot["node"], (snapshot["at_ms"] - begin) / 1000))
+    check(not left, "weights of deleted versions remain: %s" % left[:3])
     require(checked, "no volume snapshot late enough after deletions")
-    return {"snapshots_checked": checked, "snapshots_with_deleted_weights": outstanding}
+    return {"snapshots_checked": checked}
 
 
-
-def no_hasty_refusal(view, calls):
-    hasty = [call["id"] for call in calls if view.hasty_refusal(call, SLOT_WAIT_MS)]
-    check(not hasty, "503 adapter_capacity before a slot wait of %d ms: %s" % (SLOT_WAIT_MS, hasty[:5]))
+def deletion_fence(view):
+    """Deletes that race with the first request for their version, also while a node is down."""
+    down = fault(view, "NODE_DOWN")
+    ack_ms, results = [], defaultdict(int)
+    for case, racing, count in (("raced-delete", "raced-cold", 12), ("outage-delete", "outage-raced", 4)):
+        ops = [op for op in view.ops if op.get("case") == case]
+        calls = {adapter_key(call): call for call in view.case(racing)}
+        require(len(ops) == len(calls) == count, "deletions that race with a request missing")
+        for op in ops:
+            key = op["tenant"], op["name"]
+            release = view.versions[key + (op["version"],)]
+            check(op["status"] == 200, "delete of %s answered %s/%s" % (release, op["status"], op_code(op)))
+            late = [(e[0], round(e[1] - op["ended_ms"], 1)) for e in view.load_events
+                    if e[4] == release and e[2] == "load_start" and e[1] > op["ended_ms"]]
+            check(not late, "%s: load started after the delete was acknowledged, (device, ms): %s" % (release, late))
+            if case == "outage-delete":
+                require(down["ended_ms"] is not None and down["started_ms"] <= op["sent_ms"] < down["ended_ms"],
+                        "delete not sent while the node was down")
+                ack_ms.append(op["ended_ms"] - op["sent_ms"])
+                check(ack_ms[-1] <= DELETE_ACK_MS, "%s: delete acknowledged after %.0f ms with a node down" % (release, ack_ms[-1]))
+            call, response = calls[key], view.final(calls[key])
+            if view.success(call):
+                results["served"] += 1
+                continue
+            check(response is not None and response.error_code == "adapter_version_deleted" and (
+                response.status == 409 or not response.malformed and oracle_prefix(view, call, release)),
+                  "%s raced with a delete and ended with %s" % (call["id"], outcome(view, call)))
+            results["refused" if response.status == 409 else "ended in the stream"] += 1
+    return {"requests": dict(results), "outage_ack_max_ms": max(ack_ms)}
 
 
 def on_demand(view):
-    zipf = [c for c in view.phase("zipf") if c["adapter_ref"] is not None and not c.get("abandoned")]
-    good = 0
-    for call in zipf:
-        if view.success(call):
-            good += 1
-        else:
-            check(view.definite_capacity(call), "zipf request %s failed (%s)" % (call["id"], view.final(call).status if view.final(call) else "no response"))
-    no_hasty_refusal(view, zipf)
-    share = ratio(good, len(zipf), "zipf adapter requests")
-    check(good > 0, "no adapter request served during Zipf")
+    zipf = [c for c in view.phase("zipf") if not c.get("abandoned")]
+    all_succeed(view, [c for c in zipf if c["adapter_ref"] is None], "zipf base-model")
+    adapters = [c for c in zipf if c["adapter_ref"] is not None]
+    share = availability(view, adapters, "zipf adapter", 0.95)
     storm = view.case("storm-cold")
     require(len(storm) == 64, "storm cold requests missing")
-    failed = [c["id"] for c in storm if not view.success(c)]
-    check(not failed, "storm cold requests failed: %s" % failed[:5])
-    return {"zipf_requests": len(zipf), "zipf_success": share, "storm_cold": len(storm)}
+    all_succeed(view, storm, "storm cold")
+    return {"zipf_requests": len(adapters), "zipf_success": share, "storm_cold": len(storm)}
 
 
 def ttft_classes(view):
     classes = defaultdict(list)
-    missing_snapshots = 0
     for call in view.phase("zipf"):
         if call["adapter_ref"] is None or not call["body"].get("stream") or call.get("abandoned") or not view.success(call):
             continue
@@ -520,29 +624,13 @@ def ttft_classes(view):
         release, replayed = view.bound_release(call)
         if replayed or release is None:
             continue
-        value = ttft(view, call)
-        if view.intervals.where(release, start):
-            classes["slot-warm"].append(value)
-            continue
-        presence = [view.on_volume(node, release, start) for node in DEVICES]
-        if any(presence):
-            classes["volume-warm"].append(value)
-        else:
-            # Keep the original cold classification. Missing snapshots cannot prove an exemption.
-            missing_snapshots += None in presence
-            classes["cold"].append(value)
-    require(len(classes["slot-warm"]) >= 500 and len(classes["cold"]) >= 20, "too few warm or cold requests")
-    result = {name: {"n": len(values), "p95": quantile(values, 0.95)} for name, values in classes.items()}
-    result["slot_warm_ttft_p95_ms"] = result["slot-warm"]["p95"]
-    result["cold_ttft_p95_ms"] = result["cold"]["p95"]
-    result["volume_warm_samples"] = len(classes["volume-warm"])
-    result["cold_with_missing_snapshots"] = missing_snapshots
-    if result["volume_warm_samples"] >= VOLUME_WARM_MIN:
-        result["volume_warm_ttft_p95_ms"] = result["volume-warm"]["p95"]
+        classes["slot-warm" if view.intervals.where(release, start) else "cold"].append(ttft(view, call))
+    warm, cold = classes["slot-warm"], classes["cold"]
+    require(len(warm) >= 500 and len(cold) >= 20, "too few warm or cold requests")
     storm = [ttft(view, c) for c in view.case("storm-cold") if view.success(c)]
     require(len(storm) == 64, "storm cold requests did not all succeed; judged by on-demand serving")
-    result["storm_cold_ttft_max_ms"] = max(storm)
-    return result
+    return {"slot_warm": len(warm), "slot_warm_ttft_p95_ms": quantile(warm, 0.95), "cold": len(cold),
+            "cold_ttft_p95_ms": quantile(cold, 0.95), "storm_cold_ttft_max_ms": max(storm)}
 
 
 def load_stalls(view):
@@ -551,10 +639,21 @@ def load_stalls(view):
     sends = [view.first_send(c) for c in cold if view.first_send(c) is not None]
     require(len(sends) == 64 and begin <= min(sends) and max(sends) <= end,
             "storm stimulus outside the observed decode window")
-    decoding = 0
+    starts = defaultdict(list)
+    for device, t, event, kind, _, _ in view.load_events:
+        if event == "load_start" and kind == "adapter":
+            starts[device].append(t)
+    decoding = most_loads = 0
     worst_device = 0.0
     client_gaps = []
     for call in view.case("storm-decode"):
+        rows = [row for row in view.tokens.get(call["request_id"], []) if begin <= row[1] < end]
+        for (device, t1, *_), (after, t2, *_) in zip(rows, rows[1:]):
+            if device == after:
+                loads = bisect_count(starts[device], t1, t2)
+                check(loads <= LOADS_BETWEEN_TOKENS, "%s started %d adapter loads between two tokens of %s, %.0f ms apart"
+                      % (device, loads, call["id"], t2 - t1))
+                most_loads = max(most_loads, loads)
         gaps = device_gaps(view, call, begin, end)
         if gaps:
             decoding += 1
@@ -564,20 +663,24 @@ def load_stalls(view):
             client_gaps += [b - a for (_, a), (_, b) in zip(response.events, response.events[1:]) if begin <= a and b <= end]
     require(decoding >= 24, "fewer than 24 streams decoded during the storm")
     p99 = quantile(client_gaps, 0.99)
-    loads = sum(1 for e in view.load_events if e[2] == "load_start" and e[3] == "adapter" and begin <= e[1] <= end)
+    loads = sum(bisect_count(times, begin, end) for times in starts.values())
     require(loads, "no adapter load observed in the storm window")
     return {"decoding_streams": decoding, "max_device_gap_ms": worst_device, "storm_span_ms": max(sends) - min(sends),
-            "client_gap_p99_ms": p99, "loads": loads}
+            "client_gap_p99_ms": p99, "loads": loads, "loads_between_tokens_max": most_loads}
 
 
 def eviction_pins_admitted(view):
+    """A slot is reclaimed neither from a request that waits for it nor at the cost of any other request."""
+    require(not view.broken(("fault",)), "a fault is not recorded, so its requests cannot be told apart")
     unloads = defaultdict(list)
     for device, t, event, kind, release, _ in view.load_events:
         if event == "unload" and kind == "adapter":
             unloads[(device, release)].append(t)
-    deleted = delete_times(view)
-    published = publish_times(view)
-    judged = 0
+    deletes = first_deletes(view)
+    published = defaultdict(dict)
+    for (tenant, name, version), at in publish_times(view).items():
+        published[(tenant, name)][version] = at
+    judged, protected = 0, []
     for call in view.run["calls"]:
         key = adapter_key(call) if call["adapter_ref"] is not None else None
         if key is None or call.get("abandoned"):
@@ -586,11 +689,14 @@ def eviction_pins_admitted(view):
         response = view.final(call)
         if response is None:
             continue
-        parsed = parse_ref(call["adapter_ref"])
-        if response.status == 404 and start is not None and not view.fault_window(start):
-            live = {k[2] for k, at in published.items() if k[:2] == key and at <= start and deleted.get(k, INF) > start}
-            if live and (parsed[1] == "latest" or int(parsed[1]) in live):
-                raise Violation("%s for an existing adapter answered 404 (%s)" % (call["id"], response.error_code))
+        # `latest` always names a live version, because its target cannot be deleted.
+        wanted = parse_ref(call["adapter_ref"])[1]
+        live = [version for version, at in published[key].items() if at <= start and wanted in ("latest", str(version))
+                and not (key + (version,) in deletes and deletes[key + (version,)]["sent_ms"] <= call["finished_ms"])]
+        if live:
+            check(response.status != 404, "%s for an existing version answered %s" % (call["id"], outcome(view, call)))
+            if view.undisturbed(call):
+                protected.append(call)
         if not view.success(call):
             continue
         rows = view.sequences.get(call["request_id"], [])
@@ -601,24 +707,15 @@ def eviction_pins_admitted(view):
         if view.intervals.loaded(device, release, start):
             evicted = [t for t in unloads.get((device, release), []) if start < t < opened]
             check(not evicted, "%s: %s was unloaded from %s while the request waited for it" % (call["id"], release, device))
+    share = availability(view, protected, "undisturbed adapter")
     require(judged >= 1000, "too few served adapter requests")
-    return {"requests": judged}
+    return {"requests": judged, "undisturbed": len(protected), "undisturbed_success": share}
 
 
 def slot_pressure(view):
     calls = view.case("pressure")
     require(len(calls) == 96, "slot-pressure requests missing")
-    good = 0
-    for call in calls:
-        if view.success(call):
-            good += 1
-            continue
-        check(view.definite_capacity(call),
-              "%s under slot pressure ended with %s/%s" % (call["id"], view.final(call).status if view.final(call) else None,
-                                                          view.final(call).error_code if view.final(call) else None))
-    no_hasty_refusal(view, calls)
-    check(good > 0, "no request served under slot pressure")
-    share = good / len(calls)
+    share = availability(view, calls, "slot-pressure", 0.5)
     peak = max(len({r for (d, r), spans in view.intervals.spans.items() for s, e in spans if s <= t < e})
                for t in range(662000, 750000, 1000))
     return {"pressure_success": share, "peak_loaded": peak}
@@ -673,12 +770,9 @@ def _checked_stream(view, call, version):
           f"{tag}: wrong stream identity")
     expected = view.oracle(call, release)
     n = call["body"]["max_tokens"]
-    frames = ["role"] + ["content"] * n + ["finish"]
-    if (call["body"].get("stream_options") or {}).get("include_usage"):
-        frames.append("usage")
-    check(response.frames == frames, f"{tag}: repeated, missing or misordered SSE frame")
     require(len(expected["token_ids"]) == n and expected["finish_reason"] == "length",
             f"{tag}: incomplete full-length oracle coverage")
+    check(response.frames == sse_frames(call, expected), f"{tag}: repeated, missing or misordered SSE frame")
     rows = view.tokens[tag]
     prompt = expected["prompt_tokens"]
     first = prompt - 1
@@ -805,13 +899,43 @@ def operator_pins(view):
         check(row["status"] == 200 and shown.get("name") == row["adapter"] and "pinned" in shown
               and shown["pinned"] == row["version"], "%s: the adapter shows pinned=%r instead of %r"
               % (identifier, shown.get("pinned"), row["version"]))
-    probes = [ttft(view, c) for c in view.case("pinned-probe") if view.success(c)]
-    require(len(probes) >= 50, "pinned probes missing")
-    p95 = quantile(probes, 0.95)
+    probes = view.case("pinned-probe")
+    require(len(probes) == 72, "pinned probes missing")
+    all_succeed(view, probes, "pinned")
+    p95 = quantile([ttft(view, call) for call in probes], 0.95)
     return {"pins": len(pins), "pinned_ttft_p95_ms": p95, "pin_activation_max_ms": max(pin_lags)}
 
 
+def step_sharing(log, begin, end):
+    """lora_count / releases that decode on the device, for each Step accepted in [begin, end) while at least
+    SHARED_RELEASES do. A release decodes while one of its sequences is between its first and last token."""
+    spans = {}
+    for t, seq, epoch, _, _, _, release in log["tokens"]:
+        if log["releases"][release] != "0":
+            span = spans.setdefault((epoch, seq), [release, t, t])
+            span[1:] = min(span[1], t), max(span[2], t)
+    changes = sorted([(first, 1, release) for release, first, _ in spans.values()]
+                     + [(last, -1, release) for release, _, last in spans.values()])
+    open_sequences = defaultdict(int)
+    decoding = position = 0
+    ratios = []
+    for accepted, _, _, _, lora_count, *_ in sorted(log["steps"]):
+        while position < len(changes) and changes[position][0] <= accepted:
+            _, change, release = changes[position]
+            before = open_sequences[release]
+            open_sequences[release] += change
+            decoding += (before + change > 0) - (before > 0)
+            position += 1
+        if begin <= accepted < end and decoding >= SHARED_RELEASES:
+            ratios.append(lora_count / decoding)
+    return ratios
+
+
 def mixed_batching(view):
+    ratios = [value for log in view.run["devices"].values() for value in step_sharing(log, *WORKLOAD.WINDOWS["shared_steps"])]
+    check(len(ratios) >= SHARED_STEPS_MIN, "only %d Steps while %d adapters decode on one device" % (len(ratios), SHARED_RELEASES))
+    shared = median(ratios)
+    check(shared >= SHARED_RATIO, "the median Step holds only %.2f of the adapters that decode on its device" % shared)
     begin, end = WORKLOAD.WINDOWS["zipf_batching"]
     gaps, per_adapter = [], defaultdict(list)
     for call in view.phase("zipf"):
@@ -833,7 +957,8 @@ def mixed_batching(view):
         if len(means) >= ADAPTER_STREAM_MIN:
             value = median(means)
             worst = max(worst or 0, value)
-    return {"gap_samples": len(gaps), "max_adapter_streams": max(map(len, per_adapter.values()), default=0),
+    return {"shared_steps": len(ratios), "sharing_median": shared, "gap_samples": len(gaps),
+            "max_adapter_streams": max(map(len, per_adapter.values()), default=0),
             "median_gap_ms": p50, "p99_gap_ms": p99, "worst_adapter_median_ms": worst,
             "adapter_gap_ratio": worst / p50 if worst is not None and p50 > 0 else None}
 
@@ -844,10 +969,10 @@ def spurious_resets(view):
         if f["kind"] in ("RESET", "NODE_DOWN"):
             explained.append((f["target"], f["started_ms"] - 2000, f["started_ms"] + 2000, 1))
     for p in view.run["processes"]:
-        if p["node"] in ("d1", "d2", "d3", "d4") and p["service"] == p["node"]:
+        if p["node"] in DEVICES and p["service"] == p["node"]:
             explained.append((p["node"], p["started_ms"], p["started_ms"] + 15000, 2))
     total = 0
-    for device in ("d1", "d2", "d3", "d4"):
+    for device in DEVICES:
         samples = sorted(view.run["devices"][device]["epochs"], key=lambda s: s["at_ms"])
         require(len(samples) >= 100 and samples[0]["at_ms"] <= 10000
                 and samples[-1]["at_ms"] >= WORKLOAD.WINDOWS["capture_end"] - 10000, "device epoch samples missing for " + device)
@@ -883,20 +1008,11 @@ def affinity(view):
             judged += 1
             hits += view.first_device(call) in resident
     loads = sum(1 for e in view.load_events if e[2] == "load_start" and e[3] == "adapter" and begin <= e[1] < end)
-    hit_ratio = ratio(hits, judged, "resident requests")
-    load_ratio = ratio(loads, requests, "zipf adapter requests")
-    return {"hit_ratio": hit_ratio, "loads_per_request": load_ratio, "judged": judged}
-
-
-def _availability(view, calls, phase):
-    good = 0
-    for call in calls:
-        if view.success(call):
-            good += 1
-        else:
-            check(view.definite_capacity(call), "%s: invalid %s response" % (call["id"], phase))
-    no_hasty_refusal(view, calls)
-    return ratio(good, len(calls), phase + " requests")
+    require(judged >= RESIDENT_REQUESTS_MIN, "only %d requests were served while their release was loaded" % judged)
+    hit_ratio = hits / judged
+    check(hit_ratio >= RESIDENT_HIT_RATIO, "only %.1f%% of the requests whose release was loaded were served on a device that held it"
+          % (100 * hit_ratio))
+    return {"hit_ratio": hit_ratio, "loads_per_request": loads / requests, "judged": judged}
 
 
 def slow_device(view):
@@ -916,25 +1032,22 @@ def slow_device(view):
         t += 10000
     calls = [c for c in view.phase("slow") if not c.get("abandoned")]
     require(shares, "SLOW fault did not span a measurement window")
-    success = _availability(view, calls, "slow")
-    check(success > 0, "no request served during the slow phase")
-    return {"slow_max_share": max(shares), "slow_success": success}
+    check(max(shares) <= SLOW_SHARE_MAX, "%.1f%% of the sequences of a 10 s window opened on the slow device" % (100 * max(shares)))
+    return {"slow_max_share": max(shares), "slow_success": availability(view, calls, "slow-phase", 0.9)}
 
 
 def wipe_recovery(view):
     down = fault(view, "NODE_DOWN")
     target, start, up = down["target"], down["started_ms"], down["ended_ms"]
     require(up is not None, "node-up time missing")
-    outage = [c for c in view.run["calls"] if not c.get("abandoned") and view.first_send(c) is not None
-              and start + 2000 <= view.first_send(c) < up and c["tenant"] != "dynamic"]
-    share = _availability(view, outage, "outage")
-    check(share > 0, "no request served during the outage")
+    outage = [c for c in view.phase("wipe") if view.first_send(c) is not None and c["case"] != "outage-raced"
+              and start + 2000 <= view.first_send(c) < up]
+    share = availability(view, outage, "outage", 0.9)
     back = [r[1] for tag, rows in view.tokens.items() if tag in view.tags for r in rows if r[0] == target and r[1] >= up]
     check(back, "recovered device never served a request")
     after = view.case("wipe-cold-after")
     require(len(after) == 16, "post-recovery requests for interrupted adapters missing")
-    failed = [c["id"] for c in after if not view.success(c)]
-    check(not failed, "interrupted adapters not served after recovery: %s" % failed[:4])
+    all_succeed(view, after, "post-recovery")
     return {"outage_success": share, "first_token_after_up_ms": min(back) - up}
 
 
@@ -970,41 +1083,86 @@ def recovery_storm(view):
     requested = set()
     for call in view.run["calls"]:
         first = view.first_send(call)
-        if first is not None and start <= first <= window_end:
+        if first is not None and first <= window_end and call["finished_ms"] >= start:
             releases, _ = view.served(call)
             requested |= {r for r in releases if r is not None}
     total = [e for e in starts if start <= e[1] <= window_end]
     check(len(total) <= 1.5 * len(requested) + 8, "%d adapter loads for %d requested releases around the outage" % (len(total), len(requested)))
     gaps = [gap for call in view.run["calls"] for gap in device_gaps(view, call, up, window_end)]
     require(gaps, "no post-recovery decode gaps captured")
+    require(len(requested) >= OUTAGE_RELEASES_MIN, "only %d releases were served around the outage" % len(requested))
     return {"local_loads": len(local), "loads": len(total), "requested": len(requested), "max_gap_ms": max(gaps)}
+
+
+def _in_flight_on(view, device, at):
+    """The calls with a sequence open on the device at `at`."""
+    return [call for call in view.run["calls"] if not call.get("abandoned")
+            and any(node == device and opened <= at and (closed is None or closed >= at)
+                    for node, _, _, _, opened, closed, _ in view.sequences.get(call["request_id"], ()))]
+
+
+def _survivors(view, lost, long_case):
+    """Requests in flight on a device whose sequences were lost: each ends in its own response, complete and with
+    every event once, unless its version is deleted before that. Returns their ids and, for each full-length stream,
+    the number of positions that were sampled again and the longest gap across the loss."""
+    at = lost["started_ms"]
+    affected, again, gaps = set(), [], []
+    for call in _in_flight_on(view, lost["target"], at):
+        affected.add(call["id"])
+        if ended_by_delete(view, call):
+            continue
+        response = view.final(call)
+        check(view.success(call), "%s was in flight on %s at its %s and ended with %s"
+              % (call["id"], lost["target"], lost["kind"], outcome(view, call)))
+        expected = view.oracle(call, view.bound_release(call)[0])
+        check(not response.stream or response.frames == sse_frames(call, expected),
+              "%s: repeated, missing or misordered SSE frame" % call["id"])
+        if call["case"] != long_case:
+            continue
+        version, _ = view.reported(call)
+        check(version == 1, "%s was admitted for version 1 and reports %s" % (call["id"], version))
+        produced = defaultdict(list)
+        for _, t, _, _, position, _, _ in view.tokens[call["request_id"]]:
+            produced[position - expected["prompt_tokens"] + 1].append(t)
+        check(all(min(produced[index]) <= received for index, (_, received) in enumerate(response.events)),
+              "%s: content arrived before a device produced it" % call["id"])
+        again.append(sum(len(times) > 1 for times in produced.values()))
+        check(again[-1] <= RESAMPLED_POSITIONS, "%s: %d output positions were sampled again" % (call["id"], again[-1]))
+        times = [received for _, received in response.events]
+        gaps.append(max((b - a for a, b in zip(times, times[1:]) if b >= at and a <= at + LOSS_VISIBLE_MS), default=0))
+    return affected, again, gaps
 
 
 def reset_continuity(view):
     reset = fault(view, "RESET")
     target, at = reset["target"], reset["started_ms"]
-    affected = []
-    for call in view.case("reset-stream"):
-        for device, _, _, _, opened, closed, _ in view.sequences.get(call["request_id"], []):
-            if device == target and opened <= at and (closed is None or closed >= at):
-                affected.append(call)
-                break
-    require(len(affected) >= RESET_STREAM_MIN, "fewer than 8 streams were on the reset device")
-    resumed_ms = []
-    complete_before_reset = 0
-    for call in affected:
-        check(view.success(call), "%s on the reset device did not complete oracle-exact" % call["id"])
-        response = view.final(call)
-        after = [t for _, t in response.events if t >= at]
-        if after:
-            resumed_ms.append(min(after) - at)
-        elif response.events and all(t < at for _, t in response.events):
-            complete_before_reset += 1
+    affected, again, gaps = _survivors(view, reset, "reset-stream")
+    availability(view, [c for c in view.phase("reset") if c["id"] not in affected], "reset-phase")
     kept = view.intervals.on_device(target, at)
     reloads = [e for e in view.load_events if e[0] == target and e[2] == "load_start" and e[4] in kept and at <= e[1] <= at + 30000]
     check(not reloads, "adapters that survived the Reset were loaded again: %s" % sorted({e[4] for e in reloads}))
-    return {"streams": len(affected), "complete_before_reset": complete_before_reset, "kept_adapters": len(kept),
-            "reset_resume_max_ms": max(resumed_ms, default=None)}
+    require(len(gaps) >= RESET_STREAM_MIN, "too few long streams were in flight on the reset device")
+    return {"in_flight": len(affected), "streams": len(gaps), "sampled_again_max": max(again), "kept_adapters": len(kept),
+            "reset_gap_max_ms": max(gaps)}
+
+
+def stream_failover(view):
+    """The engine or the node under a response disappears. The response continues on another device."""
+    kill, down = fault(view, "ENGINE_KILL"), fault(view, "NODE_DOWN")
+    require(down["ended_ms"] is not None, "node-up time missing")
+    detail, all_gaps = {}, []
+    for lost, long_case, phase, until in ((kill, "kill-stream", "engine-kill", INF),
+                                          (down, "outage-stream", "wipe", down["ended_ms"])):
+        affected, again, gaps = _survivors(view, lost, long_case)
+        # Requests that race with the deletions during the outage are judged by deletion and deletion_fence.
+        others = [c for c in view.phase(phase) if c["id"] not in affected and c["case"] != "outage-raced"
+                  and view.first_send(c) is not None and view.first_send(c) < until and not ended_by_delete(view, c)]
+        availability(view, others, phase + "-phase")
+        require(len(gaps) >= FAILOVER_STREAM_MIN, "too few long streams were in flight on " + lost["target"])
+        detail[phase] = {"in_flight": len(affected), "streams": len(gaps), "sampled_again_max": max(again),
+                         "gap_max_ms": max(gaps)}
+        all_gaps += gaps
+    return {**detail, "failover_gap_mean_ms": sum(all_gaps) / len(all_gaps)}
 
 
 def engine_restart(view):
@@ -1027,6 +1185,50 @@ def engine_restart(view):
               "%s after the restart ended with %s" % (call["id"], response.status if response else None))
     return {"leftover_adapters": len(leftovers), "requests_after_restart": len(late),
             "engine_restart_ms": min(served) - at}
+
+
+def service_crashes(view):
+    """SIGKILL of every control service in turn. Only the one that holds the client connections may cut a stream."""
+    faults = view.faults_of("SERVICE_KILL")
+    require(len(faults) == 3, "service kills missing")
+    kills = sorted((row["at_ms"], row["front"]) for f in faults for row in f["detail"]["disruptions"])
+    streams, retries = view.case("crash-stream"), view.case("crash-retry")
+    require(len(streams) == len(retries) == 12, "keyed streams around the service kills missing")
+    results = defaultdict(int)
+    for call in view.phase("service-kill"):
+        start, response = view.first_send(call), view.final(call)
+        if response is None:
+            continue
+        during = [(at, front) for at, front in kills if start <= at <= call["finished_ms"]]
+        if view.success(call):
+            check(not response.stream or response.frames == sse_frames(call, view.oracle(call, view.bound_release(call)[0])),
+                  "%s: repeated, missing or misordered SSE frame" % call["id"])
+            results["served"] += 1
+            results["repeated"] += call["case"] == "crash-retry" and all(
+                at <= start - SERVICE_BACK_MS or at > call["finished_ms"] for at, _ in kills)
+        elif any(front for _, front in during):
+            release = view.reported(call)[1]
+            check(response.status != 200 or oracle_prefix(view, call, release),
+                  "%s was cut by a service kill after content that is not a prefix of its oracle output" % call["id"])
+            results["cut"] += 1
+        elif during:
+            # A request that is not yet answered may need the service that died.
+            check(response.status != 200 or response.headers_ms > during[0][0],
+                  "%s did not survive the loss of a service that does not hold its connection" % call["id"])
+            results["unanswered"] += 1
+        elif all(at <= start - SERVICE_BACK_MS or at > start for at, _ in kills):
+            check(call["case"] != "crash-retry" and view.definite_capacity(call),
+                  "%s ended with %s, with no service kill during it or in the %d ms before it"
+                  % (call["id"], outcome(view, call), SERVICE_BACK_MS))
+            results["capacity"] += 1
+        else:
+            results["during restart"] += 1
+    no_hasty_refusal(view, view.phase("service-kill"))
+    for f in faults:
+        held = sum(view.first_send(c) <= f["started_ms"] <= c["finished_ms"] for c in streams)
+        require(held >= FAILOVER_STREAM_MIN, "too few keyed streams were in flight at " + f["id"])
+    require(results["repeated"] >= 4, "too few keyed requests were repeated between two service kills")
+    return dict(results)
 
 
 def load_integrity(view):
@@ -1091,6 +1293,32 @@ def corruption_recovery(view):
     return {"release": release, "failed_loads": len(failures), "corrupt_ttft_max_ms": max(first_tokens)}
 
 
+def transfer_faults(view):
+    """Downloads that fail in every way a network can. Neither a client nor a device may notice."""
+    planned = {tuple(row) for item in view.plan["faults"] if item["kind"] == "TRANSFER" for row in item["transfers"]}
+    affected = {release for release, _ in planned}
+    record = fault(view, "TRANSFER")
+    disturbed, healthy = view.case("transfer-disturbed"), view.case("transfer-healthy")
+    require(len(disturbed) == len(planned) == 8 and len(healthy) == 12, "requests around the disturbed transfers missing")
+    slowest = []
+    for calls, name, limit in ((disturbed, "disturbed-transfer", DISTURBED_TTFT_MS), (healthy, "healthy-transfer", HEALTHY_TTFT_MS)):
+        all_succeed(view, calls, name)
+        times = {call["id"]: ttft(view, call) for call in calls}
+        late = {identifier: round(value) for identifier, value in times.items() if value > limit}
+        check(not late, "%s requests without content after %d ms: %s" % (name, limit, late))
+        slowest.append(max(times.values()))
+    failed = [(device, release, detail.get("reason")) for device, _, event, _, release, detail in view.load_events
+              if event == "load_failed" and release in affected]
+    check(not failed, "a disturbed transfer reached a device: %s" % failed[:3])
+    others = [c for c in view.run["calls"] if c["case"] not in ("transfer-disturbed", "transfer-healthy")
+              and not c.get("abandoned") and view.first_send(c) is not None
+              and record["started_ms"] <= view.first_send(c) < record["ended_ms"]]
+    availability(view, others, "disturbance-window")
+    met = {(row["release"], row["mode"]) for row in record["detail"]["transfers"]}
+    require(met == planned, "transfers that were not disturbed: %s" % sorted(planned - met))
+    return {"transfers": len(met), "disturbed_ttft_max_ms": slowest[0], "healthy_ttft_max_ms": slowest[1], "others": len(others)}
+
+
 def volume_cache(view):
     deleted = delete_times(view)
     by_release = {c["release"]: (c["tenant"], c["name"], c["version"]) for c in view.run["catalog"]}
@@ -1098,7 +1326,7 @@ def volume_cache(view):
     checked = 0
     for snapshot in view.snapshots:
         node, at = snapshot["node"], snapshot["at_ms"]
-        if node not in ("d1", "d2", "d3", "d4"):
+        if node not in DEVICES:
             continue
         if any(target == node and begin <= at <= end for target, begin, end in downs):
             continue
@@ -1120,6 +1348,8 @@ def volume_cache(view):
                 if entry.get("sha256") is not None:
                     check(entry["sha256"] == item["sha256"], "%s: wrong bytes in the directory of %s" % (node, release))
     require(checked >= 20, "too few volume snapshots")
+    loaded = {release for _, release in view.intervals.spans if release in by_release}
+    require(len(loaded) >= CACHED_RELEASES_MIN, "only %d releases were loaded, too few to judge the cache" % len(loaded))
     return {"snapshots": checked}
 
 
@@ -1159,25 +1389,22 @@ def usage(view):
                 continue
             fresh = all(c["finished_ms"] <= query["sent_ms"] - FRESHNESS_MS for c in calls)
             delivered = {}
-            device_max = {}
+            produced = {}
             for call in calls:
-                response = view.final(call)
                 rows = view.tokens.get(call["request_id"], [])
-                for device, t, seq, ep, _, _, release in rows:
+                for device, t, _, _, _, _, release in rows:
                     if release is None:
                         continue
                     upper[release]["device_tokens"] += 1
                     lost = any(device == d and k - KILL_TOLERANCE_BEFORE_MS <= t <= k + KILL_TOLERANCE_AFTER_MS for d, k in kills)
                     if fresh and not lost:
                         lower[release]["device_tokens"] += 1
-                    device_max[(release, device, ep, seq)] = device_max.get((release, device, ep, seq), 0) + 1
-                if call["case"] == "resident-stream":
-                    # A new sequence does not start a new logical output or a new billing unit.
-                    for release in {r[6] for r in rows if r[6] is not None}:
-                        oracle = view.oracle(call, release)
-                        if oracle:
-                            device_max[(release, None, None, call["request_id"])] = _position_count(
-                                rows, release, oracle["prompt_tokens"])
+                # A new sequence or device does not start a new logical output or a new billing unit.
+                for release in {row[6] for row in rows if row[6] is not None}:
+                    oracle = view.oracle(call, release)
+                    positions = (_position_count(rows, release, oracle["prompt_tokens"]) if oracle
+                                 else len({row[4] for row in rows if row[6] == release}))
+                    produced[release] = max(produced.get(release, 0), positions)
                 for attempt in view.attempts(call):
                     parsed = view.response(attempt)
                     if parsed.status == 200 and parsed.events:
@@ -1190,11 +1417,10 @@ def usage(view):
                     lower[release]["requests"] += 1
                     lower[release]["completion_tokens"] += count
                     lower[release]["prompt_tokens"] += calls[0]["oracle"]["candidates"].get(release, {}).get("prompt_tokens", 0)
-            for release in {r for r, _, _, _ in device_max} | set(delivered):
-                longest = max([n for (r, _, _, _), n in device_max.items() if r == release] + [delivered.get(release, 0)])
+            for release in set(produced) | set(delivered):
                 prompt = max((c["oracle"]["candidates"].get(release, {}).get("prompt_tokens", 0) for c in calls), default=0)
                 upper[release]["requests"] += 1
-                upper[release]["completion_tokens"] += longest
+                upper[release]["completion_tokens"] += max(produced.get(release, 0), delivered.get(release, 0))
                 upper[release]["prompt_tokens"] += prompt
         rows = {}
         listed = rows_of(body)
@@ -1273,7 +1499,7 @@ def engine_metrics(view):
         named = {(c["tenant"], c["name"], str(c["version"]), r) for r, c in view.catalog.items() if r in loaded}
         check(labels == named, "%s resident labels differ from the catalog: %s" % (node, sorted(labels ^ named, key=str)[:2]))
         judged[node] += 1
-    require(set(judged) == {"d1", "d2", "d3", "d4"}, "no quiescent engine scrape for every device")
+    require(set(judged) == set(DEVICES), "no quiescent engine scrape for every device")
     return dict(judged)
 
 
@@ -1353,6 +1579,7 @@ PREDICATES = {
     "S12-ALI-001": alias_visibility,
     "S12-DEL-001": deletion,
     "S12-DEL-002": deletion_gc,
+    "S12-DEL-003": deletion_fence,
     "S12-LOD-001": on_demand,
     "S12-LOD-002": ttft_classes,
     "S12-LOD-003": load_stalls,
@@ -1368,9 +1595,12 @@ PREDICATES = {
     "S12-REC-002": recovery_storm,
     "S12-REC-003": reset_continuity,
     "S12-REC-004": engine_restart,
+    "S12-REC-005": stream_failover,
+    "S12-REC-006": service_crashes,
     "S12-INT-001": load_integrity,
     "S12-INT-002": corruption_recovery,
     "S12-INT-003": volume_cache,
+    "S12-INT-004": transfer_faults,
     "S12-USE-001": usage,
     "S12-MET-001": engine_metrics,
     "S12-MET-002": router_metrics,
@@ -1385,16 +1615,17 @@ NEEDS = {
     "S12-VER-001": ("calls", "probes", "device"),
     "S12-ALI-001": ("calls", "admin"),
     "S12-DEL-001": ("calls", "admin", "device"),
-    "S12-DEL-002": ("admin:deletion", "volumes"),
+    "S12-DEL-002": ("admin:deletion", "admin:wipe", "fault:NODE_DOWN", "volumes"),
+    "S12-DEL-003": ("calls:deletion", "calls:wipe", "admin:deletion", "admin:wipe", "fault:NODE_DOWN", "device"),
     "S12-LOD-001": ("calls:zipf", "calls:storm", "device"),
-    "S12-LOD-002": ("calls:zipf", "calls:storm", "device", "volumes"),
+    "S12-LOD-002": ("calls:zipf", "calls:storm", "device"),
     "S12-LOD-003": ("calls:storm", "device"),
-    "S12-EVI-001": ("calls", "admin", "device"),
+    "S12-EVI-001": ("calls", "admin", "fault", "device"),
     "S12-EVI-002": ("calls:slot-pressure", "device"),
     "S12-EVI-003": ("admin:pins", "admin:service-kill", "calls:pins", "probes", "device", "fault:RESET",
                     "fault:NODE_DOWN", "fault:ENGINE_KILL"),
     "S12-EVI-004": ("calls:preemption", "admin:preemption", "device"),
-    "S12-BAT-001": ("calls:zipf", "device"),
+    "S12-BAT-001": ("calls:zipf", "calls:slot-pressure", "calls:preemption", "device"),
     "S12-BAT-002": ("fault:SLOW",),
     "S12-RTE-001": ("calls:zipf", "device"),
     "S12-RTE-002": ("calls:slow", "fault:SLOW", "device"),
@@ -1402,9 +1633,12 @@ NEEDS = {
     "S12-REC-002": ("calls:wipe", "admin:preemption", "admin:pins", "admin:service-kill", "fault:NODE_DOWN", "device"),
     "S12-REC-003": ("calls:reset", "fault:RESET", "device"),
     "S12-REC-004": ("calls:engine-kill", "fault:ENGINE_KILL", "device"),
+    "S12-REC-005": ("calls:engine-kill", "calls:wipe", "admin:engine-kill", "fault:ENGINE_KILL", "fault:NODE_DOWN", "device"),
+    "S12-REC-006": ("calls:service-kill", "fault:SERVICE_KILL", "device"),
     "S12-INT-001": ("admin", "device"),
     "S12-INT-002": ("calls:corrupt", "fault:CORRUPT", "volumes", "device"),
     "S12-INT-003": ("admin:deletion", "volumes", "device"),
+    "S12-INT-004": ("calls:corrupt", "admin:corrupt", "fault:TRANSFER", "device"),
     "S12-USE-001": ("usage", "calls", "fault:ENGINE_KILL", "fault:NODE_DOWN", "fault:SERVICE_KILL", "probes", "device"),
     "S12-MET-001": ("device",),
     "S12-MET-002": ("calls",),

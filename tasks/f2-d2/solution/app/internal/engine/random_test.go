@@ -15,9 +15,9 @@ import (
 )
 
 // Random traffic against the fake device with cancels at random moments and injected device faults. The engine checks its own
-// invariants at the start of every round (a violation panics); the test checks what clients see: a job that was neither cancelled
-// nor hit by a fault gets exactly the output of the flat reference, every other job gets a correct beginning of it, and in the end
-// nothing leaks on the device.
+// invariants at the start of every round (a violation panics); the test checks what clients see: a job that was not cancelled gets
+// exactly the output of the flat reference, whatever happened to the device, a cancelled job gets a correct beginning of it, and in
+// the end nothing leaks on the device.
 func TestRandomTraffic(t *testing.T) {
 	for seed := int64(1); seed <= 6; seed++ {
 		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) { randomTraffic(t, seed) })
@@ -90,7 +90,6 @@ func randomTraffic(t *testing.T, seed int64) {
 	}()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	faultsDone := 0
 	for i, r := range recs {
 		wg.Add(1)
 		delay := time.Duration(rng.Intn(60)) * time.Millisecond
@@ -133,7 +132,6 @@ func randomTraffic(t *testing.T, seed int64) {
 	for k := 0; k < faults; k++ {
 		time.Sleep(time.Duration(10+rng.Intn(30)) * time.Millisecond)
 		v.dev.FaultNow()
-		faultsDone++
 	}
 	wg.Wait()
 	close(stopFlush)
@@ -142,7 +140,6 @@ func randomTraffic(t *testing.T, seed int64) {
 		return
 	}
 
-	failed := 0
 	for _, r := range recs {
 		mu.Lock()
 		cancelled := r.cancelled
@@ -172,15 +169,12 @@ func randomTraffic(t *testing.T, seed int64) {
 				t.Fatalf("job %s (a tag the device refuses): %+v", r.j.Tag, r.evs)
 			}
 		case errEv != nil:
-			failed++
-			if faultsDone == 0 {
-				t.Fatalf("job %s failed without a fault", r.j.Tag)
-			}
+			t.Fatalf("job %s failed after %d events", r.j.Tag, len(toks))
 		case cancelled:
 			// complete or cut short: both fine
 		default:
 			if len(toks) != len(want) {
-				t.Fatalf("job %s: %d events, want %d (neither cancelled nor hit by a fault)", r.j.Tag, len(toks), len(want))
+				t.Fatalf("job %s: %d events, want %d", r.j.Tag, len(toks), len(want))
 			}
 		}
 	}
@@ -199,7 +193,7 @@ func randomTraffic(t *testing.T, seed int64) {
 	if v.obs.qdepth.Load() != 0 || v.obs.kv.Load() != 0 {
 		t.Fatalf("queue depth %d, kv blocks used %d", v.obs.qdepth.Load(), v.obs.kv.Load())
 	}
-	t.Logf("seed %d: %d jobs, %d failed by a fault, %d Resets, %d Steps", seed, n, failed, v.dev.resetCount(), v.dev.countOf("Step"))
+	t.Logf("seed %d: %d jobs, %d Resets, %d Steps", seed, n, v.dev.resetCount(), v.dev.countOf("Step"))
 }
 
 // The invariant checker itself: a consistent state passes, and each kind of corruption is found.
@@ -231,6 +225,7 @@ func TestInvariantCheckerFindsCorruption(t *testing.T) {
 		"queue depth":                    func(e *Engine) { e.queueDepth = 2 },
 		"queued job not marked":          func(e *Engine) { e.queue[0].queued = false },
 		"cancelled job in the queue":     func(e *Engine) { e.queue[0].cancelled.Store(true) },
+		"queued job with a sequence":     func(e *Engine) { e.queue[0].seq = 8 },
 		"byID has a stranger":            func(e *Engine) { e.byID[9] = &req{id: 9} },
 		"batch job missing from byID":    func(e *Engine) { delete(e.byID, 1) },
 		"job in queue and batch":         func(e *Engine) { e.queue = append(e.queue, e.batch[0]); e.queueDepth++ },

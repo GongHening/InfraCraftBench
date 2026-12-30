@@ -22,6 +22,7 @@ from cluster import Cluster, roles
 from common import NS, Incomplete, InfraError, Violation
 from evidence import Evidence
 import faults
+import isolation
 import load
 import operations
 from quality import frozen_devices
@@ -176,7 +177,7 @@ exit 3
         frozen = [ref(p,self.root) for p in collector.snapshot()]
         self.assertEqual(collector.record(payload,"application/json",2), 200)
         def evidence():
-            return Evidence(self.root,dict(format="x2-evidence-v1",environment={}),None,None,None,None)
+            return Evidence(self.root)
         for item in frozen:
             self.assertEqual([r["received_ns"] for r in evidence().jsonl(item)], [1])
             (self.root/item["path"]).write_text("tampered")
@@ -242,7 +243,7 @@ class Requirements(unittest.TestCase):
 
     def test_topology_report(self):
         plan, report = self.topology()
-        self.assertEqual(set(faults.check_report(report, plan).values()), {"serving"})
+        self.assertEqual(set(isolation.check_report(report, plan).values()), {"serving"})
         for change in (lambda r:r["appliers"].clear(), lambda r:r["appliers"][0].update(worker="w1"),
                        lambda r:r["appliers"][0].update(pod="indexer-0"), lambda r:r["shards"].pop(),
                        lambda r:r["shards"][0]["replicas"][0].update(worker="w6"),
@@ -250,9 +251,9 @@ class Requirements(unittest.TestCase):
             _, broken = self.topology()
             change(broken)
             with self.assertRaises(Violation):
-                faults.check_report(broken, plan)
+                isolation.check_report(broken, plan)
 
-    @patch("faults.time")
+    @patch("isolation.time")
     def test_topology_follows_an_isolation(self, clock):
         now = [0]
         clock.monotonic.side_effect = lambda:now[0]
@@ -264,13 +265,13 @@ class Requirements(unittest.TestCase):
             return report
         work = Mock(cluster=SimpleNamespace(plan=plan), admin=admin, ok=lambda value,_:value)
         self.detected = 5
-        self.assertEqual(faults.follow_topology(work, ["shard-0-0"]), 5)
+        self.assertEqual(isolation.follow_topology(work, ["shard-0-0"]), 5)
         now[0], self.detected = 0, 1000
         with self.assertRaisesRegex(Violation, "30 s after the change"):
-            faults.follow_topology(work, ["shard-0-0"])
+            isolation.follow_topology(work, ["shard-0-0"])
 
     def test_deploy_commands_without_a_cluster(self):
-        config = json.loads((HERE/"grading/plan.json").read_text())["config"]
+        config = json.loads((HERE/"grading/config.json").read_text())
         source = self.root / "source"
         for part in ("environment/app/deploy.sh", "solution/app/deploy.sh", "claims success"):
             subprocess.run(["rm","-rf",source],check=True)
@@ -357,13 +358,13 @@ class Requirements(unittest.TestCase):
             operations.settle_rebuild(work, operations.request_rebuild(work))
             starts = [SimpleNamespace(purpose=p, kind="admin", id=str(i)) for i,p in enumerate(calls)]
             polls = iter(states)
-            exchanges = {op.id:SimpleNamespace(start=i, end=i, status=202, ok=True,
-                                               obj=lambda state=next(polls) if op.purpose == "rebuild:poll" else None:{"state":state})
+            bodies = [{"state":next(polls)} if purpose == "rebuild:poll" else {"operation_id":"i"} for purpose in calls]
+            exchanges = {op.id:SimpleNamespace(start=i, end=i, status=202, ok=True, obj=lambda body=bodies[i]:body)
                          for i,op in enumerate(starts)}
             return operations.pred._rebuild_switch(SimpleNamespace(ops={op.id:op for op in starts}, attempts=lambda op:[exchanges[op.id]]))
         self.assertEqual(run("RUNNING","SWITCHED"), (0, 2))
         self.assertEqual(run("RUNNING","FAILED","RUNNING","SWITCHED"), (0, 5))
-        with self.assertRaises((Violation, Incomplete)):
+        with self.assertRaises(Violation):
             run("FAILED","FAILED")
 
     def test_bucket_inspection(self):
@@ -447,7 +448,7 @@ class Isolation(unittest.TestCase):
 
     def test_every_deployed_check_belongs_to_a_phase(self):
         declared = json.loads((HERE/"grading/checks.json").read_text())
-        owned = {"X2-"+check for _,checks,_ in self.run["phases"](None,None) for check in checks}
+        owned = {"X2-"+check for _,checks,_ in self.run["phases"](None,None,None) for check in checks}
         self.assertEqual(owned, {c["id"] for c in declared if c["case"] not in ("local","sdk")})
 
     def test_broken_phase_loses_only_its_unfinished_checks(self):

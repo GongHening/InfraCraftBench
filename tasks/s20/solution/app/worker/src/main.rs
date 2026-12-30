@@ -206,8 +206,8 @@ fn revision_plan(worker: &Worker, base: &Plan, requested: &str) -> Result<Option
     if requested.len() != 64 || !requested.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
         return Ok(None);
     }
-    // One initializer, shared by the heartbeat and the first B request. A
-    // fetches never take this lock or wait on the revision's I/O.
+    // B is loaded once, after a heartbeat or for the first request that needs
+    // it. Requests for A neither take this lock nor wait for B's files.
     let mut slot = worker.revision.lock().unwrap();
     if slot.is_none() && Path::new(REVISION_ROOT).join("dataset.json").is_file() {
         *slot = load_plan(worker, Some((base, requested)))?;
@@ -223,25 +223,37 @@ fn capacity() -> Option<f64> {
     Some(quota / period)
 }
 
+/// Loads what the coordinator offers in the answer to a heartbeat: plan A, and B once it is published.
+fn prepare(worker: &Worker, answer: &[u8]) {
+    let Some(offer) = std::str::from_utf8(answer).ok().and_then(|text| json::parse(text).ok()) else { return };
+    let current = worker.plan.read().unwrap().clone();
+    let base = match current {
+        Some(plan) => plan,
+        None => {
+            if offer.get("plan_id").is_none() { return; } // still being built
+            let Ok(Some(plan)) = load_plan(worker, None) else { return };
+            *worker.plan.write().unwrap() = Some(Arc::clone(&plan));
+            plan
+        }
+    };
+    if let Ok(id) = field(&offer, "revision_plan_id") {
+        let _ = revision_plan(worker, &base, id); // The next heartbeat repeats what failed.
+    }
+}
+
+/// Sends a heartbeat every second, and more often until the worker has a plan to serve.
 fn register(worker: Arc<Worker>) {
+    let mut loading: Option<thread::JoinHandle<()>> = None;
     loop {
         let body = format!(
             "{{\"id\":{},\"addr\":{},\"vocab_sha256\":{},\"normalization\":\"WNF-1\",\"manifest\":{},\"capacity\":{}}}",
             json::quote(&worker.node), json::quote(&worker.advertise), json::quote(&worker.vocab_digest),
             json::quote(&worker.manifest_digest), capacity().unwrap_or(1.0));
         match http::call(&worker.coord, "POST", "/v1/workers/register", &body, Duration::from_secs(2)) {
-            Ok((200, response)) => {
-                if worker.plan.read().unwrap().is_none() {
-                    if let Ok(Some(plan)) = load_plan(&worker, None) {
-                        *worker.plan.write().unwrap() = Some(plan);
-                    }
-                }
-                let base = worker.plan.read().unwrap().clone();
-                if let (Some(base), Ok(reply)) = (base, json::parse(std::str::from_utf8(&response).unwrap_or(""))) {
-                    if let Ok(id) = field(&reply, "revision_plan_id") {
-                        let _ = revision_plan(&worker, &base, id);
-                    }
-                }
+            // Packing a plan can take longer than the coordinator waits for a heartbeat.
+            Ok((200, answer)) if loading.as_ref().map_or(true, |job| job.is_finished()) => {
+                let worker = Arc::clone(&worker);
+                loading = Some(thread::spawn(move || prepare(&worker, &answer)));
             }
             Ok((409, _)) => {
                 *worker.plan.write().unwrap() = None;
@@ -249,7 +261,8 @@ fn register(worker: Arc<Worker>) {
             }
             _ => {}
         }
-        thread::sleep(Duration::from_secs(1));
+        let ready = worker.plan.read().unwrap().is_some();
+        thread::sleep(Duration::from_millis(if ready { 1000 } else { 250 }));
     }
 }
 

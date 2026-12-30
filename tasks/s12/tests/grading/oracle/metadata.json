@@ -38,14 +38,15 @@
       96
     ]
   },
-  "status": "authored values; not calibrated",
   "plan": "juniper-v2",
   "preemption": {
     "start_ms": 700000,
     "end_ms": 750000,
     "residents": 32,
     "pins": 4,
-    "urgent": 4,
+    "urgent": 4
+  },
+  "full_length": {
     "prompt_variants": 64,
     "select": "first full-length oracle completion before the trial"
   }

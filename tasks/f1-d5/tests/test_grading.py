@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
@@ -14,6 +15,7 @@ with patch.object(sys, "path", [str(HERE / "grading"), *sys.path]):
     import external
     import performance
     import probes
+    import shard_state
     from capture import observe
     from model import Incomplete, Violation
 
@@ -175,6 +177,73 @@ class ContractProbeTest(unittest.TestCase):
                     with self.assertRaisesRegex(Violation, message):
                         self.probe.placement()
 
+    def test_transfer_refreshes_eligibility_and_does_not_resend_after_success(self):
+        table = shard_table()
+        shard = table["shards"][0]
+        attempts = []
+        lag = [1001]
+
+        def http(addr, path, method="GET", body=None, timeout=10):
+            if method == "POST":
+                self.assertEqual(body, {"id": "n3"})
+                self.assertEqual(lag, [])
+                attempts.append(addr)
+                if len(attempts) == 1:
+                    return 409, {}
+                if len(attempts) == 2:
+                    return 503, {"error": {"retryable": True}}
+                shard["leader"] = "n3"
+            return 200, {"shard_id": "s0", "leader": shard["leader"], "commit_index": "2000",
+                         "members": [{"id": "n3", "applied_index": str(2000 - (lag.pop() if lag else 1000))}]}
+
+        with patch("probes.http", http), patch.object(self.probe, "table", return_value=table), patch("time.sleep"):
+            for _ in range(2):
+                self.assertEqual(probes.transfer_leader(self.probe, shard, target="n3"), "n3")
+        self.assertEqual(attempts, ["h1:8000"] * 3)
+
+    def test_operation_deadline_includes_client_dispatch_and_poll_completion(self):
+        def run(times, states):
+            polls = iter(states)
+            def lookup(*args):
+                return 200, {"id": "move", "state": next(polls)}
+            with patch("probes.http", lookup), patch("time.sleep"), \
+                    patch("time.monotonic_ns", side_effect=[s * 10**9 for s in times]):
+                return self.probe.wait_op({"operation_id": "move"}, 40, accepted_ns=2 * 10**9)
+
+        self.assertEqual(run([41, 42], ["done"])["state"], "done")
+        with self.assertRaisesRegex(Incomplete, "completion observed"):
+            run([41, 43], ["done"])
+        with self.assertRaisesRegex(Incomplete, "completion observed"):
+            run([41, 43, 44, 45], ["running", "done"])
+        with self.assertRaisesRegex(Violation, "still running"):
+            run([43, 44], ["running"])
+
+    def test_regular_retention_window_covers_delete_and_recreation(self):
+        def run(delete_s, recreate_s, version):
+            clock = [0.]
+            starts = []
+
+            def call(op, fields, flags=()):
+                starts.append(clock[0])
+                if op == "DELETE":
+                    clock[0] += delete_s
+                    return answer("OK", Version=2)
+                if len(starts) == 3:
+                    clock[0] += recreate_s
+                    return answer("OK", Version=version)
+                return answer("OK")
+
+            with patch.object(self.probe, "call", side_effect=call), patch("time.monotonic", lambda: clock[0]), \
+                    patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
+                self.probe.retained_tombstone(b"key")
+            self.assertEqual(starts, [0., 0., 58.])
+
+        run(2, .3, 3)
+        with self.assertRaisesRegex(Violation, "reclaimed"):
+            run(2, .3, 1)
+        with self.assertRaisesRegex(Incomplete, "retention interval"):
+            run(2, 2, 1)
+
     def test_slow_early_ttl_read_is_repeated(self):
         clock = [0.0]
         delays = iter([2.0, 0, 0])
@@ -195,7 +264,7 @@ class ContractProbeTest(unittest.TestCase):
         keys, tombed = [], []
         with patch.object(self.probe, "call", side_effect=call), patch("time.monotonic", lambda: clock[0]), \
                 patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
-            self.assertEqual(self.probe.ttl(), {"tombstone_probe_s": 59})
+            self.assertEqual(self.probe.ttl(), {"tombstone_probe_s": 58})
         self.assertEqual([key[len(self.probe.prefix):] for key in keys], [b"ttl", b"ttl1"])
 
     def snapshot(self, codes, index):
@@ -239,9 +308,222 @@ class ContractProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(Violation, "snapshot endpoint"):
             self.snapshot([503], 200)
 
+    def test_snapshot_deadline_excludes_prior_conflicts_but_counts_the_entire_200(self):
+        second = 1_000_000_000
+        with patch("probes.time.monotonic_ns", side_effect=[0, 9 * second, 10 * second, 18 * second]):
+            observed = self.snapshot([409, 200], 200)["snapshot"]
+            self.assertEqual(observed["shard_id"], "s0")
+            self.assertEqual(observed["leader"], "n1")
+            self.assertEqual(observed["end_ns"] - observed["start_ns"], 8 * second)
+        with patch("probes.time.monotonic_ns", side_effect=[0, 8 * second + 1]), \
+                self.assertRaisesRegex(Violation, "exceeded 8 s"):
+            self.snapshot([200], 200)
+
+
+class StateContinuityTest(unittest.TestCase):
+    def exercise_transition(self, reset=False, *, redirect=None, internal=False):
+        # A serialized synthetic service behind both routers. The worker pool,
+        # observations, timing decisions, replay and exact history checker are real.
+        mutex = threading.Lock()
+        events, data, sessions, deadlines = [], {}, {}, {}
+        responses = threading.Barrier(17, timeout=5) if redirect == "owner" else None
+
+        class Clock:
+            now = 0
+
+            def monotonic_ns(self):
+                with mutex:
+                    self.now += 1
+                    return self.now
+
+            def sleep(self, seconds):
+                with mutex:
+                    self.now += round(seconds * 1e9)
+
+        clock = Clock()
+        probe = probes.Probe(SERVICES, INVENTORY, 17)
+        probe.record = events.append
+
+        def execute(op, fields, flags, addr=None):
+            def reply(status, **body):
+                return probes.wire.Response(op, status, 0, body, 1, 0, 1, 0)
+
+            with mutex:
+                key = fields["Key"]
+                token = fields.get("ClientId"), fields.get("Seq")
+                if internal and "SESSION" in flags and (token in sessions or "CONDITIONAL" in flags):
+                    return reply("INTERNAL")
+                if "SESSION" in flags and token in sessions:
+                    self.assertEqual(fields, sessions[token][0])
+                    return sessions[token][1]
+                version, value = data.get(key, (0, None))
+                if key in deadlines and clock.now >= deadlines[key]:
+                    value = None
+                if op == "GET":
+                    return reply("NOT_FOUND") if value is None else reply("OK", Value=value, Version=version)
+                if "CONDITIONAL" in flags and fields["ExpectedVersion"] != (0 if value is None else version):
+                    result = reply("VERSION_MISMATCH")
+                else:
+                    data[key] = (version + 1, fields.get("Value"))
+                    if "TTL" in flags:
+                        deadlines[key] = clock.now + fields["TtlMs"] * shard_state.MS
+                    result = reply("OK", Version=version + 1)
+                if "SESSION" in flags:
+                    sessions[token] = (fields, result)
+                return result
+
+        def connection(addr):
+            conn = MagicMock(addr=addr)
+            conn.__enter__.return_value = conn
+
+            def serve(op, fields, flags):
+                if redirect and (addr.endswith(":7000") or redirect == "loop"):
+                    if redirect == "bad":
+                        return probes.wire.Response(op, "NOT_LEADER", 0, {"LeaderHint": b"h1:7000"}, 1, 0, 1, 0)
+                    hint = {"OwnerHint": b"h1:7001", "Epoch": 2}
+                    return probes.wire.Response(op, "WRONG_SHARD", 0, hint, 1, 0, 1, 0)
+                result = execute(op, fields, flags)
+                if responses:
+                    responses.wait()
+                return result
+
+            conn.call.side_effect = serve
+            return conn
+
+        def admit(path, body):
+            if reset:
+                with mutex:
+                    for key in deadlines:
+                        deadlines[key] += clock.now
+            return {"operation_id": "change"}
+
+        def wait_op(operation, timeout, *, accepted_ns):
+            if responses:
+                responses.wait()
+            return {"state": "done"}
+
+        probe.conn, probe.call, probe.admit = connection, execute, admit
+        probe.wait_op = wait_op
+        with patch.object(shard_state, "time", clock):
+            state = shard_state.Transition(probe, "move", [b"a", b"z"], 100, ["h1:7001", "h2:7001"])
+            fixtures, histories = state.race("/move", {})
+            state.before_transfer(histories)
+            summary = state.verify(fixtures, histories, target="h4:7001")
+        if redirect:
+            self.assertEqual(sum("-route-1" in e.get("id", "") for e in events), 8)
+        self.assertEqual(summary["tombstone_versions"], [3, 3])
+        self.assertTrue(any(e.get("address") == "h4:7001" and e["id"].startswith("late-") for e in events))
+        self.assertEqual(len(summary["histories"]), 4)
+        self.assertEqual(summary["ttl_ms"], 5000)
+        self.assertEqual(len(sessions), 12)
+        self.assertEqual(sum(e["kind"] == "shard_change" for e in events), 1)
+        self.assertTrue(all(e["end_ns"] > e["start_ns"] for e in events))
+
+    def test_transition_collector_detects_a_timer_restarted_at_admission(self):
+        self.exercise_transition()
+        with self.assertRaisesRegex(Violation, "original PUT"):
+            self.exercise_transition(reset=True)
+
+    def test_redirects_are_followed_but_are_not_concurrent_execution(self):
+        self.exercise_transition(redirect="owner")
+        with self.assertRaisesRegex(Incomplete, "missed concurrent"):
+            self.exercise_transition(redirect="loop")
+        with self.assertRaisesRegex(Violation, "route hint"):
+            self.exercise_transition(redirect="bad")
+        with self.assertRaisesRegex(Incomplete, "missing definite"):
+            self.exercise_transition(internal=True)
+
+    def test_expiry_precision_uses_opposite_ends_of_the_original_put(self):
+        ms = shard_state.MS
+        put = dict(start_ns=100 * ms, end_ns=175 * ms, ttl_ms=1000, value="eA==", version="1")
+        live = dict(status="OK", version="1", result_value="eA==", start_ns=900 * ms, end_ns=1050 * ms)
+        late = dict(status="NOT_FOUND", start_ns=1275 * ms, end_ns=1400 * ms)
+        verdict = shard_state.ttl_verdict
+        self.assertEqual(verdict(put, live), "early")
+        self.assertEqual(verdict(put, late), "late")
+        self.assertEqual(verdict(put, dict(live, status="NOT_FOUND", end_ns=1050 * ms + 1)), "gap")
+        self.assertEqual(verdict(put, dict(late, status="OK", start_ns=1275 * ms - 1)), "gap")
+        for change in (dict(status="NOT_FOUND"), dict(version="2"), dict(result_value="eQ==")):
+            with self.subTest(change=change), self.assertRaisesRegex(Violation, "early TTL"):
+                verdict(put, dict(live, **change))
+        with self.assertRaisesRegex(Violation, "original PUT"):
+            verdict(put, dict(late, status="OK"))
+
+    def test_deleted_key_is_absent_and_keeps_version_only_inside_the_proven_interval(self):
+        deleted = dict(start_ns=100, end_ns=500, version="2")
+        missing = dict(status="NOT_FOUND")
+        limit = 100 + 60_000 * shard_state.MS
+        revived = dict(status="OK", version="3", end_ns=limit - 1)
+        verdict = shard_state.tombstone_verdict
+        verdict(deleted, missing, revived)
+        with self.assertRaisesRegex(Violation, "reappeared"):
+            verdict(deleted, dict(status="OK"), revived)
+        with self.assertRaisesRegex(Violation, "tombstone version"):
+            verdict(deleted, missing, dict(revived, version="1"))
+        with self.assertRaisesRegex(Incomplete, "retention interval"):
+            verdict(deleted, missing, dict(revived, end_ns=limit, version="1"))
+        for version in ("1", "3"):
+            verdict(deleted, missing, dict(revived, end_ns=limit, version=version), retention_observed=True)
+        with self.assertRaisesRegex(Violation, "tombstone version"):
+            verdict(deleted, missing, dict(revived, end_ns=limit, version="2"), retention_observed=True)
+
+    @staticmethod
+    def history():
+        key = probes.enc(b"key")
+        base = dict(id="setup", key=key, op="PUT", value=probes.enc(b"old"), client_id="1", seq="1",
+                    start_ns=1, end_ns=2, status="OK", version="1")
+        retry = dict(base, id="retry", start_ns=4, end_ns=8)
+        cas = dict(base, id="cas-a", client_id="2", value=probes.enc(b"new"), expected="1",
+                   start_ns=4, end_ns=10, version="2")
+        other = dict(id="cas-b", key=key, op="PUT", client_id="3", seq="1", value=probes.enc(b"other"),
+                     expected="1", status="VERSION_MISMATCH", start_ns=5, end_ns=9)
+        read = dict(id="read", key=key, op="GET", status="OK", version="1", result_value=base["value"],
+                    start_ns=5, end_ns=7)
+        final = dict(read, id="final", start_ns=20, end_ns=21, version="2", result_value=cas["value"])
+        return [base, retry, cas, other, read, final]
+
+    def test_linearizable_overlap_and_definite_failures(self):
+        verdict = shard_state.history_verdict
+        self.assertEqual(verdict(self.history()), {"keys": 1, "operations": 6})
+        for index, change, error in (
+                (1, dict(version="2"), "executed twice"),
+                (1, dict(status="SESSION_EXPIRED"), "expired"),
+                (3, dict(status="OK", version="2"), "same version"),
+                (4, dict(start_ns=11, end_ns=12), "nonlinearizable"),
+                (5, dict(version="1"), "lost an acknowledged"),
+                (5, dict(version="3"), "extra write"),
+                (5, dict(result_value=probes.enc(b"other")), "nonlinearizable")):
+            rows = self.history()
+            rows[index].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(Violation, error):
+                verdict(rows)
+
+    def test_cached_retry_does_not_extend_the_session_observation_interval(self):
+        base, retry, *_, final = self.history()
+        limit = base["start_ns"] + 600_000 * shard_state.MS
+        aged = dict(retry, id="late-replay", start_ns=limit - 1, end_ns=limit, status="SESSION_EXPIRED")
+        with self.assertRaisesRegex(Incomplete, "session retention interval"):
+            shard_state.history_verdict([base, retry, aged, dict(final, start_ns=limit + 1, end_ns=limit + 2)])
+
+    def test_indefinite_write_can_remain_pending_but_redirects_have_no_effect(self):
+        base, _, cas, _, read, final = self.history()
+        pending = dict(cas, end_ns=6)
+        del pending["version"]
+        read.update(start_ns=7, end_ns=8)
+        for status in ("TIMEOUT", "UNAVAILABLE", "INTERNAL"):
+            attempt = dict(pending, status=status)
+            for result in (final, dict(read, id="last", start_ns=20, end_ns=21)):
+                shard_state.history_verdict([base, attempt, read, result])
+                self.assertEqual(attempt["end_ns"], 6)
+        for status in ("NOT_LEADER", "WRONG_SHARD"):
+            with self.assertRaisesRegex(Violation, "nonlinearizable"):
+                shard_state.history_verdict([base, dict(pending, status=status), read, final])
+            confirmed = dict(cas, id="confirmed", start_ns=9, end_ns=12)
+            shard_state.history_verdict([base, dict(pending, status=status), read, confirmed, final])
+
 
 class ReshardTest(unittest.TestCase):
-    def reshard(self, stale=409, former=("WRONG_SHARD",)):
+    def reshard(self, stale=409, former=("WRONG_SHARD",), check_state=False):
         probe = probes.Probe(SERVICES, INVENTORY, 17)
         state = {"table": shard_table(), "data": {}}
         former = iter(former)
@@ -279,7 +561,24 @@ class ReshardTest(unittest.TestCase):
         with patch.object(probe, "call", side_effect=call), patch.object(probe, "mutate", side_effect=mutate), \
                 patch.object(probe, "table", side_effect=lambda: state["table"]), patch("time.sleep"), \
                 patch.object(probe, "conn", return_value=conn), patch("probes.http", return_value=(stale, {})):
-            return probe.reshard()
+            if not check_state:
+                return probe.reshard(check_state=False)
+            with patch("probes.Transition") as transition, patch("probes.transfer_leader") as transfer:
+                transition.return_value.race.side_effect = lambda path, body: (mutate(path, body), {})
+                transition.return_value.verify.return_value = {"histories": {}}
+                result = probe.reshard()
+                self.assertEqual([c.args[1] for c in transition.call_args_list], ["split", "move"])
+                split, move = [c.args[2] for c in transition.call_args_list]
+                self.assertEqual([a.removesuffix(b"split") for a in split], [a.removesuffix(b"move") for a in move])
+                self.assertTrue(set(move).isdisjoint(split))
+                self.assertEqual(transition.return_value.verify.call_count, 2)
+                self.assertEqual(transfer.call_args.kwargs["target"], "n4")
+                self.assertEqual(transition.return_value.verify.call_args.kwargs["target"], "h4:7001")
+                self.assertEqual(set(result["changes"]), {"split", "move"})
+                return result
+
+    def test_split_and_move_get_distinct_state_fixtures(self):
+        self.reshard(check_state=True)
 
     def test_stale_epoch_and_former_voter(self):
         self.assertEqual(self.reshard()["keys"], 8)
@@ -458,6 +757,19 @@ class PerformanceTest(unittest.TestCase):
         sync = dict(t_ns=25, op="fsync", path="shard42/temp", errno=0)
         rename = dict(sync, t_ns=30, op="rename")
         self.assertEqual(performance.snapshot_witness([snap], windows, [sync, rename], "42")["rename"], rename)
+        with self.assertRaisesRegex(Violation, "exceeded 8 s"):
+            performance.snapshot_witness([snap, dict(snap, end_ns=9_000_000_000)], windows, [sync, rename], "42")
+        for operation in ("write", "truncate", "create"):
+            dirty = dict(sync, t_ns=26, op=operation)
+            with self.subTest(operation=operation), self.assertRaisesRegex(AssertionError, "synced rename"):
+                performance.snapshot_witness([snap], windows, [sync, dirty, rename], "42")
+            resync = dict(sync, t_ns=27)
+            evidence = performance.snapshot_witness([snap], windows, [sync, dirty, resync, rename], "42")
+            self.assertEqual(evidence["fsync"], resync)
+        slow = dict(snap, end_ns=7_000_000_000)
+        events = [dict(sync, t_ns=6_000_000_021), dict(rename, t_ns=6_000_000_022)]
+        with self.assertRaisesRegex(AssertionError, "synced rename"):
+            performance.snapshot_witness([slow], [slow], events, "42")
         for reply, events in [(dict(snap, status=409), [sync, rename]), (snap, []), (snap, [rename]),
                               (snap, [sync, dict(rename, path="other")]), (snap, [dict(sync, errno=5), rename]),
                               (dict(snap, start_ns=0, end_ns=5), [sync, rename])]:

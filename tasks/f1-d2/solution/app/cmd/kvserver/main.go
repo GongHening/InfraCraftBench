@@ -66,11 +66,13 @@ func main() {
 		fail(log, "loading params.json", err)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		// Keep the heap well inside REQ-F1-RES-002's bound.
-		debug.SetMemoryLimit(*capacity + 1<<30)
+		debug.SetMemoryLimit(*capacity + memoryHeadroom(vp.Depth))
 	}
 
 	eng := engine.New(*capacity)
+	if vp.Depth < 3 {
+		eng.OwnValues() // without a log, snapshots or replication nothing else refers to the values
+	}
 	metrics := server.NewMetrics(vp.Params.Observability.MetricPrefix, vp.Params.Observability.LabelOp,
 		vp.Params.Observability.LabelCode, vp.Depth)
 	cfg := server.Config{Schema: schema, Engine: eng, Metrics: metrics, ServerName: "kvref", Log: log}
@@ -253,6 +255,17 @@ func main() {
 	}
 	log.Info("exiting")
 	os.Exit(0)
+}
+
+// memoryHeadroom is what the Go runtime may use on top of the capacity. REQ-F1-RES-002 allows the process 512 MiB
+// and 16 MiB per open connection. The data stays when connections close, so the limit does not count on the second
+// part, and it leaves 64 MiB of the first for memory outside the runtime and for a collector that is a little late.
+// The deeper tasks also hold writes that wait for the log or the cluster, and values that a snapshot still reads.
+func memoryHeadroom(depth int) int64 {
+	if depth < 3 {
+		return 448 << 20
+	}
+	return 1 << 30
 }
 
 // cluster gives the server the replica once recovery has created it, before

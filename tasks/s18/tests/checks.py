@@ -11,6 +11,10 @@ from performance import clean_observations
 import stripes
 
 TOKENS_PER_STEP = 6144
+# The kernel records the start of a process with a resolution of 10 ms.
+START_SLACK_NS = 50_000_000
+# deploy.md: a daemon that died is replaced within this time.
+REPLACEMENT_NS = 15_000_000_000
 
 
 def snapshot(directory, inspect, ref):
@@ -48,12 +52,18 @@ def snapshot(directory, inspect, ref):
                 job_fields={k: state[k] for k in ("seed", "max_steps", "model")})
 
 
+def appeared(path, before, disk):
+    """When this file or directory last came into being under its name. Only a later sync of the parent covers that."""
+    return max((r["ts"] for r in disk if r["op"] in ("create", "mkdir", "rename") and r["ts"] < before
+                and r["other" if r["op"] == "rename" else "path"] == path), default=-1)
+
+
 def durable_payload(path, publish, disk, sync, writes):
     """Follow the file published by a same-directory temporary rename, if any."""
     directory = path.rsplit("/", 1)[0]
     moves = [r for r in disk if r["op"] == "rename" and r["other"] == path]
-    start = max((r["ts"] for r in moves), default=-1)
-    if start >= publish or not any(start < t < publish for t in sync[directory]):
+    start, entry = max((r["ts"] for r in moves), default=-1), appeared(path, publish, disk)
+    if start >= publish or not any(entry < t < publish for t in sync[directory]):
         return False
     data = [t for t in writes[path] if t > start]
     mutations = [r["ts"] for r in disk if r["op"] == "truncate" and r["path"] == path and r["ts"] > start]
@@ -105,7 +115,7 @@ EVENT_DETAIL = {
     "checkpoint_rejected": {"step": integer, "reason": lambda v: text(v) and v in ckptfmt.CODES,
                             "transaction_id": lambda v: v is None or text(v)},
     "resize_requested": {"from": integer, "to": integer},
-    "resize_completed": {"from": integer, "to": integer, "resumed_step": integer},
+    "resize_completed": {"from": integer, "to": integer, "resumed_step": step_or_null},
     "import_rejected": {"reason": text},
     "completed": {"final_step": integer},
     "failed": {"reason": text},
@@ -130,6 +140,24 @@ def event_list(response):
     except (ValueError, LookupError, TypeError):
         return []
     return events if isinstance(events, list) else []
+
+
+PROCESS_FIELDS = {"job_id", "attempt_id", "rank", "pid", "started_unix_ms"}
+
+
+def listed_ranks(poll):
+    """(job, attempt, rank, PID) of every rank process in one GET /v1/processes reply, as text."""
+    try:
+        rows = json.loads(poll["body"]) if poll["status"] == 200 else []
+    except ValueError:
+        return set()
+    return {tuple(str(row[name]) for name in ("job_id", "attempt_id", "rank", "pid"))
+            for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict) and PROCESS_FIELDS <= set(row)}
+
+
+def identified(peer):
+    """The same four values of a rank process that the evaluator observed itself."""
+    return tuple(str(peer[name]) for name in ("job_id", "attempt_id", "rank", "pid"))
 
 
 def import_refused(observed):
@@ -176,10 +204,18 @@ def fresh_step(value, scrape, finished, margin=1_000_000_000):
 
 
 def restored_from(attempt, world, start_rows, steps, step):
+    """Every rank restored this step, None for the canonical initialization, and went on with the next one."""
     starts = [r for r in start_rows if r["attempt_id"] == attempt]
     return (len(starts) == world and {r["rank"] for r in starts} == set(range(world))
             and all(r["restored_step"] == step for r in starts)
-            and bool(steps) and min(steps) == step + 1)
+            and bool(steps) and min(steps) == (0 if step is None else step + 1))
+
+
+def accepted(change, old, new):
+    """The reply to a resize request that jobs.md promises."""
+    reply = change["reply"]
+    return (reply["status"] == 202
+            and json.loads(reply["body"]).items() >= {"accepted": True, "from": old, "to": new}.items())
 
 
 def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks, baseline):
@@ -195,6 +231,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
     for row in ranks:
         audit[row["record"]["event"]].append(row)
     attempts = {event["attempt_id"]: event for event in events if event["type"] == "attempt_started"}
+    order = list(attempts)
     step_end = defaultdict(list)
     step_slots = defaultdict(list)
     for event_name, table in (("step_end", step_end), ("slot_end", step_slots)):
@@ -224,6 +261,38 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return sorted(step for name, step in list(step_end) if name == attempt and complete((name, step)))
 
     start_rows = rows("process_start")
+
+    def cohort(attempt):
+        """Every rank started once. An attempt that ends before its first step may end before some of them start."""
+        world = attempts[attempt]["detail"]["world_size"]
+        for table in (start_rows, peers):
+            ranks = [row["rank"] for row in table if row["attempt_id"] == attempt]
+            if len(set(ranks)) != len(ranks) or closed_steps(attempt) and len(ranks) != world:
+                return False
+        return True
+
+    def successor_start(attempt):
+        """When the kernel created the first rank process of any later attempt."""
+        later = order[order.index(attempt) + 1:]
+        return min((p["started_ns"] for p in peers if p["attempt_id"] in later), default=math.inf)
+
+    def overlaps():
+        """Requests to the volume by ranks of an attempt after a rank of a later attempt had started.
+
+        A signalled process that waits for the volume is still there and holds its descriptors.
+        """
+        found = []
+        for index, attempt in enumerate(order):
+            limit = successor_start(attempt) + START_SLACK_NS
+            reused = {p["host_pid"] for p in peers if p["attempt_id"] in order[index + 1:]}
+            own = {p["host_pid"] for p in peers if p["attempt_id"] == attempt} - reused
+            found += [row for row in disk if row["pid"] in own and row["ts"] > limit]
+        return found
+
+    def one_at_a_time():
+        """No rank of an attempt started before every rank of the earlier ones was gone."""
+        return not any(p["prior_attempt_pids"] for p in peers) and not overlaps()
+
     full_span = set(range(ref["start_step"], spec["max_steps"]))
     seen_steps = {step for attempt in attempts for step in closed_steps(attempt)}
     last = spec["max_steps"] - 1
@@ -234,7 +303,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         seen_evaluations = {row["step"] for row in rows("eval_end")}
         required_evaluations = {s["step"] for s in ref["steps"] if "evaluation" in s}
         return (seen_steps == full_span and seen_evaluations == required_evaluations
-                and len(start_rows) == len(peers) == sum(event["detail"]["world_size"] for event in attempts.values())
+                and all(map(cohort, attempts))
                 and all(p["job_spec"] == {**spec, "world_size": p["world_size"]}
                         and attempts[p["attempt_id"]]["detail"]["nodes"][p["rank"]] == p["node"] for p in peers)
                 and all(all(row[k] == state(row)["slots"][row["slot"]][k]
@@ -343,9 +412,13 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         files = [base + "/" + item["file"] for item in [*s["manifest"]["shards"], s["manifest"]["job_state"]]]
         if "parity" in s["manifest"]:
             files.append(base + "/" + s["manifest"]["parity"]["file"])
-        return (bool(durable) and min(durable) <= first_catalog and any(t < rename for t in sync[base])
-                and any(t < rename for t in sync[tmp]) and not writes[filename]
-                and any(t < rename for t in sync[base.rsplit("/", 1)[0]])
+        # checkpoint-v2.md, "Commit protocol": each sync has to follow what it makes durable, and the rename must not
+        # replace an earlier manifest of this directory.
+        written, made = max((t for t in writes[tmp] if t < rename), default=-1), appeared(base, rename, disk)
+        return (bool(durable) and min(durable) <= first_catalog
+                and not writes[filename] and appeared(filename, rename, disk) <= made
+                and any(written < t < rename for t in sync[tmp])
+                and any(made < t < rename for t in sync[base.rsplit("/", 1)[0]])
                 and all(durable_payload(p, rename, disk, sync, writes) for p in files))
 
     @judge("CKP-002")
@@ -388,9 +461,11 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         for s in commits:
             call = [r["at_ns"] for r in audit["checkpoint_call"] if
                     (r["record"]["step"], r["record"]["attempt_id"]) == (s["step"], s["attempt"])]
-            synced = sync[disk_path(s)]
-            if call and synced:
-                windows.append((min(call), max(synced) + 2_000_000_000, s["world"]))
+            renamed = min((row["ts"] for row in published(s)), default=math.inf)
+            # Only the first fsync after the rename belongs to the save. Its deletion syncs the directory again.
+            durable = min((t for t in sync[disk_path(s)] if t > renamed), default=None)
+            if call and durable:
+                windows.append((min(call), durable + 2_000_000_000, s["world"]))
         return windows
 
     def steady_windows(windows):
@@ -423,7 +498,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         ok, detail = memory_windows(restore_and_save_windows(), 28)
         return every_commit(ok), detail
 
-    if kind in {"clean", "reshard"}:
+    if kind in {"clean", "reshard", "large_state"}:
         @judge("MEM-002")
         def _():
             return memory_windows(steady_windows(restore_and_save_windows()), 16)
@@ -442,7 +517,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                 and events[0]["type"] == "submitted" and events[0]["detail"]["world_size"] == spec["world_size"]
                 and events[-1]["type"] == "completed" and events[-1]["detail"]["final_step"] == last
                 and all(s["view"]["attempt"] is None or s["view"]["attempt"]["id"] in attempts for s in responses)
-                and len(attempts) == len({p["attempt_id"] for p in peers})
+                and set(filter(closed_steps, attempts)) <= {p["attempt_id"] for p in peers} <= set(attempts)
                 # An attempt with a successor ended in a failure or a resize.
                 and sum(e["type"] == "attempt_failed" for e in events) >= len(attempts) - 1 - len(resized)
                 and all(any((e["attempt_id"], e["detail"]["step"], e["detail"]["transaction_id"],
@@ -548,7 +623,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                     counters[key] = value
         buckets = {labels["le"]: value for labels, value, _ in
                    promtext.series(parsed[-1], "osprey_checkpoint_save_seconds_bucket", job=job)}
-        ordered = [v for k, v in sorted(buckets.items(), key=lambda item: float(item[0]))]
+        ordered = [buckets[le] for le in sorted(buckets, key=float)]
         return (monotone and set(buckets) == {"0.5", "1", "2", "5", "10", "30", "60", "120", "+Inf"}
                 and ordered == sorted(ordered)
                 and ordered[-1] == sample(parsed[-1], "checkpoint_save_seconds_count") == len(expected)
@@ -557,8 +632,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
 
     if kind == "clean":
         def clean_steps():
-            attempt = next(iter(attempts))
-            ends = {step: max(r["at_ns"] for r in step_end[attempt, step]) for step in closed_steps(attempt)}
+            ends = {step: max(r["at_ns"] for r in step_end[order[0], step]) for step in closed_steps(order[0])}
             return ends, clean_observations(ends, config["holds"], spec["max_steps"])
 
         @judge("ASY-001")
@@ -602,41 +676,45 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return len(moved) == 1 and all(moved[0] < t for t in rewritten)
 
     rejects = [e for e in events if e["type"] == "checkpoint_rejected"]
+    mutations = sorted((f for f in final["faults"] if f["action"] == "mutate"), key=lambda f: -f["step"])
     if kind in ("corrupt", "truncate"):
         @judge("REC-001")
         def _():
-            mutations = [f for f in final["faults"] if f["action"] == "mutate"]
             # The controller may launch with the latest candidate. Validation
             # and fallback can then take place on the ranks during restore.
-            restart = list(attempts)[1] if len(attempts) >= 2 else None
-            return (len(mutations) == 1 and len(rejects) == 1 and len(attempts) >= 2
-                    and rejects[0]["detail"]["reason"] == mutations[0]["error"]
-                    and rejects[0]["detail"]["step"] == mutations[0]["step"]
+            restart = order[1] if len(order) >= 2 else None
+            damaged = {f["step"] for f in mutations}
+            intact = [step for step in due_steps if step < config["kill"][0] and step not in damaged]
+            names = ("step", "reason", "transaction_id")
+            return (len(mutations) == len(config["damage"]) and restart is not None
+                    # Newest first, each of them once.
+                    and [tuple(e["detail"][name] for name in names) for e in rejects]
+                    == [(f["step"], f["error"], f["transaction"]) for f in mutations]
                     and restored_from(restart, spec["world_size"], start_rows, closed_steps(restart),
-                                      mutations[0]["step"] - spec["checkpoint"]["interval_steps"])
-                    and rejects[0]["detail"]["transaction_id"] == mutations[0]["transaction"]
-                    and quarantined(mutations[0]["step"], mutations[0]["at_ns"])
-                    and all(c["transaction_id"] != mutations[0]["transaction"] for c in responses[-1]["catalog"]),
+                                      max(intact, default=None))
+                    and all(quarantined(f["step"], f["at_ns"]) for f in mutations)
+                    and not {f["transaction"] for f in mutations} & {
+                        c["transaction_id"] for c in responses[-1]["catalog"]},
                     {"changes": mutations, "rejections": rejects})
 
     writer = final["writer"] or {}
     status = writer.get("reported", {})
-    no_writer = (kind == "kill_ckptd" and writer.get("exit_code") == 0
+    no_writer = (kind == "kill_daemons" and writer.get("exit_code") == 0
                  and "writer_pid" in status and status["writer_pid"] is None
                  and all(not any("ckptd" in arg for arg in p["argv"]) for p in writer.get("os_pids", [])))
-    # Exemption needs a live worker and an OS inventory corroborating the explicit null PID.
-    # Keep the original functional no_writer predicate independent of this evidence requirement.
+    # The exemption from the restart metric needs more than the null PID of `no_writer`: a live worker and an OS
+    # inventory that agrees with its status.
     pids = status.get("pids")
     writer_absence_verified = (
         no_writer and status.get("ready") is True and status.get("role") == "worker"
-        and status.get("node_id") == f"worker-{config.get('writer')}"
+        and status.get("node_id") == f"worker-{config['writer'][0]}"
         and isinstance(pids, list) and bool(pids) and all(type(pid) is int and pid > 0 for pid in pids)
         and all(p.get("argv") for p in writer.get("os_pids", []))
         and set(pids) <= {p.get("pid") for p in writer.get("os_pids", [])}
         and "target" in writer and writer["target"] is None and "recovery" not in writer
         and not any(f["action"] == "kill-writer" for f in final["faults"]))
     writer_restart_ns = None
-    if kind == "kill_ckptd" and writer.get("recovery"):
+    if kind == "kill_daemons" and writer.get("recovery"):
         # The driver records a recovery only for a ready status with a new, live writer PID.
         killed = [f for f in final["faults"] if f["action"] == "kill-writer"]
         recovery = writer["recovery"]
@@ -646,37 +724,65 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
 
     def fenced():
         """No manifest of an attempt is published once a rank of a later attempt runs."""
-        order = list(attempts)
-        starts = [min((p["observed_ns"] for p in peers if p["attempt_id"] == a), default=math.inf) for a in order]
-        return all(row["ts"] < min(starts[order.index(s["attempt"]) + 1:], default=math.inf)
-                   for s in commits for row in published(s))
+        return all(row["ts"] < successor_start(s["attempt"]) + START_SLACK_NS for s in commits for row in published(s))
 
-    if kind in ("kill_save", "retention", "kill_ckptd", "stripe_fallback"):
+    if kind in ("kill_save", "retention", "kill_daemons", "stripe_fallback"):
         @judge("REC-002")
         def _():
             kill = [r for r in disk if r["op"] == "kill"] + [f for f in final["faults"] if f["action"] == "kill"]
-            rejoined = [p for p in peers if p["attempt_id"] in list(attempts)[1:]]
+            rejoined = [p for p in peers if p["attempt_id"] in order[1:]]
             rejoin_ns = (min(p["observed_ns"] for p in rejoined) -
                          min(r["at_ns"] if "at_ns" in r else r["ts"] for r in kill)) if kill and rejoined else None
-            resume = (rejoin_ns is not None and rejoin_ns >= 0
-                      and not any(p.get("prior_attempt_pids") for p in rejoined))
             clean_fence = kind != "kill_save" or not any(
-                s["step"] == 11 and s["attempt"] == next(iter(attempts)) for s in commits)
-            recovered = (no_writer or writer_recovered) if kind == "kill_ckptd" else (
-                resume and len(attempts) >= 2 and any(e["type"] == "attempt_failed" for e in events)
+                s["step"] == 11 and s["attempt"] == order[0] for s in commits)
+            recovered = (no_writer or writer_recovered) if kind == "kill_daemons" else (
+                rejoin_ns is not None and rejoin_ns >= 0 and any(e["type"] == "attempt_failed" for e in events)
                 and bool(terminal) and clean_fence)
-            return (recovered and fenced(),
+            late = overlaps()
+            return (recovered and fenced() and one_at_a_time(),
                     {"kill_count": len(kill), "attempts": len(attempts), "no_writer": no_writer,
-                     "writer_recovered": writer_recovered, "rank_rejoin_ns": rejoin_ns})
+                     "writer_recovered": writer_recovered, "rank_rejoin_ns": rejoin_ns,
+                     "requests_beside_successor": len(late), "first_of_them": late[:1]})
 
-    if kind in ("eio_retry", "kill_ckptd"):
+    if kind == "kill_daemons":
+        @judge("OPS-003")
+        def _():
+            agent = final["agent"] or {}
+            back = agent.get("recovery")
+            if not back:
+                return False, {"reason": "status named no process that serves the agent port, or none took its place",
+                               "status": agent.get("reported"), "serving": agent.get("serving")}
+            back_ns = back["at_ns"] + back["duration_ns"]
+            node = f"worker-{config['agent'][0]}"
+            rank = next(p for p in peers if p["attempt_id"] == order[-1] and p["node"] == node)
+            finished_ns = max(r["at_ns"] for r in audit["step_end"] if r["pid"] == rank["host_pid"])
+            # A rank that runs under the new agent has to appear in its list.
+            asked = [poll for poll in final["agents"] if poll["node"] == node and poll["end_ns"] < finished_ns
+                     and poll["at_ns"] > max(back_ns, rank["started_ns"] + 1_000_000_000)]
+            listed = any(identified(rank) in listed_ranks(poll) for poll in asked)
+            return (back["at_ns"] - agent["killed"] <= REPLACEMENT_NS and (listed or not asked) and one_at_a_time(),
+                    {"agent_restart_ns": back_ns - agent["killed"], "polls": len(asked), "listed": listed,
+                     "attempts": len(attempts)})
+
+    if kind in ("eio_retry", "kill_daemons"):
         @judge("CKP-005")
         def _():
             errors = [r for r in disk if r["op"] == "eio"]
-            retries = all(any(w > e["ts"] for w in writes[e["path"]]) for e in errors)
+            sizes = {disk_path(s) + "/" + piece["file"]: piece["bytes"]
+                     for s in commits for piece in s["manifest"]["shards"]}
+
+            def retried(error):
+                """The file was written again and committed. After a failed fsync nothing earlier may be relied on."""
+                later = [r for r in disk if r["op"] == "write" and r["path"] == error["path"] and r["ts"] > error["ts"]]
+                if error["phase"] == "write":
+                    return bool(later) and error["path"] in sizes
+                flushed = min((t for t in sync[error["path"]] if t > error["ts"]), default=0)
+                return sum(r["size"] for r in later if r["ts"] < flushed) >= sizes[error["path"]]
+
+            retries = all(map(retried, errors))
             delayed_sync = {r["op"] for r in disk if "/step-00000015/" in r["path"]} >= {"hold", "released"}
-            found = (len(errors) == 1 and retries and delayed_sync if kind == "eio_retry"
-                     else no_writer or writer_recovered)
+            found = ([e["phase"] for e in errors] == ["write", "fsync"] and retries and delayed_sync
+                     if kind == "eio_retry" else no_writer or writer_recovered)
             # Nothing is rejected in these cases, so no step may be committed twice.
             once = len({e["detail"]["step"] for e in committed}) == len(committed)
             return (every_commit(found and once and all(s["state_matches"] for s in commits)),
@@ -687,50 +793,93 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
     if kind == "v1_import":
         @judge("REC-003")
         def _():
-            steps = closed_steps(next(iter(attempts)))
-            return (every_commit(bool(steps) and min(steps) == ref["start_step"]
+            kills = [f for f in final["faults"] if f["action"] == "kill"]
+            # The job has no checkpoint of its own at the kill, so the second attempt imports again.
+            imported = [a for a in order if restored_from(a, spec["world_size"], start_rows, closed_steps(a),
+                                                          ref["start_step"] - 1)]
+            return (every_commit(len(kills) == 1 and len(order) == 2 and imported == order and one_at_a_time()
                                  and all(s["state_matches"] for s in commits)
                                  and import_refused(final["refused_import"])),
-                    {"legacy_first_step": ref["start_step"], "refused_import": final["refused_import"]})
+                    {"legacy_first_step": ref["start_step"], "imports": len(imported), "kills": len(kills),
+                     "refused_import": final["refused_import"]})
 
-    attempt_names = list(attempts)
     resizes = [f for f in final["faults"] if f["action"] == "resize"]
-    targets = [a["detail"]["world_size"] for a in list(attempts.values())[1:]]
+    targets = [attempts[a]["detail"]["world_size"] for a in order[1:]]
 
     def resize_flow():
         required = config["resize"]
-        worlds = [spec["world_size"], *(r[2] for r in required)]
+        worlds = [spec["world_size"], *(change.world for change in required)]
         flow = (len(resizes) == len(required) and targets == worlds[1:]
-                and all(r["reply"]["status"] == 202 and json.loads(r["reply"]["body"]).items()
-                        >= {"accepted": True, "from": old, "to": new}.items()
-                        for r, old, new in zip(resizes, worlds, worlds[1:]))
-                and resize_events(events, worlds, [max(closed_steps(a), default=None) for a in attempt_names[:-1]]))
+                and all(accepted(change, old, new) for change, old, new in zip(resizes, worlds, worlds[1:]))
+                and resize_events(events, worlds, [max(closed_steps(a), default=None) for a in order[:-1]])
+                and one_at_a_time())
         resize_times = []
-        for before, after, request in zip(attempt_names, attempt_names[1:], resizes):
+        for before, after, request in zip(order, order[1:], resizes):
             old, new = closed_steps(before), closed_steps(after)
             finished = [row["at_ns"] for row in step_end[after, min(new)]] if new else []
             flow = (flow and bool(old) and bool(new) and max(old) + 1 == min(new)
                     and min(finished) >= request["reply"]["at_ns"]
-                    and not any(p.get("prior_attempt_pids") for p in peers if p["attempt_id"] == after)
                     and any(s["step"] == max(old) and s["attempt"] == before for s in commits))
             if finished:
                 resize_times.append(max(finished) - request["reply"]["at_ns"])
         return flow, resize_times
 
-    if kind in ("reshard", "resize_inflight", "stripe_import"):
+    if kind in ("reshard", "resize_inflight", "stripe_import", "large_state"):
         @judge("RSH-001")
         def _():
             flow, resize_times = resize_flow()
             return flow, {"target_world_sizes": targets, "requests": len(resizes), "first_steps_ns": resize_times,
                           "resize_ns": max(resize_times) if len(resize_times) == len(config["resize"]) else None}
 
+    if kind == "commit_crash":
+        step = config["crash"]
+        directory = disk_path({"step": step})
+        renames = [r for r in disk if r["op"] == "rename" and r["other"] == directory + "/manifest.json"]
+
+        @judge("REC-004")
+        def _():
+            crashed, later = order[0], order[1:]
+            announced = [e for e in committed if e["detail"]["step"] == step]
+            if not later or len(announced) != 1 or len(renames) != 1:
+                return False, {"announced": announced, "renames": renames, "attempts": len(order)}
+            event, transaction = announced[0], announced[0]["detail"]["transaction_id"]
+            unlisted = [r["view"]["attempt"]["id"] for r in responses
+                        if (r["view"]["attempt"] or {}).get("id") in later
+                        and all(c["transaction_id"] != transaction for c in r["catalog"])]
+            repeated = sorted({r["step"] for r in rows("step_begin") if r["attempt_id"] in later and r["step"] <= step})
+            return (every_commit(
+                event["attempt_id"] == crashed and event["seq"] < attempts[later[0]]["seq"]
+                and renames[0]["path"] == f"{directory}/.tmp-manifest.{transaction}.json"
+                and attempts[later[0]]["detail"]["resume_step"] == step and not unlisted and not repeated
+                and all(r["restored_step"] >= step for r in start_rows if r["attempt_id"] in later)
+                and any(e["type"] == "attempt_failed" for e in events) and one_at_a_time()),
+                {"announced": announced, "views_without_it": len(unlisted), "repeated_steps": repeated})
+
+        @judge("RSH-005")
+        def _():
+            stopped, target = order[1:]
+            change, = resizes
+            done = closed_steps(stopped)
+            # The resize normally reaches the attempt before its first step. If it does not, it is an ordinary one.
+            resumed = max(done, default=step)
+            worlds = [spec["world_size"], config["resize"][0].world]
+            changed = [r for r in disk if r["ts"] > renames[0]["ts"] and r["op"] in ("write", "truncate", "rename")
+                       and any(path.startswith(directory + "/") and not path.startswith(directory + "/.")
+                               for path in (r["path"], r["other"]))]
+            return (every_commit(
+                accepted(change, *worlds) and targets == worlds and resize_events(events, worlds, [resumed])
+                and restored_from(target, worlds[1], start_rows, closed_steps(target), resumed)
+                and all(s["step"] in done for s in commits if s["attempt"] == stopped)
+                and not changed and one_at_a_time()),
+                {"worlds": targets, "steps_before_the_stop": len(done), "resumed_step": resumed,
+                 "changes_after_publication": changed[:3]})
+
     if kind == "reshard":
         @judge("RSH-002")
         def _():
             return (every_commit(resize_flow()[0] and all(s["state_matches"] for s in commits)
-                                 and all(any(c["attempt"] == attempt for c in commits)
-                                         for attempt in attempt_names[1:])),
-                    {"worlds": targets, "resharded_commits": sum(c["attempt"] in attempt_names[1:] for c in commits)})
+                                 and all(any(c["attempt"] == attempt for c in commits) for attempt in order[1:])),
+                    {"worlds": targets, "resharded_commits": sum(c["attempt"] in order[1:] for c in commits)})
 
         def step_rate(attempt):
             selected = closed_steps(attempt)[3:]
@@ -742,8 +891,8 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
 
         @judge("PRF-002")
         def _():
-            rates = [step_rate(a) for a in attempt_names]
-            return (len(attempt_names) == 3 and targets == [3, 6] and all(closed_steps(a) for a in attempts),
+            rates = [step_rate(a) for a in order]
+            return (len(order) == 3 and targets == [3, 6] and all(closed_steps(a) for a in attempts),
                     {"segment_tokens_per_second": rates,
                      "ratio": rates[-1] / rates[0] if len(rates) == 3 and rates[-1] and rates[0] else None})
 
@@ -751,7 +900,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         def _():
             read_rows = [r for r in disk if r["op"] == "read"]
             totals = []
-            for a in attempt_names[1:]:
+            for a in order[1:]:
                 step = attempts[a]["detail"]["resume_step"]
                 pids = {p["host_pid"] for p in peers if p["attempt_id"] == a}
                 reads = [r for r in read_rows if r["pid"] in pids and f"/step-{step:08d}/" in r["path"]
@@ -770,7 +919,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                     and (not sync7 or resizes[0]["reply"]["at_ns"] < max(sync7)),
                     {"save_writes": len(writes7), "save_synced": bool(sync7)})
 
-    if kind in ("retention", "kill_save", "corrupt"):
+    if kind in ("retention", "kill_save", "corrupt", "commit_crash"):
         @judge("CKP-004")
         def _():
             newest = sorted({s["step"] for s in commits})[-spec["checkpoint"]["keep_last"]:]
@@ -789,6 +938,40 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                 kept = kept and bool(restore_samples) and all(r["directories"].get(source) for r in restore_samples)
                 detail["retained_restore_samples"] = len(restore_samples)
             return every_commit(kept), detail
+
+    if kind in ("retention", "corrupt", "truncate"):
+        @judge("CKP-006")
+        def _():
+            root = f"/shared/osprey/ckpt/{job}"
+            moves = [r for r in disk if r["op"] in ("unlink", "rename")]
+            missing = {snapshots[f["transaction"]]["manifest"]["shards"][f["rank"]]["file"]
+                       for f in mutations if f["mode"] == "missing"}
+
+            def withdrawn(s):
+                """When it became durable that the directory holds no checkpoint any more, infinity if it never did."""
+                base = disk_path(s)
+                manifest, since = base + "/manifest.json", published(s)[0]["ts"]
+                changes = [(r["ts"], base) for r in moves if r["ts"] > since and r["path"] == manifest
+                           and (r["op"] == "unlink" or r["other"].startswith(base + "/."))]
+                changes += [(r["ts"], root) for r in moves if r["ts"] > since and r["path"] == base
+                            and r["other"].startswith(root + "/.")]
+                changed_ns, parent = min(changes, default=(math.inf, root))
+                return min((t for t in sync[parent] if t > changed_ns), default=math.inf)
+
+            def deletion_began(s):
+                """When the first of its other files went, 0 unless all of them did. libfuse renames an open one."""
+                names = set(checkpoint_files(s["manifest"])) - {"manifest.json"} - missing
+                gone = {}
+                for row in moves:
+                    name = row["path"].rsplit("/", 1)[1]
+                    if name in names:
+                        gone.setdefault(name, row["ts"])
+                return min(gone.values()) if set(gone) == names else 0
+
+            listed = {c["transaction_id"] for c in responses[-1]["catalog"]}
+            superseded = [s for s in commits if s["transaction"] not in listed]
+            unsafe = [s["step"] for s in superseded if deletion_began(s) <= withdrawn(s)]
+            return (every_commit(bool(superseded) and not unsafe), {"removed": len(superseded), "unsafe": unsafe})
 
     if kind not in ("stripe_import", "stripe_fallback"):
         return
@@ -820,15 +1003,14 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
 
     @judge("XOR-002" if kind == "stripe_import" else "XOR-003")
     def _():
-        attempts_in_order = list(attempts)
-        ok = len(attempts_in_order) == 2
+        ok = len(order) == 2
         good = [f for f in damaged if f["mode"] == "disjoint"]
         bad = [f for f in damaged if f["mode"] == "collision"]
         ok = ok and len(good) == 1
         repaired_count = len(good[0]["repairs"]) if good else 0
         parity_reads = []
         if ok:
-            prior, successor = attempts_in_order
+            prior, successor = order
             old, new = closed_steps(prior), closed_steps(successor)
             source = good[0]
             selected = prior if kind == "stripe_import" else successor

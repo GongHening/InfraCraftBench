@@ -5,8 +5,9 @@ You maintain Lattice FS, the filesystem in this repository. After the incident i
 `task/spec.md` section 1, implement the change request in that file: atomic and
 isolated multi-shard namespace operations, the POSIX subset of
 `task/interfaces/namespace.md`, sessions with open-unlink retention, a garbage
-collector that is both safe and complete, atomic publication and copy-on-write staging via
-`clone(src, dst)`, a trustworthy fsck, consistent error mapping through the C ABI and the Python SDK,
+collector that is both safe and complete, exact reads and updates in spite of damaged
+replicas, atomic publication and copy-on-write staging via `clone(src, dst)`, a
+trustworthy fsck, consistent error mapping through the C ABI and the Python SDK,
 capacity accounting and the metrics contract. Work from this codebase; you may
 restructure or rewrite any component and change internal protocols, but the
 contracts in `task/interfaces/` are fixed and the shard KV stays the system of
@@ -14,9 +15,10 @@ record for metadata.
 
 Successive checkpoints may differ by a few bytes. A trainer can fork one
 public file into several stages while an earlier checkpoint is still being
-read. Share untouched chunk IDs and preserve independent file identity and
-contents through publication, client death and garbage collection. See
-`task/spec.md` §6.13 and `task/interfaces/publish.md` for the clone contract.
+read or while other clients change that file. Share untouched chunk IDs and
+preserve independent file identity and contents through publication, client death
+and garbage collection. See `task/spec.md` §6.13 and `task/interfaces/publish.md`
+for the clone contract.
 
 All required correctness checks must pass. For the relative performance
 measurements in `task/spec.md` §§5.4–5.5 and 6.10, reach at least 95% of the

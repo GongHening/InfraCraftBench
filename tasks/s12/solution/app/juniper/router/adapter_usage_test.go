@@ -1,3 +1,5 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package main
 
 import (
@@ -24,11 +26,17 @@ func TestAdapterUsageSurvivesRestartAndCountsOneUnit(t *testing.T) {
 	record(u, "first", 100, 4)
 	record(u, "retry", 102, 8)
 	record(u, "next-unit", 3700, 3)
-	if err := u.file.Close(); err != nil {
+	// The process dies while it writes an event.
+	if _, err := u.file.WriteString(`{"ID":"next-unit","Prom`); err != nil {
 		t.Fatal(err)
 	}
-	u, err = openAdapterUsage(dir)
-	if err != nil {
+	u.file.Close()
+	if u, err = openAdapterUsage(dir); err != nil {
+		t.Fatal(err)
+	}
+	record(u, "other-unit", 9000, 1)
+	u.file.Close()
+	if u, err = openAdapterUsage(dir); err != nil {
 		t.Fatal(err)
 	}
 	defer u.file.Close()

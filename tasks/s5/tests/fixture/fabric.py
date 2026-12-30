@@ -5,7 +5,6 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
-import socket
 import sys
 import threading
 import time
@@ -145,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
                                "method": self.command, "seconds": clock() - started,
                                "time": started, "object_id": obj, "fragment": part}
             if controls.get("encode_hold") and self.path.startswith("/internal/v1/encode"):
-                until = clock() + 8
+                until = clock() + 15  # The trial releases it up to 6 s after a kill, which takes time as well.
                 record({"encode_hold": target, "path": self.path, "time": clock()})
                 while config().get("encode_hold") and clock() < until:
                     time.sleep(0.03)

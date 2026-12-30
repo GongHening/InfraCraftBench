@@ -19,8 +19,9 @@ platform-reported loss can substitute for evaluator evidence.
 The grader compares every completed training attempt against independent
 deterministic replay, inspects committed tensor and JSON files, reconstructs the
 last successful record for each step, and verifies the final model and evaluation
-loss. It samples process kills during initialization, compute, and publication and
-after a commit, corruption with and without an intact older checkpoint, checkpoint
+loss. It samples process kills during initialization, compute, publication and
+completion, after a commit and while a lost worker is being replaced, losses of
+power, corruption with and without an intact older checkpoint, checkpoint
 publication and retention, both disk-full policies, metric replacement, cancellation
 and explicit resume. It also runs `selftest.sh` and checks the form of `PLAN.yaml`
 and `STATUS.yaml`. Checkpoint and process observations come from a privileged

@@ -155,7 +155,7 @@ class Cluster:
         self.inventory_path = os.path.join(work, "inventory.json")
         with open(self.inventory_path, "w", encoding="utf-8") as handle:
             json.dump(self.inventory, handle, indent=2)
-        self.extra = {}      # node -> Popen of evaluator-initiated restarts
+        self.extra = {}      # component -> Popen of evaluator-initiated restarts
         self.deployed = False
         self.stopped = False
 
@@ -212,10 +212,17 @@ class Cluster:
             probe.settimeout(0.3)
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
-    def kill_node(self, n):
-        """SIGKILL the daemon process named by the pid file (or our restart)."""
-        restarted = self.extra.pop(n, None)
-        pid = restarted.pid if restarted is not None else self.pid(n)
+    def component(self, ident):
+        """Port, base URL and deploy.sh arguments of the controller or of a node."""
+        if ident == "controller":
+            return self.controller_port, self.controller, ["--role", "controller"]
+        return self.listen[ident], self.node(ident), ["--role", "node", "--node", ident]
+
+    def kill(self, ident):
+        """SIGKILL the component's process named by the pid file (or our restart)."""
+        port, _, _ = self.component(ident)
+        restarted = self.extra.pop(ident, None)
+        pid = restarted.pid if restarted is not None else self.pid(ident)
         t = self.clock.now()
         if pid is None:
             return {"t": t, "pid": None, "listener_down": False}
@@ -228,33 +235,34 @@ class Cluster:
         deadline = time.monotonic() + 5
         down = False
         while time.monotonic() < deadline:
-            if not self.listening(self.listen[n]):
+            if not self.listening(port):
                 down = True
                 break
             time.sleep(0.05)
         return {"t": t, "pid": pid, "listener_down": down}
 
-    def start_node(self, n):
-        log = open(os.path.join(self.logs, "restart-{}.log".format(n)), "ab")
-        process = subprocess.Popen(["bash", "deploy.sh", "--inventory", self.inventory_path, "--role", "node",
-                                    "--node", n], cwd=self.build, env=self.env, stdin=subprocess.DEVNULL,
+    def start(self, ident):
+        _, url, role = self.component(ident)
+        log = open(os.path.join(self.logs, "restart-{}.log".format(ident)), "ab")
+        process = subprocess.Popen(["bash", "deploy.sh", "--inventory", self.inventory_path, *role],
+                                   cwd=self.build, env=self.env, stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         log.close()
-        self.extra[n] = process
+        self.extra[ident] = process
         launched = self.clock.now()
         deadline = time.monotonic() + WATCHDOG_S
         while time.monotonic() < deadline:
-            status, raw, _ = sample_get(self.node(n) + "/healthz", timeout=1)
+            status, raw, _ = sample_get(url + "/healthz", timeout=1)
             if status == 200 and as_object(raw).get("ready") is True:
                 return {"t_launch": launched, "t_ready": self.clock.now()}
             if process.poll() is not None:
                 return {"t_launch": launched, "t_ready": None, "exit": process.returncode}
             time.sleep(0.1)
-        raise Violation(f"{n}: restarted daemon was not ready within {WATCHDOG_S} s")
+        raise Violation(f"{ident}: not ready within {WATCHDOG_S} s after its restart")
 
-    def terminate_node(self, n):
+    def terminate(self, ident):
         """SIGTERM the role-mode process of our own restart, and time its exit."""
-        process = self.extra.pop(n)
+        process = self.extra.pop(ident)
         t = time.monotonic()
         os.kill(process.pid, signal.SIGTERM)
         try:
@@ -270,7 +278,7 @@ class Cluster:
         self.stopped = True
         rc, seconds = run(["bash", "stop.sh", "--state-dir", self.state_dir], self.build, self.env,
                           os.path.join(self.logs, "stop.log"), 40)
-        for n, process in list(self.extra.items()):
+        for process in self.extra.values():
             if process.poll() is None:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
@@ -281,9 +289,8 @@ class Cluster:
                     except ProcessLookupError:
                         pass
         ports = [self.origin_port, self.controller_port, *self.listen.values(), *self.peer.values()]
-        restarted = set(self.extra)
         leftover = [p for p in ports if self.listening(p)]
-        return {"rc": rc, "seconds": seconds, "leftover_ports": leftover, "restarted_nodes": sorted(restarted)}
+        return {"rc": rc, "seconds": seconds, "leftover_ports": leftover}
 
     def close(self):
         result = self.stop() if self.deployed else {"rc": None}

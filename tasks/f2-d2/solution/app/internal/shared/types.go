@@ -1,7 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
 // Package shared holds the types that the api, engine and ops packages share.
-// Owned by the integrator: a work package that needs a change asks for it; it does not edit this file.
 package shared
 
 import (
@@ -40,7 +39,7 @@ type Event struct {
 	Text   string    // the text of the token event; may be ""
 	Final  bool      // the last token of the generation
 	Finish string    // "stop" or "length" when Final
-	Err    error     // ErrDevice: the job failed and no event follows
+	Err    error     // ErrDevice: the engine gave the job up and no event follows
 	At     time.Time // when the engine received the Step reply that carried the token
 }
 
@@ -54,12 +53,12 @@ type Handle struct {
 var (
 	ErrNotReady     = errors.New("model not loaded yet") // the API answers 503 overloaded
 	ErrShuttingDown = errors.New("shutting down")        // the API answers 503 overloaded
-	ErrDevice       = errors.New("device failure")       // in Event.Err: 500 internal_error, or one error event after the status line
+	ErrDevice       = errors.New("device failure")       // in Event.Err; the API answers 500, or one error event after the status line
 )
 
 // Engine is the generation engine as the API and ops see it (implemented by internal/engine).
 type Engine interface {
-	Submit(j *Job) (*Handle, error)                          // never waits for the device
+	Submit(j *Job) (*Handle, error)                          // never waits for the device; the job outlives a device failure
 	Cancel(h *Handle)                                        // the client went away; idempotent; a no-op after the last event
 	Flush(ctx context.Context) (kvBlocksUsed int, err error) // release every block no job needs; returns the blocks still held
 	Started() bool                                           // the start-up sequence completed once (GetDeviceInfo, Reset, LoadModel)

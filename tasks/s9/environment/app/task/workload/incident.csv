@@ -10,4 +10,4 @@ minute,origin_egress_MBps,origin_bytes_cumulative_GB,nodes_ready,file_restarts_c
 18,1192,1283,11,3908,4800,eviction deletes previous version mapped by an engine on n14
 25,1180,1770,17,4400,5900,operators cannot abort the rollout
 33,1150,2310,22,4720,6600,
-41,620,2795,24,4796,7104,all nodes report ready; origin served about 7x the release size
+41,620,2795,24,4796,7104,all nodes report ready; origin served about 70x the release size

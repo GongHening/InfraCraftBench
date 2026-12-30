@@ -44,6 +44,19 @@ type variantParams struct {
 }
 
 func main() {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	// Recovery may outlast the shutdown deadline. Until the unbuffered
+	// handoff below, no KVP frame can have been read.
+	serving := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			os.Exit(0)
+		case <-serving:
+		}
+	}()
+
 	kvAddr := flag.String("listen-kv", "127.0.0.1:7400", "KVP listen address")
 	adminAddr := flag.String("listen-admin", "127.0.0.1:7401", "admin HTTP listen address")
 	capacity := flag.Int64("capacity-bytes", 1<<30, "capacity budget (kvp.md 1.7)")
@@ -81,9 +94,9 @@ func main() {
 		cfg.DurableLSN = func() uint64 { return store.WAL.DurableLSN() }
 		cfg.LastLSN = func() uint64 { return store.WAL.LastLSN() }
 	}
-	var node *replica.Node
+	var published atomic.Pointer[replica.Node]
 	if vp.Depth >= 4 {
-		cfg.Cluster = cluster{&node}
+		cfg.Cluster = cluster{&published}
 		cfg.ServerName = "kvref-" + *nodeName
 	}
 	srv := server.New(cfg)
@@ -93,6 +106,7 @@ func main() {
 		prefix := vp.Params.Admin.Prefix
 		admin.Extra = func(mux *http.ServeMux) {
 			mux.HandleFunc("POST "+prefix+"/snapshot", func(w http.ResponseWriter, r *http.Request) {
+				node := published.Load()
 				if node == nil {
 					http.Error(w, "recovering", http.StatusServiceUnavailable)
 					return
@@ -124,7 +138,7 @@ func main() {
 			}
 		}
 		admin.StatsExtra = func(m map[string]any) {
-			if node != nil {
+			if node := published.Load(); node != nil {
 				m["wal_bytes"] = node.LogBytes()
 				m["snapshot_index"] = node.SnapshotIndex()
 			} else {
@@ -132,6 +146,7 @@ func main() {
 			}
 		}
 		metrics.SetCluster(vp.Params.Observability.LabelPeer, func() server.ClusterGauges {
+			node := published.Load()
 			if node == nil {
 				return server.ClusterGauges{}
 			}
@@ -222,11 +237,11 @@ func main() {
 		if err := n.Start(); err != nil {
 			fail(log, "peer listen", err)
 		}
-		node = n
 		m := http.NewServeMux()
-		node.RegisterAdmin(m, vp.Params.Admin.Prefix)
+		n.RegisterAdmin(m, vp.Params.Admin.Prefix)
+		published.Store(n)
 		clusterMux.Store(m)
-		log.Info("recovered", "seconds", time.Since(t0).Seconds(), "applied_index", node.Applied())
+		log.Info("recovered", "seconds", time.Since(t0).Seconds(), "applied_index", n.Applied())
 	} else {
 		eng.Start() // replicated tasks expire keys at the times the log assigns, not in the background
 	}
@@ -234,21 +249,23 @@ func main() {
 	if err := srv.Listen(*kvAddr); err != nil {
 		fail(log, "kv listen", err)
 	}
+	serving <- struct{}{}
 	go srv.Serve()
 	log.Info("serving", "kv", *kvAddr, "admin", *adminAddr, "capacity_bytes", *capacity, "sync", *syncMode)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
-	log.Info("SIGTERM received, draining")
+	// Bound the whole drain, including leadership transfer and log close.
+	time.AfterFunc(4750*time.Millisecond, func() { os.Exit(0) })
+	node := published.Load()
 	if node != nil {
-		node.Handoff(500 * time.Millisecond)
+		node.BeginDrain()
 	}
-	srv.Shutdown(4 * time.Second)
+	srv.Shutdown(3500 * time.Millisecond)
 	if store != nil {
 		store.Close()
 	}
 	if node != nil {
+		node.Handoff(500 * time.Millisecond)
 		node.Stop()
 	}
 	log.Info("exiting")
@@ -257,11 +274,11 @@ func main() {
 
 // cluster gives the server the replica once recovery has created it, before
 // the KVP port opens.
-type cluster struct{ node **replica.Node }
+type cluster struct{ node *atomic.Pointer[replica.Node] }
 
-func (c cluster) Leading() (bool, string)                      { return (*c.node).Leading() }
-func (c cluster) Read(done func(replica.Outcome))              { (*c.node).Read(done) }
-func (c cluster) Write(cmd []byte, done func(replica.Outcome)) { (*c.node).Write(cmd, done) }
+func (c cluster) Leading() (bool, string)                         { return c.node.Load().Leading() }
+func (c cluster) ReadData(key []byte, done func(replica.Outcome)) { c.node.Load().ReadData(key, done) }
+func (c cluster) Write(cmd []byte, done func(replica.Outcome))    { c.node.Load().Write(cmd, done) }
 
 // openReplica recovers this node of a replicated deployment.
 func openReplica(log *server.Logger, eng *engine.Engine, metrics *server.Metrics, self, kvAddrs, adminAddrs,

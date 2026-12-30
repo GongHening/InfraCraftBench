@@ -1,6 +1,6 @@
 {
   "task": "S9",
-  "profile": "single-host-v4",
+  "profile": "single-host-v5",
   "seeds": [
     91019
   ],
@@ -50,7 +50,15 @@
       "gate": true
     },
     {
+      "id": "S9-EVC-003",
+      "gate": true
+    },
+    {
       "id": "S9-P2P-001",
+      "gate": true
+    },
+    {
+      "id": "S9-REU-001",
       "gate": true
     },
     {
@@ -110,6 +118,14 @@
       "gate": true
     },
     {
+      "id": "S9-CTL-001",
+      "gate": true
+    },
+    {
+      "id": "S9-CTL-002",
+      "gate": true
+    },
+    {
       "id": "S9-ALS-001",
       "gate": true
     },
@@ -119,6 +135,10 @@
     },
     {
       "id": "S9-EVT-001",
+      "gate": true
+    },
+    {
+      "id": "S9-EVT-003",
       "gate": true
     },
     {

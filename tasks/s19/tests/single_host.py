@@ -19,15 +19,15 @@ import sys
 import threading
 import traceback
 
-from cluster import Docker, Runtime, Cluster, IMAGE, PYTHON, ROLES, HERE, build, digest, dump
+from cluster import Docker, Runtime, Cluster, IMAGE, PYTHON, ROLES, HERE, build, digest, dump, source_digest
 from capture_case import run_case
 from observe import Observer
 from partition import privileged
 
 sys.path.insert(0, str(HERE / "evaluator"))
-import grader
+from evidence import loads
+from plan import request as make_request, comparator_case, reference_key
 import replay
-from single_plan import request as make_request, comparator_case, reference_key
 from scoring import evaluate
 
 # The task directory: the starting tree (environment/app) and the reference solution (solution/) lie
@@ -173,7 +173,7 @@ def seal(raw, capture):
         except OSError:
             pass    # A case that the time limit interrupted is still being removed.
     dump(raw / "capture.json", capture)
-    return grader.strict_json(raw / "capture.json")
+    return loads((raw / "capture.json").read_text())
 
 
 class Unfit(Exception):
@@ -260,7 +260,7 @@ class Collection:
         app, receipt = build(self.docker, source, output)
         if receipt["exit_code"]:
             raise RuntimeError("the pipeline comparator does not build, see comparator-build/build.log")
-        self.request["reference_platform_sha256"] = grader.source_digest(source)
+        self.request["reference_platform_sha256"] = source_digest(source)
         return app
 
     def replays(self):
@@ -323,7 +323,9 @@ class Collection:
         for plan in (case for case in self.request["cases"] if case["kind"] == "perf"):
             attempt(self.raw, plan["id"], self.timing_pair, plan, comparator)
         matrix = [case for case in self.request["cases"] if case["kind"] != "perf"]
-        priority = {kind: i for i, kind in enumerate(("crashloop", "partition", "stop", "slowlink", "controller", "ckptrace"))}
+        # The longest cases go first, so that no worker is left with one of them at the end.
+        longest = ("crashloop", "partition", "local", "takeover", "launchdelay", "recancel", "ckptrace", "relapse")
+        priority = {kind: i for i, kind in enumerate(longest)}
         matrix.sort(key=lambda c: (priority.get(c["kind"], 20), c["seed"], c["id"]))
         # Every case gets the CPUs that its nodes may use. A smaller host runs fewer cases at once.
         with ThreadPoolExecutor(max_workers=min(5, self.host["cpus"] // MIN_CPUS)) as executor:
@@ -339,7 +341,7 @@ def execute(source, raw, host, performance_metrics, performance_metadata):
     """Grade the submission. Returns the rows of all checks and the evidence files."""
     docker, runtime, request, declarations = (host[name] for name in ("docker", "runtime", "request", "declarations"))
     try:
-        submission = grader.source_digest(source)
+        submission = source_digest(source)
     except (OSError, ValueError) as error:
         (raw / "build.log").write_text(f"The submission is not built: {error}\n")
         return unbuilt(declarations, str(error)), ["raw/build.log"]
@@ -406,6 +408,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--submission", type=Path)
     args = parser.parse_args()
+    # Threads of this process note exits, first sightings and responses. By default a busy thread may keep the
+    # others waiting for 5 ms, in which a fast system has already made its next move.
+    sys.setswitchinterval(0.0005)
     out = args.out.resolve()
     raw = out / "raw"
     try:

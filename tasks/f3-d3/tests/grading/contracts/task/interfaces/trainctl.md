@@ -10,8 +10,8 @@ A job file that cannot be parsed, repeats a YAML key, or violates `job.schema.js
 is INVALID_SPEC. An unknown command or flag, or an out-of-range option value such as
 `--limit 0`, is INVALID_ARGUMENT. When a `--json` command fails, stdout stays empty
 and stderr holds only the error object. While the controller cannot be reached, for
-example after `deploy.sh stop`, a command fails with UNAVAILABLE. Never interpolate a job field into a shell
-command. YAML object keys and JSON types are exact.
+example after `deploy.sh stop`, a command fails with UNAVAILABLE. Never interpolate a
+job field into a shell command. YAML object keys and JSON types are exact.
 
 `checkpoints` finishes within 10 s, a rejected `submit` within 15 s, `cancel` and
 `resume` within 30 s, and every other command within 60 s. Every HTTP request is
@@ -31,7 +31,8 @@ ranks is alive.
 
 Log records cover every rank of every attempt of the job. Concatenating `text` in
 offset order gives, for each rank and stream, exactly what the worker wrote, including
-newlines and the output of an attempt that was killed.
+newlines and the output of an attempt that was killed. Only a loss of power may cut the
+end of the output of the attempt it ended, and never a record that a query has returned.
 
 `name` is a label, not an identity or idempotency key. Repeated submit creates a
 new job; repeated resume of an active job gives INVALID_STATE. A queued cancel

@@ -5,6 +5,7 @@ package replica
 import (
 	"container/heap"
 	"encoding/binary"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -146,6 +147,9 @@ func (n *Node) ready() {
 	}
 	if rd.Reset != nil {
 		n.wal.Reset(rd.Reset.Index, rd.Reset.Term)
+		// Queue the reset before exposing the new state to local snapshots.
+		// Their pre-compaction WAL sync must include this marker.
+		n.enqueueApply(applyTask{install: filepath.Join(n.cfg.DataDir, snapName(rd.Reset.Index))})
 	}
 	if len(rd.Entries) > 0 {
 		for i := range rd.Entries {
@@ -336,10 +340,20 @@ func (n *Node) maybeTick() {
 // read asks the core for a read index; readState answers the request.
 func (n *Node) read(rq *readReq) {
 	if rq.throughTail {
-		if n.r.Soft().Role != raft.RoleLeader {
-			rq.done(Outcome{Kind: NotLeader, Hint: n.hint(n.r.Soft().Lead)})
+		st := n.r.Soft()
+		if st.Role != raft.RoleLeader {
+			rq.done(Outcome{Kind: NotLeader, Hint: n.hint(st.Lead)})
 			return
 		}
+		// A new leader's clock is initialized by publish after draining
+		// the current batch. Never sample the previous term's clock.
+		if n.pub.Role != raft.RoleLeader || st.Term != n.pub.Term {
+			rq.done(Outcome{Kind: Timeout})
+			return
+		}
+		// A delayed tick or an unapplied TTL write can leave the FSM
+		// clock behind. The read still waits for all earlier writes.
+		rq.readAt = n.clusterNow()
 		n.maybeTick()
 		rq.minIndex = n.r.LastIndex()
 	}
@@ -367,7 +381,7 @@ func (n *Node) waitApplied(index uint64, rq *readReq) {
 	n.mu.Lock()
 	if n.applied.Load() >= index {
 		n.mu.Unlock()
-		rq.done(Outcome{Kind: Done})
+		rq.done(Outcome{Kind: Done, ReadAt: rq.readAt})
 		return
 	}
 	heap.Push(&n.readWait, readWaiter{index: index, readReq: rq})
@@ -376,14 +390,14 @@ func (n *Node) waitApplied(index uint64, rq *readReq) {
 
 // releaseReads answers the reads that waited for the applied index.
 func (n *Node) releaseReads(applied uint64) {
-	var ready []func(Outcome)
+	var ready []*readReq
 	n.mu.Lock()
 	for len(n.readWait) > 0 && n.readWait[0].index <= applied {
-		ready = append(ready, heap.Pop(&n.readWait).(readWaiter).done)
+		ready = append(ready, heap.Pop(&n.readWait).(readWaiter).readReq)
 	}
 	n.mu.Unlock()
-	for _, d := range ready {
-		d(Outcome{Kind: Done})
+	for _, rq := range ready {
+		rq.done(Outcome{Kind: Done, ReadAt: rq.readAt})
 	}
 }
 

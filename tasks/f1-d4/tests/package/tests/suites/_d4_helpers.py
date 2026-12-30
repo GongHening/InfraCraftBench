@@ -265,7 +265,26 @@ class Ledger:
         self.ctx.note(self.name + "_verified", len(self.entries))
 
 
-def availability(ctx, names, label, not_before, puts_only=False, ledger=None):
+def _check_readbacks(ctx, label, rows):
+    """Judge the sequential per-key histories separately from REP-004 availability."""
+    live = {}
+    for row in rows:
+        key, op, status = row["key"], row["op"], row["status"]
+        if op == "PUT" and status == "OK":
+            live[key] = row["version"], row["value"]
+        elif op == "DELETE" and status == "OK":
+            live.pop(key, None)
+        elif op == "GET":
+            expected = live.get(key)
+            why = f"REQ-F1-REP-001: {label}, GET via {row['first_node']}"
+            if expected is None:
+                ctx.check(status == "NOT_FOUND", f"{why} exposed an absent or deleted key ({status})")
+            else:
+                ctx.check(status == "OK" and (row["version"], row["value"]) == expected,
+                          f"{why} disagreed with the acknowledged PUT value or version ({status})")
+
+
+def availability(ctx, names, label, not_before, puts_only=False, ledger=None, check_reads=False):
     """Sample each majority member after the contractual grace, on prepared TCP.
 
     1 s is the entire request/redirect/retry budget, not 1 s per attempt. There
@@ -274,19 +293,26 @@ def availability(ctx, names, label, not_before, puts_only=False, ledger=None):
     """
     hold_until(not_before)
     rows = []
-    for i, node in enumerate(names):
+    for node in names:
         with Client(ctx, first=node) as c:
-            c.prepare()
-            key, value = ctx.key(f"availability/{label}/{node}"), b"available"
-            operations = [("PUT", {"Key": key, "Value": value}, "OK")]
+            key = ctx.key(f"availability/{label}/{node}")
+            value = random.Random(key).randbytes(24)
+            operations = [("PUT", {"Key": key, "Value": value})]
             if not puts_only:
-                operations += [("GET", {"Key": key}, "OK"), ("DELETE", {"Key": key}, "OK"),
-                               ("GET", {"Key": key}, "NOT_FOUND"),
-                               ("SCAN", {"Start": key, "End": key + b"\x00", "Limit": 1, "Cursor": b""}, "OK")]
-            for op, fields, expected in operations:
+                operations += [("GET", {"Key": key}), ("DELETE", {"Key": key}), ("GET", {"Key": key}),
+                               ("SCAN", {"Start": key, "End": key + b"\x00", "Limit": 1, "Cursor": b""})]
+            for op, fields in operations:
+                # Each request starts at the member being sampled, even after an earlier redirect.
+                if c.addrs[c.target] != ctx.node_addr(node):
+                    c.move(ctx.node_addr(node).encode())
+                c.prepare()
                 r = c.call(op, fields, deadline=1, retry_overloaded=puts_only, deadline_from_send=True)
-                row = {"first_node": node, "op": op, **c.last,
+                row = {"first_node": node, "op": op, "key": key.hex(), **c.last,
                        "status": None if r is None else r.status}
+                if r is not None and r.ok and op != "SCAN":
+                    row["version"] = r["Version"]
+                    if op != "DELETE":
+                        row["value"] = (value if op == "PUT" else r["Value"]).hex()
                 rows.append(row)
                 write_json(ctx, label + ".availability.json", rows)
                 ctx.check(r is not None, f"{label}: {op} has no definite answer within 1000 ms")
@@ -303,6 +329,9 @@ def availability(ctx, names, label, not_before, puts_only=False, ledger=None):
                     ledger.entries.append({"key": key.hex(), "value": value.hex(), "version": r["Version"],
                                            "ack_ns": row["end_ns"], "deleted": False})
     ctx.note(label + "_max_ms", max((r["end_ns"] - r["send_ns"]) / 1e6 for r in rows))
+    if check_reads:
+        _check_readbacks(ctx, label, rows)
+        ctx.note(label + "_verified_gets", sum(row["op"] == "GET" for row in rows))
 
 
 def pair_events(events):

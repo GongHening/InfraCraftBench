@@ -5,22 +5,30 @@ design:
     supervisor: Restarts the runner whenever it dies; holds no job state.
     runner: Job queue, worker supervision, read-only HTTP API, private control port. One job runs at a time.
     worker: The immutable train.py with this repository's idtrain; owns its checkpoint transactions.
-    logpump: Per attempt; appends the worker's stdout and stderr to the job log and outlives a killed runner.
+    logpump: Per attempt; stores the worker's stdout and stderr and outlives a killed runner.
   state:
-    store: One SQLite file under $IDD_DATA_DIR/state with the rollback journal and full synchronisation.
-    writers: The runner (job transitions) and the worker (metric rows, events, checkpoint registry).
+    store: One SQLite file under $IDD_DATA_DIR/state. A transaction is flushed completely, the removal of its rollback journal included, before anyone can read it.
+    writers: The runner (job transitions), the worker (metric rows, events, checkpoint records), the log pump (output).
+    fencing: Every write of a worker is conditional on its attempt still being the current one of a running job.
+    run_directory: Who supervisor and runner are and where the runner answers; under $IDD_TMP_DIR, needed by nobody after a reboot.
   checkpoint_transaction:
     - Snapshot with the supplied state.capture, serialize with safetensors, write into a staging directory.
     - fsync every shard, write and fsync the manifest, fsync the staging directory.
-    - Rename the staging directory to <job>/<step> and fsync the job directory; only then register the commit.
-    - Retention removes all but the newest keep_last committed directories after the new commit is durable.
+    - Rename the staging directory to <job>/<step> and fsync the job directory; only then record the commit.
+    - Retention renames an old checkpoint out of the committed names, then deletes its files and its record.
+  start_of_a_worker:
+    - Begin the attempt in the store, together with the restart event of the one it replaces.
+    - Start a process that waits on a pipe, record its boot, pid and start time, and let it become the worker.
+    - If the runner dies first, the pipe ends and the process exits; a worker that is not on record never trains.
   recovery:
-    worker_killed: The runner sees the signal exit, records restart, and starts a new attempt.
-    runner_killed: The supervisor starts a new runner, which kills the recorded worker and starts a new attempt.
-    restore: Newest committed directory whose manifest and three shards verify; corrupt ones are announced and moved to quarantine before any older one is read.
+    worker_killed: The runner sees the signal exit, lets the log pump finish and starts a new attempt.
+    runner_killed: The supervisor starts a new runner, which ends the recorded worker, waits until it is gone and starts a new attempt.
+    power_loss: deploy.sh start brings up supervisor and runner; the job is still RUNNING in the store and goes the same way.
+    restore: Flush the job directory, remove unfinished work, record a checkpoint that was published but not recorded, and repeat an interrupted cleanup. The source is the newest checkpoint whose manifest and three shards verify and match its record; a damaged one is announced and moved to quarantine before any older one is read.
   disk_full:
-    retry: The checkpoint call keeps the captured snapshot, waits 61 s after the failed write and writes it again.
-    fail: The worker records FAILED and exits; resume continues from the newest valid checkpoint.
+    retry: The call keeps the captured snapshot, waits 61 s after the failed write and writes it again; the final model is treated in the same way.
+    fail: The worker records the failed write and FAILED in one transaction and exits; resume continues from the newest valid checkpoint.
 limits:
   - Job files are strict JSON or block mappings of plain YAML scalars; other YAML is rejected as INVALID_SPEC.
   - A listing verifies a checkpoint's bytes once and again whenever the kernel reports a changed file.
+  - A job whose workers are killed nine times in a row without completing a step is FAILED.

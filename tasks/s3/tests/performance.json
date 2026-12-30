@@ -1,13 +1,13 @@
 {
-  "pause_p95_ns": {
+  "pause_median_ns": {
     "check": "S3-PAUSE",
     "direction": "lower"
   },
-  "drain_max_ns": {
+  "drain_median_ns": {
     "check": "S3-DRAIN",
     "direction": "lower"
   },
-  "worker_recovery_max_ns": {
+  "worker_recovery_median_ns": {
     "check": "S3-FAULTS",
     "direction": "lower"
   },
@@ -19,19 +19,19 @@
     "check": "S3-ETTR",
     "direction": "higher"
   },
-  "cancel_max_ns": {
+  "cancel_median_ns": {
     "check": "S3-API",
     "direction": "lower"
   },
-  "stop_max_ns": {
+  "stop_median_ns": {
     "check": "S3-DEPLOY",
     "direction": "lower"
   },
-  "io_failure_max_ns": {
+  "io_failure_median_ns": {
     "check": "S3-IOERROR",
     "direction": "lower"
   },
-  "ack_replacement_max_ns": {
+  "ack_replacement_median_ns": {
     "check": "S3-ACK",
     "direction": "lower"
   }

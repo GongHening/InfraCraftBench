@@ -1,20 +1,22 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Scoring contract (public)
 
-Both profiles use four live workload families, 36 checks, 33 mandatory gates and
+Both profiles use four live workload families, 41 checks, 38 mandatory gates and
 14 performance metrics. Each case gets a fresh kind cluster. The first clean case
 also performs the read-only environment preflight.
 
 | Profile | Behavioral seeds per family | Platform cases |
 |---|---|---|
-| `single-host-v7` (default) | 29 | 4 |
-| `single-host-v7-full` | 13, 29, 71 | 12 |
+| `single-host-v8` (default) | 29 | 4 |
+| `single-host-v8-full` | 13, 29, 71 | 12 |
 
 The clean job covers deployment and redeployment, validation of job specifications,
 training, independent replay, checkpoints and telemetry. The tenancy case covers
-listeners, tenant isolation, quota, cancel and resume, and resource allocation. Two independent adaptive
-jobs test trainer and control recovery after a lost publication acknowledgement
-and ambiguous reward. The offline SDK matrix and `rlpostctl` use an evaluator script server.
+listeners, tenant isolation, quotas and resource allocation. It also tests how five
+concurrent jobs recover from cancellation, a failed reward and a platform restart. Two
+independent adaptive jobs test trainer and control recovery after a lost publication
+acknowledgement and ambiguous reward. The offline SDK matrix and `rlpostctl` use an
+evaluator script server.
 
 Graded checks sample the requirements; a requirement without a dedicated check is
 still part of the contract.
@@ -43,6 +45,12 @@ One reconstructs the staleness decision and paid prefetch from HTTP, audit, drop
 events and metrics. The other correlates recovery with independent replay and
 actual billed keys.
 
+Five mandatory checks cover the [tenancy case](task/workload/README.md#tenancy-case).
+Three check how the platform handles cancellation of a running job, a non-retryable
+reward error and the loss of all participant Pods. Two cover all five jobs. One
+reconciles reward requests, retries and bills. The other compares lineage, publications,
+policy loads, events and usage with an independent replay.
+
 How results are established:
 
 * The evaluator builds your submission offline from a clean copy, deploys it on fresh
@@ -50,7 +58,8 @@ How results are established:
   collector and audit collector, runs the four listed workload families and records the scheduled fault events.
 * Correctness comes from the evaluator's own observations: audit records of the
   immutable scripts, its object-store and reward-service logs, raw HTTP exchanges, Pod
-  and cgroup observations, OTLP payloads, metric scrapes, and an independent bitwise replay of the clean and adaptive training lineages.
+  and cgroup observations, OTLP payloads, metric scrapes, and an independent bitwise
+  replay of every training lineage.
 * SDKs and `rlpostctl` are built with `build.sh sdk` and run against evaluator script servers.
 * Nothing you report is evidence: STATUS.yaml, self-test output, logs, metrics or API
   fields that claim success are never taken as proof of a requirement.
@@ -75,3 +84,17 @@ at least 95% of the reference value. The result uses the worst valid observation
 per metric across the applicable seeds. The metrics cover build, deploy and down,
 job drain, adaptive prefetch and recovery, stale starts, checkpoint cleanup,
 rollout efficiency, quota reads, scheduling wait and span export.
+
+Polling intervals, periodic Kubernetes activity and host load can dominate short
+measurements. For both the submission and the reference, the comparison uses the
+larger of the measured duration and the floor in the table. A missing measurement
+remains missing. Build time and scheduling wait have no floor.
+
+| Floor | Durations |
+|---|---|
+| 0.25 s | from a publication to the last group that still starts with an older version; the quota read after the control Pod kill |
+| 1 s | from `SUCCEEDED` to the exit of the trainer; from the held reward to the second paid group; from a checkpoint commit to the deletion of the checkpoint it makes obsolete; from the end of a span to its delivery |
+| 10 s | `deploy.sh up` and `down`; from the kill of the trainer and control Pods to the next trainer start, the first job read and the first repeated update |
+
+The scheduling wait runs from the first to the last of the status requests, one per
+second, that show a job PENDING although it fits. A shorter wait counts as zero.

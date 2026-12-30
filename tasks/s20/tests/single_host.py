@@ -180,9 +180,10 @@ def collect(work, source, grading, dataset, runtime_lock, lock, attestation, gro
               "nonce": request["nonce"], "submission_sha256": request["submission_sha256"], "build": build,
               "environment": {"lock": lock, "dataset_manifest_sha256": lock["dataset_manifest_sha256"],
                               "python_realpath": attestation["python_realpath"], "nodes": {}, "observers": []}, "cases": []}
+    version = json.loads(PROFILE.read_text())["profile"]
     for name in ("cases.py", "observations.py", "runtime_probe.py", "trace.py"):
         output["environment"]["observers"].append(
-            {"name": name, "version": "single-host-v3", "sha256": sha(Path(__file__).with_name(name))})
+            {"name": name, "version": version, "sha256": sha(Path(__file__).with_name(name))})
 
     # A worker group owns its physical cores for the whole case before taking another.
     def run_group(group, specs):

@@ -3,30 +3,22 @@
 package ns
 
 import (
-	"encoding/json"
 	"errors"
 
-	"lattice.local/meta/internal/kv"
 	"lattice.local/meta/internal/lmp"
 )
 
-// A sealed ID starts with one owner. Record just the excess, so old layouts,
-// unshared writes and fresh upload intents need no new KV traffic. Shared is
-// sticky on an existing reference, even if only one owner remains. The count
-// belongs to the layout, never to a name, handle or publication token.
+// changeOwners adds or removes one owner of a chunk and reports whether the last one is gone. The owners of a chunk are
+// the files whose layout contains it, never their names or handles. Only the owners after the first are counted, so a
+// chunk that was never cloned needs no counter. Its reference is not marked as Shared; the mark stays when a single
+// owner is left.
 func (s *Service) changeOwners(ref ChunkRef, acquire bool) (last bool, err error) {
 	if !ref.Shared && !acquire {
 		return true, nil
 	}
-	shard := int(fnv32(ref.ID) % NumShards)
-	key := "shares/" + ref.ID
-	row, err := s.kv.Get(shard, key)
+	shard, key := hashShard(ref.ID), sharesKey(ref.ID)
 	var extra uint64
-	if err == nil {
-		if json.Unmarshal(row.Value, &extra) != nil || extra == 0 {
-			return false, StIO
-		}
-	} else if !errors.Is(err, kv.ErrNotFound) {
+	if err = s.load(shard, key, &extra); err != nil && !errors.Is(err, StNoEnt) {
 		return false, err
 	}
 	if acquire {
@@ -39,18 +31,15 @@ func (s *Service) changeOwners(ref ChunkRef, acquire bool) (last bool, err error
 	} else {
 		extra--
 	}
-	change := del(key)
-	if extra != 0 {
-		change = put(key, extra)
+	if extra == 0 {
+		return false, s.write(shard, del(key))
 	}
-	_, err = s.kv.Txn(shard, nil, []kv.Mutation{change})
-	return false, err
+	return false, s.write(shard, put(key, extra))
 }
 
-// This callback runs inside the same recoverable KV decision as the request
-// receipt. Path resolution, writer exclusion and all ownership changes are
-// re-evaluated together on a conflict. Only freshly allocated IDs can enter
-// a layout via commit; copying a live layout here is the sole exception.
+// clone creates a file that shares the chunks of a source without a writer. The check of the write lease, the copied
+// layout, the owner counts and the new name belong to one transaction. The clone therefore shows one committed version,
+// and none of its chunks can be reclaimed in between.
 func (s *Service) clone(src, dst []string) ([]lmp.Value, error) {
 	source, err := s.resolve(src)
 	if err != nil {
@@ -63,19 +52,17 @@ func (s *Service) clone(src, dst []string) ([]lmp.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err = s.getDentry(parent, name); err == nil {
-		return nil, StExists
-	} else if !errors.Is(err, StNoEnt) {
+	if err = s.vacant(parent, name); err != nil {
 		return nil, err
 	}
-	home := shardOf(source.Ino)
-	if _, err = s.kv.Get(home, leaseKey(source.Ino)); err == nil {
+	leased, err := s.leased(source.Ino)
+	if err != nil {
+		return nil, err
+	}
+	if leased {
 		return nil, StBusy
-	} else if !errors.Is(err, kv.ErrNotFound) {
-		return nil, err
 	}
-	shard := shardOf(parent)
-	ino, err := s.allocIno(shard)
+	ino, err := s.allocIno(shardOf(parent))
 	if err != nil {
 		return nil, err
 	}
@@ -90,15 +77,16 @@ func (s *Service) clone(src, dst []string) ([]lmp.Value, error) {
 		}
 	}
 	if changed {
-		if _, err = s.kv.Txn(home, nil, []kv.Mutation{put(inodeKey(source.Ino), source)}); err != nil {
+		if err = s.write(shardOf(source.Ino), put(inodeKey(source.Ino), source)); err != nil {
 			return nil, err
 		}
 	}
 	now := nowNs()
 	node := Inode{Ino: ino, Type: "f", Mode: source.Mode, Nlink: 1, Size: source.Size,
 		MtimeNs: now, CtimeNs: now, ChunkKiB: source.ChunkKiB, Chunks: source.Chunks, Gen: 1}
-	_, err = s.kv.Txn(shard, nil, []kv.Mutation{
-		put(inodeKey(ino), node), put(dentryKey(parent, name), Dentry{Ino: ino, Type: "f"}),
-	})
-	return []lmp.Value{ino}, err
+	err = s.write(shardOf(parent), put(inodeKey(ino), node), put(dentryKey(parent, name), Dentry{Ino: ino, Type: "f"}))
+	if err != nil {
+		return nil, err
+	}
+	return []lmp.Value{ino}, nil
 }

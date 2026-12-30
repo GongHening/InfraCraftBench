@@ -11,6 +11,7 @@ import sys
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,6 +48,15 @@ class FakeDaemon(BaseHTTPRequestHandler):
         self.server.pins.append(body)
         self.reply(201, {"root": self.server.digest, "lease_id": "lease-unit", "expires_in_ms": body["ttl_ms"]})
 
+    def do_PUT(self):
+        """Every renewal gets the next answer. Without one the connection breaks, as if the daemon were restarting."""
+        self.server.renewals.append(time.monotonic())
+        status = self.server.answers.pop(0) if self.server.answers else 200
+        if status:
+            self.reply(status, {"lease_id": "lease-unit"})
+        else:
+            self.close_connection = True
+
     def do_DELETE(self):
         self.server.unpins.append(self.path)
         self.reply(204)
@@ -72,8 +82,10 @@ class LoaderTest(unittest.TestCase):
         self.server.root, self.server.digest = self.tmp.name, root
         self.server.versions = {("m", "v1"): "ready", ("m", "v2"): "downloading"}
         self.server.pins, self.server.unpins = [], []
+        self.server.renewals, self.server.answers = [], []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.loader = bramble_loader.Loader("http://127.0.0.1:{}".format(self.server.server_port), holder="unit")
+        self.url = "http://127.0.0.1:{}".format(self.server.server_port)
+        self.loader = bramble_loader.Loader(self.url, holder="unit")
 
     def tearDown(self):
         self.server.shutdown()
@@ -93,6 +105,27 @@ class LoaderTest(unittest.TestCase):
             self.loader.open("m", "v2")
         with self.assertRaises(bramble_loader.BrambleError):
             self.loader.open("m", "v9")
+
+    def renew(self, *answers):
+        """Opens a release with the shortest lease, and returns it after a renewal has got the last answer."""
+        self.server.answers = list(answers)
+        release = bramble_loader.Loader(self.url, holder="unit", lease_ttl_ms=5000).open("m", "v1")
+        self.addCleanup(release.close)
+        deadline = time.monotonic() + 15
+        while len(self.server.renewals) < len(answers) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        return release
+
+    def test_renewal_goes_on_while_the_daemon_restarts(self):
+        release = self.renew(0, 0, 503, 200)
+        times = self.server.renewals
+        self.assertGreaterEqual(len(times), 4)
+        self.assertLess(max(b - a for a, b in zip(times, times[1:])), 2)
+        self.assertFalse(release.lease_lost)
+
+    def test_lease_is_lost_only_when_the_daemon_says_so(self):
+        self.assertTrue(self.renew(200, 404).lease_lost)
 
     def test_size_mismatch(self):
         with open(os.path.join(self.tmp.name, "b.bin"), "ab") as handle:

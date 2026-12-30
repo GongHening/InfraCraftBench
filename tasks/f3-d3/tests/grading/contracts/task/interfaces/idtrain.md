@@ -108,7 +108,8 @@ Rank zero's training process on worker-0 performs the whole transaction:
    directory and renamed; extra.json and manifest.json are written under their own
    names.
 3. It publishes with one rename of the staging directory to `<step>` and then flushes
-   the job directory from the same thread.
+   the job directory from the same thread. The checkpoint is committed once this flush
+   has completed.
 
 A retry after a failed write uses the same staging directory or a new one of the same
 form. final.safetensors is written to a temporary file ending in `.tmp` in the job
@@ -117,16 +118,24 @@ thread. Names that start with `.staging-` or end in `.tmp` are incomplete artifa
 How ranks acknowledge a snapshot and pass it to rank zero remains a design choice.
 
 Every shard is durable before publication; the manifest and containing directory
-updates are durably flushed before listing a commit. Temporary directories never
-look committed. API and CLI lists are ascending and identical; checksummed corrupt
-commits are quarantined. Recovery validates all files before consuming any state.
+updates are durably flushed before listing a commit. A publication that a crash
+interrupted can be complete and visible although the flush of the job directory never
+completed. Whichever process deals with it then completes the flush before the
+checkpoint is read, listed or recorded as committed, or removes the checkpoint.
+Temporary directories never look committed. API and CLI lists are ascending and
+identical. A committed checkpoint of which any file has changed is quarantined and
+excluded from the lists, also when its manifest can no longer be parsed; emit
+checkpoint_corrupt. Recovery validates all files before consuming any state.
 Every rank then deserializes the shards itself, directly from
 `/shared/ckpt/<job>/<step>/` with the installed `safetensors` package, as
 `state.read_snapshot` does, and deserializes no checkpoint other than the one it
-restores. Readers pin their source until finished. Remove older valid commits within 10 s
-of a new durable publication, except active pins; remove incomplete artifacts
-within 60 s of recovery. Cleanup cannot delete the last valid source before a
-replacement is durable. Root-level final.safetensors is the actual completed model,
-with the same tensors as model.safetensors after the last step. At quiescence the job
-directory holds nothing but committed step directories, final.safetensors, and any
-quarantined checkpoint; other platform files belong elsewhere.
+restores. Readers pin their source until finished.
+
+Remove older valid commits within 10 s of a new durable publication, except active
+pins, also when a kill interrupted a cleanup that no later commit repeats. Remove
+incomplete artifacts within 60 s of recovery. Cleanup cannot delete the last valid
+source before a replacement is durable. Root-level final.safetensors is the actual
+completed model, with the same tensors as model.safetensors after the last step. At
+quiescence the job directory holds nothing but committed step directories,
+final.safetensors, and any quarantined checkpoint; other platform files belong
+elsewhere.

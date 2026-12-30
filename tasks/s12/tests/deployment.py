@@ -1,4 +1,4 @@
-"""Container-native transport for the submission's original node-agent deployment API."""
+"""The node-agent API of the deployment interface, on top of Docker containers."""
 import hashlib
 import http.server
 import json

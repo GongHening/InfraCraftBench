@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 2
 
 [verifier]
-profile = "single-host-v3"
+profile = "single-host-v4"
 performance = "none"
 
 [environment]
@@ -17,7 +17,7 @@ cpus = 2                  # task/spec.md and task/topology.json: the node the ru
 memory = "8G"
 
 [verifier.host]
-cpus = 20                 # seven cases at a time, each in a container limited to 2 CPUs, plus the observer
+cpus = 20                 # eight cases at a time, each in a container limited to 2 CPUs, plus the observer
 disk = "35G"              # captures and working space below the output directory
 requires = ["x86-64-v3 CPU", "cgroup v2", "FUSE (/dev/fuse)", "privileged containers"]
 

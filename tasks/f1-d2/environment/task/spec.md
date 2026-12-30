@@ -88,8 +88,9 @@ the inventory file (`interfaces/deploy.md`); during grading `config.capacity_byt
 1073741824 (1.0 GiB) unless a test
 states otherwise in the inventory it passes to `deploy.sh up`.
 
-**Clients.** Up to 1200 concurrent client connections, each with up to 128
-requests in flight.
+**Clients and data.** Up to 1200 concurrent client connections, each with up to 128
+requests in flight. The store holds up to 1,700,000 keys, tombstones included, and up to 200,000 keys
+expire at the same moment.
 
 **Faults that MAY occur** (bounds are hard limits; nothing outside them is injected):
 
@@ -98,7 +99,7 @@ requests in flight.
 - Slowloris clients: at most 10 connections that send a frame one byte at a time, with at least 1000 ms between bytes, and never complete it.
 - Idle connections: at most 1000 connections that complete HELLO and then send nothing.
 - Slow readers: clients that pipeline requests and then read responses slowly, or not at all, for up to 60 s.
-- SIGTERM to a server process (graceful shutdown).
+- SIGTERM to a server process (graceful shutdown), also while clients of all these kinds are connected.
 
 No node crashes, network faults, disk faults or clock changes occur in this task.
 
@@ -150,15 +151,23 @@ the test's own clients connected.
 
 **REQ-F1-SEM-010** (MUST, ubiquitous): A NextCursor MUST remain valid when it is presented on a different connection, so that the server holds no per-scan state.
 
+**REQ-F1-SEM-013** (MUST, ubiquitous): Every entry that a SCAN returns MUST carry a version of its key and the value of that version, and the key MUST have been live with them at some moment between the first page request and the last page response, also if the key is written, is deleted or expires in the meantime.
+
 **REQ-F1-SEM-005** (MUST, event-driven): When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment and completes no later than t − 50 ms after the PUT was issued MUST return the key, and a GET issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write of the key intervenes; times are measured by the grader.
 
 **REQ-F1-SEM-011** (MUST, event-driven): When a PUT without the TTL flag succeeds, the key MUST NOT expire, even if an earlier PUT had set an expiry.
+
+**REQ-F1-SEM-012** (MUST, ubiquitous): The expiry of a key MUST take effect at one instant for all operations, no earlier than t − 50 ms after the PUT with TtlMs = t was issued and no later than t + 100 ms after its response arrived. GET, SCAN, PUT and DELETE, conditional or not, MUST treat the key as live before that instant and as tombstoned from then on, so that no operation issued after a response has shown the key as expired finds it live with the expired version. An expiry MUST NOT remove or change what a later write of the key has stored.
 
 ### 6.3 Resource limits
 
 **REQ-F1-RES-001** (MUST, unwanted behavior): If a PUT would make the used bytes defined in interfaces/kvp.md exceed the capacity given by `config.capacity_bytes` in the inventory, then the server MUST respond with Status NO_SPACE without effect. A PUT that keeps the used bytes at or below the capacity MUST NOT be rejected with NO_SPACE.
 
-**REQ-F1-RES-002** (MUST, ubiquitous): The resident set size of all server processes together MUST stay at or below the capacity plus 16 MiB per open connection plus 512 MiB.
+**REQ-F1-RES-005** (MUST, ubiquitous): The capacity check of a PUT and the change of the used bytes MUST be one atomic step: the statuses of PUTs and DELETEs that are in flight at the same time MUST be those of some order in which they are executed one after the other, each judged by REQ-F1-RES-001. A PUT that is answered with NO_SPACE MUST NOT take space from another one at any time.
+
+**REQ-F1-RES-002** (MUST, ubiquitous): The resident set size of all server processes together MUST stay at or below the capacity plus 16 MiB per open connection plus 512 MiB, with up to 1,700,000 keys in the store, tombstones included.
+
+**REQ-F1-RES-004** (MUST, ubiquitous): The memory of the server MUST NOT grow with the number of times that the same keys are written. Over twenty consecutive rounds that write the same 1000 keys, 750,000 writes in each round (500,000 PUTs with a TTL of one hour and 250,000 DELETEs), with the resident set size of the server processes measured after each round, the smallest measurement of the last five rounds MUST NOT exceed the largest measurement of the first five rounds by more than 64 MiB.
 
 **REQ-F1-RES-003** (MUST, state-driven): While the request bytes received but not yet processed plus the response bytes not yet written on a connection exceed 16 MiB, the server MUST stop reading from that connection. Such a connection MUST NOT be closed or answered with an error because of the backlog, and MUST resume being served once the client reads its responses.
 
@@ -170,6 +179,8 @@ the test's own clients connected.
 
 **REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses.
 
+**REQ-F1-ROB-004** (MUST, state-driven): While workload WL-F1-A runs at 24000 operations per second and up to 200,000 keys expire at the same moment, or their tombstones are reclaimed, or SCANs read a range that holds up to 600,000 tombstones, the server MUST in every second answer at least 99% of the GETs and at least 99% of the PUTs of other keys with OK within 25 ms. Under the same workload it MUST execute 200,000 PUTs with a TTL, sent 128 at a time over each of four connections, within 10 s.
+
 ## 7. Non-functional requirements
 
 Workloads are defined in `task/workload/` (arrival process, operation mix, key and value
@@ -178,10 +189,9 @@ distributions, warm-up, load phase).
 **Paired speed rule.** The grader checks each objective independently. After verifying
 the required work, replies and fault conditions, it compares the submission (C) with the
 reference (R) run on the same host with the same workload plan. Each latency bound from
-Section 3 MUST satisfy `95 × C ≤ 100 × R`. GET and PUT are compared separately.
-Every applicable comparison must pass for that check to earn its assigned weight.
-The offered rates, windows,
-connection counts, response rules and resource limits remain mandatory.
+Section 3 MUST satisfy `95 × C ≤ 100 × R`. GET and PUT are compared separately,
+and a check earns its points only if all of its comparisons pass. The offered rates,
+windows, connection counts, response rules and resource limits are absolute requirements.
 
 **REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 
@@ -189,7 +199,9 @@ connection counts, response rules and resource limits remain mandatory.
 
 ## 8. Operational requirements
 
-**REQ-F1-OPS-001** (MUST, event-driven): When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response to every request frame it had fully received (that is, whose bytes the server process had read), and MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+**REQ-F1-OPS-001** (MUST, event-driven): When a server process receives SIGTERM, it MUST stop accepting new connections, MUST send a response to every request frame it had fully received (that is, whose bytes the server process had read; REQ-F1-OPS-002 covers clients that do not take their responses), and MUST exit with code 0 within 5000 ms. From 500 ms after a server process receives SIGTERM until it exits, its readiness endpoint MUST NOT answer 200 (it MAY not answer at all).
+
+**REQ-F1-OPS-002** (MUST, event-driven): When a server process receives SIGTERM, clients that send nothing, clients that do not read their responses and clients that never stop sending MUST NOT delay its exit beyond 5000 ms and MUST NOT cost any other client a response. A client that reads its responses, or begins to read them again within 2000 ms of the SIGTERM, MUST receive the complete responses to all requests that the server process has read, even if the client is still sending when the server stops reading. Responses that a client has not taken when the process has to exit MAY be lost.
 
 **REQ-F1-OBS-001** (MUST, ubiquitous): The metrics endpoint MUST expose every metric listed for this task in interfaces/observability.md with the specified name, type and label names, in the Prometheus text exposition format.
 

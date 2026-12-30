@@ -24,8 +24,9 @@ def reply(**fields):
     return dict(exit_code=0, stdout=json.dumps(fields), stderr="")
 
 
-def evidence(kind="single"):
-    plan = next(row for row in verify.cases() if row["kind"] == kind)
+def evidence(kind="single", case_id=None):
+    """One collected case: the given one, or the first of a kind."""
+    plan = next(row for row in verify.cases() if case_id in (None, row["id"]) and (case_id or row["kind"] == kind))
     case = dict(id=plan["id"], config=plan["job"], outcome="collected", job_id="one")
     e = verify.Evidence(None, GRADING / "contracts", capture={"cases": [case]})
     e.expected = {plan["id"]: plan}
@@ -131,13 +132,14 @@ class AdmissionTests(unittest.TestCase):
             node.commits[0]["snapshot"] = "snapshot"
             probe = driver.Case(node, {}, {})
             probe.job_id = "one"
+            e, case = evidence()
             def read_at(t):
                 probe.probe_records = Mock(return_value={88: [
                     dict(path="/data" + path + "/model.safetensors", t_start_ns=t, t_end_ns=t+1)
                 ]})
                 reads, sources = probe.restore_reads([])
                 self.assertEqual(sources, {88: 24})
-                verify._check_restore_reads({"restore_reads": reads}, [])
+                verify._check_restore_reads(e, dict(case, restore_reads=reads), [])
             with self.assertRaisesRegex(verify.Failure, "partial/corrupt"):
                 read_at(25)
             read_at(35)
@@ -167,6 +169,25 @@ class AdmissionTests(unittest.TestCase):
                 row.update(exit_code=4, stderr=json.dumps({"error": {"code": "INVALID_STATE"}}))
             case["operations"].append(row)
         verify.check_operations(e)
+        blocked = next(row for row in case["operations"] if row["op"] == "cancel_blocked")
+        for late, message in ((dict(observed_state="RUNNING", live_worker_pids=[17]), "active worker"),
+                              (dict(settled_ns=31 * 10**9), "deadline")):
+            kept = dict(blocked)
+            blocked.update(late)
+            with self.assertRaisesRegex(verify.Failure, message):
+                verify.check_operations(e)
+            blocked.update(kept)
+        # A platform that gave the job up on the full volume has nothing to cancel, and says so.
+        case["status_history"] = observations("RUNNING", "FAILED", "SUCCEEDED")
+        with self.assertRaisesRegex(verify.Failure, "CLI failure"):
+            blocked.update(exit_code=4, stderr=json.dumps({"error": {"code": "INVALID_STATE"}}))
+            verify.check_operations(e)
+        blocked["request_ns"] = 2
+        verify.check_operations(e)
+        blocked["exit_code"] = 0
+        with self.assertRaisesRegex(verify.Failure, "accepted: cancel_blocked"):
+            verify.check_operations(e)
+        blocked.update(kept)
         rejected = case["operations"][-1]
         self.assertEqual(rejected["op"], "cancel_succeeded_rejected")
         rejected["exit_code"] = 0
@@ -183,6 +204,21 @@ class AdmissionTests(unittest.TestCase):
         del case["queued_probe"]
         with self.assertRaises(verify.MissingEvidence):
             verify.check_operations(e)
+
+    def test_a_second_job_that_trains_says_nothing_about_the_first(self):
+        e, case = evidence("operations")
+        rows = [dict(at_ns=at, pid=pid, record=dict(
+            protocol="f3-audit-v1", seq=0, event="step_begin", step=0, job_id=owner, attempt_id=attempt, rank=0, W=1,
+            resumed_from_step=None, skip_ranges=[])) for at, pid, owner, attempt in ((1, 17, "one", "a"), (2, 99, "two", "b"))]
+        with tempfile.TemporaryDirectory() as tmp:
+            e.root = Path(tmp)
+            (e.root / "audit.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            case.update(audit_path="audit.jsonl", attempts=[dict(attempt_id="a", pid=17)], queued_probe=dict(worker_pids=[99]))
+            self.assertEqual(e.audit(case), rows[:1])
+            e._audit_cache.clear()
+            case["queued_probe"]["worker_pids"] = []
+            with self.assertRaisesRegex(verify.Failure, "unverified audit peer"):
+                e.audit(case)
 
 
 if __name__ == "__main__":

@@ -27,13 +27,15 @@ the public API, the outputs, the usage and the billing exactly as they are. Conc
    `disaggregated` P:D split of the four engine devices, also while requests are in flight.
 2. Long requests in a disaggregated config are prefilled on a prefill device and decoded on a decode
    device; the KV moves between them through the devices, never through server processes.
-3. Link faults, device failures on either side and slow devices are survived without failed,
-   duplicated, lost or altered output; cancellation stops work on both sides.
+3. Link faults, device failures on either side, a further failure during the recovery and slow
+   devices are survived without failed, duplicated, lost or altered output; cancellation stops work
+   on both sides.
 4. Nothing leaks: exports, imports, sequences and blocks return to zero after quiescence.
 5. Meet the reference-relative targets for inter-token, first-token and operational latencies.
 6. Transfers are observable through the metrics of `interfaces/observability.md`.
 7. A slow decoder hands off an active stream after the first migration attempt is interrupted,
-   without replay or a visible stall (Section 4.12).
+   without replay or a visible stall. A migration whose client leaves ends with the request
+   (Section 4.12).
 
 Non-goals: other models or adapters; prefix-cache sharing across devices; changes of the public API;
 autoscaling; faults of the gateway node, the gateway process or the control plane.
@@ -58,7 +60,8 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
   `GetStats` samples and `ListExports`.
 - **Fault window**: `[start, end + 10000 ms]` of a `LINK_DOWN` fault; `[start, start + 30000 ms]` of a
   `DEVICE_ERROR`; `[start, start + 90000 ms]` of an `ENGINE_KILL` (SIGKILL of the engine process, Wipe
-  of its device and its link down for 30 s). `SLOW` faults have no fault window: they destroy no KV.
+  of its device and its link down for 30 s). A device failure that follows another one (Section 6)
+  has its own window. `SLOW` faults have no fault window: they destroy no KV.
 - **Fault-affected request**: a request whose `[sent, ended]` intersects a fault window.
 - **Quiescent point**: a moment at which no chat completion request has been in flight for at least
   30000 ms.
@@ -122,8 +125,9 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
   position `m` when `w = m`, or a one-token PREFILL at position `m - 1` when `w = m - 1`.
 - **REQ-S11-PAIR-003 (MUST)** Sampling identity: every sequence of a request's tag, on every device
   and after every fallback or continuation, is opened with the request's seed reinterpreted as
-  unsigned 64-bit (one common seed when the request has none), the binary32 bits of its temperature
-  (0 for greedy) and of its `top_p` (default 1.0), and the release `sim-7b-v1`.
+  unsigned 64-bit, the binary32 bits of its temperature (0 for greedy) and of its `top_p` (default
+  1.0), and the release `sim-7b-v1`. When the request has no seed, all these sequences share the one
+  that the server chose for it (`interfaces/fennel-api.md` Section 10); the oracle uses the same.
 
 ### 4.4 KV lifecycle
 
@@ -166,25 +170,31 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
 
 ### 4.7 Faults
 
-- **REQ-S11-FLT-001 (MUST)** Link down: while the link of the prefill device or of one decode device is
-  down for 30 s, every valid request in flight at its start or sent during it succeeds and equals the
-  oracle. Measure TTFT on the affected streams. From 30000 ms after the link is up again, long
-  requests satisfy REQ-S11-PAIR-001.
+- **REQ-S11-FLT-001 (MUST)** Link down: when the link of the prefill device or of one decode device
+  goes down for 30 s, every valid request in flight at that moment or sent in the fault window
+  succeeds and equals the oracle. Measure TTFT on these streams. From 30000 ms after the link is up
+  again, long requests satisfy REQ-S11-PAIR-001.
 - **REQ-S11-FLT-002 (MUST)** Decode device failure: for a `DEVICE_ERROR` on a decode device and for an
   `ENGINE_KILL` of a decode node, every stream that had an open sequence on that device at the fault
   continues on another device with no missing, repeated or altered chunk. When output remains,
   measure time to the next content chunk. Requests whose imports were not applied must also
-  succeed on another device.
+  succeed on another device, and every other valid request in flight at the fault or sent in its
+  fault window succeeds and equals the oracle.
 - **REQ-S11-FLT-003 (MUST)** Prefill device failure with a single prefill device: for a `DEVICE_ERROR`
-  and for an `ENGINE_KILL` of the prefill node, every request that had a sequence or an open export
-  on that device at the fault, and every valid request sent in the 60000 ms after the fault,
-  succeeds and equals the oracle. Measure TTFT for the selected streams. The server resets
-  the faulted device or reloads it after the kill. From 60000 ms after the device is ready again,
-  long requests satisfy REQ-S11-PAIR-001.
+  and for an `ENGINE_KILL` of the prefill node, every valid request in flight at the fault, sent in
+  the 60000 ms after it or sent in its fault window succeeds and equals the oracle. Measure TTFT on
+  these streams. The server resets the faulted device or reloads it after the kill. From 60000 ms
+  after the device is ready again, long requests satisfy REQ-S11-PAIR-001.
 - **REQ-S11-FLT-004 (MUST)** Slow prefill device: while the prefill device is slowed by a factor of 4
   for 45 s, every valid request succeeds and equals the oracle, and REQ-S11-DUP-001 holds.
 - **REQ-S11-FLT-005 (SHOULD)** Observe p90 TTFT of streams sent in the slow window and
   of those sent earlier in the same load. Both values are diagnostics.
+- **REQ-S11-FLT-006 (MUST)** Failure during recovery: soon after the `DEVICE_ERROR` on the decode
+  device, the engine device on which most of the interrupted streams have resumed fails with a
+  `DEVICE_ERROR` as well (Section 6). It can be any of the other three devices, the prefill device
+  included. The streams that it interrupts again, and every other valid request in flight at this
+  second failure or sent in its fault window, succeed and equal the oracle, with no missing, repeated
+  or altered chunk.
 
 ### 4.8 Cancellation and leaks
 
@@ -206,12 +216,12 @@ latency against the bundled solution on the same host and configuration. Each mu
 against 100 ms and 106 ms falls short.
 
 For each metric take the maximum observed delay across applicable operations, faults, deployments or
-SDKs unless a percentile is specified. An absent measurement is never a zero. 
-Skip the post-fault continuation delay only when the evaluator verifies that every affected
-reference stream delivered all its content before the fault. If the reference has a measured
-delay, the submission must also have one. A zero delay counts as a measurement.
-Schedule jitter, workload and fault windows, protocol timeouts
-and evaluator watchdogs are separate from the latency targets.
+SDKs unless a percentile is specified. An absent measurement is never a zero, and a delay of zero is
+a measurement. The post-fault continuation delay (REQ-S11-FLT-002) is omitted from the comparison only
+if every interrupted stream of the reference had delivered all its content before each decode-device
+fault. When the reference has a measured delay, the submission must have one too. Schedule jitter,
+workload and fault windows, protocol timeouts and evaluator watchdogs are separate from the latency
+targets.
 
 For WL-MIXED measure the streaming trace calls scheduled in [30, 300) seconds, excluding
 bursts and probes. The population must contain complete oracle-equal streams, at least 300 for
@@ -265,9 +275,9 @@ TTFT and at least 100 of 16 or more tokens for TPOT.
 ### 4.12 Live decode migration
 
 - **REQ-S11-MIG-001 (MUST)** On the leading stream of `decode-migrate`, transfer ownership of an
-  active generation after a slowdown, despite losing the first destination's link. All 81 calls
-  must succeed and match the oracle. Sections 5.5 and 6 define the triggers. The following rules
-  apply to that stream even inside a fault window.
+  active generation after a slowdown, despite losing the first destination's link. This stream and
+  the 80 recovery calls must succeed and match the oracle. Sections 5.5 and 6 define the triggers.
+  The following rules apply to the leading stream even inside a fault window.
 
   1. Start with the normal 1:3 placement. Write the prompt on P, with the existing option of
      writing its last input on D1. Complete one P→D1 import of `ceil(w / bt)` blocks. Reach the
@@ -297,10 +307,18 @@ TTFT and at least 100 of 16 or more tokens for TPOT.
      and cleanup. The explicit release and lifetime measurement in REQ-S11-KV-002 also apply
      to every export of this tag, **including** the interrupted copy.
 
-  Device records determine the four roles for this request. No new public or admin endpoint is
-  available. Detect the slowdown from normal device behavior. A full blocking copy of a 7168-token
-  context takes about 301 ms even on a free link. SimAccel allows a concurrent transfer and Step
-  on **different blocks** (`interfaces/simaccel.md` Sections 3.5 and 3.9). Read limits at runtime.
+- **REQ-S11-MIG-002 (MUST)** The second stream of `decode-migrate` is migrated like the leading one:
+  after the slowdown of its decoder the server starts to copy the prefix to another decoder. No link
+  fails this time, but the client closes the connection while this copy is on the links. The migration
+  ends with the request. Within 3000 ms after the close, no device works on the tag any more: every
+  import has replied, every sequence is closed normally and every export is released by
+  `ReleaseExport` or by an import with `release = true`, on the source, on the destination and on the
+  prefill device. The chunks that the client received are a prefix of the oracle's.
+
+Device records determine which device plays which role for the two streams. No new public or admin
+endpoint is available. Detect the slowdown from normal device behavior. A full blocking copy of a
+7168-token context takes about 301 ms even on a free link. SimAccel allows a concurrent transfer and
+Step on **different blocks** (`interfaces/simaccel.md` Sections 3.5 and 3.9). Read limits at runtime.
 
 ## 5. Workloads
 
@@ -352,7 +370,9 @@ an explicit seed, no stop strings and streamed usage. The evaluator chooses the 
 consecutive sampling seeds starting at the generated seed whose private oracle produces at least
 512 tokens. Starting at +45 s, 80 more streams arrive
 at 250 ms intervals, alternating medium and short prompts with up to 16 generated tokens.
-Normal placement, transfer and release rules apply to these recovery calls.
+Normal placement, transfer and release rules apply to these recovery calls. At +75 s, after them, a
+second stream of the same form as the first one arrives and runs alone. Its client leaves during its
+migration (Section 6).
 
 ## 6. Fault plans and evaluation runs
 
@@ -367,16 +387,22 @@ quiescent point. Times count from the start of the phase.
 | `ratio`, API phases | colocated, then 1:3 | `selftest.sh`, then Section 5.4 in each config | none |
 | `ratio`, load phase | 1:3, 2:2 at 99.8 s, 1:3 at 142 s, colocated at 184 s | WL-STEADY 225 s | SLOW ×4 on the prefill device [44, 89) s; invalid, no-op and concurrent PUT probes |
 | `fault-recovery`, link phase | 1:3 | WL-STEADY 203 s | LINK_DOWN prefill device [16, 46) s; LINK_DOWN one decode device [104, 134) s |
-| `fault-recovery`, device phase | 1:3 | WL-STEADY 398 s | on the prefill device DEVICE_ERROR at 20 s and ENGINE_KILL at 130 s; DEVICE_ERROR on a decode device at 272 s; ENGINE_KILL of a decode node at 333 s |
+| `fault-recovery`, device phase | 1:3 | WL-STEADY 398 s | on the prefill device DEVICE_ERROR at 20 s and ENGINE_KILL at 130 s; DEVICE_ERROR on a decode device at 272 s, then on the device that took over its streams; ENGINE_KILL of a decode node at 333 s |
 | `cancel` | 1:3 | WL-CANCEL | none |
-| `decode-migrate` | 1:3 | WL-MIGRATE | SLOW ×4 on D1 for 10 s, LINK_DOWN on D2 for 5 s during pre-copy |
+| `decode-migrate` | 1:3 | WL-MIGRATE | leading stream: SLOW ×4 on D1 for 10 s, LINK_DOWN on D2 for 5 s during pre-copy; second stream: SLOW ×4 on its decoder for 10 s, client close during pre-copy |
 
 The `ratio` load and `fault-recovery` add streams to WL-STEADY: long streams that are open at each
-config change and in prefill at each prefill-device fault, 12 medium streams with up to 384
-generated tokens that are decoding at each decode-device fault, and long streams after each link
-and prefill-device fault that show the resumed placement. A decode-device fault hits the decode
-device with the most open sequences. For the ENGINE_KILL that is a device without an earlier fault
-if one has at least 4 open sequences.
+config change and in prefill at each prefill-device fault, 12 medium streams that are decoding at
+each decode-device fault, and long streams after each link and prefill-device fault that show the
+resumed placement. The medium streams have up to 768 generated tokens before the DEVICE_ERROR and up
+to 384 before the ENGINE_KILL. Every second one is sampled at temperature 0.9 without a seed.
+
+A decode-device fault hits the decode device with the most open sequences. For the ENGINE_KILL that
+is a device without an earlier fault if one has at least 4 open sequences. After the DEVICE_ERROR the
+evaluator watches where the interrupted medium streams decode again. As soon as all of them have
+resumed on other devices, or after 3000 ms if only some have, it applies the second DEVICE_ERROR to
+the device that decodes most of them. If none has resumed within 20000 ms there is no second failure,
+and REQ-S11-FLT-006 is not met.
 
 In `decode-migrate`, the first decoder D1 is the device whose completed DECODE count for this
 tag reaches `migration_trigger(seed)` (64 to 128). The evaluator polls the devices' per-tag
@@ -386,6 +412,11 @@ after observing an import on D2 it drops D2's link. The transfer log must show a
 interruption independently of the sample that triggered injection. Failure to sustain the
 seeded decode or attempt migration fails REQ-S11-MIG-001. The requirement is met only when the
 records show both injections and their effect.
+
+For the second stream the evaluator applies SLOW to its decoder in the same way and with the same
+trigger. About 40 ms after it observes the first import on another decoder it closes the client
+connection instead of cutting a link. REQ-S11-MIG-002 is met only when the records show that this
+import was still in flight at the close.
 
 Faults are tied to devices, links and processes: restarting a process does not clear them. The
 evaluator identifies the prefill and decode devices from `GET /admin/v1/serving-config`.

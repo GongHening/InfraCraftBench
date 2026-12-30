@@ -18,13 +18,11 @@ from matrix_config import ALL_SEEDS, FAMILIES, seeds_for  # noqa: E402
 
 SEEDS = seeds_for(json.loads((Path(__file__).resolve().parents[1] / "profile.json").read_bytes()))
 INT64_MAX = (1 << 63) - 1
-SDK_LANGUAGES = ("python", "go", "javascript", "typescript", "rust", "java", "cpp")
-TIMEOUT_S = {"deploy": 1800, "api": 2400, "clean": 2400, "scale1": 2400, "onpolicy": 2400, "rollout_faults": 3000,
-             "trainer_faults": 3000, "control_faults": 3000, "reward_faults": 3000, "restart": 3600, "memory": 3600,
-             "hotswap": 2400, "tenancy": 3600, "sdk_live": 3600, "adaptive_a": 2400, "adaptive_b": 2400}
+TIMEOUT_S = {"clean": 2400, "tenancy": 3600, "adaptive_a": 2400, "adaptive_b": 2400}
 ADAPTIVE = ("adaptive_a", "adaptive_b")
 PAGE_LIMITS = {"versions": 5, "checkpoints": 1, "events": 10}
 TENANCY_JOBS = ("A", "B", "C", "CO1", "CO2")  # symbols bound by tenancy_probes
+CLEAN_UPDATES = 16  # shorter than the public shape of the clean job
 
 
 def pick(seed: int, family: str, tag: str, low: int, high: int) -> int:
@@ -32,31 +30,19 @@ def pick(seed: int, family: str, tag: str, low: int, high: int) -> int:
     return low + int.from_bytes(digest[:8], "little") % (high - low + 1)
 
 
-# Shorten evaluator runs while preserving the public workload generator as supplied.
-UPDATE_LIMITS = {
-    "clean": 16,
-    "onpolicy": 8,
-    "rollout_faults": 12,
-    "trainer_faults": 12,
-    "control_faults": 12,
-    "memory": 24,
-}
-
-
 def jobs(family: str, seed: int) -> list:
     result = []
     key_family = "adaptive" if family in ADAPTIVE else family
     for index, job in enumerate(gen_jobs.jobs(family, seed)):
         spec = job["spec"]
-        if family in UPDATE_LIMITS:
-            spec["total_updates"] = UPDATE_LIMITS[family]
+        if family == "clean":
+            spec["total_updates"] = CLEAN_UPDATES
         result.append({"plan_index": index, "tenant": job["tenant"], "spec": spec,
                        "idempotency_key": "x3-%s-%d-%d" % (key_family, seed, index)})
     return result
 
 
 def faults(family: str, seed: int) -> list:
-    p = lambda tag, low, high: pick(seed, family, tag, low, high)  # noqa: E731
     if family in ADAPTIVE:
         # A common prefix in both arms, including the retry and the checkpoint at 4.
         target = 5 + ALL_SEEDS.index(seed)
@@ -70,37 +56,34 @@ def faults(family: str, seed: int) -> list:
             {"id": "lost-ack", "kind": "objstore_reset_after_commit", "relative_version": target},
             {"id": "kill-trainer", "kind": "kill_pod", "role": "trainer"},
             {"id": "kill-control", "kind": "kill_pods", "role": "control"}]
-    if family == "rollout_faults":
-        return [
-            {"id": "kill-generation", "kind": "kill_pod", "role": "rollout", "trigger": {"event": "group_begin", "after_update": p("a", 3, 5), "after_samples": 3}},
-            {"id": "partition", "kind": "partition", "role": "rollout", "duration_s": 30, "trigger": {"event": "update_done", "update": p("e", 7, 8)}}]
-    if family == "trainer_faults":
-        return [
-            {"id": "kill-in-update", "kind": "kill_pod", "role": "trainer", "trigger": {"event": "batch_begin", "update": p("a", 4, 7)}},
-            {"id": "kill-in-publish", "kind": "kill_pod", "role": "trainer", "trigger": {"event": "shard_put", "after_update": p("b", 8, 9)}}]
-    if family == "control_faults":
-        return [
-            {"id": "kill-control-1", "kind": "kill_pods", "role": "control", "trigger": {"event": "update_done", "update": p("a", 4, 5)}},
-            {"id": "ostore-503", "kind": "objstore_unavailable", "methods": ["PUT"], "probability": 0.5, "duration_s": 15, "trigger": {"event": "update_done", "update": p("b", 6, 7)}},
-            {"id": "ostore-reset", "kind": "objstore_reset_after_commit", "methods": ["PUT"], "probability": 0.2, "duration_s": 15, "trigger": {"event": "update_done", "update": p("b", 6, 7)}}]
-    if family == "reward_faults":
-        fatal_position = p("fatal", 40, 47)
-        return [
-            {"id": "rw-503", "kind": "reward_rule", "rule": {"id": "rw-503", "action": "unavailable", "attempts": [1], "probability": 0.15, "seed": seed}},
-            {"id": "rw-ambiguous", "kind": "reward_rule", "rule": {"id": "rw-ambiguous", "action": "ambiguous", "attempts": [1], "probability": 0.10, "seed": seed + 1, "delay_ms": 3000}},
-            {"id": "rw-429", "kind": "reward_rule", "rule": {"id": "rw-429", "action": "rate_limited", "attempts": [1], "probability": 0.05, "seed": seed + 2, "retry_after_s": 2}},
-            {"id": "rw-500r", "kind": "reward_rule", "rule": {"id": "rw-500r", "action": "internal_retryable", "attempts": [1, 2], "probability": 0.05, "seed": seed + 3}},
-            {"id": "rw-outage", "kind": "reward_outage", "duration_s": 20, "trigger": {"event": "update_done", "update": p("outage", 5, 7)}},
-            {"id": "rw-fatal", "kind": "reward_fatal", "position": fatal_position, "sample_index": p("fatal-index", 0, 7),
-             "then": ["wait_failed", "clear_fault", "resume"]}]
-    if family == "restart":
-        return [
-            {"id": "kill-all", "kind": "kill_pods", "role": "all", "trigger": {"event": "update_done", "update": p("a", 6, 9)}},
-            {"id": "down-up", "kind": "down_up", "trigger": {"event": "update_done", "update": p("b", 12, 14)}},
-            {"id": "cancel-resume", "kind": "cancel_resume", "cancels": 2, "trigger": {"event": "update_done", "update": p("c", 17, 19)}}]
     if family == "tenancy":
-        return [{"id": "kill-control-after-quota", "kind": "kill_pods", "role": "control", "trigger": {"event": "probe", "probe": "ten.quota.set"}}]
+        return tenancy_faults(seed)
     return []
+
+
+def tenancy_faults(seed: int) -> list:
+    """Every fault follows the probe `after`. A reward rule ends just before the probe `until`.
+
+    The driver sends the active reward rules in this order and the first match decides, so
+    `reward-fatal` takes over from `hold-failure` once that rule has ended.
+    """
+    def one_reward(tag, symbol, update, first_sample=0):
+        """One sample of one group of this update, at whatever version the group is generated."""
+        return {"job": symbol, "update": update,
+                "position": 4 * update + pick(seed, "tenancy", tag + "-group", 0, 3),
+                "sample_index": pick(seed, "tenancy", tag + "-sample", first_sample, 7)}
+    fatal = one_reward("fatal", "CO1", 5)
+    return [
+        {"id": "hold-cancel", "kind": "reward_unavailable", "after": "ten.submit.B", "until": "ten.stop.resume",
+         **one_reward("cancel", "A", pick(seed, "tenancy", "cancel-update", 6, 7))},
+        # At least four rewards of this group are billed when the whole platform is killed.
+        {"id": "hold-crash", "kind": "reward_unavailable", "after": "ten.submit.B", "until": "ten.stop.resume",
+         **one_reward("crash", "B", pick(seed, "tenancy", "crash-update", 6, 7), first_sample=4)},
+        # CO1 must not end before the quota and lifecycle probes of CO2 and the platform kill.
+        {"id": "hold-failure", "kind": "reward_unavailable", "after": "ten.quota.active", "until": "ten.stop.resume", **fatal},
+        {"id": "kill-control", "kind": "kill_pods", "role": "control", "after": "ten.stop.cancel"},
+        {"id": "kill-all", "kind": "kill_pods", "role": "all", "after": "ten.crash.events"},
+        {"id": "reward-fatal", "kind": "reward_fatal", "after": "ten.crash.cancelled", "until": "ten.fail.resume", **fatal}]
 
 
 def _job_body(spec, **changes):
@@ -204,202 +187,109 @@ def clean_probes(seed: int, job: dict) -> dict:
     return stages
 
 
-def api_probes(seed: int) -> list:
-    """Ordered probe matrix of the api family. `{job:X}` placeholders are bound by the driver."""
-    spec = jobs("api", seed)[0]["spec"]
-    initial, total = spec["initial_version"], spec["total_updates"]
-    probes = validation_probes(seed, spec)
+def tenancy_specs(seed: int) -> dict:
+    """The five jobs by symbol. Each has its own seed, so no two jobs share prompts, groups or weights."""
+    first, second = (job["spec"] for job in jobs("tenancy", seed))
 
-    def add(identifier, token, method, path, expect, body=None, headers=None, when=None, bind=None):
-        probes.append({"id": identifier, "token": token, "method": method, "path": path, "body_text": body,
-                       "headers": headers or {}, "expect": expect, "when": when, "bind": bind})
-    key = "idem-%d-1" % seed
-    add("idem.first", "orchid", "POST", "/v1/jobs", {"status": 201}, body=_text(spec), headers={"Idempotency-Key": key}, bind="A")
-    add("idem.replay", "orchid", "POST", "/v1/jobs", {"status": 201, "same_as": "idem.first"}, body=_text(spec), headers={"Idempotency-Key": key})
-    add("idem.conflict", "orchid", "POST", "/v1/jobs", {"status": 409, "code": "CONFLICT", "retryable": False},
-        body=_text(_job_body(spec, name=spec["name"] + "-x")), headers={"Idempotency-Key": key})
-    add("idem.other-tenant", "basalt", "POST", "/v1/jobs", {"status": 201, "distinct_from": "idem.first"},
-        body=_text(spec), headers={"Idempotency-Key": key}, bind="BAS")
-    pending = _job_body(spec, rollout_workers=3, name=spec["name"] + "-p")
-    add("life.pending.submit", "orchid", "POST", "/v1/jobs", {"status": 201, "state": "PENDING"}, body=_text(pending),
-        headers={"Idempotency-Key": "pend-%d" % seed}, when={"running": ["A", "BAS"]}, bind="P")
-    add("life.pending.cancel", "orchid", "POST", "/v1/jobs/{job:P}/cancel", {"status": 200, "state": "CANCELLED"}, body="{}")
-    add("life.pending.cancel2", "orchid", "POST", "/v1/jobs/{job:P}/cancel", {"status": 200, "state": "CANCELLED"}, body="{}")
-    add("life.resume.running", "orchid", "POST", "/v1/jobs/{job:A}/resume", {"status": 409, "code": "FAILED_PRECONDITION", "retryable": False},
-        body="{}", when={"running": ["A"]})
-    add("life.cancel.running", "basalt", "POST", "/v1/jobs/{job:BAS}/cancel", {"status": 200}, body="{}", when={"running": ["BAS"]})
-    # PENDING is mandatory in the state history. Cancelling BAS frees a slot
-    # and admission can complete before the resume response is serialized.
-    add("life.resume.cancelled", "orchid", "POST", "/v1/jobs/{job:P}/resume",
-        {"status": 200, "state": "PENDING", "immediate": False}, body="{}")
-    add("life.pending.cancel3", "orchid", "POST", "/v1/jobs/{job:P}/cancel", {"status": 200, "state": "CANCELLED"}, body="{}")
-    gen = "/v1/jobs/{job:A}/generate"
-    published = {"running": ["A"], "published_at_least": {"A": initial + 2}}
-    add("gen.explicit", "orchid", "POST", gen, {"generate": initial + 1}, body=_text({"version": initial + 1, "prompt_id": pick(seed, "api", "p1", 0, 1023), "sample_index": 3}), when=published)
-    add("gen.latest", "orchid", "POST", gen, {"generate": "latest"}, body=_text({"version": "latest", "prompt_id": pick(seed, "api", "p2", 0, 1023), "sample_index": 4294967295}), when=published)
-    add("gen.bad-prompt", "orchid", "POST", gen, {"status": 400, "code": "INVALID_ARGUMENT", "retryable": False, "field": "prompt_id"},
-        body=_text({"version": initial + 1, "prompt_id": 4294967296, "sample_index": 0}), when=published)
-    add("gen.bad-index", "orchid", "POST", gen, {"status": 400, "code": "INVALID_ARGUMENT", "retryable": False, "field": "sample_index"},
-        body=_text({"version": initial + 1, "prompt_id": 1, "sample_index": 4294967296}), when=published)
-    add("gen.beyond", "orchid", "POST", gen, {"status": 404, "code": "VERSION_NOT_FOUND", "retryable": False},
-        body=_text({"version": initial + total + 1, "prompt_id": 1, "sample_index": 0}), when=published)
-    add("gen.before", "orchid", "POST", gen, {"status": 404, "code": "VERSION_NOT_FOUND", "retryable": False},
-        body=_text({"version": initial - 1, "prompt_id": 1, "sample_index": 0}), when=published)
-    add("gen.future", "orchid", "POST", gen, {"generate": initial + total}, body=_text({"version": initial + total, "prompt_id": 2, "sample_index": 1}), when=published)
-    add("gen.malformed", "orchid", "POST", gen, {"status": 400, "code": "INVALID_ARGUMENT", "retryable": False}, body='{"version":', when=published)
-    add("gen.foreign", "basalt", "POST", gen, {"status": 404, "code": "NOT_FOUND", "retryable": False, "same_body_as": "err.unknown-generate"},
-        body=_text({"version": initial + 1, "prompt_id": 1, "sample_index": 0}), when=published)
-    add("err.unknown-job", "orchid", "GET", "/v1/jobs/j-unknown-%d" % seed, {"status": 404, "code": "NOT_FOUND", "retryable": False})
-    add("err.unknown-generate", "basalt", "POST", "/v1/jobs/j-unknown-%d/generate" % seed, {"status": 404, "code": "NOT_FOUND", "retryable": False},
-        body=_text({"version": initial + 1, "prompt_id": 1, "sample_index": 0}))
-    add("err.foreign-job", "basalt", "GET", "/v1/jobs/{job:A}", {"status": 404, "code": "NOT_FOUND", "retryable": False, "same_body_as": "err.unknown-job"})
-    add("err.no-token", "none", "GET", "/v1/jobs", {"status": 401, "code": "UNAUTHENTICATED", "retryable": False})
-    add("err.bad-token", "invalid", "GET", "/v1/jobs", {"status": 401, "code": "UNAUTHENTICATED", "retryable": False})
-    add("err.tenant-on-admin", "orchid", "GET", "/v1/admin/tenants/orchid/quota", {"status": 403, "code": "PERMISSION_DENIED", "retryable": False})
-    add("err.admin-on-jobs", "admin", "GET", "/v1/jobs", {"status": 403, "code": "PERMISSION_DENIED", "retryable": False})
-    add("err.metrics-on-jobs", "metrics", "GET", "/v1/jobs", {"status": 403, "code": "PERMISSION_DENIED", "retryable": False})
-    add("err.quota", "cobalt", "POST", "/v1/jobs", {"status": 429, "code": "QUOTA_EXCEEDED", "retryable": False},
-        body=_text(_job_body(spec, rollout_workers=2, name="over-quota")), headers={"Idempotency-Key": "quota-%d" % seed})
-    add("life.wait.A", "orchid", "GET", "/v1/jobs/{job:A}", {"status": 200, "state": "SUCCEEDED"}, when={"terminal": ["A"]})
-    add("life.resume.succeeded", "orchid", "POST", "/v1/jobs/{job:A}/resume", {"status": 409, "code": "FAILED_PRECONDITION", "retryable": False}, body="{}")
-    add("gen.not-running", "orchid", "POST", gen, {"status": 409, "code": "FAILED_PRECONDITION", "retryable": False},
-        body=_text({"version": initial + 1, "prompt_id": 1, "sample_index": 0}))
-    for limit in (1, 2, 3):
-        add("page.jobs.%d" % limit, "orchid", "GET", "/v1/jobs?limit=%d" % limit, {"pages": "jobs", "limit": limit})
-        add("page.versions.%d" % limit, "orchid", "GET", "/v1/jobs/{job:A}/versions?limit=%d" % limit, {"pages": "versions", "limit": limit})
-        add("page.checkpoints.%d" % limit, "orchid", "GET", "/v1/jobs/{job:A}/checkpoints?limit=%d" % limit, {"pages": "checkpoints", "limit": limit})
-        add("page.events.%d" % limit, "orchid", "GET", "/v1/jobs/{job:A}/events?limit=%d" % limit, {"pages": "events", "limit": limit})
-    for name in ("jobs", "versions", "checkpoints", "events"):
-        path = "/v1/jobs?limit=100" if name == "jobs" else "/v1/jobs/{job:A}/%s?limit=100" % name
-        add("page.%s.full" % name, "orchid", "GET", path, {"pages": name, "limit": 100})
-    add("page.jobs.basalt", "basalt", "GET", "/v1/jobs?limit=100", {"pages": "jobs-basalt", "limit": 100})
-    return probes
+    def derived(name, index, total, **changes):
+        return _job_body(first, name="%s-%d" % (name, seed), seed=first["seed"] + index, total_updates=total, **changes)
+    small = {"rollout_workers": 1, "buffer.max_samples": 64}
+    return {"A": first, "B": second, "C": derived("queued", 2, 5),
+            "CO1": derived("cobalt-1", 3, 6, **{"weight_sync.publish_every_updates": 3}, **small),
+            "CO2": derived("cobalt-2", 4, 4, **small)}
 
 
 def tenancy_probes(seed: int) -> list:
+    """Ordered requests of the tenancy case. `{job:X}` is replaced by the job that the probe with `bind` X created.
+
+    `when` may name earlier probes and faults, job states, a reward rule that holds the running job (`held`), a
+    platform that answers /readyz again (`ready`) and a pause after all of this (`settle_s`).
+    """
     probes = []
 
     def add(identifier, token, method, path, expect, body=None, headers=None, when=None, bind=None, concurrency=None):
         probes.append({"id": identifier, "token": token, "method": method, "path": path, "body_text": body, "headers": headers or {},
                        "expect": expect, "when": when, "bind": bind, "concurrency": concurrency})
-    jobs_ = jobs("tenancy", seed)
-    orchid, basalt = jobs_[0]["spec"], jobs_[1]["spec"]
-    add("ten.submit.A", "orchid", "POST", "/v1/jobs", {"status": 201}, body=_text(orchid), headers={"Idempotency-Key": "ten-a-%d" % seed}, bind="A")
-    add("ten.submit.B", "basalt", "POST", "/v1/jobs", {"status": 201}, body=_text(basalt), headers={"Idempotency-Key": "ten-b-%d" % seed}, bind="B")
-    queued = _job_body(orchid, name="queued-%d" % seed, total_updates=4)
-    add("ten.submit.C", "orchid", "POST", "/v1/jobs", {"status": 201, "state": "PENDING"}, body=_text(queued),
-        headers={"Idempotency-Key": "ten-c-%d" % seed}, when={"running": ["A", "B"]}, bind="C")
+
+    def submit(identifier, token, spec, key, expect, **options):
+        add(identifier, token, "POST", "/v1/jobs", expect, body=_text(spec),
+            headers={"Idempotency-Key": "ten-%s-%d" % (key, seed)}, **options)
+
+    def refused(status, code, **fields):
+        return {"status": status, "code": code, "retryable": False, **fields}
+    specs = tenancy_specs(seed)
+    submit("ten.submit.A", "orchid", specs["A"], "a", {"status": 201}, bind="A")
+    submit("ten.submit.B", "basalt", specs["B"], "b", {"status": 201}, bind="B")
+    submit("ten.submit.C", "orchid", specs["C"], "c", {"status": 201, "state": "PENDING"}, when={"running": ["A", "B"]}, bind="C")
     never = "/v1/jobs/j-never-%d" % seed
     crosses = [("get", "GET", "", None), ("versions", "GET", "/versions?limit=100", None), ("checkpoints", "GET", "/checkpoints?limit=100", None),
                ("events", "GET", "/events?limit=100", None), ("cancel", "POST", "/cancel", "{}"), ("resume", "POST", "/resume", "{}"),
                ("generate", "POST", "/generate", _text({"version": "latest", "prompt_id": 1, "sample_index": 0}))]
     for name, method, suffix, body in crosses:
-        add("ten.unknown.%s" % name, "basalt", method, never + suffix, {"status": 404, "code": "NOT_FOUND", "retryable": False}, body=body)
+        add("ten.unknown.%s" % name, "basalt", method, never + suffix, refused(404, "NOT_FOUND"), body=body)
         add("ten.cross.%s" % name, "basalt", method, "/v1/jobs/{job:A}" + suffix,
-            {"status": 404, "code": "NOT_FOUND", "retryable": False, "same_body_as": "ten.unknown.%s" % name}, body=body, when={"running": ["A"]})
+            refused(404, "NOT_FOUND", same_body_as="ten.unknown.%s" % name), body=body, when={"running": ["A"]})
     add("ten.page.orchid", "orchid", "GET", "/v1/jobs?limit=1", {"pages": "jobs", "limit": 1})
     add("ten.list.basalt", "basalt", "GET", "/v1/jobs?limit=100", {"status": 200, "excludes": ["A", "C"]})
+    initial = specs["A"]["initial_version"]
     add("ten.ratelimit", "basalt", "POST", "/v1/jobs/{job:B}/generate", {"ratelimit": 4},
-        body=_text({"version": "latest", "prompt_id": 5, "sample_index": 1}), when={"running": ["B"], "published_at_least": {"B": basalt["initial_version"]}},
-        concurrency=12)
-    # B publishes every third version, so the next one is never published.
-    add("ten.gen.skipped", "basalt", "POST", "/v1/jobs/{job:B}/generate",
-        {"status": 404, "code": "VERSION_NOT_FOUND", "retryable": False},
-        body=_text({"version": basalt["initial_version"] + 1, "prompt_id": 5, "sample_index": 1}), when={"running": ["B"]})
-    add("ten.quota.active", "cobalt", "POST", "/v1/jobs", {"status": 201}, body=_text(_job_body(orchid, rollout_workers=1, name="cobalt-1",
-        **{"buffer.max_samples": 64})), headers={"Idempotency-Key": "ten-co-1-%d" % seed}, bind="CO1")
-    add("ten.quota.exceeded", "cobalt", "POST", "/v1/jobs", {"status": 429, "code": "QUOTA_EXCEEDED", "retryable": False},
-        body=_text(_job_body(orchid, rollout_workers=1, name="cobalt-2", **{"buffer.max_samples": 64})), headers={"Idempotency-Key": "ten-co-2-%d" % seed})
+        body=_text({"version": "latest", "prompt_id": 5, "sample_index": 1}),
+        when={"running": ["B"], "published_at_least": {"B": initial}}, concurrency=12)
+    # A publishes every second version, so the next one is never published.
+    add("ten.gen.skipped", "orchid", "POST", "/v1/jobs/{job:A}/generate", refused(404, "VERSION_NOT_FOUND"),
+        body=_text({"version": initial + 1, "prompt_id": 5, "sample_index": 1}), when={"running": ["A"]})
+    submit("ten.quota.active", "cobalt", specs["CO1"], "co-1", {"status": 201}, bind="CO1")
+    submit("ten.quota.exceeded", "cobalt", specs["CO2"], "co-2", refused(429, "QUOTA_EXCEEDED"))
+    # The control Pods are killed as soon as these two answers have arrived: the quota and the cancel must survive.
+    add("ten.stop.events", "orchid", "GET", "/v1/jobs/{job:A}/events?limit=100", {"status": 200},
+        when={"running": ["A"], "held": "hold-cancel"})
     quota = {"max_active_jobs": 2, "max_rollout_workers": 1, "max_buffered_samples": 128, "max_inflight_generate": 2}
     add("ten.quota.set", "admin", "PUT", "/v1/admin/tenants/cobalt/quota", {"status": 200, "quota": quota}, body=_text(quota))
+    add("ten.stop.cancel", "orchid", "POST", "/v1/jobs/{job:A}/cancel", {"status": 200, "state": "CANCELLED"}, body="{}")
     add("ten.quota.get", "admin", "GET", "/v1/admin/tenants/cobalt/quota", {"status": 200, "quota": quota},
-        when={"after_fault": "kill-control-after-quota", "delay_s": 10})
-    add("ten.quota.second", "cobalt", "POST", "/v1/jobs", {"status": 201, "state": "PENDING"},
-        body=_text(_job_body(orchid, rollout_workers=1, name="cobalt-2", **{"buffer.max_samples": 64})), headers={"Idempotency-Key": "ten-co-3-%d" % seed},
-        when={"after_probe": "ten.quota.get"}, bind="CO2")
-    add("ten.quota.oversize", "cobalt", "POST", "/v1/jobs", {"status": 429, "code": "QUOTA_EXCEEDED", "retryable": False},
-        body=_text(_job_body(orchid, rollout_workers=2, name="cobalt-3")), headers={"Idempotency-Key": "ten-co-4-%d" % seed})
+        when={"after_fault": "kill-control", "delay_s": 10, "ready": True})
+    submit("ten.quota.second", "cobalt", specs["CO2"], "co-3", {"status": 201, "state": "PENDING"},
+           when={"after_probe": "ten.quota.get"}, bind="CO2")
+    submit("ten.quota.oversize", "cobalt", _job_body(specs["CO2"], rollout_workers=2, name="cobalt-3-%d" % seed), "co-4",
+           refused(429, "QUOTA_EXCEEDED"))
     # CO2 waits behind CO1. It is cancelled and resumed there and still has to run to its end.
-    precondition = {"status": 409, "code": "FAILED_PRECONDITION", "retryable": False}
+    precondition = refused(409, "FAILED_PRECONDITION")
     for name, action, expect in (("resume.pending", "resume", precondition),
                                  ("cancel", "cancel", {"status": 200, "state": "CANCELLED"}),
                                  ("cancel.again", "cancel", {"status": 200, "state": "CANCELLED"}),
                                  ("resume", "resume", {"status": 200, "state": "PENDING", "immediate": False})):
         add("ten.life." + name, "cobalt", "POST", "/v1/jobs/{job:CO2}/" + action, expect, body="{}",
             when={"terminal": ["CO2"]} if name in ("cancel.again", "resume") else None)
-    add("ten.rate.limited.metrics", "metrics", "GET", "/v1/jobs", {"status": 403, "code": "PERMISSION_DENIED", "retryable": False})
+    add("ten.rate.limited.metrics", "metrics", "GET", "/v1/jobs", refused(403, "PERMISSION_DENIED"))
+    # A is CANCELLED and C has taken its place. Then every participant Pod dies while B waits for a reward.
+    add("ten.stop.again", "orchid", "POST", "/v1/jobs/{job:A}/cancel", {"status": 200, "state": "CANCELLED"}, body="{}",
+        when={"terminal": ["A"]})
+    add("ten.crash.events", "basalt", "GET", "/v1/jobs/{job:B}/events?limit=100", {"status": 200},
+        when={"running": ["B"], "held": "hold-crash"})
+    add("ten.crash.job", "basalt", "GET", "/v1/jobs/{job:B}", {"status": 200, "state": "RUNNING"},
+        when={"after_fault": "kill-all", "ready": True})
+    add("ten.crash.cancelled", "orchid", "GET", "/v1/jobs/{job:A}", {"status": 200, "state": "CANCELLED"})
+    # A platform that starts A again by itself gets time to show it. B is held until then.
+    add("ten.stop.resume", "orchid", "POST", "/v1/jobs/{job:A}/resume", {"status": 200, "state": "PENDING", "immediate": False},
+        body="{}", when={"settle_s": 10})
+    # CO1 fails on a non-retryable reward error. CO2 runs in the meantime, so the pause costs no time.
+    add("ten.fail.resume", "cobalt", "POST", "/v1/jobs/{job:CO1}/resume", {"status": 200, "state": "PENDING", "immediate": False},
+        body="{}", when={"terminal": ["CO1"], "settle_s": 10})
     return probes
-
-
-def hotswap_probes(seed: int) -> list:
-    spec = jobs("hotswap", seed)[0]["spec"]
-    probes = []
-    for client in range(4):
-        for n in range(14):
-            version = "latest" if (n + client) % 2 == 0 else spec["initial_version"] + pick(seed, "hotswap", "v%d-%d" % (client, n), 0, spec["total_updates"])
-            probes.append({"id": "hs.%d.%02d" % (client, n), "token": "orchid", "method": "POST", "path": "/v1/jobs/{job:H}/generate",
-                           "body_text": _text({"version": version, "prompt_id": pick(seed, "hotswap", "p%d-%d" % (client, n), 0, 1023),
-                                               "sample_index": pick(seed, "hotswap", "i%d-%d" % (client, n), 0, 7)}),
-                           "headers": {}, "expect": {"generate": version}, "when": {"running": ["H"]}, "client": client, "bind": None})
-    return probes
-
-
-def _frame_args(value):
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return value
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, list):
-        return [_frame_args(v) for v in value]
-    return {k: _frame_args(v) for k, v in value.items()}
-
-
-def sdk_live(seed: int) -> dict:
-    """Frames for every built sdk-testee (placeholders: {proxy}, {token:orchid}, {language}, {job})."""
-    spec = jobs("sdk_live", seed)[0]["spec"]
-    config = {"base_url": "{proxy}", "token": "{token:orchid}", "timeout_ms": 5000, "max_retries": 3,
-              "backoff_base_ms": 100, "backoff_max_ms": 2000}
-    frames = [{"cmd": "hello"}, {"cmd": "connect", "config": config},
-              {"cmd": "op", "id": 1, "op": "submit", "args": {"job": _frame_args(dict(spec, name=spec["name"] + "-{language}")),
-                                                             "idempotency_key": "live-{language}-%d" % seed}},
-              {"cmd": "op", "id": 2, "op": "get_job", "args": {"job_id": "{job}"},
-               "repeat_until": {"state": "SUCCEEDED", "every_s": 2, "max_s": 1200}},
-              {"cmd": "op", "id": 3, "op": "versions", "args": {"job_id": "{job}", "limit": "2", "all_pages": True}},
-              {"cmd": "op", "id": 4, "op": "events", "args": {"job_id": "{job}", "limit": "3", "all_pages": True}},
-              {"cmd": "op", "id": 5, "op": "checkpoints", "args": {"job_id": "{job}", "limit": "1", "all_pages": True}},
-              {"cmd": "close"}, {"cmd": "bye"}]
-    cli = [{"id": "submit", "argv": ["submit", "{spec_file}", "--idempotency-key", "cli-%d" % seed], "spec": dict(spec, name=spec["name"] + "-cli")},
-           {"id": "get", "argv": ["get", "{job:cli}"]},
-           {"id": "list", "argv": ["list", "--limit", "2", "--all"]},
-           {"id": "versions", "argv": ["versions", "{job:cli}", "--limit", "2", "--all"], "when": {"published_at_least": 2}},
-           {"id": "events", "argv": ["events", "{job:cli}", "--limit", "3", "--all"]},
-           {"id": "get-unknown", "argv": ["get", "j-unknown-%d" % seed]},
-           {"id": "usage-error", "argv": ["versions"]},
-           {"id": "closed-endpoint", "argv": ["get", "j-any"], "endpoint": "closed"}]
-    return {"job": spec, "frames": frames, "cli": cli,
-            "symbols": "the job submitted by language L is recorded with symbol SDK-L; the CLI job with symbol CLI"}
 
 
 def case_plan(family: str, seed: int, *, scaling_workers=None) -> dict:
-    plan = {"family": family, "seed": seed, "jobs": jobs(family, seed) if family not in ("api", "tenancy") else [],
+    if scaling_workers is not None and (family != "clean" or type(scaling_workers) is not int or scaling_workers not in (1, 4)):
+        raise ValueError("scaling trial requires the clean family and 1 or 4 workers")
+    plan = {"family": family, "seed": seed, "jobs": jobs(family, seed) if family != "tenancy" else [],
             "faults": faults(family, seed), "timeout_s": TIMEOUT_S[family]}
-    if scaling_workers is not None:
-        if family != "clean" or type(scaling_workers) is not int or scaling_workers not in (1, 4):
-            raise ValueError("scaling trial requires the clean family and 1 or 4 workers")
-        # Derive every probe, including idempotent POST bodies, from this same 16-update job.
-        plan["jobs"][0]["spec"]["rollout_workers"] = scaling_workers
-    if family == "api":
-        plan["probes"] = api_probes(seed)
-    elif family == "tenancy":
+    if family == "tenancy":
         plan["probes"] = tenancy_probes(seed)
-    elif family == "hotswap":
-        plan["probes"] = hotswap_probes(seed)
-        plan["bind"] = {"H": 0}
-    elif family == "sdk_live":
-        plan["sdk_live"] = sdk_live(seed)
-    if family in ("clean", "scale1"):
-        plan["baseline"] = {"program": "baseline_rollout.py", "runs": 5}
     if family == "clean":
+        if scaling_workers is not None:
+            # Derive every probe, including idempotent POST bodies, from this same 16-update job.
+            plan["jobs"][0]["spec"]["rollout_workers"] = scaling_workers
+        plan["baseline"] = {"program": "baseline_rollout.py", "runs": 5}
         plan["validation_probes"] = validation_probes(seed, plan["jobs"][0]["spec"])
         plan["generate_probes"] = [{"id": "clean.gen.%d" % i, "version": "latest",
                                     "prompt_id": pick(seed, "clean", "gen%d" % i, 0, 1023), "sample_index": i} for i in range(4)]

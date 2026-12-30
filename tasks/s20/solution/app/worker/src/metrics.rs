@@ -10,20 +10,12 @@ pub struct Metrics {
     sources: Vec<String>,
     served: Vec<AtomicU64>,
     requests: Mutex<BTreeMap<u16, u64>>,
-    packed_shards: AtomicU64,
-    duplicates: AtomicU64,
 }
 
 impl Metrics {
     pub fn new(sources: Vec<String>) -> Metrics {
         let served = sources.iter().map(|_| AtomicU64::new(0)).collect();
-        Metrics {
-            sources,
-            served,
-            requests: Mutex::new(BTreeMap::new()),
-            packed_shards: AtomicU64::new(0),
-            duplicates: AtomicU64::new(0),
-        }
+        Metrics { sources, served, requests: Mutex::new(BTreeMap::new()) }
     }
 
     pub fn served(&self, source: usize, count: usize) {
@@ -32,17 +24,8 @@ impl Metrics {
         }
     }
 
-    pub fn served_total(&self) -> u64 {
-        self.served.iter().map(|c| c.load(Ordering::Relaxed)).sum()
-    }
-
     pub fn request(&self, status: u16) {
         *self.requests.lock().unwrap().entry(status).or_insert(0) += 1;
-    }
-
-    pub fn packed(&self, duplicates: usize) {
-        self.packed_shards.fetch_add(1, Ordering::Relaxed);
-        self.duplicates.fetch_add(duplicates as u64, Ordering::Relaxed);
     }
 
     pub fn render(&self) -> String {
@@ -55,10 +38,6 @@ impl Metrics {
         for (code, count) in self.requests.lock().unwrap().iter() {
             let _ = writeln!(out, "wren_worker_requests_total{{code=\"{}\"}} {}", code, count);
         }
-        out.push_str("# TYPE wren_worker_packed_shards_total counter\n");
-        let _ = writeln!(out, "wren_worker_packed_shards_total {}", self.packed_shards.load(Ordering::Relaxed));
-        out.push_str("# TYPE wren_worker_duplicates_dropped_total counter\n");
-        let _ = writeln!(out, "wren_worker_duplicates_dropped_total {}", self.duplicates.load(Ordering::Relaxed));
         out
     }
 }
@@ -76,6 +55,5 @@ mod tests {
         let text = m.render();
         assert!(text.contains("wren_worker_samples_served_total{source=\"code\"} 4"));
         assert!(text.contains("wren_worker_requests_total{code=\"200\"} 2"));
-        assert_eq!(m.served_total(), 4);
     }
 }

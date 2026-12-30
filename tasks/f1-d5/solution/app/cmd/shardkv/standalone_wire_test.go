@@ -18,7 +18,7 @@ func TestStandaloneKVPVersionOne(t *testing.T) {
 	schemaPath := filepath.Join("..", "..", "task", "interfaces", "kvp.json")
 	raw, err := os.ReadFile(schemaPath)
 	if os.IsNotExist(err) {
-		t.Skip("assemble with --standalone to include the D5 public protocol schema")
+		t.Skip("run solution/solve.sh over the starter to include the public protocol schema")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestStandaloneKVPVersionOne(t *testing.T) {
 func TestWrongShardResponseIsCounted(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "task", "interfaces", "kvp.json"))
 	if os.IsNotExist(err) {
-		t.Skip("assemble with --standalone to include the D5 public protocol schema")
+		t.Skip("run solution/solve.sh over the starter to include the public protocol schema")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,11 @@ func TestWrongShardResponseIsCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := &Service{schema: schema, self: Host{ID: "n1"}, meters: server.NewMetrics("kv_", "op", "code", 5)}
-	service.table.Store(&Table{Epoch: 7, QuotaReady: true, Shards: []Shard{{ID: "s0", Replicas: []string{"n2"}, Leader: "n2"}}})
+	table := Table{Epoch: 7, QuotaReady: true, Shards: []Shard{{ID: "s0", Replicas: []string{"n2"}, Leader: "n2"}}}
+	service.table.Store(&table)
+	service.hosts = map[string]Host{"n2": {Address: "192.0.2.2"}, "catalog": {}}
+	service.controls = []string{"catalog"}
+	attachScanPeer(t, service, "catalog", resumedScanPeer{table: table})
 	client, peer := net.Pipe()
 	done := make(chan struct{})
 	go func() {
@@ -148,7 +152,7 @@ func TestWrongShardResponseIsCounted(t *testing.T) {
 func TestShutdownAnswersArrivedRequests(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "task", "interfaces", "kvp.json"))
 	if os.IsNotExist(err) {
-		t.Skip("assemble with --standalone to include the D5 public protocol schema")
+		t.Skip("run solution/solve.sh over the starter to include the public protocol schema")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -189,8 +193,24 @@ func TestShutdownAnswersArrivedRequests(t *testing.T) {
 	for id := uint64(2); id < 2002; id++ {
 		requests = append(requests, frame(2, id, nil)...)
 	}
-	client.Write(requests)
-	service.closeClients()
+	if _, err := client.Write(requests); err != nil {
+		t.Fatal(err)
+	}
+	// Keep a simulated refresh blocked until the last response and EOF.
+	refreshDone := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		service.shutdown(nil, refreshDone, nil)
+		close(stopped)
+	}()
+	defer func() {
+		close(refreshDone)
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Error("shutdown did not finish after refresh completed")
+		}
+	}()
 	for i := 0; i < 2000; i++ {
 		if err := receive(); err != nil {
 			t.Fatalf("response %d: %v", i, err)
@@ -198,5 +218,10 @@ func TestShutdownAnswersArrivedRequests(t *testing.T) {
 	}
 	if err := receive(); err != io.EOF {
 		t.Fatalf("after the last response: %v", err)
+	}
+	select {
+	case <-stopped:
+		t.Fatal("shutdown exhausted its deadline before draining the connection")
+	default:
 	}
 }

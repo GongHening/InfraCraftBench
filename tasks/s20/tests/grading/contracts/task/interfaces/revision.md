@@ -19,14 +19,18 @@ WSB2 bodies, WDO-2 order and exact v2 loader state even after publication.
   `"revision":{"from_step":100,"manifest_sha256":"<64 lowercase hex digits>"}`.
   The digest binds the exact bytes of B's manifest. T = `from_step` is an integer
   from 0 to 99999. Other job settings retain their existing meanings.
-* At deployment B can be absent. During training the operator atomically makes
-  the complete B directory visible on each node before requesting publication.
-  Directory visibility alone does not authorize using B. Opening the loader,
-  running the A prefix and recording its states must work before B exists.
-  Publication begins before step T (before opening the loader for T=0).
-  Wait for a matching publication if needed at the boundary. Never guess how a
-  later version was packed. A and B remain available through the last restore
-  and historical query. No later revision, in-place update or withdrawal occurs.
+* At deployment B can be absent or already visible. The operator atomically makes
+  the complete B directory visible on each node some time before requesting
+  publication. Directory visibility alone does not authorize using B. Opening the
+  loader, delivering every sample before the first B sample and recording the
+  states up to there must work without a publication. For T=0 publication begins
+  before the loader is opened, otherwise at the latest when the loader needs B.
+* A loader that needs B waits for the matching publication, also while the
+  coordinator is down or restarts. It needs B for the first B sample and for the
+  first state that names B's plan. That is the state at position 32T, unless every
+  source is in the middle of an A epoch there. Never guess how a later version
+  was packed. A and B remain available through the last restore and historical
+  query. No later revision, in-place update or withdrawal occurs.
 
 ## Coordinator and worker contracts
 
@@ -39,6 +43,15 @@ WSB2 bodies, WDO-2 order and exact v2 loader state even after publication.
    A different well-formed proposal after publication returns 409
    `REVISION_CONFLICT`. Invalid requests, including a digest mismatch before
    publication, return 400 `INVALID_REQUEST`. Failures leave publication unchanged.
+   Proposals can arrive at the same time. Of several different valid ones exactly
+   one is accepted: each of its copies gets the 200 result and every other
+   proposal gets the 409.
+   The coordinator can be killed at any moment of a publication. After a restart,
+   from the first 200 of `/v1/plan` on, the publication is either complete, with
+   B's plan and keepers, or absent, as if nobody had requested it. Only a new POST
+   changes that. While the publication is absent, any valid proposal succeeds, the
+   interrupted one or a different one, whatever the interrupted publication left
+   behind. A publication that was answered with 200 is never lost.
 2. `GET /v1/revision` returns 404 `UNKNOWN_REVISION` until publication and then
    the same 200 object, including on recovery before the first retry. Ensure
    loaders have this matching receipt before using B. All specified HTTP error
@@ -102,11 +115,14 @@ trainer, model, evaluation data and audit channel are unchanged.
 
 Training includes a lost publication acknowledgement followed by coordinator
 recovery, a stale valid A frame on B fetches, a kill after the first transition
-and a W=4 to W=2 restore from before that transition. Every worker can be
-stopped at the start of the new attempt through the first B batches. The loader
-must make progress by local fallback, then resume worker traffic when they
-recover. All workers stay frozen until every rank has completed the first
-four B steps. Cold recovery runs from W=2 launch, including startup, to
+and a W=4 to W=2 restore from before that transition. Before the new attempt is
+launched the coordinator is killed and every worker is stopped. They come back
+when every rank has completed the first four B steps, at the latest after 240 s.
+Until then the loader opens, restores and crosses the boundary without them: each
+trainer node of the new attempt received the matching receipt in the earlier one,
+and its `/data` persists. It makes progress by local fallback, then resumes worker
+traffic when the workers recover. A node that never received the receipt waits
+for it. Cold recovery runs from W=2 launch, including startup, to
 completion of those steps on the last rank. Compare cold recovery time,
 publication time and the maximum data wait per completed step across both
 attempts under `measurements.md`.

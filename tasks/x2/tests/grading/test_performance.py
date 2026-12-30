@@ -11,13 +11,13 @@ import unittest
 from unittest.mock import patch
 
 from common import Incomplete, MS, NS, Violation
-from performance import aggregate, duration_s, observed_p99, reduce_windows
+from performance import aggregate, observed_p99, reduce_windows
 import predicates
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def recorded(ident, kind, due, purpose="slo", tenant="alpha", tokens=64):
+def recorded(ident, kind, due, purpose="slo", tenant="alpha"):
     """A 60 ms late send with a token at 70 ms and completion at 75 ms."""
     rid = str(ident)
     streamed = kind == "answer"
@@ -28,7 +28,7 @@ def recorded(ident, kind, due, purpose="slo", tenant="alpha", tokens=64):
                               tenant=tenant, start=due + 60*MS, end=due + 75*MS, ok=True, complete=True,
                               status=200, req_header=headers.get, header=headers.get, is_stream=streamed,
                               obj=lambda: {}, events=lambda: events,
-                              request_json=lambda: {"query": "q", "stream": streamed, "max_tokens": tokens})
+                              request_json=lambda: {"query": "q", "stream": streamed, "max_tokens": 8})
     return SimpleNamespace(id=rid, request_id=rid, key=None, tenant=tenant, kind=kind, scheduled=due,
                            purpose=purpose, extra={"stream": streamed}, receipts=[attempt])
 
@@ -46,35 +46,12 @@ class Measurements(unittest.TestCase):
         rows = [{"ttft": 2100, "done": 4700}, {"ttft": 2600, "done": 5100}, None]
         self.assertEqual(reduce_windows(rows), rows[1])
         self.assertEqual(observed_p99(970), 970)
-        self.assertEqual(duration_s({"start_ns": 1, "end_ns": 4000 * NS + 1}), 4000)
-        with self.assertRaises(Incomplete):
-            duration_s({"start_ns": 1, "end_ns": 2, "timed_out": True})
         with self.assertRaises(Incomplete):
             reduce_windows([rows[0], None, None])
         with self.assertRaises(Violation):
             reduce_windows([rows[0], {"ttft": math.inf, "done": 1}, {"ttft": 1, "done": math.inf}])
         with self.assertRaises(Violation):
             observed_p99(math.inf)
-
-    def test_native_slow_worker_keeps_coverage_and_fault(self):
-        ops = {i: recorded(i, "retrieve", 30*NS + i*MS) for i in range(1000)}
-        case, ctx = fixture(ops)
-        case.fault = lambda kind: [{"start_ns": 0, "end_ns": 180*NS}]
-        with patch.object(predicates, "context", return_value=ctx):
-            stats = predicates.slow_worker(None, case)
-            self.assertEqual(stats["slow_worker_p99_ms"], 75)
-            self.assertEqual(stats["late_after_50_ms"], 1000)
-            ctx.analysis(None).results = []
-            with self.assertRaises(Violation):
-                predicates.slow_worker(None, case)
-            ctx.analysis(None).results = [{}]
-            for op in ops.values():
-                op.receipts[0].ok = False
-            with self.assertRaises(Violation):
-                predicates.slow_worker(None, case)
-            ops.pop(0)
-            with self.assertRaises(Incomplete):
-                predicates.slow_worker(None, case)
 
     def test_real_send_and_valid_identity_required(self):
         op = recorded(0, "retrieve", 30*NS)
@@ -90,32 +67,13 @@ class Measurements(unittest.TestCase):
         with self.assertRaises(Incomplete):
             predicates.late_after_50_ms(case, [op])
 
-    def test_native_streams_include_dispatch_delay_and_require_oracle(self):
-        ops = {i: recorded(i, "answer", i*NS) for i in range(900)}
-        case, ctx = fixture(ops)
-        case.need = lambda key: [{"start_ns": t*NS, "end_ns": (t+300)*NS} for t in (0, 300, 600)]
-        with patch.object(predicates, "context", return_value=ctx), \
-                patch.object(predicates, "answer_check", return_value=[]) as oracle:
-            stats = predicates.slo_answer(None, case)
-            self.assertEqual(stats["late_after_50_ms"], [300]*3)
-            self.assertEqual((stats["ttft_p99_ms"], stats["done_p99_ms"]), (70, 75))
-            self.assertEqual(oracle.call_count, 900)
-            oracle.return_value = [("oracle", "incorrect text")]
-            with self.assertRaises(Violation):
-                predicates.slo_answer(None, case)
-            oracle.return_value = []
-            ops[0].receipts.clear()
-            ops[300].receipts.clear()
-            with self.assertRaises(Incomplete):
-                predicates.slo_answer(None, case)
-
-    def test_adapter_all_240_requests_late_and_last_answer_wrong(self):
+    def test_all_240_requests_late_and_last_answer_wrong(self):
         with patch.object(sys, "path", [str(ROOT), *sys.path]):
             import load
         case, ctx = fixture({})
         def send(kind, due, purpose, tenant="alpha"):
             i = len(case.ops)
-            case.ops[i] = recorded(i, kind, due, purpose, tenant, tokens=8)
+            case.ops[i] = recorded(i, kind, due, purpose, tenant)
 
         def dispatch(jobs):
             anchor = (1 + len(case.ops))*NS

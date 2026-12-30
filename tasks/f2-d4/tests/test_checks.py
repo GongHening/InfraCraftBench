@@ -1,4 +1,5 @@
 """Each check accepts a compliant service and rejects a violation, on synthetic observations."""
+from collections import Counter
 from contextlib import nullcontext
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 HERE = Path(__file__).parent
-from native_grader.f2 import api, wire
+from native_grader.f2 import api, metrics, wire
 from native_grader.f2 import context, inference, operations
 from native_grader.f2.context import Inconclusive, InfraError, TestFailure
 
@@ -116,7 +117,8 @@ class StartupTests(unittest.TestCase):
 class ReadinessTests(unittest.TestCase):
     def settle(self, status=200, loaded=True, since=0, faulted=False, **answer):
         ctx = object.__new__(context.InferenceContext)
-        ctx.params, ctx.cal, ctx.faulted = CONFIG['params'], CONFIG['calibration'], faulted
+        ctx.params, ctx.cal = CONFIG['params'], CONFIG['calibration']
+        ctx.missing_admin = {'n1:2'} if faulted else set()
         ctx.endpoints = {'services': {'admin': ['n1:2', 'n2:2']}}
         items = [{'release': 'sim-7b-v1', 'state': 'LOADED_LOADED', 't_load_end_ns': str(500 * MS)}] if loaded else []
         holder = Mock()
@@ -159,22 +161,26 @@ class MetricsTests(unittest.TestCase):
         records = []
         for i, stream in enumerate((True, False)):
             start = 1000 * MS * (i + 1)
-            records.append(wire.Response(status=200, tag=str(i), body={'stream': stream}, sent_complete_ns=start,
+            records.append(wire.Response(status=200, tag=str(i), body={'stream': stream, 'model': 'sim-7b-v1'},
+                                         sent_complete_ns=start,
                                          event_ns=[start, start + 100 * MS, start + 110 * MS, start + 111 * MS],
                                          expected={'completion_tokens': 2}))
         ctx = synthetic()
-        ctx.records = [*records, wire.Response(status=400)]
-        ctx.tag_stats.return_value = {'tokens_produced': 2}
-        ctx.tokens.side_effect = lambda tag: [dict(position=p, produced_ns=2100 * MS + 10 * MS * p) for p in (0, 1)]
-        before = inference.Counter({('requests', '200'): 1, ('requests', '200', 'sim-7b-v1'): 1, 'tokens_generated_total': 5})
-        after = inference.Counter({('requests', '200'): 3, ('requests', '200', 'sim-7b-v1'): 3, ('requests', '400'): 1,
-                                   ('requests', '400', 'unknown'): 1, 'tokens_generated_total': 9, 'kv_blocks_used': 7,
-                                   'ttft_seconds_count': 2, 'ttft_seconds_sum': .2,
-                                   'tpot_seconds_count': 2, 'tpot_seconds_sum': .02})
-        for key, value in changes.items():
-            after[{'errors': ('requests', '400'), 'extra': ('requests', '500'),
-                   'model': ('requests', '200', 'sim-7b-v1')}.get(key, key)] = value
-        inference.judge_metrics(ctx, records, before, after, allocated)
+        ctx.produced.return_value = {'1': [dict(position=p, produced_ns=2100 * MS + 10 * MS * p) for p in (0, 1)]}
+        ctx.allocated_blocks.return_value = allocated
+        ctx.metric.side_effect = {'queue_depth': changes.pop('queue_depth', 0),
+                                  'kv_blocks_used': changes.pop('kv_blocks_used', 7)}.__getitem__
+        key = ('200', 'sim-7b-v1')
+        before = dict(responses=Counter({key: 1}), tokens_generated_total=5, produced=5,
+                      ttft_seconds_count=0, ttft_seconds_sum=0, tpot_seconds_count=0, tpot_seconds_sum=0)
+        after = dict(responses=Counter({key: changes.pop('model', 3), ('400', ''): changes.pop('errors', 1),
+                                        ('500', ''): changes.pop('extra', 0)}),
+                     tokens_generated_total=9, produced=9, ttft_seconds_count=2, ttft_seconds_sum=.2,
+                     tpot_seconds_count=2, tpot_seconds_sum=.02)
+        after.update(changes)
+        with patch.object(metrics, 'accounts', return_value=after):
+            metrics.reconcile(ctx, before, [*records, wire.Response(status=400, body={'model': 'unknown'})])
+        metrics.latency_means(ctx, records, before, after)
 
     def test_accurate_metrics_pass(self):
         self.judge()
@@ -189,19 +195,22 @@ class MetricsTests(unittest.TestCase):
     def test_addresses_are_added_up(self):
         from native_grader import promparse
         text = ('llm_requests_total{model="sim-7b-v1",code="200"} 2\nllm_requests_total{model="unknown",code="200"} 1\n'
-                'llm_kv_blocks_used 3\nllm_ttft_seconds_count 2\n')
+                'llm_requests_total{model="unknown",code="400"} 5\nllm_ttft_seconds_count 2\n')
         ctx = synthetic()
         ctx.metrics.return_value = [promparse.parse(text)] * 2
-        total = inference.reading(ctx)
-        self.assertEqual((total['requests', '200'], total['requests', '200', 'sim-7b-v1']), (6, 4))
-        self.assertEqual((total['kv_blocks_used'], total['ttft_seconds_count'], total['queue_depth']), (6, 4, 0))
+        ctx.devices[0].all_tags.return_value = [{'tag': 'user', 'tokens_produced': '4'},
+                                                {'tag': 'sys:probe', 'tokens_produced': '10'}]
+        total = metrics.accounts(ctx)
+        self.assertEqual(total['responses'], {('200', 'sim-7b-v1'): 4, ('200', 'unknown'): 2, ('400', ''): 10})
+        self.assertEqual((total['produced'], total['ttft_seconds_count']), (4, 4))
 
 
 class OverloadTests(unittest.TestCase):
     def judge(self, first=200, open_ms=5000, extra=None, tokens=()):
         ctx = synthetic()
         ctx.tokens.return_value = list(tokens)
-        held = [wire.Response(status=200, sent_complete_ns=i, ended_ns=open_ms * MS) for i in range(64)]
+        ctx.devices[0].completed_entries.return_value = []
+        held = [wire.Response(status=200, sent_complete_ns=i + 1, ended_ns=open_ms * MS) for i in range(64)]
         held[0].status = first
         operations.judge_overload(ctx, held, extra or [busy((1100 + i) * MS) for i in range(8)])
         return ctx
@@ -224,12 +233,20 @@ class OverloadTests(unittest.TestCase):
         with self.assertRaisesRegex(TestFailure, 'device work'):
             self.judge(tokens=[1])
 
-    def test_one_delayed_measurement_does_not_decide(self):
-        self.judge(extra=[busy((1100 + i) * MS, wait_ms=150 if i == 0 else 2) for i in range(8)])
+    def test_each_full_rejection_including_the_body_has_100_ms(self):
+        extra = [busy((1100 + i) * MS, wait_ms=100) for i in range(8)]
+        self.judge(extra=extra)
+        extra[-1].ended_ns += 1
+        with self.assertRaisesRegex(TestFailure, 'more than 100 ms'):
+            self.judge(extra=extra)
+
+    def test_a_different_address_is_not_full(self):
+        with self.assertRaisesRegex(TestFailure, 'below the in-flight limit'):
+            self.judge(extra=[busy(1100 * MS, endpoint='peer:80')])
 
     def test_unfilled_limit_is_not_a_pass(self):
         with self.assertRaises(Inconclusive):
-            self.judge(open_ms=1050)
+            self.judge(open_ms=1150)
 
     def test_enduring_stream_skips_an_early_end(self):
         ctx = synthetic()
@@ -344,29 +361,22 @@ class CacheTests(unittest.TestCase):
             self.hit_rate(200)
 
 
-class ThroughputTests(unittest.TestCase):
-    def soak(self, last):
+class WorkloadTests(unittest.TestCase):
+    def test_soak_checks_processes_and_unflushed_state(self):
         ctx = synthetic('E2E-005')
-        intervals = iter([100, 50, last])
-        ctx.chat.return_value = None
         ops = SimpleNamespace(processes=Mock(return_value={}), still_running=Mock())
-        lock = threading.Lock()
-        def closed(ctx, name, clients, seconds):
-            with lock:
-                return [None] * (next(intervals) if name == 'MIX' else 6)
-        with patch.object(inference, 'closed', closed), patch.dict('sys.modules', {'native_grader.f2.operations': ops}):
+        with patch.object(inference, 'soak') as load, patch.dict('sys.modules', {'native_grader.f2.operations': ops}):
             inference.concurrent_work(ctx)
-        ops.still_running.assert_called_once()
-
-    def test_lost_throughput_fails(self):
-        self.soak(80)
-        with self.assertRaisesRegex(TestFailure, '79 requests'):
-            self.soak(79)
+        load.assert_called_once_with(ctx)
+        ops.still_running.assert_called_once_with(ctx, {})
+        ctx.at_rest.assert_called_once_with()
+        ctx.empty.assert_called_once_with(idle=1)
 
     def test_event_lag(self):
         ctx = synthetic()
         ctx.tokens.return_value = [dict(position=i, produced_ns=i * MS) for i in range(100)]
-        response = wire.Response(event_ns=[0, *((i + 5) * MS for i in range(100)), 200 * MS])
+        response = wire.Response(event_ns=[0, *((i + 5) * MS for i in range(100)), 200 * MS],
+                                 expected={'completion_tokens': 100})
         inference.check_event_lag(ctx, [response])
         response.event_ns[1:3] = [400 * MS] * 2
         with self.assertRaisesRegex(TestFailure, 'buffered'):
@@ -413,23 +423,27 @@ class SemanticsTests(unittest.TestCase):
         ctx.depth = 4
         ctx._get_cluster = Mock(return_value=Mock())
         ctx.oracle.expected.return_value = ({'tokens': [4], 'completion_tokens': 1, 'prompt_tokens': 3}, [])
-        ctx.oracle.release_ids.return_value = (1, 0)
+        ctx.oracle.model_id.return_value = 1
+        ctx.faults = []
         ctx.tokens = Mock(return_value=[dict(position=2, token=4, produced_ns=i, model_release=1, lora_release=0)
                                         for i in (9, 10)])
         reply = wire.Response(status=200, tag='same', body={'model': 'sim-7b-v1'}, sent_ns=8, ended_ns=15)
         with patch.object(context.wire, 'completion'):
             with self.assertRaisesRegex(TestFailure, 'extra sampled'):
                 ctx.verify(reply)
-            ctx.faulted = True
+            ctx.faults = [[9, 12]]
             ctx.verify(reply)
+            ctx.faults = [[1, 7], [16, None]]
+            with self.assertRaisesRegex(TestFailure, 'extra sampled'):
+                ctx.verify(reply)
 
     def test_refused_request_leaves_no_device_work(self):
         ctx = synthetic()
         raw = json.dumps({'error': {'message': '', 'type': 'invalid_request_error', 'param': None, 'code': 'invalid_api_key'}})
         ctx.chat.return_value = wire.Response(status=401, raw=raw.encode(), headers={'www-authenticate': 'Bearer'})
-        ctx.tag_stats.return_value = {'prefill_tokens': 0}
+        ctx.charged.return_value = [0, 0, 0]
         api.rejected(ctx, {}, code=401, detail='invalid_api_key')
-        ctx.tag_stats.return_value = {'prefill_tokens': 16}
+        ctx.charged.return_value = [0, 1, 0]
         with self.assertRaisesRegex(TestFailure, 'work on a device'):
             api.rejected(ctx, {}, code=401, detail='invalid_api_key')
 
@@ -452,9 +466,11 @@ class SemanticsTests(unittest.TestCase):
 
 class ProcessTests(unittest.TestCase):
     def cluster(self, **pids):
-        cluster = Mock(nodes=[SimpleNamespace(name=name) for name in ('n1', 'n4')])
+        cluster = Mock(nodes=[SimpleNamespace(name=name, address=name) for name in ('n1', 'n4')])
         cluster.services.side_effect = lambda node: {node.name: [
             {'name': 'svc', 'state': 'running', 'pid': pids[node.name]}] if node.name in pids else []}
+        cluster.events.return_value = []
+        cluster.signal.side_effect = lambda service, sig, node, group: {'pid': pids[node.name], 'signal': sig}
         return cluster
 
     def test_restart_or_exit_is_seen(self):
@@ -467,17 +483,25 @@ class ProcessTests(unittest.TestCase):
                 operations.still_running(ctx, before)
 
     def test_kill_target(self):
-        ctx = synthetic(cluster=self.cluster(n1=5, n4=6))
+        ctx = synthetic(cluster=self.cluster(n1=5, n4=6), rng=random.Random(1))
         self.assertEqual(operations.kill(ctx)[0].name, 'n4')
-        self.assertEqual(operations.kill(ctx, 'n1')[0].name, 'n1')
+        self.assertEqual(operations.kill(ctx, ctx.cluster.nodes[0])[0].name, 'n1')
         ctx.cluster = self.cluster(n1=5)
+        ctx.endpoints['services']['llm'] = ['n1:80']
         self.assertEqual(operations.kill(ctx)[0].name, 'n1')
+        ctx.cluster.signal.assert_called_once_with('svc', 'KILL', node=ctx.cluster.nodes[0], group=False)
 
     def test_malformed_requests_run_beside_valid_ones(self):
         ctx = synthetic(cluster=self.cluster(n1=5), rng=random.Random(1))
         with patch.object(operations, 'rejected') as rejected, patch.object(operations, 'short_body') as short, \
-             patch.object(operations, 'recover'):
+             patch.object(operations, 'recover'), patch.object(operations, 'enduring_stream', return_value={}), \
+             patch.object(operations.clients, 'Client') as client, patch.object(operations, 'check_disconnects') as gone:
+            client.return_value.ended_ns = 99
+            ctx.produced.return_value = {client.return_value.tag: [{}]}
             operations.malformed_clients(ctx)
+            self.assertEqual(client.call_count, 4)
+            self.assertEqual(client.return_value.leave.call_count, 4)
+            self.assertEqual(len(gone.call_args.args[1]), 4)
             self.assertEqual({call.kwargs.get('code', 400) for call in rejected.call_args_list}, {400, 401, 413})
             self.assertEqual(short.call_count, 3)
             self.assertEqual(len(ctx.parallel.call_args.args[0]), 16)
@@ -485,13 +509,15 @@ class ProcessTests(unittest.TestCase):
             with self.assertRaisesRegex(TestFailure, 'HTTP 400'):
                 operations.malformed_clients(ctx)
 
-    def shutdown(self, ready_later):
-        cluster = self.cluster(n1=5)
+    def shutdown(self, ready_later=False, accepted_later=False, elapsed_ms=60_000):
+        cluster = self.cluster(n1=5, n4=6)
         ctx = synthetic('OPS-006', cluster=cluster)
         release = threading.Event()
         def chat(body, address=None, on_event=None, **kw):
             if not on_event:
-                return wire.Response(status=503)
+                if accepted_later:
+                    release.set()
+                return wire.Response(status=200 if accepted_later else 503)
             response = wire.Response(status=200, tag=object(), events=[{}, {}])
             on_event(response)
             release.wait(5)
@@ -500,14 +526,26 @@ class ProcessTests(unittest.TestCase):
         probes = []
         def request(*a, **kw):
             probes.append(1)
-            if len(probes) == 3:
+            if len(probes) == 3 or (ready_later and len(probes) == 2):
                 release.set()
             return wire.Response(status=200 if ready_later and len(probes) == 2 else 503)
-        ctx.wait = lambda *a: None
-        cluster.events.return_value = [dict(kind='exit', service='svc', pid=5, detail='exit_code=0')]
+        def history(node):
+            if not release.is_set():
+                return []
+            pid = 5 if node.name == 'n1' else 6
+            return [dict(kind='signal', service='svc', pid=pid, detail='TERM', time_ms=300),
+                    dict(kind='exit', service='svc', pid=pid, detail='exit_code=0', time_ms=300 + elapsed_ms)]
+        cluster.events.side_effect = history
+        cluster.services.side_effect = lambda node: {node.name: [
+            dict(name='svc', pid=5 if node.name == 'n1' else 6,
+                 state='exited' if release.is_set() else 'running', exit_code=0)]}
         try:
-            with patch.object(operations.wire, 'request', request):
+            with patch.object(operations.wire, 'request', request), patch.object(operations, 'wait_until_ns'), \
+                 patch.object(operations, 'enduring_stream', return_value={}):
                 operations.shutdown(ctx)
+            self.assertEqual({call.kwargs['node'].name for call in cluster.signal.call_args_list}, {'n1', 'n4'})
+            self.assertTrue(all(call.args[1] == 'TERM' and call.kwargs['group'] for call in cluster.signal.call_args_list))
+            self.assertEqual(len(ctx.verify_many.call_args.args[0]), 16)
         finally:
             release.set()
 
@@ -515,6 +553,12 @@ class ProcessTests(unittest.TestCase):
         self.shutdown(False)
         with self.assertRaisesRegex(TestFailure, 'after SIGTERM'):
             self.shutdown(True)
+
+    def test_global_shutdown_rejects_new_work_and_checks_every_exit(self):
+        with self.assertRaisesRegex(TestFailure, 'accepted after SIGTERM'):
+            self.shutdown(accepted_later=True)
+        with self.assertRaisesRegex(TestFailure, '60001 ms'):
+            self.shutdown(elapsed_ms=60_001)
 
     def test_status_prints_one_valid_line(self):
         ctx = synthetic()
@@ -537,52 +581,66 @@ class ProcessTests(unittest.TestCase):
 class FaultTests(unittest.TestCase):
     ERROR = {'error': {'message': '', 'type': 'internal_error', 'param': None, 'code': None}}
 
-    def test_error_event_replaces_the_finish_event(self):
+    def test_even_a_well_formed_error_event_cannot_end_a_protected_stream(self):
         ctx = synthetic()
-        ctx.oracle.expected.return_value = ({}, ['a'])
+        ctx.oracle.expected.return_value = ({'text': 'a'}, ['a'])
         role = {'choices': [{'delta': {'role': 'assistant'}, 'finish_reason': None}]}
         finish = {'choices': [{'delta': {}, 'finish_reason': 'stop'}]}
-        operations.permitted_ending(ctx, wire.Response(status=200, events=[role, self.ERROR]))
-        for events in ([role, finish, self.ERROR], [role], [role, self.ERROR, role]):
-            with self.subTest(events), self.assertRaises(TestFailure):
-                operations.permitted_ending(ctx, wire.Response(status=200, events=events))
+        changed = {'choices': [{'delta': {'content': 'b'}, 'finish_reason': None}]}
+        for events, reason in (([role, self.ERROR], 'instead of continuing'), ([role, finish, self.ERROR], 'finish'),
+                               ([role], 'exactly one'), ([role, self.ERROR, role], 'terminal'),
+                               ([role, changed, self.ERROR], 'oracle prefix')):
+            with self.subTest(events), self.assertRaisesRegex(TestFailure, reason):
+                operations.check_interrupted_stream(ctx, wire.Response(status=200, body={'stream': True}, events=events))
 
-    def hot(self, ended=5, opened=None, later=None, on_holder=True):
+    def hot(self, ended=500, refusal=False, later=None, on_holder=True, prefill=512, gap=10):
         cold, holder = device('n1'), device('n2')
         cold.token_events.return_value = []
-        holder.inject.return_value = {'id': 3}
-        holder.fault_effect.return_value = {'applied_ns': '100', 'ended_ns': ended}
+        holder.token_events.return_value = [{}]
+        holder.inject.return_value = {'id': 3, 'applied_ns': 100}
+        holder.fault_effect.return_value = {'applied_ns': '100', 'first_effect_ns': 110, 'ended_ns': ended}
         holder.tag_stats.return_value = {'seqs_open': int(on_holder)}
-        holder.seqs.return_value = [{'opened': opened}] if opened else []
-        ctx = synthetic('FLT-020')
+        ctx = synthetic('FLT-020', faults=[])
         ctx.devices = [cold, holder]
+        ctx.charged.return_value = [0, prefill]
+
         def chat(body, on_event=None, verify=True):
             if on_event is None:
                 if holder.inject.called and later:
                     raise later
-                return wire.Response(status=200, tag='first')
+                if ctx.chat.call_count == 1:
+                    return wire.Response(status=200, tag='first', ended_ns=10)
+                return wire.Response(status=200, tag='reused', sent_complete_ns=10 + gap)
             on_event(wire.Response(events=[{}] * 3))
-            return busy()
+            return busy() if refusal else wire.Response(status=200, body=body, events=['[DONE]'], expected={'completion_tokens': 1})
+
         ctx.chat.side_effect = chat
-        with patch.object(operations, 'wait_until_ns') as wait:
-            operations.device_errors(ctx)
+        ctx.produced.side_effect = lambda tags: {tag: [] for tag in tags}
+        ctx.verify.side_effect = lambda r, **kw: wire.require(r.status == 200, 'chat returned 503')
+        with patch.object(operations, 'wait_until_ns') as wait, patch.object(operations, 'recover'):
+            operations.hot_cache_fault(ctx)
         wait.assert_called_once_with(30_000_000_100)
         cold.inject.assert_not_called()
         holder.inject.assert_called_once()
         ctx.settled.assert_called_once_with(ended)
-        self.assertTrue(ctx.faulted)
+        self.assertEqual(ctx.faults, [[100, ended]])
         return ctx
 
     def test_fault_hits_the_replica_with_the_cached_prefix(self):
         ctx = self.hot()
         self.assertEqual(ctx.chat.call_args_list[0].args[0]['messages'], ctx.chat.call_args_list[-4].args[0]['messages'])
+        ctx.charged.assert_called_once_with(['reused'], field='prefill_tokens')
         self.hot(on_holder=False)
+        with self.assertRaisesRegex(Inconclusive, 'reuse window'):
+            self.hot(gap=30_000 * MS + 1, prefill=513)
+        with self.assertRaisesRegex(TestFailure, 'did not reuse'):
+            self.hot(prefill=513)
 
     def test_stale_blocks_and_refused_streams_fail(self):
         with self.assertRaisesRegex(TestFailure, 'tokens differ'):
             self.hot(later=TestFailure('tokens differ'))
-        with self.assertRaisesRegex(TestFailure, 'already active'):
-            self.hot(opened=50)
+        with self.assertRaisesRegex(TestFailure, 'returned 503'):
+            self.hot(refusal=True)
 
     def test_device_that_stays_faulted_is_not_a_pass(self):
         with self.assertRaises(Inconclusive):
@@ -590,51 +648,83 @@ class FaultTests(unittest.TestCase):
 
     def node(self, stream=None, probe=None):
         node = SimpleNamespace(name='n1', address='n1', agent_port=7070)
-        cluster = Mock(nodes=[node, node, node])
-        ctx = synthetic('FLT-014', cluster=cluster)
+        cluster = Mock(nodes=[node])
+        ctx = synthetic('FLT-014', cluster=cluster, faults=[])
         ctx.endpoints['services']['llm'] = ['n1:1', 'n4:1']
+        cluster.node_down.return_value = {'down_ns': 0}
+        ctx.devices[0].rpc.return_value = {'item': []}
         probed = threading.Event()
-        def chat(body, address, on_event=None, **kw):
+
+        def chat(body, address, verify=True, **kw):
             self.assertEqual(address, 'n4:1')
-            if on_event:
-                on_event(wire.Response(events=[{}] * 3))
-                return stream or wire.Response(status=200, events=['[DONE]'])
             probed.set()
             if probe:
                 raise probe
+            return wire.Response(status=200, sent_complete_ns=(13 if verify else 1) * 10**9)
+
+        def continuity(ctx, responses, down):
+            for r in responses:
+                wire.require(r.status == 200, 'interrupted stream failed')
+            return {}, {}
+
+        def node_up(name):
+            self.assertTrue(probed.wait(5))
+            return {'up_ns': 12 * 10**9}
+
         ctx.chat.side_effect = chat
-        cluster.node_up.side_effect = lambda name: probed.wait(5)
-        with patch.object(operations, 'enduring_stream', return_value={}), patch.object(operations, 'wait_until_ns'), \
+        cluster.node_up.side_effect = node_up
+        job = Mock()
+        job.result.return_value = stream or wire.Response(status=200, events=['[DONE]'])
+        with patch.object(operations.replicas, 'active_streams', return_value=(node, 'n4:1', [job])), \
+             patch.object(operations, 'processes', return_value={}), patch.object(operations, 'wait_until_ns'), \
+             patch.object(operations.replicas, 'check_continuity', continuity), \
+             patch.object(operations.replicas, 'check_transfer') as transfer, \
+             patch.object(operations.replicas, 'check_restarted') as restart, \
+             patch.object(operations.replicas, 'check_rejoined') as rejoined, \
              patch.object(operations.socket, 'create_connection', side_effect=ConnectionRefusedError):
             operations.node_failure(ctx)
         cluster.node_down.assert_called_once_with('n1')
-        self.assertEqual(ctx.verify.call_count, 0 if stream else 12)
+        transfer.assert_called_once()
+        restart.assert_called_once()
+        rejoined.assert_called_once_with(ctx, 12 * 10**9)
+        self.assertEqual(ctx.faults, [[0, 12 * 10**9]])
         ctx.settled.assert_called_once()
         ctx.empty.assert_called_once_with(idle=1)
 
     def test_node_failure(self):
         self.node()
-        self.node(stream=busy())
-        with self.assertRaisesRegex(TestFailure, 'exactly one error event'):
-            self.node(stream=wire.Response(status=200, events=[{}]))
+        with self.assertRaisesRegex(TestFailure, 'interrupted stream failed'):
+            self.node(stream=busy())
+        with self.assertRaisesRegex(TestFailure, 'exactly one'):
+            self.node(stream=wire.Response(status=200, events=[{}], body={'stream': True}))
         with self.assertRaisesRegex(TestFailure, 'returned 503'):
             self.node(probe=TestFailure('chat returned 503'))
 
     def slow(self, produced, ready=None):
-        ctx = synthetic('FLT-018')
+        ctx = synthetic('FLT-018', rng=random.Random(1), faults=[])
         target = ctx.devices[0]
-        target.inject.return_value = {'id': 1}
-        target.fault_effect.return_value = {'applied_ns': 0, 'first_effect_ns': 1}
-        target.token_events.side_effect = lambda tag: [1] if tag in produced else []
-        ctx.ready_everywhere.side_effect = ready
+        target.inject.return_value = {'id': 1, 'applied_ns': 0, 'end_ns': 18 * 10**9}
+        target.fault_effect.return_value = {'applied_ns': 0, 'first_effect_ns': 1, 'ended_ns': 18 * 10**9}
+        target.token_events.side_effect = lambda tags: {tag: [1] if tag in produced else [] for tag in tags}
         polled = threading.Event()
+
+        def poll(*args):
+            polled.set()
+            if ready:
+                raise ready
+
+        ctx.ready_everywhere.side_effect = poll
+
         def replay(ctx, name, hook, **kw):
             ctx.settled.assert_called_once()
             hook(0)
             hook(1)
-            polled.wait(1.2)
+            self.assertTrue(polled.wait(5))
             return [wire.Response(tag=second, sent_ns=second * 10**9) for second in range(1, 20)]
-        with patch.object(operations, 'replay', replay):
+
+        with patch.object(operations, 'replay', replay), patch.object(operations, 'wait_until_ns'), \
+             patch.object(operations, 'processes', return_value={}), patch.object(operations, 'recover'), \
+             patch.object(operations.replicas, 'check_rejoined'):
             operations.routing_faults(ctx)
         target.inject.assert_called_once()
         target.rpc.assert_called_once_with('ClearFault', {'id': 1})

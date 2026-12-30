@@ -1,4 +1,5 @@
 """Check the trace filter before any training case is launched."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -47,6 +48,15 @@ class AuditFilterTest(unittest.TestCase):
         for error in (RuntimeError("unverified audit trace seed"), PermissionError()):
             with self.assertRaises(type(error)):
                 self.install([error, self.live, self.live])
+
+    def test_agents_that_were_started_again_are_added(self):
+        self.install([self.live, self.live])
+        self.trace.output = self.trace.instance / "audit-send.trace"
+        with patch.object(self.trace, "_worker_threads", side_effect=[self.old, self.old]), patch("time.sleep"):
+            self.trace.extend()
+        self.assertEqual((self.trace.instance / "set_event_pid").read_text(), "7\n7 11\n")
+        receipt = json.loads((self.trace.instance / "audit-filter-extensions.jsonl").read_text())
+        self.assertEqual((receipt["installed"], receipt["event_fork"]), ([7, 11], True))
 
     def test_missing_kernel_filter_is_rejected(self):
         with patch.object(Path, "read_text", side_effect=["1", "11"]):

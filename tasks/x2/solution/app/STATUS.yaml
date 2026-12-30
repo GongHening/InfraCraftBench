@@ -1,0 +1,334 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+# Evidence names the code and the tests that support a claim. The probabilities are estimates from reading the code, not
+# results of a graded run. The commands of deploy.sh have not been run against a kind cluster, and the index is built for
+# corpora of thousands of chunks, not for the million of the largest design size (platform/README.md, Limits).
+task: X2
+claims:
+- req: REQ-X2-DEP-001
+  status: done
+  p_pass: 0.95
+  evidence: ["build.sh"]
+- req: REQ-X2-DEP-002
+  status: done
+  p_pass: 0.85
+  evidence: ["deploy.sh", "platform/deploy.py", "platform/service.py"]
+- req: REQ-X2-DEP-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/deploy.py"]
+- req: REQ-X2-DEP-004
+  status: done
+  p_pass: 0.95
+  evidence: ["deploy.sh", "platform/deploy.py", "platform/gateway.py"]
+- req: REQ-X2-DEP-005
+  status: done
+  p_pass: 0.9
+  evidence: ["selftest.sh", "tools/public_probe.py", "tests/test_hng_golden.py", "tests/test_listener.py", "tests/test_storage.py"]
+- req: REQ-X2-API-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/service.py", "platform/gateway.py", "platform/quarry.py"]
+- req: REQ-X2-API-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py", "platform/state.py"]
+- req: REQ-X2-API-003
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/gateway.py", "platform/leader.py", "platform/generation.py"]
+- req: REQ-X2-API-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/writer.py", "platform/storage.py", "platform/state.py", "tests/test_storage.py"]
+- req: REQ-X2-ING-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/writer.py", "platform/storage.py", "platform/state.py", "tests/test_storage.py"]
+- req: REQ-X2-ING-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/quarry.py", "platform/index.py"]
+- req: REQ-X2-ING-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/quarry.py", "platform/service.py"]
+- req: REQ-X2-ING-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/writer.py", "platform/storage.py", "tests/test_storage.py"]
+- req: REQ-X2-EMB-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/leader.py"]
+- req: REQ-X2-EMB-002
+  status: done
+  p_pass: 0.95
+  evidence: ["task/immutable.json", "tests/test_hng_golden.py"]
+- req: REQ-X2-EMB-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py"]
+- req: REQ-X2-EMB-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py", "platform/index.py", "platform/operations.py"]
+- req: REQ-X2-IDX-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/replicas.py"]
+- req: REQ-X2-IDX-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py"]
+- req: REQ-X2-IDX-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/replicas.py"]
+- req: REQ-X2-IDX-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/replicas.py", "platform/leader.py"]
+- req: REQ-X2-IDX-005
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/replicas.py", "platform/index.py", "platform/storage.py", "tests/test_storage.py"]
+- req: REQ-X2-FRS-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/replicas.py", "platform/index.py"]
+- req: REQ-X2-FRS-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/replicas.py", "platform/index.py", "platform/gateway.py"]
+- req: REQ-X2-FRS-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/replicas.py", "platform/gateway.py", "platform/leader.py"]
+- req: REQ-X2-FRS-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/quarry.py", "platform/gateway.py"]
+- req: REQ-X2-DEL-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/leader.py", "platform/replicas.py"]
+- req: REQ-X2-DEL-002
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/writer.py", "platform/storage.py"]
+- req: REQ-X2-DEL-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/storage.py", "platform/writer.py"]
+- req: REQ-X2-DEL-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/state.py", "platform/index.py"]
+- req: REQ-X2-DEL-005
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py"]
+- req: REQ-X2-DEL-006
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py"]
+- req: REQ-X2-DEL-007
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py", "platform/service.py"]
+- req: REQ-X2-ISO-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/leader.py", "platform/state.py"]
+- req: REQ-X2-ISO-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py", "platform/gateway.py"]
+- req: REQ-X2-ISO-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/service.py", "tests/test_listener.py"]
+- req: REQ-X2-ISO-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/observability.py", "platform/service.py"]
+- req: REQ-X2-REB-001
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/operations.py", "platform/index.py", "platform/replicas.py"]
+- req: REQ-X2-REB-002
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/operations.py", "platform/index.py"]
+- req: REQ-X2-REB-003
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/operations.py", "platform/index.py"]
+- req: REQ-X2-REB-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/operations.py", "platform/election.py"]
+- req: REQ-X2-FT-001
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/replicas.py", "platform/quarry.py"]
+- req: REQ-X2-FT-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/replicas.py", "platform/leader.py"]
+- req: REQ-X2-FT-003
+  status: done
+  p_pass: 0.85
+  evidence: ["platform/replicas.py"]
+- req: REQ-X2-FT-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/replicas.py", "platform/index.py", "platform/election.py"]
+- req: REQ-X2-FT-005
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/election.py", "platform/writer.py", "platform/gateway.py"]
+- req: REQ-X2-FT-006
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/storage.py", "platform/writer.py", "platform/leader.py", "tests/test_storage.py"]
+- req: REQ-X2-FT-007
+  status: done
+  p_pass: 0.85
+  evidence: ["platform/quarry.py", "platform/generation.py", "platform/leader.py"]
+- req: REQ-X2-GEN-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/generation.py"]
+- req: REQ-X2-GEN-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/generation.py", "platform/leader.py"]
+- req: REQ-X2-GEN-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/generation.py"]
+- req: REQ-X2-GEN-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/generation.py", "platform/gateway.py"]
+- req: REQ-X2-GEN-005
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/generation.py", "platform/gateway.py", "platform/service.py"]
+- req: REQ-X2-GEN-006
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/generation.py", "platform/leader.py"]
+- req: REQ-X2-SLO-001
+  status: done
+  p_pass: 0.85
+  evidence: ["platform/replicas.py", "platform/index.py"]
+- req: REQ-X2-SLO-002
+  status: done
+  p_pass: 0.85
+  evidence: ["platform/generation.py", "platform/leader.py"]
+- req: REQ-X2-SLO-003
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/replicas.py", "platform/index.py"]
+- req: REQ-X2-BIL-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/state.py", "platform/leader.py", "platform/writer.py"]
+- req: REQ-X2-BIL-002
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/leader.py", "platform/writer.py", "platform/storage.py", "platform/gateway.py"]
+- req: REQ-X2-BIL-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/state.py", "platform/storage.py"]
+- req: REQ-X2-BIL-004
+  status: done
+  p_pass: 0.9
+  evidence: ["deploy.sh", "platform/deploy.py", "platform/state.py"]
+- req: REQ-X2-QTA-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/writer.py", "platform/state.py"]
+- req: REQ-X2-QTA-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/quotas.py"]
+- req: REQ-X2-QTA-003
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/quotas.py", "platform/leader.py"]
+- req: REQ-X2-QTA-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/quotas.py", "platform/leader.py"]
+- req: REQ-X2-OBS-001
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/observability.py", "platform/gateway.py", "platform/leader.py", "platform/index.py"]
+- req: REQ-X2-OBS-002
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/observability.py", "platform/gateway.py", "platform/leader.py"]
+- req: REQ-X2-OBS-003
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/leader.py", "platform/replicas.py"]
+- req: REQ-X2-OBS-004
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/service.py", "platform/observability.py"]
+- req: REQ-X2-SDK-001
+  status: done
+  p_pass: 0.9
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-SDK-002
+  status: done
+  p_pass: 0.95
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-SDK-003
+  status: done
+  p_pass: 0.95
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-SDK-004
+  status: done
+  p_pass: 0.95
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-SDK-005
+  status: done
+  p_pass: 0.95
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-SDK-006
+  status: done
+  p_pass: 0.95
+  evidence: ["sdk/python/sdk_testee.py", "sdk/typescript/src/testee.ts", "sdk/go/cmd/sdk-testee/client.go"]
+- req: REQ-X2-UPG-001
+  status: done
+  p_pass: 0.85
+  evidence: ["deploy.sh", "platform/deploy.py", "platform/election.py", "platform/service.py"]
+- req: REQ-X2-UPG-002
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/quarry.py", "platform/state.py", "platform/gateway.py"]
+- req: REQ-X2-UPG-003
+  status: done
+  p_pass: 0.85
+  evidence: ["platform/election.py", "platform/gateway.py", "platform/index.py"]
+- req: REQ-X2-VIEW-001
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/leader.py", "platform/state.py"]
+- req: REQ-X2-VIEW-002
+  status: done
+  p_pass: 0.95
+  evidence: ["platform/index.py", "platform/leader.py"]
+- req: REQ-X2-VIEW-003
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/operations.py", "platform/index.py", "platform/state.py"]
+- req: REQ-X2-VIEW-004
+  status: done
+  p_pass: 0.9
+  evidence: ["platform/leader.py", "platform/state.py", "platform/index.py"]

@@ -65,7 +65,7 @@ class Results:
                 traceback.print_exc(file=log)
 
     def runtime(self, case):
-        return SimpleNamespace(evidence=case.evidence, config_sha256=case.need("config_sha256"), **vars(self.base))
+        return SimpleNamespace(evidence=case.evidence, **vars(self.base))
 
     def run_pred(self, check, case, predicate):
         self.trial(check,lambda:predicate(self.runtime(case),case))
@@ -230,7 +230,6 @@ def provenance(args, candidate, sim):
             ["git","-C",str(args.repo),"rev-parse","--verify","HEAD"],text=True,capture_output=True).stdout.strip() or None
     return {
         "reference_commit": revision,
-        "reference_origin": "5827cd6d2d29a66055e6fbc9320475319ef91ad5" if args.submission is None else None,
         "source_sha256": common.source_digest(candidate),
         "workload_sha256": sha(TASK/"environment/app/task/workload/generate.py"),
         "platform_source_sha256": common.source_digest(candidate/"platform"),
@@ -304,8 +303,9 @@ def run_collector(args,out,run_id,sim):
             raise RuntimeError(f"collector exited {code}; see collector.log")
 
 
-def phases(candidate, history):
+def phases(candidate, history, race):
     """The phases of one deployment in order: name, the checks that depend on it, and the measurement."""
+    import commits
     import faults
     import load
     import operations
@@ -331,6 +331,7 @@ def phases(candidate, history):
         ("slo",("SLO-001","SLO-002","SLO-003"),load.service_load),
         ("billing",("BIL-001","BIL-002"),load.billing),
         ("view-open",("VIEW-001",),lambda *_:history.prepare()),
+        ("view-race",("VIEW-003",),lambda *_:race.run()),
         ("rebuild",("REB-001","REB-002"),operations.rebuild),
         ("view-switch",("VIEW-002",),lambda *_:history.switched()),
         ("worker-loss",("FT-001",),faults.worker_loss),
@@ -339,11 +340,13 @@ def phases(candidate, history):
         ("slow-worker",("FT-003",),faults.slow_worker),
         ("partition-churn",("FT-004",),faults.partition_churn),
         ("pipeline-crash",("FT-005",),faults.pipeline_crash),
+        ("commit-crash",("API-004",),commits.commit_crash),
         ("blobstore-outage",("FT-006",),faults.blobstore_outage),
         ("device-faults",("FT-007",),faults.device_faults),
-        ("upgrade",("UPG-001",),operations.upgrade),
+        ("upgrade",("UPG-001","UPG-002"),operations.upgrade),
         ("view-upgraded",("VIEW-002",),lambda *_:history.upgraded()),
         ("purge",("DEL-004",),stateful.purge),
+        ("view-late",("VIEW-003",),lambda *_:race.finish()),
         ("configuration",("CFG-001",),lambda grade,work:operations.configuration(grade,work,candidate)),
         ("deployment",("DEP-002","DEP-003"),lambda grade,work:operations.lifecycle(grade,work,candidate)),
     )
@@ -352,8 +355,9 @@ def phases(candidate, history):
 def collect(args,out,run_id,candidate,sim,sandbox):
     from cluster import Cluster, write_json
     from embedder import Embedder
-    from workload import Workload
+    from view_race import ViewRace
     from views import ViewHistory
+    from workload import Workload
 
     independent = sandbox / "libhng-evaluator.so"
     # The evaluator's own embedder is built from the starting tree's copy of the immutable hng source.
@@ -364,21 +368,19 @@ def collect(args,out,run_id,candidate,sim,sandbox):
     recorded = json.loads(provenance_path.read_text())
     recorded["hng_evaluator_sha256"] = sha(independent)
     write_json(provenance_path, recorded)
-    cfg = json.loads((GRADING/"plan.json").read_text())["config"]
-    cfg["tenants"]["delta"]["quota"] = dict(max_documents=40,max_bytes=49152,queries_per_second=8,burst=8,max_inflight_tokens=32)
+    cfg = json.loads((GRADING/"config.json").read_text())
     write_json(out/"configuration.json",cfg)
     for seed in args.seeds:
         result = Results(out/"check-observations.jsonl",seed)
 
         def grade(result=result,seed=seed):
             with Cluster(out/f"seed-{seed}",sim,run_id,cfg,seed) as cluster:
-                result.base = SimpleNamespace(config=cfg,embedder=Embedder(independent,seed),embedder_error="",
-                                              oracle=lambda:cluster.oracle)
+                result.base = SimpleNamespace(config=cfg,embedder=Embedder(independent,seed),oracle=lambda:cluster.oracle)
                 w = Workload(cluster,seed,cfg)
                 if "deployment" in args.bootstrap_phase and "quality" not in args.bootstrap_phase:
                     result.phase("deployment-fixture",lambda:w.seed_corpus({"alpha":12,"beta":4}))
-                history = ViewHistory(result, w)
-                for name, checks, measure in phases(candidate, history):
+                history, race = ViewHistory(result, w), ViewRace(result, w)
+                for name, checks, measure in phases(candidate, history, race):
                     if not args.bootstrap_phase or name in args.bootstrap_phase:
                         result.phase(name,lambda:measure(result,w),["X2-"+check for check in checks])
                         result.phase("heal",cluster.heal)

@@ -39,9 +39,11 @@ class PerformanceTest(unittest.TestCase):
                 add("DET-003", kind, terminal_drain_ns=seed)
             add("ASY-001", "clean", checkpoint_pause_ns=0)
             add("PRF-001", "clean", clean_tokens_per_second=seed)
-            add("CKP-005", "kill_ckptd", writer_restart_ns=seed * 10**9)
-            for kind in ("retention", "kill_save", "stripe_fallback"):
+            add("CKP-005", "kill_daemons", writer_restart_ns=seed * 10**9)
+            for kind in ("retention", "stripe_fallback"):
                 add("REC-002", kind, rank_rejoin_ns=seed * 10**10)
+            # The held write of this case is not the platform's own time.
+            add("REC-002", "kill_save", rank_rejoin_ns=seed * 10**12)
             add("RSH-001", "reshard", resize_ns=seed)
             add("RSH-001", "resize_inflight", resize_ns=seed * 10**10)
             add("XOR-002", "stripe_import", stripe_resize_ns=seed)
@@ -54,6 +56,7 @@ class PerformanceTest(unittest.TestCase):
         self.assertEqual(set(observed), set(schema))
         self.assertTrue(all(row["check"] in gates for row in schema.values()))
         self.assertEqual(observed["resize_ns"], 290_000_000_000)
+        self.assertEqual(observed["rank_rejoin_ns"], 290_000_000_000)
         self.assertEqual(observed["start_ns"], 290_000_000_000)
         self.assertEqual(observed["checkpoint_pause_ns"], 0)
         self.assertEqual(observed["clean_tokens_per_second"], 29)
@@ -65,7 +68,7 @@ class PerformanceTest(unittest.TestCase):
         self.assertNotIn("terminal_drain_ns", performance.collect(evidence))
 
     def test_writer_exemption_requires_complete_positive_evidence_of_absence(self):
-        rows = [dict(seed=s, case="kill_ckptd", status="PASS", writer_restart_ns=None,
+        rows = [dict(seed=s, case="kill_daemons", status="PASS", writer_restart_ns=None,
                      writer_absence_verified=True) for s in schedule.SEEDS]
 
         def reasons(observations):

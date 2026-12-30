@@ -1,6 +1,6 @@
 {
   "task": "S3",
-  "profile": "juniper-single-host-v5",
+  "profile": "juniper-single-host-v6",
   "seeds": [
     31,
     73,
@@ -85,6 +85,18 @@
     {
       "id": "S3-ACK",
       "gate": true
+    },
+    {
+      "id": "S3-READERS",
+      "gate": true
+    },
+    {
+      "id": "S3-REPAIR",
+      "gate": true
+    },
+    {
+      "id": "S3-FENCE",
+      "gate": true
     }
   ],
   "coverage": {
@@ -107,6 +119,9 @@
       "sut-quota-31",
       "sut-io_fail-31",
       "sut-cancel-31",
+      "sut-reader-31",
+      "sut-repair-31",
+      "sut-ack_cancel-31",
       "sut-clean-73",
       "baseline-clean-73",
       "sut-kill_snapshot-73",
@@ -125,6 +140,9 @@
       "sut-quota-73",
       "sut-io_fail-73",
       "sut-cancel-73",
+      "sut-reader-73",
+      "sut-repair-73",
+      "sut-ack_cancel-73",
       "sut-clean-127",
       "baseline-clean-127",
       "sut-kill_snapshot-127",
@@ -142,7 +160,10 @@
       "reference-mixed-127",
       "sut-quota-127",
       "sut-io_fail-127",
-      "sut-cancel-127"
+      "sut-cancel-127",
+      "sut-reader-127",
+      "sut-repair-127",
+      "sut-ack_cancel-127"
     ],
     "cases": [
       {

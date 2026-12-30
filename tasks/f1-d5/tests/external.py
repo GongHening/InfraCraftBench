@@ -372,7 +372,7 @@ def stopped(storage, roles):
 def signal_voters(storage, roles):
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=len(roles)) as pool:
-        list(pool.map(lambda role: storage.signal(role, "KILL"), roles))
+        return list(pool.map(lambda role: storage.signal(role, "KILL"), roles))
 
 
 def stop_voters(storage, roles):
@@ -404,9 +404,139 @@ def _recovery_get(probe, storage, key, *, addr=None):
     return result if result is not None and result.status in ("OK", "NOT_FOUND") else None
 
 
+def snapshot_handoff(probe, storage, shard, key):
+    """A successful publication after a change of leader, before the next interrupted one."""
+    from performance import snapshot_witness
+    from probes import transfer_leader
+
+    leader = transfer_leader(probe, shard, record=storage.events.append)
+    after = prepared(probe, storage, key, b"after-transfer", "write on the new snapshot leader")
+    # One acknowledged key predates the transfer and one follows it, both on this shard.
+    snap = probe.snapshot(shard["id"], 2, storage.events.append)
+    prerequisite(snap["leader"] == leader, "leader changed again before the snapshot")
+    events = storage.syscalls(leader, snap["start_ns"])
+    storage.events.append({"shard_id": shard["id"], "snapshot_writer": leader,
+                           "snapshot_io": snapshot_witness([snap], [snap], events, shard["id"])})
+    return leader, after["Version"]
+
+
+def cut_during_io(probe, storage, shard, leader, snapshot, pending, value, mode, seed):
+    """Stop the voters only after witnessing the requested operation on the leader's disk."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from contextlib import ExitStack
+    from threading import Event
+    from urllib.parse import quote
+    from performance import snapshot_sync, snapshot_witness
+    from probes import http, require_snapshot_deadline
+
+    voters, sid = shard["replicas"], shard["id"]
+    op = "rename" if snapshot else "fsync"
+    gate = {"ops": [op], "path_substr": sid, "when": "before", "nth": 1}
+    if snapshot:
+        gate["prior"] = {"ops": ["fsync"], "path_substr": sid}
+    admin = data_endpoint(probe, leader, "admin")
+    path = "/admin/v1/snapshot?shard_id=" + quote(sid, safe="")
+    retry_until = time.monotonic() + 10
+    while True:
+        started = Event()
+        killed = False
+        request = {"shard_id": sid, "leader": leader, "operation": op}
+        storage.events.append({"cut_request": request})
+
+        def issue():
+            request["start_ns"] = time.monotonic_ns()
+            started.set()
+            try:
+                if not snapshot:
+                    return record_call(storage.events, "PUT", pending, value, lambda: probe.put(pending, value))
+                code, result = http(admin, path, "POST", {}, timeout=10)
+                request.update(status=code, result=result)
+            except OSError as error:
+                request["interrupted"] = repr(error)
+            finally:
+                request["end_ns"] = time.monotonic_ns()
+
+        def release(role):
+            # A miss or an overlapping snapshot must resume without an injected failure.
+            storage.disk(role, "unblock", {"abandon": killed})
+
+        with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as gates:
+            for role in ([leader] if snapshot else voters):
+                gates.callback(release, role)
+                storage.disk(role, "block", gate)
+            task = pool.submit(issue)
+            prerequisite(started.wait(10), "client never initiated the cut request")
+            start = request["start_ns"]
+            deadline = start + 6_000_000_000
+            while not task.done():
+                poll_ns = time.monotonic_ns()
+                hit = storage.disk(leader, "block")
+                if hit.get("hit"):
+                    request["gate"] = hit
+                    if (not hit.get("active") or hit["op"] != op or sid not in hit["path"]
+                            or hit["t_ns"] < start):
+                        break
+                    if snapshot:
+                        events = storage.syscalls(leader, start)
+                        sync = snapshot_sync(events, hit["path"], start, hit["t_ns"])
+                        if sync is None:
+                            break
+                        request["sync"] = sync
+                    if hit["t_ns"] > deadline:
+                        break
+                    # A concurrent automated snapshot can own the rename.
+                    # Allow an immediate conflict response to arrive first.
+                    if snapshot:
+                        wait([task], timeout=.05)
+                    if task.done():
+                        break
+                    # SIGKILL can be pending until the gate releases a FUSE
+                    # caller. Release that syscall with EIO only after receipts
+                    # from every voter, then confirm exit before discarding bytes.
+                    request["kill_start_ns"] = time.monotonic_ns()
+                    signals = signal_voters(storage, voters)
+                    request["signals"] = signals
+                    prerequisite(len(signals) == len(voters) and all(
+                        row.get("signal") == "KILL" and row.get("pid", 0) > 0 for row in signals
+                    ), "missing voter kill receipt")
+                    killed = True
+                    break
+                if poll_ns >= deadline:
+                    break
+                time.sleep(.02)
+        reply = task.result()
+        if killed:
+            stopped(storage, voters)
+        if request.get("status") == 409:
+            if not killed and time.monotonic() < retry_until:
+                time.sleep(.2)
+                continue
+            raise Incomplete("overlapping snapshot did not witness the requested publication")
+        if request.get("status") == 200:
+            require_snapshot_deadline(request)
+            # The gate could have caught an unrelated rename. Never accept a
+            # completed request as the interrupted snapshot.
+            try:
+                snapshot_witness([request], [request], storage.syscalls(leader, start), sid)
+            except AssertionError as error:
+                raise AssertionError("held snapshot returned 200 before publication") from error
+            raise Incomplete("the snapshot completed outside the held rename")
+        if snapshot:
+            if "sync" in request and request["gate"]["t_ns"] > deadline:
+                raise AssertionError("snapshot reached rename after 6 s")
+            prerequisite(killed and "interrupted" in request and request["end_ns"] >= request["kill_start_ns"],
+                         "no in-flight shard snapshot at the cut")
+        else:
+            prerequisite(killed, "no in-flight shard fsync at the cut")
+        cuts = [storage.disk(role, "crash", {"mode": mode, "seed": seed}) for role in voters]
+        if not snapshot:
+            require(sum(cut["dropped_bytes"] + cut["torn_kept_bytes"] for cut in cuts) > 0,
+                    "virtual cut exposed no volatile log bytes")
+        return reply
+
+
 def durability(probe, storage, scenario, trial):
-    from concurrent.futures import ThreadPoolExecutor
-    from probes import http
+    from probes import transfer_leader
 
     shard = probe.table()["shards"][-1]
     key = scoped_key(probe, shard, f"durable-{scenario}-{trial}")
@@ -432,54 +562,28 @@ def durability(probe, storage, scenario, trial):
             storage.disk(role, "crash", {"mode": mode, "seed": probe.seed + trial})
     else:
         snapshot = scenario == "snapshot_powerloss"
-        op = "rename" if snapshot else "fsync"
-        suffix = shard["id"]
-        for role in voters:
-            storage.disk(role, "arm", {"op": op, "nth": 1, "path_substr": suffix,
-                                       "when": "before"})
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                if snapshot:
-                    address = data_endpoint(probe, leader, "admin")
-                    target = pool.submit(http, address, f"/admin/v1/snapshot?shard_id={shard['id']}",
-                                         "POST", {}, 8)
-                else:
-                    target = pool.submit(record_call, storage.events, "PUT", pending, value,
-                                         lambda: probe.put(pending, value))
-                try:
-                    wait_until(lambda: storage.disk(leader, "stats").get("armed_hit"),
-                               6, f"virtual disk did not observe {op} for {shard['id']}")
-                    # SIGKILL is delivered before the virtual cut. A process
-                    # blocked in the held FUSE call cannot complete exit until
-                    # the cut releases that request. No restart can precede
-                    # the subsequent independent process-state observation.
-                    signal_voters(storage, voters)
-                finally:
-                    cuts = {role: storage.disk(role, "crash", {"mode": mode, "seed": probe.seed + trial})
-                            for role in voters}
-                stopped(storage, voters)
-                if not snapshot:
-                    require(sum(item["dropped_bytes"] + item["torn_kept_bytes"] for item in cuts.values()) > 0,
-                            "armed virtual cut exposed no volatile log bytes")
-                if snapshot:
-                    try:
-                        storage.events.append({"snapshot_response": target.result()})
-                    except OSError as exc:
-                        storage.events.append({"snapshot_interrupted": repr(exc)})
-        except Exception:
-            for role in voters:
-                state = storage.node(role, "/v1/services/storage")
-                if state["state"] != "running":
-                    wait_until(lambda: storage.restart(role), 10, f"restore interrupted node {role}")
-            raise
+        if snapshot:
+            leader, post_transfer_version = snapshot_handoff(probe, storage, shard, pending)
+            # Advance the shard again so the interrupted request cannot reuse
+            # the completed publication without exercising another rename.
+            tail = scoped_key(probe, shard, f"snapshot-tail-{trial}")
+            tail_ack = prepared(probe, storage, tail, b"after-snapshot", "post-snapshot log tail")
+        pending_reply = cut_during_io(probe, storage, shard, leader, snapshot, pending, value,
+                                      mode, probe.seed + trial)
     restart_voters(storage, probe, voters)
-    acknowledged(probe, storage, key, value, put["Version"])
+    if scenario == "snapshot_powerloss":
+        transfer_leader(probe, shard, target=leader, record=storage.events.append)
+        addr = data_endpoint(probe, leader)
+        acknowledged(probe, storage, key, value, put["Version"], addr=addr)
+        acknowledged(probe, storage, pending, b"after-transfer", post_transfer_version, addr=addr)
+        acknowledged(probe, storage, tail, b"after-snapshot", tail_ack["Version"], addr=addr)
+    else:
+        acknowledged(probe, storage, key, value, put["Version"])
     absent = _recovery_get(probe, storage, rejected)
     require(absent is not None and absent.status == "NOT_FOUND", "definitely rejected key appeared after recovery")
     if scenario in ("powerloss", "torn_tail"):
         response = _recovery_get(probe, storage, pending)
         require(response is not None, "pending write read inconclusive")
-        pending_reply = target.result()
         if pending_reply is not None and pending_reply.ok:
             require(response.ok and response["Value"] == value, "acknowledged in-flight write lost")
         elif pending_reply is not None and pending_reply.status not in ("TIMEOUT", "UNAVAILABLE", "INTERNAL"):
@@ -787,7 +891,7 @@ def accounting(probe, storage, scenario, trial):
             if attempt == 4:
                 raise
             time.sleep(5)
-    return {"scenario": scenario, "responses": observed, "snapshot": probe.observability()}
+    return {"scenario": scenario, "responses": observed, "snapshot": probe.observability(record=storage.events.append)}
 
 
 def ledger(probe, storage, key):
@@ -1771,7 +1875,7 @@ def control(probe, storage, scenario, trial):
             require_newer([int(table["epoch"]) for table in tables])
             live = probe.get(key)
             require(live.ok and live["Value"] == b"session", "service unavailable during controller failure")
-            storage.events.append({"in_fault_catalog_change": probe.reshard(session_client=(1 << 55) + probe.seed)})
+            storage.events.append({"in_fault_catalog_change": probe.reshard(session_client=(1 << 55) + probe.seed, check_state=False)})
         else:
             probe.e = {**endpoints, "kv": [endpoint for endpoint in endpoints["kv"]
                                             if not endpoint.startswith(addr + ":")]}

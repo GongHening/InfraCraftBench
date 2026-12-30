@@ -10,8 +10,8 @@ import (
 
 // Zero-filling of the segments. fallocate reserves the space of a segment as unwritten extents: the first write into
 // each block of one converts it, and the fdatasync of the batch then commits the extent metadata along with the data,
-// which on the grading backend about doubles what an fdatasync of the log costs (measured: 1.7-1.8 ms against 0.8-0.9
-// ms for a zero-filled segment). A segment that is zero-filled before it is used is made of written extents.
+// which about doubles what an fdatasync of the log costs (measured: 1.7-1.8 ms against 0.8-0.9 ms for a zero-filled
+// segment). A segment that is zero-filled before it is used is made of written extents.
 //
 // The space is reserved already, so zero-filling fails only if the volume does. The fdatasync of the log shares the
 // journal of the file system with this file and waits for whatever is dirty in it, so the zeros are not written in a
@@ -19,13 +19,13 @@ import (
 // out in chunks of 1 MiB, each synced as it is written, no faster than zeroRate.
 //
 // The fill also gives way to a snapshot (WAL.snapping): while one is being written the fill waits. Both write the same
-// volume in synced 1 MiB steps, and their overlap is where the grading VM measured the worst fdatasyncs of the log (single
-// ones of 16-22 ms, and a PUT p99 over the bound in one run of six).
+// volume in synced 1 MiB steps, and the worst fdatasyncs of the log were measured where they overlap (single ones of
+// 16-22 ms, and a PUT p99 over the bound in one run of six).
 //
 // The fill is an optimisation, never a limit. When the log needs the segment before the fill is done (the writer must
 // rotate, or a write finds no room: WAL.hurry), the fill stops after the chunk under way and the segment is used as it
-// is, its tail still unwritten extents, as every segment was before zero-filling. So the log writes as fast as the
-// volume lets it, whatever the rate, and a write waits for a segment no longer than for its fallocate plus one chunk.
+// is, its tail still unwritten extents, as fallocate left them. So the log writes as fast as the volume lets it,
+// whatever the rate, and a write waits for a segment no longer than for its fallocate plus one chunk.
 
 var (
 	zeroChunk int64 = 1 << 20  // zeroFill writes and fdatasyncs this much at a time,

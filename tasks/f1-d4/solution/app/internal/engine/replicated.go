@@ -59,6 +59,13 @@ func (g *Engine) NextDue() int64 {
 func (g *Engine) Reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// An unfinished cursor must not follow the replacement index. Its owner
+	// discards the temporary file when Valid reports the interrupted cut.
+	if g.snap != nil {
+		g.snap.saved, g.snap.gone = nil, nil
+		g.snap = nil
+		g.pinned.Store(0)
+	}
 	g.m = make(map[string]*entry, 1<<16)
 	g.idx = newSkiplist()
 	g.exp, g.tombQ = nil, nil
@@ -134,6 +141,13 @@ func (g *Engine) SnapPinned() int64 { return g.pinned.Load() }
 // Capacity returns the capacity budget.
 func (g *Engine) Capacity() int64 { return g.capacity }
 
+// Valid reports whether this cursor still owns its original view.
+func (cur *Cursor) Valid() bool {
+	cur.g.mu.RLock()
+	defer cur.g.mu.RUnlock()
+	return cur.g.snap == cur.c
+}
+
 // Close ends the consistent read.
 func (cur *Cursor) Close() {
 	cur.g.mu.Lock()
@@ -146,11 +160,15 @@ func (cur *Cursor) Close() {
 
 // Next returns up to n entries (live keys and tombstones, as mutations) in
 // key order, continuing after the previous call; it stops early once their
-// values total the chunk size. done is true at the end.
+// values total the chunk size. After Reset, Next stops immediately. Check
+// Valid before publishing the result, even if done was true.
 func (cur *Cursor) Next(n int) (out []Mutation, done bool) {
 	g, c := cur.g, cur.c
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	if g.snap != c {
+		return nil, true
+	}
 	var node *slNode
 	if c.begun {
 		node = g.idx.seekGE(c.pos + "\x00")

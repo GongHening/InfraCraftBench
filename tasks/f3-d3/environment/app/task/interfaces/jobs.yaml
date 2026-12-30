@@ -74,10 +74,10 @@ components:
 events:
   ordering: Sequences are unique, strictly increasing per job and durable across daemon restarts.
   state_events: submitted/running/succeeded/failed/cancelled/resumed match observed transitions.
-  restart: 'details={reason:worker_killed|runner_killed|worker_unavailable,previous_attempt_id:string}; worker_unavailable when no process was killed but ranks of the attempt could not reach each other'
+  restart: 'details={reason:worker_killed|runner_killed|worker_unavailable,previous_attempt_id:string}; exactly one for every attempt that was replaced automatically, durable before the first process of the next attempt starts; runner_killed when the controller daemon was lost too, as in a loss of power; worker_unavailable when no process was killed but ranks of the attempt could not reach each other or one of them stopped responding'
   recovery: 'details={from_step:integer|null,next_step:integer}; emit before the first restored step'
   checkpoint_committed: 'details={step:integer,manifest_sha256:string}; emit after durable publication'
-  checkpoint_corrupt: 'details={step:integer,path:string,reason:CHECKSUM_MISMATCH}; before fallback begins'
+  checkpoint_corrupt: 'details={step:integer,path:string,reason:CHECKSUM_MISMATCH}, whichever file of the checkpoint is damaged; before fallback begins'
   checkpoint_failed: 'details={step:integer,code:NO_SPACE,policy:retry|fail} with exactly these three keys; on every observed ENOSPC'
   timestamps: Unix milliseconds; ordering does not depend on wall-clock timestamp uniqueness.
 

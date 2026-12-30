@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 name: WL-F2-LONGCTX
 since: 3
 description: Each long input and its continuation end near the device's total KV capacity.

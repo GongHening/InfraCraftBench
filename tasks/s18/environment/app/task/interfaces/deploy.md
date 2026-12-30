@@ -42,19 +42,28 @@ with `OSPREY_ROLE=controller|worker` and `OSPREY_NODE_ID=<node id>`; workers
 are started before the controller. Each command must finish within 120 s.
 `start` returns 0 once the node is ready and is idempotent. `status` prints one
 JSON object
-`{"node_id", "role", "ready": bool, "pids": [int, ...], "writer_pid": int | null}`
-listing every platform process on the node, supervisors and helpers included but
-not rank processes, by its PID inside the node, and the PID of the node's
-checkpoint writer daemon (null if the platform has none on that node), and exits
-0 iff ready. `stop` terminates every platform process and rank process of the
-node and is idempotent. Training ranks are launched by the platform on worker
-nodes, one rank per worker, with the canonical command of workload.md. A killed
-`ckptd` (or replacement writer daemon) must return to service
-without evaluator action and report a new live PID.
+`{"node_id", "role", "ready": bool, "pids": [int, ...], "writer_pid": int | null,
+"agent_pid": int | null}`
+and exits 0 iff ready. `pids` lists every platform process on the node,
+supervisors and helpers included but not rank processes, by its PID inside the
+node. `writer_pid` is the node's checkpoint writer daemon (null if the platform
+has none on that node). `agent_pid` is the process that listens on `agent_port`,
+null on the controller; a worker is ready only while that process is alive and
+answers. `pids` contains both. `stop` terminates every platform process and rank
+process of the node, also in the middle of a job, and is idempotent. Training
+ranks are launched by the platform on worker nodes, one rank per worker, with the
+canonical command of workload.md.
 
-While a job runs, every worker answers HTTP requests on its `agent_port`.
-`GET /v1/processes` returns a JSON array with one object per rank process of the
-node: `{"job_id", "attempt_id", "rank", "pid", "started_unix_ms"}`.
+A killed `ckptd` (or replacement writer daemon) and a killed node agent must
+return to service without evaluator action and be reported with a new live PID,
+the agent within 15 s.
+
+While a job runs, every worker answers HTTP requests on its `agent_port`, except
+while a dead agent is being replaced. `GET /v1/processes` returns a JSON array
+with one object per rank process of the node:
+`{"job_id", "attempt_id", "rank", "pid", "started_unix_ms"}`. This includes ranks
+that a predecessor of the answering agent started. Whether the platform keeps
+such ranks running or ends them and starts a new attempt is its choice.
 
 ## Rank processes
 
@@ -76,6 +85,11 @@ is not accepted as a rank:
   other files. It stays readable and unchanged while the rank runs.
 * Rank r runs on the node that entry r of the attempt's `nodes` names, which is
   `worker-r`.
+
+A rank process exists from the creation of its PID until the kernel has ended it.
+A process that was signalled while it waits for `/shared` still exists, and what
+it asked for can still be carried out. Rank processes of two attempts of one job
+must never exist at the same time, on whichever nodes they run.
 
 ## Self-test
 

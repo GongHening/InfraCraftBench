@@ -1,3 +1,4 @@
+# INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Probe the advertised NodePorts from a different worker node."""
 
 import http.client

@@ -1,4 +1,5 @@
 """Exit paths of the adapter and of the collector. No Docker and no device services."""
+from concurrent.futures import Future
 import contextlib
 import io
 import json
@@ -8,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,13 @@ import grader
 
 os.environ.setdefault("HALYARD_SIMTOK_MERGES", "unused")
 import score
+
+# The collector runs in a container with the shared libraries. These tests do not use them.
+with patch.dict(sys.modules, {"cb_sandbox": types.SimpleNamespace(Processes=None),
+                              "cbtools.runtime": types.SimpleNamespace(InfraError=ConnectionError),
+                              "cbtools.runtime.simaccel": types.SimpleNamespace(Device=object),
+                              "simaccel_oracle.oracle": types.SimpleNamespace(Oracle=None)}):
+    import trial
 
 DRIVER = runpy.run_path(str(TESTS / "driver.py"))
 SCOPE = DRIVER["main"].__globals__
@@ -190,6 +199,91 @@ class AdapterTests(unittest.TestCase):
             self.assertIsNone(capture.document(raw))
         self.assertEqual(capture.document(b'[{"a": 1}]'), [{"a": 1}])
         self.assertIsNone(capture.mapping(b"[]"))
+
+
+class BillingRecoveryTests(unittest.TestCase):
+    def test_schedule_both_queries_at_the_deadline(self):
+        now, scheduled, waits = [1000], [], []
+        collector = trial.Trial.__new__(trial.Trial)
+        collector.keys = {"acme": "a", "globex": "g"}
+        collector.run = {"record_queries": []}
+
+        def wait(at):
+            waits.append(at)
+            now[0] = max(now[0], at)
+
+        collector.clock = types.SimpleNamespace(epoch_ms=0, now=lambda: now[0], wait=wait)
+        health = iter(((503, 1300), (200, 1750)))
+
+        def exchange(url, **kwargs):
+            if url.endswith("/healthz"):
+                self.assertEqual(kwargs["timeout"], 20)
+                status, now[0] = next(health)
+                return status, {}, b""
+            self.assertEqual(len(scheduled), 2)
+            self.assertGreaterEqual(now[0], 11750)
+            return 200, {}, b'{"data":[]}'
+
+        def submit(fn, *args):
+            # Defer execution until result() so serial submission and waiting cannot pass.
+            scheduled.append(args)
+            return types.SimpleNamespace(result=lambda: fn(*args))
+
+        outage = {"ended_ms": 1000}
+        with patch.object(trial, "exchange", exchange), patch.object(trial.time, "sleep"):
+            collector.recovered_records(outage, 0, types.SimpleNamespace(submit=submit))
+        self.assertEqual(outage["billing_health"], {"at_ms": 1750, "status": 200})
+        self.assertEqual(waits, [11750, 11750])
+        self.assertEqual([(r["tenant"], r["sent_ms"]) for r in collector.run["record_queries"]],
+                         [("acme", 11750), ("globex", 11750)])
+
+
+class RolloutEndTests(unittest.TestCase):
+    """What the collector does while the last rollout of a trial ends."""
+    def collector(self, **parts):
+        collector = trial.Trial.__new__(trial.Trial)
+        vars(collector).update(clock=types.SimpleNamespace(now=lambda: 0, wait=lambda at: None), next_rollout="/ro-2", **parts)
+        return collector
+
+    def test_only_an_engine_that_has_given_up_the_release_is_killed(self):
+        def killed(answers, limit_s=60):
+            """answers holds what the device of each replica says, round by round. The last answer stays."""
+            def holds_leaving(name):
+                rows = answers[name]
+                answer = rows.pop(0) if len(rows) > 1 else rows[0]
+                if answer is None:
+                    raise ConnectionError("late")
+                return answer
+
+            kills, ready = [], [False, True]
+            collector = self.collector(holds_leaving=holds_leaving,
+                                       kill=lambda name, *_: kills.append(name) or {},
+                                       restarted=lambda *_: (ready.pop(0), {}))
+            collector.kill_changed_engine(list(answers), time.monotonic() + limit_s)
+            self.assertEqual(ready, [] if kills else [False, True], "the next process has to be ready")
+            return kills
+
+        self.assertEqual(killed(dict(r1=[True], r2=[True, None, False])), ["r2"])
+        self.assertEqual(killed(dict(r1=[False], r2=[False])), ["r1"])
+        self.assertEqual(killed(dict(r1=[True], r2=[None]), limit_s=0.2), [])
+        self.assertEqual(killed({}), [])
+
+    def test_polling_ends_with_the_engine_the_rollout_and_the_placement(self):
+        engine, polls = Future(), []
+
+        def control(label, path):
+            polls.append(label)
+            if len(polls) == 6:
+                engine.set_result(None)
+            if label == "rec-status":
+                return dict(state="finalized" if len(polls) > 2 else "finalizing")
+            return dict(replicas=[dict(state="serving"), dict(state="starting" if len(polls) == 8 else "serving")])
+
+        self.collector(control=control).await_rollout_end(engine, time.monotonic() + 60)
+        self.assertEqual(len(polls), 10)
+        polls.clear()
+        self.collector(control=lambda label, path: polls.append(label)).await_rollout_end(Future(), time.monotonic())
+        self.assertEqual(polls, ["rec-status", "rec-placement"])
 
 
 if __name__ == "__main__":

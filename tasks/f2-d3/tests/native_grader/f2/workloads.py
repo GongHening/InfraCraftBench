@@ -413,20 +413,17 @@ def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=No
     return measured
 
 
-def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None,warmup=0):
+def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None):
     load=Workloads(ctx)
     bodies=[load.sample(name,i) for i in range(max(clients*2,64))]
-    if ctx.quick:
-        seconds, warmup = min(seconds,3), 0
-    start_ns = time.monotonic_ns()
-    measured_ns = start_ns + int(warmup * 1e9)
-    deadline_ns = measured_ns + int(seconds * 1e9)
+    wait_ms=load.cards.get(name,{}).get('response_wait_ms',120_000)
+    deadline=time.monotonic()+(min(seconds,3) if ctx.quick else seconds)
     pool=ConnectionPool()
     def worker(index):
         records=[]
-        while time.monotonic_ns() < deadline_ns or not records:
+        while time.monotonic()<deadline or not records:
             body,tenant,headers=bodies[index%len(bodies)]
-            response=ctx.chat(body,tenant=tenant,headers=headers,verify=False,pool=pool,timeout=600)
+            response=ctx.chat(body,tenant=tenant,headers=headers,verify=False,pool=pool,timeout=600,wait_ms=wait_ms)
             records.append(response)
             index+=clients
             if hook:
@@ -441,8 +438,6 @@ def closed(ctx,name,clients,seconds,*,allow_errors=(),hook=None,warmup=0):
     for response in records:
         if response.status in allow_errors:
             error_response(response,response.status,ctx.params['errors']['overloaded'] if response.status==503 else None)
-    if warmup:
-        return [r for r in records if measured_ns <= r.body_sent_ns < deadline_ns]
     return records
 
 

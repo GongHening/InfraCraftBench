@@ -2,13 +2,13 @@
 
 package persist
 
-// Deterministic crash tests for the write-ahead log (REQ-F1-REC-001, REC-004).
+// Deterministic crash tests for the write-ahead log (REQ-F1-REC-001, REC-004, REC-005).
 //
-// The fault model is the one of the grader's idfs volume: write(2) data stays in a volatile cache until the file is
-// fsync'ed; a power loss drops it ("drop") or keeps, for each file on its own, a prefix in write order ("torn");
-// creating, renaming, removing, truncating and fallocating are durable when they return. The log's writers are
-// sequential (one pwrite of a whole batch, then fdatasync), so what a cut before an fsync leaves of that batch is a
-// prefix of its bytes by offset, and everything after it is still zero because segments are preallocated.
+// The fault model: write(2) data stays in a volatile cache until the file is fsync'ed; a power loss drops it
+// ("drop") or keeps, for each file on its own, a prefix in write order ("torn"); creating, renaming, removing,
+// truncating and fallocating are durable when they return. The log's writers are sequential (one pwrite of a whole
+// batch, then fdatasync), so what a cut before an fsync leaves of that batch is a prefix of its bytes by offset, and
+// everything after it is still zero because segments are preallocated.
 //
 // The tests run the real writer on a real directory, keep an image of the files after every acknowledged write,
 // and build from those images the disks a power loss at each fsync boundary can leave: the durable files up to
@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -328,6 +329,7 @@ func quiesce() {
 // openStore recovers dir and returns a running store with the engine logging to it.
 func openStore(dir string, alwaysSync bool) (*Store, *engine.Engine, error) {
 	eng := engine.New(1 << 30)
+	eng.OwnValues() // as the server does; recoverImage covers an engine that keeps the values it is given
 	st, err := Open(dir, alwaysSync, eng, Hooks{Fatal: failOnFatal})
 	if err != nil {
 		return nil, nil, err
@@ -402,7 +404,7 @@ func recoverImage(dir string, im diskImage) (*engine.Engine, *WAL, error) {
 		return nil, nil, err
 	}
 	eng := engine.New(1 << 30)
-	w, _, err := recoverState(dir, eng)
+	w, _, _, err := recoverState(dir, eng)
 	if err == nil && w.seg != nil {
 		w.seg.Close()
 	}
@@ -489,9 +491,7 @@ func TestTornWriteAtEveryFsyncBoundary(t *testing.T) {
 			return fmt.Errorf("%s: recovery failed: %v", what, err)
 		}
 		want, end, last := acked[j], b.start, b.first-1
-		// The image with the last k bytes of the batch missing is the whole batch when what is missing is zeros (a
-		// segment is zeros where nothing was written): the last byte of a trailer, a checksum, is 0 in 1 of 256 batches.
-		if k == width || isZero(final[b.seg][b.start+int64(k):b.end]) {
+		if k == width { // (the last byte of a batch is never 0, so the image of a shorter one is not complete)
 			want, end, last = acked[j+1], b.end, b.lastLSN()
 		}
 		if err := stateError(eng, want, what); err != nil {
@@ -691,7 +691,7 @@ func runWidth(before, after diskImage) int {
 	return n
 }
 
-// cutImage is tornImage for use outside the test goroutine.
+// cutImage is the image after a log append of which only the first k bytes have survived.
 func cutImage(before, after diskImage, k int) diskImage {
 	img := diskImage{}
 	for name, a := range after {
@@ -714,16 +714,6 @@ func cutImage(before, after diskImage, k int) diskImage {
 
 // ---------------------------------------------------------------- damage to acknowledged data
 
-// lookalike reports whether a trailer is what a write torn inside the trailer leaves of the real one: its first
-// bytes and then zeros.
-func lookalike(trailer, want []byte) bool {
-	i := 0
-	for i < len(want) && trailer[i] == want[i] {
-		i++
-	}
-	return i < len(want) && isZero(trailer[i:])
-}
-
 // encodeBatch encodes recs as the writer does: header, body, commit trailer.
 func encodeBatch(first uint64, recs []engine.Mutation) []byte {
 	var buf []byte
@@ -742,9 +732,8 @@ func encodeBatch(first uint64, recs []engine.Mutation) []byte {
 	}
 	binary.BigEndian.PutUint32(buf[20:], crc32.Checksum(buf[headerBytes:], castagnoli))
 	binary.BigEndian.PutUint32(buf[24:], crc32.Checksum(buf[:24], castagnoli))
-	total := crc32.Checksum(buf, castagnoli)
-	buf = binary.BigEndian.AppendUint32(buf, commitMagic)
-	return binary.BigEndian.AppendUint32(buf, total)
+	buf = binary.BigEndian.AppendUint32(buf, crc32.Checksum(buf, castagnoli))
+	return binary.BigEndian.AppendUint32(buf, commitMagic)
 }
 
 // segmentWith is a segment holding the given batches and zeros.
@@ -863,62 +852,39 @@ func TestTornTrailerShapes(t *testing.T) {
 			t.Errorf("%s: %v", sh.name, err)
 			continue
 		}
-		want := sh.want
-		if bytes.Equal(seg[trailer:trailer+trailerBytes], b[len(b)-trailerBytes:]) {
-			want = wantAB // a cut after the last nonzero byte of the trailer leaves a complete batch
-		}
-		if err := stateError(eng2, want, sh.name); err != nil {
+		if err := stateError(eng2, sh.want, sh.name); err != nil {
 			t.Error(err)
 		}
 	}
 }
 
-// TestTrailerLookalike: one flipped bit turns a trailer into the start of itself followed by zeros only when the
-// last byte of the trailer has a single bit set (the flip clears it). Recovery cannot tell that from a write cut
-// short, and drops the newest batch; with any other last byte every flipped bit of the trailer is detected.
-func TestTrailerLookalike(t *testing.T) {
-	var single, multi []byte
-	for v := 0; (single == nil || multi == nil) && v < 5000; v++ {
-		val := []byte(fmt.Sprintf("value-%d", v))
-		b := encodeBatch(1, []engine.Mutation{put("k0", 1, val)})
-		last := b[len(b)-1]
-		switch {
-		case single == nil && last != 0 && last&(last-1) == 0:
+// TestTrailerBitFlips: whatever the checksum of the newest batch is (above all one that ends in zeros or in a byte with a
+// single bit, which a trailer that ends with the checksum could not protect), a changed bit in its trailer never looks
+// like a write cut short.
+func TestTrailerBitFlips(t *testing.T) {
+	var zero, single []byte // batches whose checksum ends in 0, and in a byte with one bit set
+	for v := 0; (zero == nil || single == nil) && v < 10000; v++ {
+		b := encodeBatch(1, []engine.Mutation{put("k0", 1, []byte(fmt.Sprintf("value-%d", v)))})
+		switch last := b[len(b)-5]; {
+		case last == 0:
+			zero = b
+		case last&(last-1) == 0:
 			single = b
-		case multi == nil && last&(last-1) != 0:
-			multi = b
 		}
 	}
-	if single == nil || multi == nil {
-		t.Fatal("no batch with the wanted last trailer byte")
+	if zero == nil || single == nil {
+		t.Fatal("no batch with the wanted checksum")
 	}
 	scratch := t.TempDir()
-	for _, tc := range []struct {
-		name    string
-		batch   []byte
-		dropped int // flips after which recovery accepts the disk and drops the batch
-	}{{"last byte with a single bit", single, 1}, {"last byte with several bits", multi, 0}} {
-		dropped := 0
-		for off := len(tc.batch) - trailerBytes; off < len(tc.batch); off++ {
-			for bit := 0; bit < 8; bit++ {
-				seg := segmentWith(tc.batch)
-				seg[off] ^= 1 << bit
-				eng, _, err := recoverImage(scratch, diskImage{segName(1): seg})
-				if err == nil {
-					dropped++
-					if err := stateError(eng, model{}, tc.name); err != nil {
-						t.Error(err)
-					}
-					continue
-				}
-				var ce *CorruptionError
-				if !errors.As(err, &ce) {
-					t.Errorf("%s: bit %d of trailer byte %d: %v", tc.name, bit, off-(len(tc.batch)-trailerBytes), err)
-				}
+	for _, b := range [][]byte{zero, single} {
+		for bit := (len(b) - trailerBytes) * 8; bit < len(b)*8; bit++ {
+			seg := segmentWith(b)
+			seg[bit/8] ^= 1 << (bit % 8)
+			_, _, err := recoverImage(scratch, diskImage{segName(1): seg})
+			var ce *CorruptionError
+			if !errors.As(err, &ce) || ce.Offset != 0 {
+				t.Errorf("trailer % x, bit %d: %v, want a CorruptionError at offset 0", b[len(b)-trailerBytes:], bit, err)
 			}
-		}
-		if dropped != tc.dropped {
-			t.Errorf("%s: %d single-bit flips of the trailer were taken for a torn write, want %d", tc.name, dropped, tc.dropped)
 		}
 	}
 }
@@ -927,21 +893,20 @@ func TestTrailerLookalike(t *testing.T) {
 // fails leaves the files as they were, so the bit is flipped back and the next one tried at once; the engine such
 // recoveries load into is thrown away from time to time (what a failed recovery loaded is of no interest).
 type flipper struct {
-	dir   string
-	clean diskImage
-	eng   *engine.Engine
-	n     int
+	dir string
+	eng *engine.Engine
+	n   int
 }
 
 func newFlipper(dir string, clean diskImage) (*flipper, error) {
 	if err := writeImage(dir, clean); err != nil {
 		return nil, err
 	}
-	return &flipper{dir: dir, clean: clean, eng: engine.New(1 << 30)}, nil
+	return &flipper{dir: dir, eng: engine.New(1 << 30)}, nil
 }
 
-// try flips bit of byte off of file and recovers. It returns the error of the recovery; a recovery that
-// succeeded may have changed the files, so the caller then lays the disk out again with relay.
+// try flips bit of byte off of file, recovers and returns the error of the recovery. After a recovery that succeeded
+// the files may have changed: the flipper is of no use any more.
 func (f *flipper) try(file string, off int64, bit int) error {
 	path := filepath.Join(f.dir, file)
 	fd, err := os.OpenFile(path, os.O_RDWR, 0)
@@ -961,37 +926,27 @@ func (f *flipper) try(file string, off int64, bit int) error {
 	if f.n++; f.n%256 == 0 {
 		f.eng = engine.New(1 << 30)
 	}
-	w, _, err := recoverState(f.dir, f.eng)
+	w, _, _, err := recoverState(f.dir, f.eng)
 	if err == nil {
 		w.seg.Close()
 		return nil
 	}
-	_, werr := fd.WriteAt(orig[:], off)
-	if werr != nil {
+	if _, werr := fd.WriteAt(orig[:], off); werr != nil {
 		return werr
 	}
 	return err
 }
 
-// relay restores the clean disk after a recovery that succeeded.
-func (f *flipper) relay() error { return writeImage(f.dir, f.clean) }
-
 // TestBitFlipsInAcknowledgedBatches: every single bit of the last batches, of every header and trailer and of a
-// sample of the bodies, flipped while the server is stopped, is either detected (a CorruptionError, so exit code
-// 3) or, in the one case no software can tell from a tear (a flip that leaves the newest batch's trailer as the
-// start of itself followed by zeros), recovers to the acknowledged state minus that batch. Never anything else.
+// sample of the bodies, flipped while the server is stopped, is detected (a CorruptionError, so exit code 3).
 func TestBitFlipsInAcknowledgedBatches(t *testing.T) {
 	dir := t.TempDir()
 	runWorkload(t, dir, workload(2, 40))
 	final := mustRead(t, dir)
 	batches := parseBatches(t, final)
-	newest := batches[len(batches)-1]
-	acked, withoutNewest := model{}, model{}
-	for i, b := range batches {
+	acked := model{}
+	for _, b := range batches {
 		acked.apply(b.recs)
-		if i < len(batches)-1 {
-			withoutNewest.apply(b.recs)
-		}
 	}
 	type pos struct {
 		seg string
@@ -1006,7 +961,6 @@ func TestBitFlipsInAcknowledgedBatches(t *testing.T) {
 			}
 		}
 	}
-	realTrailer := final[newest.seg][newest.end-trailerBytes : newest.end]
 	workers := runtime.GOMAXPROCS(0)
 	flippers := make([]*flipper, workers)
 	for w := range flippers {
@@ -1016,50 +970,23 @@ func TestBitFlipsInAcknowledgedBatches(t *testing.T) {
 		}
 		flippers[w] = f
 	}
-	var detected, dropped atomic.Int64
 	err := parallel(len(targets)*8, func(w, i int) error {
 		p, bit := targets[i/8], i%8
-		f := flippers[w]
-		err := f.try(p.seg, p.off, bit)
-		what := fmt.Sprintf("bit %d of byte %d of %s", bit, p.off, p.seg)
-		if err != nil {
-			var ce *CorruptionError
-			if !errors.As(err, &ce) {
-				return fmt.Errorf("%s: %v is not a CorruptionError", what, err)
-			}
-			detected.Add(1)
-			return nil
+		err := flippers[w].try(p.seg, p.off, bit)
+		var ce *CorruptionError
+		if !errors.As(err, &ce) {
+			return fmt.Errorf("bit %d of byte %d of %s: %v, want a CorruptionError", bit, p.off, p.seg, err)
 		}
-		// Recovery accepted the disk: the only damage it may accept is a newest trailer that became a torn one.
-		img := final.clone()
-		img[p.seg][p.off] ^= 1 << bit
-		inTrailer := p.seg == newest.seg && p.off >= newest.end-trailerBytes && p.off < newest.end
-		if !inTrailer || !lookalike(img[newest.seg][newest.end-trailerBytes:newest.end], realTrailer) {
-			return fmt.Errorf("%s: a damaged acknowledged batch was accepted", what)
-		}
-		eng, _, err := recoverImage(f.dir, img)
-		if err != nil {
-			return err
-		}
-		dropped.Add(1)
-		if err := stateError(eng, withoutNewest, what); err != nil {
-			return err
-		}
-		return f.relay()
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if d, a := dropped.Load(), detected.Load(); d+a != int64(len(targets)*8) || d > 1 {
-		t.Fatalf("%d flips: %d detected, %d recovered without the newest batch", len(targets)*8, a, d)
 	}
 	eng, _, err := recoverImage(t.TempDir(), final)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkState(t, eng, acked, "undamaged")
-	t.Logf("%d flips: %d detected, %d recovered without the newest batch (its trailer became the start of itself)",
-		len(targets)*8, detected.Load(), dropped.Load())
 }
 
 // TestBitFlipsInSnapshot: a snapshot is all or nothing; any flipped bit is corruption.
@@ -1139,7 +1066,7 @@ func TestCrashDuringSnapshot(t *testing.T) {
 		img[tmp] = append([]byte(nil), post[newSnap][:k]...)
 		mustWrite(t, scratch, img)
 		eng2 := engine.New(1 << 30)
-		w, _, err := recoverState(scratch, eng2)
+		w, _, _, err := recoverState(scratch, eng2)
 		if err != nil {
 			t.Fatalf("temporary snapshot of %d bytes: %v", k, err)
 		}
@@ -1156,6 +1083,100 @@ func TestCrashDuringSnapshot(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		checkState(t, eng2, want, name)
+		left := mustRead(t, scratch)
+		if got := left.names(""); fmt.Sprint(got) != fmt.Sprint(post.names("")) {
+			t.Fatalf("%s: recovery leaves %v, want the files after the snapshot: %v", name, got, post.names(""))
+		}
+	}
+}
+
+// TestFailedSnapshot: a snapshot that finds no space (its file is a link to /dev/full, which takes no byte) is reported
+// and changes nothing: no file is left, the index and the log stay, and the next attempt works.
+func TestFailedSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	done := 0
+	var failed error
+	st, eng := openWith(t, dir, Hooks{SnapshotDone: func() { done++ }, SnapshotFailed: func(err error) { failed = err }})
+	runRounds(t, st, eng, workload(3, 14), 1)
+	want := engineModel(eng)
+	before := mustRead(t, dir)
+	tmp := filepath.Join(dir, fmt.Sprintf("snap-%020d.tmp", st.WAL.LastLSN()))
+	if err := os.Symlink("/dev/full", tmp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Snapshot(); !errors.Is(err, syscall.ENOSPC) || failed != err {
+		t.Fatalf("a snapshot without space: %v (reported: %v)", err, failed)
+	}
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("the file of the failed snapshot is still there: %v", err)
+	}
+	after := mustRead(t, dir)
+	if fmt.Sprint(after.names("")) != fmt.Sprint(before.names("")) || st.SnapshotIndex() != 0 || done != 0 {
+		t.Fatalf("files %v, before the failed snapshot %v; index %d, %d snapshots done", after.names(""),
+			before.names(""), st.SnapshotIndex(), done)
+	}
+	if s, err := st.Snapshot(); err != nil || s != st.WAL.LastLSN() || st.SnapshotIndex() != s || done != 1 {
+		t.Fatalf("the next snapshot: index %d, %v, %d done", s, err, done)
+	}
+	closeStore(st)
+	eng2, _, err := recoverImage(t.TempDir(), mustRead(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkState(t, eng2, want, "after the second attempt")
+}
+
+// TestSnapshotWaitsForTheLog: a snapshot shows writes that the log may not hold on disk yet. They are durable there before
+// the snapshot gets its name.
+func TestSnapshotWaitsForTheLog(t *testing.T) {
+	old := syncEvery
+	syncEvery = time.Hour // with sync=batch nothing else syncs the log
+	t.Cleanup(func() { syncEvery = old })
+	for _, always := range []bool{true, false} {
+		dir := t.TempDir()
+		var before atomic.Bool // the log was synced while no snapshot had its name
+		eng := engine.New(1 << 30)
+		st, err := Open(dir, always, eng, Hooks{Fatal: failOnFatal, ObserveFsync: func(time.Duration) {
+			if im, err := readImage(dir); err == nil && len(im.names("snap-")) == 0 {
+				before.Store(true)
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.SetLog(st.Append)
+		_, lsn := mustSubmit(t, eng, testOp{key: "k0", n: 20}, 1) // applied, and not waited for
+		if _, err := st.Snapshot(); err != nil {
+			t.Fatal(err)
+		}
+		if d := st.WAL.DurableLSN(); d < lsn || !before.Load() {
+			t.Errorf("sync=always %t: the snapshot is done, the log durable up to %d of %d, synced before the snapshot: %t",
+				always, d, lsn, before.Load())
+		}
+		closeStore(st)
+	}
+}
+
+// TestRestartCountsTheLog: the log that an earlier run left behind the last snapshot counts for the next one, or a server
+// that is restarted often enough would never take one.
+func TestRestartCountsTheLog(t *testing.T) {
+	dir := t.TempDir()
+	behind := func(st *Store) int64 { return st.logged.Load() - st.snapAt.Load() }
+	st, eng := mustOpen(t, dir, true)
+	runRounds(t, st, eng, workload(8, 10), 1)
+	if _, err := st.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	if n := behind(st); n != 0 {
+		t.Fatalf("%d bytes behind a snapshot that is the last thing done", n)
+	}
+	runRounds(t, st, eng, workload(9, 10), 50)
+	want := behind(st)
+	closeStore(st)
+	st, _ = mustOpen(t, dir, true)
+	defer closeStore(st)
+	if got := behind(st); got != want || want == 0 {
+		t.Fatalf("%d bytes behind the snapshot after a restart, %d before it", got, want)
 	}
 }
 
@@ -1202,19 +1223,27 @@ func TestRotationSyncsTheOldSegmentFirst(t *testing.T) {
 	}
 }
 
-// TestRecoveryMakesItsWorkDurableBeforeServing: the zeros recovery writes over a torn tail are on disk when it
+// tornLog is a log whose newest batch b is on disk except for its trailer, and the state it recovers to.
+func tornLog(t *testing.T, seed uint64) (torn diskImage, b batchInfo, want model) {
+	t.Helper()
+	dir := t.TempDir()
+	runWorkload(t, dir, workload(seed, 12))
+	torn = mustRead(t, dir)
+	batches := parseBatches(t, torn)
+	want = model{}
+	for _, x := range batches[:len(batches)-1] {
+		want.apply(x.recs)
+	}
+	b = batches[len(batches)-1]
+	clear(torn[b.seg][b.end-trailerBytes:])
+	return torn, b, want
+}
+
+// TestRecoveryMakesItsWorkDurableBeforeServing: what recovery has changed and what it has read are on disk when it
 // returns, so a power loss after the server is ready can only keep a prefix of what the server itself writes;
 // and a failed sync stops the start.
 func TestRecoveryMakesItsWorkDurableBeforeServing(t *testing.T) {
-	dir := t.TempDir()
-	runWorkload(t, dir, workload(6, 12))
-	final := mustRead(t, dir)
-	batches := parseBatches(t, final)
-	b := batches[len(batches)-1]
-	torn := final.clone()
-	for i := b.start + 30; i < b.end; i++ { // the newest batch cut inside its body
-		torn[b.seg][i] = 0
-	}
+	torn, b, _ := tornLog(t, 6)
 	scratch := t.TempDir()
 	mustWrite(t, scratch, torn)
 	var synced []byte
@@ -1226,7 +1255,7 @@ func TestRecoveryMakesItsWorkDurableBeforeServing(t *testing.T) {
 		return origSync(f)
 	}
 	defer func() { syncFile = origSync }()
-	w, _, err := recoverState(scratch, engine.New(1<<30))
+	w, _, _, err := recoverState(scratch, engine.New(1<<30))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1235,11 +1264,82 @@ func TestRecoveryMakesItsWorkDurableBeforeServing(t *testing.T) {
 	if calls == 0 || !bytes.Equal(synced, now) {
 		t.Fatalf("recovery returned after %d syncs, and the segment changed after the last one", calls)
 	}
-	if !isZero(now[b.start:]) {
-		t.Fatal("the torn batch was not zeroed")
+	if int64(len(now)) != SegmentBytes || !isZero(now[b.start:]) {
+		t.Fatalf("the torn batch is still there, or the segment has %d bytes", len(now))
 	}
 	syncFile = func(*os.File) error { return errors.New("input/output error") }
-	if _, _, err := recoverState(scratch, engine.New(1<<30)); err == nil {
+	if _, _, _, err := recoverState(scratch, engine.New(1<<30)); err == nil {
 		t.Fatal("recovery went on after a failed sync")
 	}
+}
+
+// TestCrashDuringRecovery: a second crash while recovery removes a torn batch. The batch goes in one step, so no disk in
+// between holds a part of it that the next recovery would take for damage; the segment is short until its space is
+// reserved again, and the next recovery completes it.
+func TestCrashDuringRecovery(t *testing.T) {
+	torn, b, want := tornLog(t, 7)
+	scratch := t.TempDir()
+	var between []diskImage
+	preallocMu.Lock()
+	reserve := fallocate
+	fallocate = func(fd int, mode uint32, off, length int64) error {
+		between = append(between, mustRead(t, scratch))
+		return reserve(fd, mode, off, length)
+	}
+	preallocMu.Unlock()
+	defer func() {
+		preallocMu.Lock()
+		fallocate = reserve
+		preallocMu.Unlock()
+	}()
+	images := []diskImage{torn}
+	for i := 0; i < len(images); i++ { // the torn log, then the disk in the middle of its recovery
+		between = nil
+		eng, w, err := recoverImage(scratch, images[i])
+		if err != nil {
+			t.Fatalf("recovery %d: %v", i+1, err)
+		}
+		checkState(t, eng, want, fmt.Sprintf("recovery %d", i+1))
+		if after := mustRead(t, scratch); w.segOff != b.start || int64(len(after[b.seg])) != SegmentBytes {
+			t.Fatalf("recovery %d: the log goes on at %d of %d bytes, want %d of %d", i+1, w.segOff,
+				len(after[b.seg]), b.start, SegmentBytes)
+		}
+		if len(between) != 1 {
+			t.Fatalf("recovery %d reserved space %d times, want once", i+1, len(between))
+		}
+		if n := int64(len(between[0][b.seg])); n != b.start {
+			t.Fatalf("recovery %d: %d bytes of the segment are left when its space is reserved, want %d", i+1, n, b.start)
+		}
+		if i == 0 {
+			images = append(images, between[0])
+		}
+	}
+}
+
+// TestRecoveryOnAFullVolume: the volume refuses the space that recovery has given back with a torn batch. The server
+// starts all the same, refuses writes, and takes them again, in the next segment, once there is room.
+func TestRecoveryOnAFullVolume(t *testing.T) {
+	torn, _, want := tornLog(t, 10)
+	dir := t.TempDir()
+	mustWrite(t, dir, torn)
+	vol := newVolume(0)
+	useVolume(t, vol)
+	fastRetry(t)
+	st, eng := openWith(t, dir, Hooks{})
+	checkState(t, eng, want, "recovered")
+	waitFor(t, "the volume to refuse the next segment", 5*time.Second, func() bool { return full(st.WAL) })
+	if r := putN(eng, "k0", 10); r.res != engine.NoSpace {
+		t.Fatalf("a PUT without room: result %d, want NoSpace", r.res)
+	}
+	vol.grow(2)
+	var r putResult
+	waitFor(t, "writes to resume", 5*time.Second, func() bool { r = putN(eng, "k0", 10); return r.res == engine.OK })
+	mustBeDurable(t, st.WAL, r.lsn, "the first write after the volume has room")
+	want["k0"] = modelEntry{want["k0"].ver + 1, []byte("kkkkkkkkkk"), true}
+	closeStore(st)
+	eng2, _, err := recoverImage(t.TempDir(), mustRead(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkState(t, eng2, want, "after another restart")
 }

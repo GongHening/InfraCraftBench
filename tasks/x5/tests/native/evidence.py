@@ -1,7 +1,7 @@
-"""Bound access to the evaluator-collected x5-evidence-v1 bundle (DRIVER.md, evidence.schema.json).
+"""Bound access to the observations of one case (DRIVER.md).
 
-Only observations captured by the trusted driver enter here. Nothing a participant process reported about its
-own success is ever interpreted as a verdict. Every artifact is checked against its recorded size and SHA-256.
+Only observations of the evaluator enter here. Nothing a participant process reported about its own success is ever
+interpreted as a verdict. Every artifact is checked against its recorded size and SHA-256.
 """
 from __future__ import annotations
 
@@ -20,9 +20,8 @@ MAX_INLINE = 64 << 20
 
 
 class Evidence:
-    def __init__(self, root: Path, envelope: dict, facilities: dict, out: Path):
+    def __init__(self, root: Path, facilities: dict, out: Path):
         self.root = root.resolve()
-        self.data = envelope
         self.facilities = facilities
         self.out = out
         self.checked = set()
@@ -65,18 +64,6 @@ class Evidence:
             return json.loads(self.bytes(ref))
         except ValueError as exc:
             raise Incomplete("artifact is not JSON: %s" % exc) from exc
-
-    # ------------------------------------------------------------------ cases
-    def case(self, family: str, seed: int) -> dict:
-        key = "%s:%d" % (family, seed)
-        cases = need(self.data, "cases")
-        if key not in cases:
-            raise Incomplete("case not collected: " + key)
-        case = cases[key]
-        if case.get("family") != family or case.get("seed") != seed:
-            raise Incomplete("case identity differs from its key " + key)
-        self.path(need(case, "raw_log"))
-        return case
 
     def inventory(self, case) -> dict:
         return self.json(need(case, "inventory"))

@@ -46,8 +46,8 @@ and SIGCONT, throttles CPU through the node cgroup and restarts services only
 through `start-worker` / `start-coord`. Keep the live node-local decimal PID of the
 serving process in `/data/wren/coord/coord.pid` or `/data/wren/worker/worker.pid`
 as appropriate. Signals go to exactly that process, so killing or stopping it must
-kill or stop the service. In revision jobs the evaluator supplies a read-only
-`/run/wren/revision` during training. Never require that directory at startup.
+kill or stop the service. The evaluator supplies the read-only `/run/wren/revision`
+of `revision.md` on running nodes. Never require that directory at startup.
 
 ## selftest.sh
 

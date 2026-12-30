@@ -103,10 +103,11 @@ class SnapshotTests(unittest.TestCase):
             (traces / "d1").mkdir(parents=True)
             trial = snapshot.run(ev, holds, traces)
             cls.leftover = list(holds.iterdir())
+            cls.policy = next(t for t in ev.tenants if t["tenant_id"] == trial["tenant"])
         mismatch = {rid: issues for rid, row in ev.chat.items()
                     if (issues := evaluator.mismatches(row, observed[rid]))}
         cls.fixture = dict(trial=trial, dispatch=dispatch, observed=observed, mismatched=mismatch,
-                           settlement=dict(ledger=ledger, audit=audit, expected=ev.expected_ledger(observed)))
+                           settlement=dict(ledger=ledger, audit=audit, expected=ev.expected_ledger(observed, ev.chat)))
 
     def setUp(self):
         self.data = copy.deepcopy(self.fixture)
@@ -119,6 +120,9 @@ class SnapshotTests(unittest.TestCase):
 
     def test_reverse_completion_and_private_hit(self):
         self.assertEqual(self.leftover, [])
+        # Later phases use the policy that the tenant has now.
+        self.assertEqual({name: self.policy[name] for name in ("shared_opt_in", "prices_nano")},
+                         self.data["trial"]["plans"][2])
         report = snapshot.check(**self.data)
         self.assertEqual(report["violations"], [])
         self.assertEqual(set(report["probes"]), set(snapshot.PHASES))

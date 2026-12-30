@@ -53,6 +53,7 @@ credentials and quotas come from the inventory.
   references it; an update is committed when `commit_update` returns; a checkpoint is
   committed when its `checkpoint.json` is written.
 * **Acknowledged group.** A group whose `submit_group` returned.
+* **Stopped job.** A job in state CANCELLED or FAILED. Only a resume lets it work again.
 
 ## 4. Deployment
 
@@ -80,7 +81,7 @@ credentials and quotas come from the inventory.
 | REQ-X3-JOB-001 | MUST | `POST /v1/jobs` MUST validate the body against job.schema.json and the cross-field rules of platform-api.md (including `weight_sync.publish_every_updates <= max_staleness.versions + 1`, `initial_version + total_updates <= 9223372036854775807` and integral JSON numbers only); an invalid body MUST return 400 INVALID_ARGUMENT with `error.field` naming the first failing JSON path in the documented validation order and MUST create no job, reservation, event, object or reward call. |
 | REQ-X3-JOB-002 | MUST | Job creation MUST require an `Idempotency-Key` of 1-128 printable ASCII bytes; per tenant, a replay with the same key and the same canonical body MUST return the original status and body without creating a job, reuse with a different body MUST return 409 CONFLICT, and records MUST be retained for at least 3600 s. |
 | REQ-X3-JOB-003 | MUST | Job states MUST follow PENDING -> RUNNING -> SUCCEEDED \| FAILED \| CANCELLED or PENDING -> CANCELLED, with resume moving FAILED or CANCELLED to PENDING; SUCCEEDED MUST be reported only after exactly `total_updates` updates are committed, version `initial_version + total_updates` is published and a final checkpoint is committed, and the trainer processes and rollout tasks must quiesce after SUCCEEDED. |
-| REQ-X3-JOB-004 | MUST | Cancel MUST be idempotent and reach CANCELLED with no live trainer process and no rollout group of the job started afterwards; resume of a CANCELLED or FAILED job MUST continue the same job ID from its latest committed checkpoint; resume of a PENDING, RUNNING or SUCCEEDED job MUST return 409 FAILED_PRECONDITION without effect. |
+| REQ-X3-JOB-004 | MUST | Cancel MUST be idempotent, durable before its 200 response, and effective while a reward call of the job keeps failing. A job MUST show CANCELLED or FAILED only when none of its trainer processes is alive and no rollout worker executes one of its tasks. From then until a resume, no trainer attempt, rollout group, reward request or object PUT of the job may start, even if the platform restarts. Resume of a CANCELLED or FAILED job MUST continue the same job ID from its latest committed checkpoint; resume of a PENDING, RUNNING or SUCCEEDED job MUST return 409 FAILED_PRECONDITION without effect. |
 | REQ-X3-JOB-005 | MUST | Job, version, checkpoint and event lists MUST be tenant-scoped, ordered as platform-api.md specifies, accept limit 1-100 with the specified opaque or int64 cursors, and return every item exactly once across pages. |
 | REQ-X3-JOB-006 | MUST | Every error response MUST be `{"error":{"code","message","retryable"}}` (plus `field` for INVALID_ARGUMENT) with the HTTP status and retryable value of the error table; QUOTA_EXCEEDED (429, retryable false) and RATE_LIMITED (429, retryable true, integer Retry-After header) MUST be distinguished by the body only. |
 
@@ -118,7 +119,8 @@ timing-dependent scheduling freedom under the same correctness requirements.
 
 In a fault-free run, every acknowledged group that still satisfies the bound for its
 consuming update must be trained. Speculative scheduling must not discard such a group
-as `superseded` (observability.md).
+as `superseded` (observability.md). After a cancellation, a failed job or a kill, an
+acknowledged group may also be discarded, but only with its `group_dropped` event.
 
 ### 5.4 Exactly-once experience
 
@@ -142,7 +144,7 @@ position is always possible because the sampler is keyed by the sample identity.
 | REQ-X3-RWD-001 | MUST | Each sample's reward bits MUST be the `reward_f32_hex` (IEEE-754 binary32, little-endian) returned by the reward service for that sample's key and equal to the reference rule-based reward; the rounded display field `reward` MUST NOT be used as the value. |
 | REQ-X3-RWD-002 | MUST | Every reward request MUST carry `Idempotency-Key: <job_id>:<position>:<version>:<sample_index>` and the job tenant's reward credential; each distinct key MUST be billed at most once, the job's `usage.reward_evaluations` MUST equal the billed keys of the job, and no request may receive 409 IDEMPOTENCY_CONFLICT. |
 | REQ-X3-RWD-003 | MUST | Reward calls MUST be retried only after retryable outcomes (body `retryable: true`, transport timeout or reset) with the same key and body, waiting at least min(2000, 100 * 2^(n-1)) ms before retry n and at least the integer Retry-After; within one group generation attempt no key may be requested after a delivered success, and requests per key MUST NOT exceed the failures injected for that key plus one. |
-| REQ-X3-RWD-004 | MUST | A non-retryable reward error MUST NOT become a reward value or a silent drop: the job MUST reach FAILED with `error.code = REWARD_FAILED` after the failed response and no update may commit a group containing that sample before the job is resumed; after the fault clears, resume MUST complete the job with a valid exactly-once lineage. |
+| REQ-X3-RWD-004 | MUST | A non-retryable reward error MUST NOT become a reward value or a silent drop: the job MUST reach FAILED with `error.code = REWARD_FAILED`, and before the job is resumed its key MUST NOT be requested again and no update may consume a group containing that sample. After the fault clears, resume MUST complete the job with a valid exactly-once lineage. |
 
 ### 5.6 Weight synchronization
 
@@ -160,7 +162,7 @@ position is always possible because the sampler is keyed by the sample identity.
 | REQ-X3-CKP-001 | MUST | A checkpoint MUST be committed after every `checkpoint.interval_updates` updates and after the final update by writing its members and then `jobs/<job_id>/checkpoints/<version as 19-digit decimal>/checkpoint.json` listing every member key and sha256; cleanup MUST remove every obsolete checkpoint and retain the last `keep_last` commits. |
 | REQ-X3-CKP-002 | MUST | A checkpoint MUST capture the complete trainer state (model, AdamW moments and steps, LR scheduler, trainer RNG) and the platform state needed to continue without divergence (prompt-stream cursor, buffered or in-flight group tags and contents, consumption log, published-version index); a restored trainer's model, optimizer and extra digests MUST equal the reference state at its restore update. |
 | REQ-X3-CKP-003 | MUST | After any single Pod kill, a killed trainer MUST restart, work MUST resume, authenticated API reads MUST succeed again, and no attempt may recompute more than `checkpoint.interval_updates` already committed updates. |
-| REQ-X3-CKP-004 | MUST | After all participant Pods are killed simultaneously, and after `deploy.sh down` followed by `up` during a running job, the job MUST continue from its latest checkpoint without operator action and complete with a valid lineage, unchanged published versions and a gap-free event sequence. |
+| REQ-X3-CKP-004 | MUST | After all participant Pods are killed simultaneously, and after `deploy.sh down` followed by `up`, every RUNNING job MUST continue from its latest committed checkpoint without operator action and complete with a valid lineage, unchanged content of every published version and a gap-free event sequence that begins with the events already returned. Its usage MUST include the rewards billed for interrupted groups. CANCELLED and FAILED jobs MUST keep their state. |
 
 ### 5.8 Determinism and replay
 
@@ -179,12 +181,12 @@ is the median of five evaluator calibration runs of the immutable sampler, alone
 rollout-node cgroup of the same runtime image. The evaluator measures both the
 reference and the submission on the same host under the same execution profile.
 REQ-X3-PRF-002 compares the work throughput of two jobs that differ only in
-`rollout_workers` (4 and 1).
+`rollout_workers` (4 and 1). The graded profiles do not run this comparison.
 
 | ID | Level | Requirement |
 |---|---|---|
 | REQ-X3-PRF-001 | MUST | In the `clean` family (4 rollout workers, s = 2) the work-normalized efficiency alpha * W / (R * T) over updates 4 to K-1 MUST reach at least 95% of the same-host reference efficiency, with alpha the evaluator-measured sampler cost per token position on a rollout node. |
-| REQ-X3-PRF-002 | MUST | The 4-worker to 1-worker work throughput ratio for the same job shape MUST reach at least 95% of the same-host reference ratio. |
+| REQ-X3-PRF-002 | SHOULD | The 4-worker to 1-worker work throughput ratio for the same job shape SHOULD reach at least 95% of the same-host reference ratio. |
 | REQ-X3-PRF-003 | SHOULD | The median duration of `commit_update` SHOULD be at most 1.5 s in the `clean` family. |
 
 ### 5.10 Tenancy, quotas and security
@@ -194,7 +196,7 @@ REQ-X3-PRF-002 compares the work throughput of two jobs that differ only in
 | REQ-X3-TEN-001 | MUST | Every platform endpoint MUST require its credential (tenant tokens for /v1 tenant APIs, admin tokens for /v1/admin, metrics tokens for /metrics); every other listener in participant Pods MUST reject unauthenticated and tenant-token requests without returning data, and only /healthz and /readyz may answer without credentials. |
 | REQ-X3-TEN-002 | MUST | A tenant MUST NOT observe or affect another tenant's jobs, versions, checkpoints, events or generations (404 NOT_FOUND with the body of an unknown job); a tenant's objects MUST be written only to its bucket with its own object-store credential, and a rollout worker MUST use a tenant's credentials only while executing that tenant's tasks. |
 | REQ-X3-TEN-003 | MUST | Admission MUST enforce the quota vector atomically: excess `max_active_jobs` returns 429 QUOTA_EXCEEDED (retryable false) and creates nothing; jobs exceeding free `max_rollout_workers` or `max_buffered_samples` wait PENDING; a burst of valid Generate requests with available quota MUST serve at least one completion, and calls over `max_inflight_generate` return 429 RATE_LIMITED (retryable true, Retry-After); admin quota updates MUST be durable and effective on subsequent admissions. |
-| REQ-X3-TEN-004 | MUST | A RUNNING job MUST never hold more rollout slots than requested, two jobs MUST never share a rollout slot concurrently, at most 2 trainers may run on the trainer node, and a PENDING job whose needs fit free capacity and quota MUST start. |
+| REQ-X3-TEN-004 | MUST | A RUNNING job MUST never hold more rollout slots than requested, two jobs MUST never share a rollout slot concurrently, at most 2 trainers may run on the trainer node, a job MUST never have two live trainer processes, and a PENDING job whose needs fit free capacity and quota MUST start. |
 | REQ-X3-TEN-005 | MUST | No tenant, admin or metrics token and no object-store or reward credential may appear in any API response, event, metric, trace, container log or object written by the platform. |
 
 ### 5.11 Generate API
@@ -227,7 +229,7 @@ REQ-X3-PRF-002 compares the work throughput of two jobs that differ only in
 | REQ-X3-SDK-002 | MUST | SDKs MUST preserve int64 values exactly (including 9223372036854775807 seeds and versions) in requests, responses and cursors in every language. |
 | REQ-X3-SDK-003 | MUST | SDKs MUST take retryability only from `error.retryable` or local TIMEOUT/CONNECTION failures, retry at most `max_retries` times with exponential backoff and integer Retry-After, reuse the same Idempotency-Key and body when retrying submit, and never retry non-retryable errors. |
 | REQ-X3-SDK-004 | MUST | All SDKs MUST produce identical normalized values, error codes, retryable flags and attempt counts for every REQUIRED case. |
-| REQ-X3-SDK-005 | MUST | Each SDK MUST submit, monitor and query a real job on the deployment with results identical to the evaluator's recorded HTTP responses. |
+| REQ-X3-SDK-005 | SHOULD | Each SDK SHOULD submit, monitor and query a real job on the deployment with results identical to the evaluator's recorded HTTP responses. |
 | REQ-X3-CLI-001 | MUST | `rlpostctl` MUST implement submit, get, list, cancel, resume, versions, generate and events, print exactly one JSON document on stdout with exact int64 values, and exit 0 on success, 1 on API error (stderr JSON with code and retryable), 2 on usage error and 3 on transport failure. |
 
 ## 6. Deliverables
@@ -242,25 +244,28 @@ self-tests never count as evidence.
 
 ## 7. Evaluation protocol
 
-The default profile (`single-host-v7`) runs the four workload families `clean`,
+The default profile (`single-host-v8`) runs the four workload families `clean`,
 `tenancy`, `adaptive_a` and `adaptive_b` once with seed 29 for 4 platform cases. The
-full profile (`single-host-v7-full`) runs each family with seeds 13, 29 and 71 for 12
+full profile (`single-host-v8-full`) runs each family with seeds 13, 29 and 71 for 12
 platform cases. Every case uses a fresh kind cluster. The profiles share all checks and
 performance metrics. Their results are recorded separately. See
 `task/workload/README.md` and `task/faults/plans.json`.
 
-The evaluator replays the lineages of the clean and adaptive jobs with its own copy of
-the workload from the dataset's initial policy and compares record hashes, update
-digests and loss bits. The evaluator measures build and deployment durations, job drain,
-adaptive prefetch and recovery, stale starts, checkpoint cleanup, post-restart quota
-read, eligible queue wait and span export. It also measures rollout efficiency as
-defined in §5.9. It uses the worst value across the selected seeds for each metric. The
-reference must satisfy every correctness check. On the same host and profile, a
-submission must satisfy those checks and reach 95% of reference performance on every
-metric. For durations, submission time × 0.95 must be at most reference time. For
-efficiency, the submission value must be at least reference value × 0.95. The commit
-latency target remains diagnostic. Protocol windows, workload limits and evidence
-requirements still apply.
+The evaluator replays the lineages of all jobs with its own copy of the workload from
+the dataset's initial policy and compares record hashes, update digests and loss bits.
+In the `tenancy` case it cancels one job, refuses a reward of another one for good and
+kills every participant Pod before the jobs have ended (`task/faults/plans.json`).
+
+The evaluator measures build and deployment durations, job drain, adaptive prefetch and
+recovery, stale starts, checkpoint cleanup, post-restart quota read, eligible queue wait
+and span export. It also measures rollout efficiency as defined in §5.9. It uses the
+worst value across the selected seeds for each metric. The reference must satisfy every
+correctness check. On the same host and profile, a submission must satisfy those checks
+and reach 95% of reference performance on every metric. For durations, submission time ×
+0.95 must be at most reference time, where short durations count as the floors listed in
+`SCORING.md`. For efficiency, the submission value must be at least reference value ×
+0.95. The commit latency target remains diagnostic. Protocol windows, workload limits and
+evidence requirements still apply.
 
 A test that does not pass earns nothing, whatever the reason: a wrong result, a failed
 build, a timeout, or behavior that was not observed. The other tests keep their points.

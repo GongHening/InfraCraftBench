@@ -9,10 +9,11 @@ import xml.etree.ElementTree as ET
 
 import measure
 import plan as suite
-from common import Failure, InfraError, Missing, needed, require, strict_json
-from frames import body_bytes, body_json, output_lines
+from common import Failure, InfraError, needed, require, strict_json
+from frames import body_bytes, body_json
 from prometheus import Exposition
-from verify_faults import _worker_loss
+from verify_faults import _worker_loss, fallbacks_counted, samples_without_fetch
+from verify_train import Run
 
 HERE = Path(__file__).resolve().parent
 NS = 10**9
@@ -309,8 +310,10 @@ def metrics(ctx, seed):
     _worker_metrics(ctx, conformance.probes(), [s["name"] for s in plan.dataset.sources])
     clean = _metrics(ctx.case("clean", seed))
     needed(len(clean) >= 2, "clean case metrics not scraped")
-    for name in ("wren_fallback_samples_total",):
-        require(_sum(clean[-1][1], name) == _sum(clean[0][1], name), "fallback samples counted in a healthy run")
+    require(_sum(clean[-1][1], "wren_fallback_samples_total") == _sum(clean[0][1], "wren_fallback_samples_total"),
+            "fallback samples counted in a healthy run")
+    unfetched = samples_without_fetch(Run(ctx, "clean", seed))
+    require(not unfetched, f"{unfetched} consumed samples of the healthy run came from no worker")
     require(_sum(clean[-1][1], "wren_shard_reassignments_total", reason="worker_slow")
             == _sum(clean[0][1], "wren_shard_reassignments_total", reason="worker_slow"),
             "worker_slow reassignment in a healthy run")
@@ -324,6 +327,7 @@ def metrics(ctx, seed):
     needed(len(fallback) >= 2, "fallback case metrics not scraped")
     require(_sum(fallback[-1][1], "wren_fallback_samples_total") > _sum(fallback[0][1], "wren_fallback_samples_total"),
             "wren_fallback_samples_total did not increase while all workers were frozen")
+    fallbacks_counted(Run(ctx, "fallback", seed), fallback[0][1], fallback[-1][1])
     restart = _metrics(ctx.case("coord-restart", seed))
     needed(len(restart) >= 2, "coordinator-restart metrics not scraped")
     previous: dict = {}

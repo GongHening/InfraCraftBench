@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 3
 
 [verifier]
-profile = "single-host-v3.2"
+profile = "single-host-v4"
 performance = "none"
 
 [environment]
@@ -19,7 +19,7 @@ memory = "20G"            # task/topology.json: 4 GiB for each of the five nodes
 [verifier.host]
 cpus = 20                 # physical cores, one hardware thread of each: three case pools of six, two for the evaluator
 disk = "40G"              # free space in the scratch directory CB_F3_D3_SCRATCH, which tests/test.sh checks
-requires = ["20 physical CPU cores (one hardware thread of each is used)", "x86-64-v3 CPU", "cgroup v2", "tracefs with kprobe and uprobe events", "FUSE (/dev/fuse)", "loop devices with ext4", "iptables with the conntrack, comment and string matches", "privileged containers"]
+requires = ["20 physical CPU cores (one hardware thread of each is used)", "x86-64-v3 CPU", "cgroup v2 with freezer support", "pidfds and network namespace entry (setns)", "tracefs with kprobe, uprobe, scheduler and task events", "FUSE (/dev/fuse)", "loop devices with ext4", "iptables with conntrack, comment, string, owner and NAT OUTPUT REDIRECT", "IPv4 SO_ORIGINAL_DST and TCP_INFO byte acknowledgments", "privileged containers"]
 
 [runtime]
 assets = ["f3-d3-assets"]

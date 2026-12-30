@@ -67,25 +67,6 @@ def parity(data_fragments):
     return out
 
 
-def mds_check():
-    """Every 6 of the 9 generator rows must be invertible (self-test of the oracle)."""
-    rows = [tuple(1 if r == c else 0 for c in range(6)) for r in range(6)] + [tuple(r) for r in MATRIX]
-    for subset in itertools.combinations(range(9), 6):
-        matrix = [list(rows[r]) for r in subset]
-        for col in range(6):
-            pivot = next((r for r in range(col, 6) if matrix[r][col]), None)
-            if pivot is None:
-                return False
-            matrix[col], matrix[pivot] = matrix[pivot], matrix[col]
-            inverse = ginv(matrix[col][col])
-            matrix[col] = [gmul(inverse, v) for v in matrix[col]]
-            for r in range(6):
-                if r != col and matrix[r][col]:
-                    factor = matrix[r][col]
-                    matrix[r] = [v ^ gmul(factor, w) for v, w in zip(matrix[r], matrix[col])]
-    return True
-
-
 def _crc_table():
     table = []
     for i in range(256):

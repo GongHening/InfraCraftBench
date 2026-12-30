@@ -4,7 +4,6 @@ package replica
 
 import (
 	"bufio"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -58,18 +57,10 @@ func (n *Node) serveConn(c net.Conn) {
 	if err != nil {
 		return
 	}
-	verified := func(name string) bool {
-		secured, ok := c.(*tls.Conn)
-		if !ok {
-			return true
-		}
-		state := secured.ConnectionState()
-		return len(state.PeerCertificates) == 1 && state.PeerCertificates[0].Subject.CommonName == name
-	}
 	switch kind {
 	case frameHello:
 		sender := string(p)
-		if _, ok := n.info[sender]; !ok || !verified(sender) {
+		if _, ok := n.info[sender]; !ok {
 			return
 		}
 		c.SetReadDeadline(time.Time{}) // keepalives detect a dead peer
@@ -102,7 +93,7 @@ func (n *Node) serveConn(c net.Conn) {
 			return
 		}
 		from := string(p[1 : 1+p[0]])
-		if _, ok := n.info[from]; !ok || !verified(from) {
+		if _, ok := n.info[from]; !ok {
 			return
 		}
 		q := p[1+p[0]:]
@@ -138,12 +129,13 @@ func (n *Node) startSnapshotSend(to string) {
 }
 
 func (n *Node) sendSnapshot(to string, term uint64) error {
-	snaps, err := listSnapshots(n.cfg.DataDir)
-	if err != nil || len(snaps) == 0 {
+	// A directory listing can also see a received file awaiting Raft's
+	// decision. Send only a completed local snapshot or an accepted install.
+	index := max(n.snapIndex.Load(), n.snapHanded.Load())
+	if index == 0 {
 		return errors.New("no snapshot to send")
 	}
-	s := snaps[len(snaps)-1]
-	f, err := os.Open(s.path) // stays readable even if a newer snapshot replaces it
+	f, err := os.Open(filepath.Join(n.cfg.DataDir, snapName(index)))
 	if err != nil {
 		return err
 	}
@@ -152,7 +144,7 @@ func (n *Node) sendSnapshot(to string, term uint64) error {
 	if err != nil {
 		return err
 	}
-	c, err := dialPeer(n.info[to].Peer, n.cfg.PeerTLS)
+	c, err := dialPeer(n.info[to].Peer)
 	if err != nil {
 		return err
 	}
@@ -162,7 +154,7 @@ func (n *Node) sendSnapshot(to string, term uint64) error {
 	hello := []byte{byte(len(n.self))}
 	hello = append(hello, n.self...)
 	hello = binary.BigEndian.AppendUint64(hello, term)
-	hello = binary.BigEndian.AppendUint64(hello, s.index)
+	hello = binary.BigEndian.AppendUint64(hello, index)
 	hello = binary.BigEndian.AppendUint64(hello, uint64(st.Size()))
 	c.SetWriteDeadline(time.Now().Add(snapIdleTimeout))
 	if _, err := c.Write(frame(frameSnapHello, hello)); err != nil {
@@ -191,7 +183,7 @@ func (n *Node) sendSnapshot(to string, term uint64) error {
 	if kind != frameSnapDone || len(p) != 1 || p[0] != 1 {
 		return errors.New("the follower refused the snapshot")
 	}
-	n.log.Info("snapshot sent", "to", to, "index", s.index, "bytes", st.Size(), "seconds", time.Since(t0).Seconds())
+	n.log.Info("snapshot sent", "to", to, "index", index, "bytes", st.Size(), "seconds", time.Since(t0).Seconds())
 	return nil
 }
 
@@ -201,10 +193,8 @@ func (n *Node) sendSnapshot(to string, term uint64) error {
 func (n *Node) receiveSnapshot(c net.Conn, br *bufio.Reader, from string, index, size uint64) bool {
 	n.recvMu.Lock()
 	defer n.recvMu.Unlock()
-	// A snapshot already handed to the apply loop is not received again: the
-	// second copy would replace its file, and when Raft then refuses it (the
-	// log is at its index) the file the apply loop is about to read would be
-	// removed.
+	// A second copy of an accepted install could replace the file that
+	// the apply loop still needs and then unlink it when Raft refuses it.
 	if index <= n.applied.Load() || index <= n.snapHanded.Load() {
 		return true
 	}
@@ -236,27 +226,46 @@ func (n *Node) receiveSnapshot(c net.Conn, br *bufio.Reader, from string, index,
 		n.log.Warn("received snapshot is damaged", "from", from, "index", index)
 		return false
 	}
+	// The log or a local snapshot may have caught up during the transfer.
+	// Recheck under the publication lock so a refused transfer cannot replace
+	// and then unlink a local snapshot at the same index.
+	n.publishMu.Lock()
+	defer n.publishMu.Unlock()
+	if index <= n.applied.Load() || index <= n.snapHanded.Load() {
+		return true
+	}
 	final := filepath.Join(dir, snapName(index))
-	if os.Rename(tmp, final) != nil || syncDir(dir) != nil {
+	if renameSnapshot(tmp, final) != nil {
 		return false
 	}
 	ok = true
-	result := make(chan bool, 1)
+	type installResult struct {
+		installed bool
+		caughtUp  bool
+	}
+	result := make(chan installResult, 1)
 	if !n.ctrl(func() {
 		installed := n.r.InstallSnapshot(raft.SnapMeta{Index: meta.Index, Term: meta.Term, Voters: meta.Voters})
 		if installed {
-			n.enqueueApply(applyTask{install: final})
+			n.lastLogTs = max(n.lastLogTs, meta.Clock)
 			n.applyHanded = meta.Index
 			n.snapHanded.Store(meta.Index)
 		}
-		result <- installed
+		// A role change can also reject the transfer. Acknowledge it
+		// only if the local log already covers the snapshot in that case.
+		result <- installResult{installed: installed, caughtUp: n.r.Committed() >= meta.Index}
 	}) {
 		return false
 	}
-	if !<-result {
-		os.Remove(final) // the log is already past it
+	select {
+	case r := <-result:
+		if !r.installed {
+			os.Remove(final)
+		}
+		return r.installed || r.caughtUp
+	case <-n.loopDone:
+		return false
 	}
-	return true
 }
 
 // errSnapStream is a broken or malformed stream from the leader (not logged:

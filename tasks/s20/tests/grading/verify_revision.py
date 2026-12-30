@@ -12,7 +12,7 @@ from oracle.dataplan import rows_digest
 from oracle.revision import changed_ids
 from plan import DATA_NODES
 from verify_data import _probe_batches
-from verify_faults import _counter, _metrics, _prefetch_depth
+from verify_faults import _metrics, _prefetch_depth, fallbacks_counted
 from verify_train import Run, _compare_artifacts, _compare_numerics, _compare_rank, check_states
 
 
@@ -56,12 +56,13 @@ def publication(ctx, seed):
     error("unknown-revision", 404, "UNKNOWN_REVISION")
     for name in ("unknown-plan", "unknown-docs"):
         error(name, 404, "UNKNOWN_PLAN")
+    # A second coordinator outage belongs to the cold recovery.
     life = case.stream("lifecycle")
     times = {}
     for name in ("revision_visible", "coord_kill", "coord_start"):
-        events = [row for row in life if row["kind"] == name]
-        needed(len(events) == 1, f"missing or repeated {name}")
-        times[name] = events[0]["at_ns"]
+        events = [row["at_ns"] for row in life if row["kind"] == name]
+        needed(events, f"missing {name}")
+        times[name] = events[0]
     needed(times["revision_visible"] < probes["publish"]["at_ns"] < times["coord_kill"] <
            times["coord_start"] < probes["recovered"]["at_ns"] < probes["retry"]["at_ns"],
            "publication did not span a coordinator restart before retry")
@@ -92,6 +93,101 @@ def publication(ctx, seed):
         expected = order.window_detail(request["from_position"], request["count"])
         compare(name, dict(plan_id=base.plan_id, samples=expected))
     return f"durable, idempotent release, both plans on every worker, {len(collisions)} same-ID lineage changes"
+
+
+def publication_crashes(ctx, seed):
+    """Publications on fresh deployments: competing proposals, a waiting loader and SIGKILL at several moments."""
+    case = ctx.case("conformance", seed)
+    action = next(a for a in ctx.spec(case)["actions"] if a["do"] == "publication")
+    probes, lifecycle = case.probes(), case.stream("lifecycle")
+    base, revised = ctx.need_plan(), ctx.revised_plan(seed)
+    receipts = [dict(revision=proposal, plan_id=revised.plan_id) for proposal in action["proposals"]]
+
+    def answer(name):
+        needed(name in probes, f"missing HTTP evidence for {name}")
+        return probes[name]
+
+    def result(name, expected):
+        row = answer(name)
+        require(row["status"] == 200, f"{name}: HTTP {row['status']}")
+        require(canonical(body_json(ctx, row)) == canonical(expected), f"{name}: incorrect JSON result")
+
+    def refused(name, status, code):
+        row = answer(name)
+        body = body_json(ctx, row) if row["status"] == status else None
+        require(isinstance(body, dict) and body.get("error") == code,
+                f"{name}: HTTP {row['status']}, expected {status} {code}")
+
+    def interrupted(row):
+        """Whether the kill cut the connection before the whole answer had arrived."""
+        declared = row["headers"].get("content-length", "")
+        return row["status"] == 0 or declared.isdecimal() and len(body_bytes(ctx, row)) < int(declared)
+
+    def complete(label, plan):
+        name = "B" if plan is revised else "A"
+        result(f"{label}-{name}", dict(plan_id=plan.plan_id, plan=plan.summary, keepers=plan.keepers()))
+
+    def settled(label):
+        """Whether B is published. Everything about it must be there, or nothing."""
+        complete(label, base)
+        published = answer(f"{label}-receipt")["status"] == 200
+        if published:
+            complete(label, revised)
+        else:
+            refused(f"{label}-receipt", 404, "UNKNOWN_REVISION")
+            refused(f"{label}-B", 404, "UNKNOWN_PLAN")
+        return published
+
+    rounds = {row["detail"]["id"]: row["detail"] for row in lifecycle if row["kind"] == "publication_round"}
+    needed("rival" in rounds, "no publication recorded")
+    for label, row in rounds.items():
+        require(row["deployed"], f"{label}: a fresh deployment did not come up while B was visible but unpublished")
+        require(row["killed"], f"{label}: the coordinator had ended before it was killed")
+        require(row["recovered"], f"{label}: the coordinator did not recover plan A after the kill")
+
+    # Exactly one of the competing proposals wins, and it is the one that survives the restart.
+    winners = {index for index in range(len(receipts)) for copy in range(action["copies"])
+               if answer(f"rival-{index}-{copy}")["status"] == 200}
+    require(len(winners) == 1, f"{len(winners)} of {len(receipts)} competing proposals were accepted")
+    winner = winners.pop()
+    for index in range(len(receipts)):
+        for copy in range(action["copies"]):
+            if index == winner:
+                result(f"rival-{index}-{copy}", receipts[winner])
+            else:
+                refused(f"rival-{index}-{copy}", 409, "REVISION_CONFLICT")
+    require(settled("rival"), "the accepted proposal was lost")
+    result("rival-receipt", receipts[winner])
+
+    crashes = ["gate", *(f"change-{number}" for number in range(1, action["kill_changes"] + 1)), "answer"]
+    needed(set(rounds) == {"rival", *crashes}, f"only rounds {sorted(rounds)} recorded")
+    survived = []
+    for label in crashes:
+        # Whatever the coordinator answered before the kill must be the result.
+        acknowledged = label == "answer" or not interrupted(answer(f"{label}-publish"))
+        if acknowledged:
+            result(f"{label}-publish", receipts[0])
+        published = settled(label)
+        require(published or not acknowledged, f"{label}: an acknowledged publication was lost")
+        if published:
+            result(f"{label}-receipt", receipts[0])
+            survived.append(label)
+        # Where nothing is published the runner sends the other proposal, which a remainder of the first would refuse.
+        final = receipts[0 if published or label == "gate" else 1]
+        result(f"{label}-retry", final)
+        require(settled(f"{label}-after"), f"{label}: the publication after the restart was lost")
+        result(f"{label}-after-receipt", final)
+
+    # The loader delivers everything before the boundary while B is only visible, and goes on after the publication.
+    gate = action["gate"]
+    reached = [row["detail"] for row in lifecycle if row["kind"] == "loader_gate"]
+    needed(reached, "progress of the waiting loader not recorded")
+    expected = {name: gate[name] for name in ("batches", "states")}
+    require(reached[0] == expected, f"a loader delivered {reached[0]} before the publication, expected {expected}")
+    spec = json.loads(next(iter(gate["loader"]["files"].values())))
+    _probe_batches(ctx, answer("gate-loader"), spec, ctx.revision_order(spec["job"]))
+    return (f"one of {len(receipts)} competing proposals accepted; {len(survived)} of {len(crashes)} killed "
+            f"publications complete, the others left nothing; the waiting loader delivered the reference")
 
 
 def _loader_probes(ctx, run):
@@ -182,8 +278,9 @@ def _cold_recovery(run, second, activation, events):
     steps = range(activation, activation + 4)
     require(set(steps) <= set(second.complete_steps()), "W2 did not finish the first four B steps")
     end = max(second.step_end_ns(step) for step in steps)
-    require(events["freeze"] < launches[0] <= second.started_ns < end < events["thaw"],
-            "worker outage did not cover startup and four complete W2 B steps")
+    needed(max(events["freeze"], events["coord_kill"]) < launches[0], "the outage began after the W2 launch")
+    require(launches[0] <= second.started_ns < end < min(events["thaw"], events["coord_start"]),
+            "W2 did not start and complete four B steps while the coordinator and every worker were unreachable")
     return (end - launches[0]) / 1e9
 
 
@@ -200,12 +297,13 @@ def trajectory(ctx, seed):
     require(sorted(c["step"] for c in run.commits()) == sorted(expected_commits),
             "missing or repeated revision checkpoint")
     events = {}
-    for kind in ("revision_visible", "kill_all", "freeze", "thaw"):
+    # The coordinator was already restarted once when B was published.
+    for kind, count in dict(revision_visible=1, kill_all=1, freeze=1, thaw=1, coord_kill=2, coord_start=2).items():
         items = run.lifecycle(kind)
-        needed(len(items) == 1, f"missing or repeated {kind}")
+        needed(len(items) == count, f"missing or repeated {kind}")
         if kind in ("freeze", "thaw"):
             needed(set(items[0]["nodes"]) == set(DATA_NODES), "outage did not include every worker")
-        events[kind] = items[0]["at_ns"]
+        events[kind] = items[-1]["at_ns"]
     require(first.started_ns < events["revision_visible"] < first.step_end_ns(t) < events["kill_all"] <
             events["freeze"], "revision was not published online before the W4 rollback")
     ctx.record_metric("revision_cold_recovery_s", seed, _cold_recovery(run, second, t, events))
@@ -225,8 +323,8 @@ def trajectory(ctx, seed):
     needed(first_check in probes, "missing checks after training")
     after = [e for at, e in metrics if events["thaw"] <= at < probes[first_check]["at_ns"]]
     needed(prior and after, "missing fallback counter scrapes")
-    require(_counter(after[-1], "wren_fallback_samples_total") >
-            _counter(prior[-1], "wren_fallback_samples_total"), "fallback not counted on cold recovery")
+    # W2 consumed many of its samples while the coordinator was down. It must have learned of them afterwards.
+    fallbacks_counted(run, prior[-1], after[-1], [second])
     faults, depth = _transport(run, first, second, events["thaw"])
     _loader_probes(ctx, run)
     check_states(ctx, seed, ["revision"])

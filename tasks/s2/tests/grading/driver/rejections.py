@@ -19,7 +19,7 @@ def rejected_streams(out, seed, facts):
     wire = facts['wire_capture']
     if (wire['errors'] or wire['dropped'] or not abs(facts['clock_offset_error_ms']) <= 5
             or not fixture.is_file()
-            or (folder / 'fault.json').exists() or (folder / 'service-kill.json').exists()):
+            or (folder / 'faults.json').exists() or (folder / 'service-kill.json').exists()):
         return None
     scheduled = json.loads(fixture.read_bytes())
     rows = scheduled['rows']
@@ -67,11 +67,12 @@ def rejected_streams(out, seed, facts):
                     or headers.get('idempotency-key') != identifier or headers.get('x-idd-request-id') != identifier
                     or json.loads(edge['request_body']) != row['body'] or edge['status'] != 404):
                 return None
-            body = json.loads(base64.b64decode(edge['body_b64'], validate=True))
-            if body['error']['code'] != 'not_found':
+            # The status names the unknown model. The public API leaves the code in the error object open.
+            error = json.loads(base64.b64decode(edge['body_b64'], validate=True))['error']
+            if not isinstance(error, dict):
                 return None
             matched[identifier] = {'id': identifier, 'sdk': row['sdk'], 'wire_id': edge['id'],
-                                   'line': records, 'status': edge['status'], 'code': body['error']['code']}
+                                   'line': records, 'status': edge['status'], 'code': error.get('code')}
     with (out / 'settlement-wire.jsonl').open('rb') as stream:
         records += sum(1 for _ in stream)
     if (matched.keys() != expected.keys() or records != wire['records']

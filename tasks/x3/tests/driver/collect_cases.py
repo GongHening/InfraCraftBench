@@ -77,11 +77,6 @@ def run_case(request, case_dir, app, name, plan, topology, node_tag, cpus, archi
     """Run smoke.py on a fresh cluster."""
     family, seed = plan['family'], plan['seed']
     probe = case_dir / 'kind'
-    sdk_args = []
-    if family == 'sdk_live':
-        if not request.get('sdk_dir'):
-            raise RuntimeError(request.get('sdk_error', 'offline SDK build output unavailable'))
-        sdk_args = ['--sdk-dir', request['sdk_dir']]
     kubeconfig = prepare(probe, node_tag, topology, {}, name, cpus)
     try:
         environment = dict(os.environ, KIND_EXPERIMENTAL_DOCKER_NETWORK=name + '-net')
@@ -110,7 +105,7 @@ def run_case(request, case_dir, app, name, plan, topology, node_tag, cpus, archi
         command = [sys.executable, str(HERE / 'smoke.py'), '--family', family, '--seed', str(seed),
                    '--probe', str(probe), '--grading', request['evaluator_materials'],
                    '--submission', request['submission'], '--app', str(app), '--dataset', request['dataset'],
-                   '--runtime-lock', request['runtime_lock'], '--out', str(case_dir / 'capture'), '--isolate-deploy', *sdk_args]
+                   '--runtime-lock', request['runtime_lock'], '--out', str(case_dir / 'capture'), '--isolate-deploy']
         if 'scaling_workers' in request:
             command.extend(['--scaling-workers', str(request['scaling_workers'])])
         with (case_dir / 'case.log').open('xb') as log:

@@ -18,10 +18,20 @@ import (
 type CatalogReply struct { Table Table; Version uint64; Leader string; Available bool }
 func (a *Internal) Catalog(_ bool,o *CatalogReply)error{
     s:=a.s;if s.catalog==nil{return errors.New("not a controller")}
-    g:=s.catalog;o.Leader=g.node.Status().Leader
-    if ok,_:=g.node.Leading();!ok{return nil}
-    if barrier(g.node).Kind!=replica.Done{return nil}
-    ver,data,res,_:=g.eng.Get([]byte("shard-table"));o.Version=ver
+    g := s.catalog
+    before := g.node.Status()
+    *o = CatalogReply{Leader: before.Leader}
+    if before.Role != raft.RoleLeader || g.node.ReadSync(false).Kind != replica.Done {
+        return nil
+    }
+    ver, data, res, _ := g.eng.Get([]byte("shard-table"))
+    // A former leader can be loading a snapshot when the read resumes.
+    // A temporarily empty engine must never bootstrap a new catalog.
+    if after := g.node.Status(); after.Role != raft.RoleLeader || after.Term != before.Term {
+        o.Leader = after.Leader
+        return nil
+    }
+    o.Version = ver
     if res==engine.NotFound{o.Table=s.initial()}else if res==engine.OK{if e:=json.Unmarshal(data,&o.Table);e!=nil{return e}}else{return errors.New("unexpected catalog status")}
     o.Available=true;return nil
 }
@@ -45,7 +55,7 @@ func(s *Service) fetchCatalog()(*Table,uint64,error){
 }
 func(s *Service) storeCatalog(t *Table,version uint64)error{
     data,e:=json.Marshal(t);if e!=nil{return e}
-    r:=propose(s.catalog.node,replica.EncodePut([]byte("shard-table"),data,true,version,0,false,0,0))
+    r:=s.catalog.node.WriteSync(replica.EncodePut([]byte("shard-table"),data,true,version,0,false,0,0))
     if r.Kind!=replica.Done||r.Result!=engine.OK{return errors.New("catalog commit did not complete")};s.table.Store(t);return nil
 }
 type GroupState struct { Leader string; Voters []string; Applied uint64; Leading bool; Used int64; Hot int64; Median []byte; Sealed bool }
@@ -84,7 +94,7 @@ func (a *Internal) ConfirmLeader(shard string, ready *bool) error {
         return nil
     }
     if leader, _ := g.node.Leading(); leader {
-        if result := barrier(g.node); result.Kind == replica.Done {
+        if result := g.node.ReadSync(false); result.Kind == replica.Done {
             *ready, _ = g.node.Leading()
         }
     }
@@ -281,7 +291,7 @@ func(s *Service) reconcile(){
         }
         return
     }
-    if s.inv.Config.AutoBalance || s.inv.Config.AutoRepair {
+    if s.inv.Config.AutoBalance {
         now:=time.Now()
         live:=s.observeData(t,now)
         if repair,ok:=s.repairCandidate(t,live,now);ok {

@@ -1,13 +1,14 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
 // Package api is the HTTP API of the server: POST /v1/chat/completions of the llm service (interfaces/openai-subset.md), non-streaming
-// and streaming. It validates the request, tokenizes the messages, hands the job to the engine and writes the answer from the
-// events that the engine delivers; it never talks to the device itself.
+// and streaming. It checks the API key, validates the request, tokenizes the messages, hands the job to the engine and writes the answer
+// from the events that the engine delivers. The engine is the fleet of all replicas; which of them generates the tokens, and whether
+// it is always the same one, does not show here.
 //
-// Mounting: Handler is the whole handler of the llm listener; every other path is answered with a JSON 404. A listener that is shared
-// with the admin endpoints has to dispatch those first. The http.Server around it must not set a WriteTimeout: a stream lasts as long
-// as its generation. A client that has left is noticed through the context of the request, which net/http cancels as soon as the
-// connection is closed (once the body has been read), also while the job is still queued and nothing has been written.
+// Mounting: Handler is the whole handler of the llm listener; every other path is answered with a JSON 404. The http.Server around it
+// must not set a WriteTimeout: a stream lasts as long as its generation. A client that has left is noticed through the context of the
+// request, which net/http cancels as soon as the connection is closed (once the body has been read), also while the job is still
+// queued and nothing has been written.
 package api
 
 import (
@@ -35,9 +36,15 @@ type Tokenizer interface {
 	EncodeChat([]shared.Message) ([]uint32, error)
 }
 
-// Config is what New needs. Params, Tok and Engine are required; Obs and Log may be nil.
+// Authorizer decides whether the sender of a request may use the API: 200, 401 or 403 (interfaces/tenancy.md Section 2).
+type Authorizer interface {
+	Authorize(h http.Header) int
+}
+
+// Config is what New needs. Params, Auth, Tok and Engine are required; Obs and Log may be nil.
 type Config struct {
 	Params *params.Params
+	Auth   Authorizer
 	Tok    Tokenizer
 	Engine shared.Engine
 	Obs    shared.RequestObserver
@@ -46,22 +53,24 @@ type Config struct {
 
 // Server is the llm service: the handler of the chat completions path and the state it shares between requests.
 type Server struct {
-	p    *params.Params
-	tok  Tokenizer
-	eng  shared.Engine
-	obs  shared.RequestObserver
-	log  *slog.Logger
-	adm  *admit
-	down atomic.Bool   // BeginShutdown has been called
-	anon atomic.Uint64 // counts the requests that come without a request id
+	p           *params.Params
+	auth        Authorizer
+	tok         Tokenizer
+	eng         shared.Engine
+	obs         shared.RequestObserver
+	log         *slog.Logger
+	adm         *admit
+	largeBodies chan struct{}
+	anon        atomic.Uint64 // counts the requests that come without a request id
 }
 
 // New returns the server. It starts nothing: Handler is mounted on the llm listener by the caller.
 func New(cfg Config) *Server {
-	if cfg.Params == nil || cfg.Tok == nil || cfg.Engine == nil {
-		panic("api.New: Params, Tok and Engine are required")
+	if cfg.Params == nil || cfg.Auth == nil || cfg.Tok == nil || cfg.Engine == nil {
+		panic("api.New: Params, Auth, Tok and Engine are required")
 	}
-	s := &Server{p: cfg.Params, tok: cfg.Tok, eng: cfg.Engine, obs: cfg.Obs, log: cfg.Log, adm: newAdmit(cfg.Params.Limits.MaxInFlight)}
+	s := &Server{p: cfg.Params, auth: cfg.Auth, tok: cfg.Tok, eng: cfg.Engine, obs: cfg.Obs, log: cfg.Log,
+		adm: newAdmit(cfg.Params.Limits.MaxInFlight), largeBodies: make(chan struct{}, 2)}
 	if s.obs == nil {
 		s.obs = nopObserver{}
 	}
@@ -85,10 +94,10 @@ func (s *Server) Handler() http.Handler {
 
 // BeginShutdown makes the server answer every chat completion request that arrives from now on with a 503; the requests that are
 // in flight are served to the end.
-func (s *Server) BeginShutdown() { s.down.Store(true) }
+func (s *Server) BeginShutdown() { s.adm.close() }
 
 // ShuttingDown reports whether BeginShutdown has been called.
-func (s *Server) ShuttingDown() bool { return s.down.Load() }
+func (s *Server) ShuttingDown() bool { return s.adm.closed() }
 
 // InFlight is the number of chat completion requests that are in flight: received completely and not answered to the end yet.
 func (s *Server) InFlight() int { return s.adm.inFlight() }
@@ -131,7 +140,7 @@ type call struct {
 	created      int64  // the Unix time in seconds at which the request had been received
 	accepted     time.Time
 	includeUsage bool
-	finished     bool // the job has ended: its last event, or its failure, has been received
+	finished     bool // the job has ended: its events, or its failure, have been received to the end
 }
 
 func (s *Server) serve(rw http.ResponseWriter, r *http.Request) {
@@ -166,9 +175,18 @@ func (s *Server) recoverHandler(w *meterWriter) {
 	writeError(w, s.internal("internal error"))
 }
 
-// chat is the life of one chat completion request, in this order (the first condition that holds decides):
-// size, body, 503 (not ready, shutting down, in-flight limit), request id, body members, model, context limit, then the answer.
+// chat is the life of one chat completion request, in this order (the first condition that holds decides): API key, size, body, 503 (not
+// ready, shutting down, in-flight limit), request id, body members, model, context limit, then the answer.
 func (s *Server) chat(w *meterWriter, r *http.Request) {
+	switch s.auth.Authorize(r.Header) {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		writeError(w, tenantSuspended())
+		return
+	default:
+		writeError(w, invalidAPIKey())
+		return
+	}
 	// The size that counts is the one that Content-Length announces; the body is not read for a 413.
 	if r.ContentLength > s.p.Limits.MaxBodyBytes {
 		writeError(w, tooLarge(s.p.Limits.MaxBodyBytes))
@@ -184,21 +202,19 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 	}
 	accepted := time.Now() // the request is in flight from here on, and TTFT is counted from here
 
-	if s.down.Load() {
-		writeError(w, s.overloaded("shutting down"))
-		return
-	}
-	if !s.eng.Started() {
-		writeError(w, s.overloaded("the model is not loaded yet"))
-		return
-	}
+	// Reserve a slot before consulting the fleet. An accepted request
+	// stays visible to the drain even if SIGTERM arrives during Started.
 	if !s.adm.tryAcquire() {
-		writeError(w, s.overloaded("in-flight limit reached"))
+		reason := "in-flight limit reached"
+		if s.ShuttingDown() {
+			reason = "shutting down"
+		}
+		writeError(w, s.overloaded(reason))
 		return
 	}
 	defer s.adm.release()
-	if s.down.Load() { // BeginShutdown between the check above and the count: the drain must not miss this request
-		writeError(w, s.overloaded("shutting down"))
+	if !s.eng.Started() {
+		writeError(w, s.overloaded("the model is not loaded yet"))
 		return
 	}
 
@@ -207,23 +223,9 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 		writeError(w, e)
 		return
 	}
-	req, e := parseChat(s.p, body)
-	if req.ModelServed {
-		w.model = s.p.Model.ID
-	}
+	req, prompt, e := s.prepare(r.Context(), w, tag, body)
 	if e != nil {
 		writeError(w, e)
-		return
-	}
-	if !req.ModelServed {
-		writeError(w, modelNotFound(req.Model))
-		return
-	}
-
-	prompt, err := s.tok.EncodeChat(req.Messages)
-	if err != nil {
-		s.log.Error("api: tokenization failed", "tag", tag, "err", err)
-		writeError(w, s.internal("tokenization failed"))
 		return
 	}
 	limit := s.eng.ContextLimit()
@@ -242,7 +244,7 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 
 	seed := req.Seed
 	if !req.HasSeed && req.TempPositive {
-		seed = rand.Uint64() // the server's choice; a retry after a device fault sends the engine's copy of it again
+		seed = rand.Uint64() // the server's choice; the job keeps it, so no failure changes what is sampled next
 	}
 	job := &shared.Job{
 		Tag:       tag,
@@ -250,7 +252,6 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 		MaxTokens: req.MaxTokens,
 		Sampling:  shared.Sampling{Temperature: req.Temperature, TopP: req.TopP, Seed: seed},
 		Stops:     req.Stops,
-		Accepted:  accepted,
 	}
 	h, err := s.eng.Submit(job)
 	switch {
@@ -281,6 +282,39 @@ func (s *Server) chat(w *meterWriter, r *http.Request) {
 	} else {
 		s.writeCompletion(c)
 	}
+}
+
+// A legal body may contain millions of short JSON values. Bound the
+// temporary allocations for large decodes without serializing small prompts
+// or holding a slot across generation. Waiting clients can still disconnect.
+func (s *Server) prepare(ctx context.Context, w *meterWriter, tag string, body []byte) (*chatRequest, []uint32, *apiError) {
+	if len(body) > 64<<10 {
+		select {
+		case s.largeBodies <- struct{}{}:
+			defer func() { <-s.largeBodies }()
+		case <-ctx.Done():
+			panic(http.ErrAbortHandler)
+		}
+	}
+	req, e := parseChat(s.p, body)
+	if req.ModelServed {
+		w.model = s.p.Model.ID
+	}
+	if e != nil {
+		return nil, nil, e
+	}
+	if !req.ModelServed {
+		return nil, nil, modelNotFound(req.Model)
+	}
+	if ctx.Err() != nil {
+		panic(http.ErrAbortHandler)
+	}
+	prompt, err := s.tok.EncodeChat(req.Messages)
+	if err != nil {
+		s.log.Error("api: tokenization failed", "tag", tag, "err", err)
+		return nil, nil, s.internal("tokenization failed")
+	}
+	return req, prompt, nil
 }
 
 const (
@@ -359,9 +393,13 @@ func (s *Server) internal(msg string) *apiError {
 	return &apiError{status: http.StatusInternalServerError, typ: s.p.Errors.Internal, msg: msg}
 }
 
-// deviceFailure answers a request whose job failed before the status line was sent: HTTP 500 internal_error.
-func (s *Server) deviceFailure(c *call, err error) {
+// failure answers a request whose job failed before the status line was sent: HTTP 503 when no replica could take it, else HTTP 500.
+func (s *Server) failure(c *call, err error) {
 	s.log.Warn("api: the job failed before the status line", "tag", c.job.Tag, "err", err)
+	if errors.Is(err, shared.ErrNotReady) {
+		writeError(c.w, s.overloaded("no replica is ready"))
+		return
+	}
 	writeError(c.w, s.internal(failureMessage(err)))
 }
 
@@ -374,9 +412,9 @@ const (
 	closed                  // the engine closed the events without a last event
 )
 
-// waitFirst waits for the first event of the job, or for the client to go away. Also while the job is still queued, so a request
-// that has had no byte of answer yet is noticed: Go cancels the context of the request as soon as the connection is closed.
-func (s *Server) waitFirst(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
+// next waits for the next event of the job, or for the client to go away. A client that leaves is noticed at once, also while the
+// job is still queued and no byte of an answer has been written: net/http cancels the context when the connection is closed.
+func (s *Server) next(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
 	select {
 	case ev, ok := <-h.Events:
 		if !ok {
@@ -388,17 +426,12 @@ func (s *Server) waitFirst(ctx context.Context, h *shared.Handle) (shared.Event,
 	}
 }
 
-// next waits for a later event of the job, or for the client to go away.
-func (s *Server) next(ctx context.Context, h *shared.Handle) (shared.Event, outcome) {
-	select {
-	case ev, ok := <-h.Events:
-		if !ok {
-			return shared.Event{}, closed
-		}
-		return ev, gotEvent
-	case <-ctx.Done():
-		return shared.Event{}, gone
-	}
+// ended waits for the end of a job whose last token event has been received. The engine closes the events when the device has got back
+// what the job held, so a response that ends after this leaves nothing behind. It is false when the client goes away meanwhile.
+func (s *Server) ended(ctx context.Context, c *call) bool {
+	_, how := s.next(ctx, c.h)
+	c.finished = how != gone
+	return c.finished
 }
 
 // stamp is the time at which the engine received the reply that carried the event.
@@ -414,7 +447,7 @@ func (s *Server) writeCompletion(c *call) {
 	ctx := c.r.Context()
 	var t tally
 	var first, last time.Time
-	ev, how := s.waitFirst(ctx, c.h)
+	ev, how := s.next(ctx, c.h)
 	for {
 		switch how {
 		case gone:
@@ -426,7 +459,7 @@ func (s *Server) writeCompletion(c *call) {
 		}
 		if ev.Err != nil {
 			c.finished = true
-			s.deviceFailure(c, ev.Err)
+			s.failure(c, ev.Err)
 			return
 		}
 		t.add(ev)
@@ -435,10 +468,12 @@ func (s *Server) writeCompletion(c *call) {
 		}
 		last = stamp(ev)
 		if ev.Final {
-			c.finished = true
 			break
 		}
 		ev, how = s.next(ctx, c.h)
+	}
+	if !s.ended(ctx, c) {
+		panic(http.ErrAbortHandler)
 	}
 
 	prompt, completion, total := t.usage(c.job)
@@ -471,8 +506,8 @@ func (s *Server) writeCompletion(c *call) {
 	if http.NewResponseController(c.w).Flush() != nil {
 		return
 	}
-	// The response is complete: only now are TTFT and TPOT observed. For a non-streaming request they are the device's: the time at
-	// which the Step replies of the first and the last token arrived.
+	// The response is complete: only now are TTFT and TPOT observed. A non-streaming request has no token events that are written, so the
+	// times are those at which its first and its last token arrived from the replica.
 	s.obs.TTFT(first.Sub(c.accepted))
 	if completion >= 2 {
 		s.obs.TPOT(last.Sub(first) / time.Duration(completion-1))

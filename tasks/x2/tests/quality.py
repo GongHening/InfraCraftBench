@@ -4,7 +4,6 @@ import subprocess
 import time
 
 import predicates as pred
-import retrieval
 from common import Incomplete, InfraError, require
 from recording import Journal
 from world import workload
@@ -76,6 +75,8 @@ def score_quality(grade, work):
     work.parallel(generate, questions, workers=4)
     for row in questions[:12]:
         generate(row)
+    long = [workload.query(work.seed, "beta", "semantic", 40 + i, population=CORPUS["beta"])["query"] for i in range(8)]
+    work.parallel(lambda question: work.answer(question, "beta", "stream-long", stream=True, max_tokens=128), long, workers=4)
     for i in range(3):
         work.answer("x!" * 1900 + str(i), purpose="prompt-too-long")
     baseline = work.case("quality", device_log=frozen_devices(work, "quality"))
@@ -137,7 +138,7 @@ def score_quality(grade, work):
                         usage = (x.events()[-1][1] if x.is_stream else x.obj())["usage"]
                         require(len(tagged) == 1 and tagged[0]["completed"]
                                 and tagged[0]["tokens"] == usage["completion_tokens"],
-                                "answer and native device tag/token count differ")
+                                "answer and device tag/token count differ")
             require(False,f"{len(checks)} oracle-checked answers, {minimum} required; {streams} streams, "
                           f"{replays} replays; observed HTTP outcomes {statuses}")
         return getattr(pred,name)(rt,data)
@@ -227,8 +228,9 @@ def score_api(grade, work):
             work.send("GET", put, purpose="after:" + name)
 
     question = workload.query(work.seed, "alpha", "semantic", 5, population=CORPUS["alpha"])["query"]
-    for name, offset, count in (("past", -150, 3), ("tight", 20, 5), ("generous", 30_000, 5)):
-        for i in range(count):
+    # In ms after the sending. The tight deadlines pass at different points of the work that precedes an answer.
+    for name, offsets in (("past", [-150]*3), ("tight", range(4, 26, 2)), ("generous", [30_000]*5)):
+        for i, offset in enumerate(offsets):
             headers = {"X-Quarry-Deadline-Ms":str(time.time_ns()//1_000_000 + offset)}
             if i % 2:
                 work.query(question, purpose="deadline:" + name, headers=headers)

@@ -313,7 +313,8 @@
     "tpot_add_ms": 5,
     "tpot_min_tokens": 16,
     "event_lag_ms": 250,
-    "event_lag_pct": 99
+    "event_lag_pct": 99,
+    "resume_ms": 5000
   },
   "hidden_canary": "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"
 }

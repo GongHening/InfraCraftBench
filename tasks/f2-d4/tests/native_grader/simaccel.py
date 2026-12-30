@@ -104,6 +104,11 @@ class OraclePool:
             return model_id,adapter_id
 
 
+    def model_id(self, model):
+        """Identifier written to the production log by the device."""
+        return self.release_ids(model)[0]
+
+
 class Device:
     def __init__(self, node, index, public, admin, logs, control=None):
         self.node, self.index = node, index
@@ -132,8 +137,18 @@ class Device:
     def stats(self):
         return self.rpc('GetAdminStats')['device']
 
-    def tag_stats(self, tag):
-        return self.rpc('GetTagStats', {'tag': [tag]})['tag'][0]
+    def tag_stats(self, tags):
+        """GetTagStats preserves order, including for unknown tags. A single tag returns one row."""
+        single = isinstance(tags, str)
+        names = [tags] if single else list(tags)
+        rows = []
+        for first in range(0, len(names), 10000):
+            batch = names[first:first + 10000]
+            result = self.rpc('GetTagStats', {'tag': batch})['tag']
+            if [row['tag'] for row in result] != batch:
+                raise InfraError('missing or out-of-order device accounting')
+            rows.extend(result)
+        return rows[0] if single else rows
 
     def inject(self, kind, *, factor=1, duration=0):
         now = time.monotonic_ns()
@@ -141,9 +156,13 @@ class Device:
                                     'end_ns': now + int(duration * 1e9) if duration else 0})
         return result['fault']
 
-    def token_events(self, tag):
-        self.sync()
-        return list(self._events.get(tag, []))
+    def token_events(self, tags):
+        """Read one sealed snapshot for the requested tags, or just the events of a single tag."""
+        with self._lock:
+            self.sync()
+            if isinstance(tags, str):
+                return list(self._events.get(tags, ()))
+            return {tag: list(self._events.get(tag, ())) for tag in tags}
 
     @contextmanager
     def sealed_reads(self):
@@ -219,14 +238,13 @@ class Device:
                 self._offsets[f['name']] = True
 
     def seqs(self, tag):
-        self.sync()
-        return [s for s in self.sequences.values() if s['tag'] == tag]
+        """Sequence lifetimes as observed at the same log rotation."""
+        with self._lock:
+            self.sync()
+            return [s.copy() for s in self.sequences.values() if s['tag'] == tag]
 
     def tag_entries(self, tag):
-        self.sync()
-        keys = {k for k,v in self.sequences.items() if v['tag'] == tag}
-        return [(self.steps[(inc,e[0])], e) for inc,e in self.entries
-                if (inc,e[0]) in self.steps and (inc,self.steps[(inc,e[0])][1],e[1]) in keys]
+        return [(step, entry) for _, _, step, entry in self.completed_entries([tag])]
 
     def completed_entries(self, tags):
         """Return a consistent snapshot of completed entries for these client tags."""

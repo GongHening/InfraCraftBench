@@ -5,140 +5,110 @@ package main
 import (
 	"fmt"
 	"io"
-	"net/http"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-var latencyBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}
+var latencyBuckets = [...]float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}
 
-// Metrics are the router's Prometheus counters.
-type Metrics struct {
-	mu       sync.Mutex
-	outcomes map[string]int64
-	buckets  []int64
-	sum      float64
-	count    int64
-	attempts atomic.Int64
-	retries  atomic.Int64
-	chat     map[metricLabel]int64
-	ttft     [2]ttftHistogram
+type histogram struct {
+	buckets [len(latencyBuckets)]int64
+	count   int64
+	sum     float64
 }
 
-// NewMetrics creates zeroed metrics.
-func NewMetrics() *Metrics {
-	return &Metrics{outcomes: map[string]int64{}, chat: map[metricLabel]int64{}, buckets: make([]int64, len(latencyBuckets))}
-}
-
-// Observe records one answered chat request: its outcome and its total latency.
-func (m *Metrics) Observe(outcome string, elapsed time.Duration) {
+func (h *histogram) observe(elapsed time.Duration) {
 	seconds := elapsed.Seconds()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.outcomes[outcome]++
 	for i, bound := range latencyBuckets {
 		if seconds <= bound {
-			m.buckets[i]++
+			h.buckets[i]++
 		}
 	}
-	m.sum += seconds
-	m.count++
+	h.count++
+	h.sum += seconds
 }
 
-type chatMetricsWriter struct {
-	http.ResponseWriter
-	started    time.Time
-	cold       bool
-	firstToken time.Duration
-}
-
-func (w *chatMetricsWriter) Flush() {
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
+// write renders the histogram with one label.
+func (h *histogram) write(w io.Writer, name, label, value string) {
+	for i, bound := range latencyBuckets {
+		fmt.Fprintf(w, "%s_bucket{%s=%q,le=\"%g\"} %d\n", name, label, value, bound, h.buckets[i])
 	}
+	fmt.Fprintf(w, "%s_bucket{%s=%q,le=\"+Inf\"} %d\n", name, label, value, h.count)
+	fmt.Fprintf(w, "%s_sum{%s=%q} %g\n", name, label, value, h.sum)
+	fmt.Fprintf(w, "%s_count{%s=%q} %d\n", name, label, value, h.count)
 }
 
-func (w *chatMetricsWriter) token() {
-	if w.firstToken == 0 {
-		w.firstToken = time.Since(w.started)
-	}
-}
-
-type metricLabel struct {
+type requestLabels struct {
 	tenant  string
 	outcome string
 }
 
-type ttftHistogram struct {
-	count   int64
-	sum     float64
-	buckets [9]int64
+// Metrics are the router's Prometheus counters.
+type Metrics struct {
+	mu       sync.Mutex
+	requests map[requestLabels]int64
+	latency  map[string]*histogram // By outcome.
+	ttft     [2]histogram          // The second one is for requests that waited for an adapter load.
+
+	attempts       atomic.Int64
+	retries        atomic.Int64
+	engineFailures atomic.Int64
 }
 
-func (m *Metrics) ObserveChat(tenant, outcome string, cold bool, firstToken time.Duration) {
+// NewMetrics creates zeroed metrics.
+func NewMetrics() *Metrics {
+	return &Metrics{requests: map[requestLabels]int64{}, latency: map[string]*histogram{}}
+}
+
+// request counts an answered chat request and the time that it took.
+func (m *Metrics) request(tenant, outcome string, elapsed time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.chat[metricLabel{tenant, outcome}]++
-	if firstToken > 0 {
-		index := 0
-		if cold {
-			index = 1
-		}
-		h := &m.ttft[index]
-		h.count++
-		seconds := firstToken.Seconds()
-		h.sum += seconds
-		for i, bound := range latencyBuckets {
-			if seconds <= bound {
-				h.buckets[i]++
-			}
-		}
+	m.requests[requestLabels{tenant, outcome}]++
+	if m.latency[outcome] == nil {
+		m.latency[outcome] = &histogram{}
+	}
+	m.latency[outcome].observe(elapsed)
+}
+
+// firstContent records the time to the first content of a successful answer.
+func (m *Metrics) firstContent(cold bool, elapsed time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cold {
+		m.ttft[1].observe(elapsed)
+	} else {
+		m.ttft[0].observe(elapsed)
 	}
 }
 
 // Write renders the text exposition format.
-func (m *Metrics) Write(w io.Writer, catalogRevision int64, healthy int) {
+func (m *Metrics) Write(w io.Writer, healthyEngines int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fmt.Fprintln(w, "# TYPE juniper_requests_total counter")
-	for labels, value := range m.chat {
+	for labels, value := range m.requests {
 		fmt.Fprintf(w, "juniper_requests_total{tenant=%q,outcome=%q} %d\n", labels.tenant, labels.outcome, value)
 	}
 	fmt.Fprintln(w, "# TYPE juniper_ttft_seconds histogram")
-	for i, h := range m.ttft {
-		cold := strconv.FormatBool(i == 1)
-		for j, bound := range latencyBuckets {
-			fmt.Fprintf(w, "juniper_ttft_seconds_bucket{cold=%q,le=\"%g\"} %d\n", cold, bound, h.buckets[j])
-		}
-		fmt.Fprintf(w, "juniper_ttft_seconds_bucket{cold=%q,le=\"+Inf\"} %d\n", cold, h.count)
-		fmt.Fprintf(w, "juniper_ttft_seconds_sum{cold=%q} %g\n", cold, h.sum)
-		fmt.Fprintf(w, "juniper_ttft_seconds_count{cold=%q} %d\n", cold, h.count)
-	}
-	outcomes := make([]string, 0, len(m.outcomes))
-	for outcome := range m.outcomes {
-		outcomes = append(outcomes, outcome)
-	}
-	sort.Strings(outcomes)
-	fmt.Fprintln(w, "# TYPE juniper_router_requests_total counter")
-	for _, outcome := range outcomes {
-		fmt.Fprintf(w, "juniper_router_requests_total{outcome=%q} %d\n", outcome, m.outcomes[outcome])
+	for i := range m.ttft {
+		m.ttft[i].write(w, "juniper_ttft_seconds", "cold", strconv.FormatBool(i == 1))
 	}
 	fmt.Fprintln(w, "# TYPE juniper_router_request_seconds histogram")
-	for i, bound := range latencyBuckets {
-		fmt.Fprintf(w, "juniper_router_request_seconds_bucket{le=\"%g\"} %d\n", bound, m.buckets[i])
+	for outcome, latency := range m.latency {
+		latency.write(w, "juniper_router_request_seconds", "outcome", outcome)
 	}
-	fmt.Fprintf(w, "juniper_router_request_seconds_bucket{le=\"+Inf\"} %d\n", m.count)
-	fmt.Fprintf(w, "juniper_router_request_seconds_sum %g\n", m.sum)
-	fmt.Fprintf(w, "juniper_router_request_seconds_count %d\n", m.count)
-	fmt.Fprintln(w, "# TYPE juniper_router_backend_attempts_total counter")
-	fmt.Fprintf(w, "juniper_router_backend_attempts_total %d\n", m.attempts.Load())
-	fmt.Fprintln(w, "# TYPE juniper_router_retries_total counter")
-	fmt.Fprintf(w, "juniper_router_retries_total %d\n", m.retries.Load())
-	fmt.Fprintln(w, "# TYPE juniper_router_catalog_revision gauge")
-	fmt.Fprintf(w, "juniper_router_catalog_revision %d\n", catalogRevision)
-	fmt.Fprintln(w, "# TYPE juniper_router_healthy_engines gauge")
-	fmt.Fprintf(w, "juniper_router_healthy_engines %d\n", healthy)
+	for _, metric := range []struct {
+		name, kind string
+		value      int64
+	}{
+		{"juniper_router_backend_attempts_total", "counter", m.attempts.Load()},
+		{"juniper_router_retries_total", "counter", m.retries.Load()},
+		{"juniper_router_engine_failures_total", "counter", m.engineFailures.Load()},
+		{"juniper_router_healthy_engines", "gauge", int64(healthyEngines)},
+	} {
+		fmt.Fprintf(w, "# TYPE %s %s\n%s %d\n", metric.name, metric.kind, metric.name, metric.value)
+	}
 }

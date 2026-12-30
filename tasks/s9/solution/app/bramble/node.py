@@ -1,471 +1,319 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Durable node cache with staged publication and peer-assisted downloads."""
-from collections import defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import http.client
-import json
-import os
+"""Node daemon: its local and peer APIs, and its side of the protocol with the controller."""
+from collections import defaultdict
 from pathlib import Path
 import random
-import shutil
-import statistics
 import threading
 import time
-import urllib.error
-import urllib.request
+import traceback
 import uuid
 
-from bramble_loader.manifest import CHUNK, DIGEST, MODEL, VERSION, canonical, chunks, valid, validate
-from common import App, ApiError, Metrics, durable, fsync_dir, post, require
+from bramble_loader.manifest import DIGEST, MODEL, VERSION, valid
+from cache import Cache, size_under
+from common import HOLD_S, App, ApiError, Metrics, call, require
+from transfer import Transfer
 
-
-def size_under(directory):
-    return sum(p.stat().st_size for p in directory.rglob('*') if p.is_file())
-
-
-def read_part(path, offset, length):
-    with path.open('rb') as f:
-        f.seek(offset)
-        return f.read(length)
-
-
-class Transfer:
-    """One staging tree per root. Only authorized rollouts subscribe to it."""
-    def __init__(self, action):
-        self.root = action['root']
-        self.actions = {action['rollout']: action}
-        self.last_rate = {}  # last verified delivery rate per peer for this transfer
-        self.stop = threading.Event()
+QUARANTINE_S = 301   # 300 s are required after the end of the corrupt response
+REPORT_S = 1         # a report is sent at every change, and at least so often
+NEWS = 8192          # digests per message, which keeps it far below the size limit
 
 
 class Node(App):
-    def __init__(self,cfg):
-        self.cfg, self.id = cfg, cfg['id']
-        self.dir = Path(cfg['cache_dir'])
-        self.pub, self.staging, self.trash = (self.dir/n for n in ('releases','staging','trash'))
-        for path in (self.pub,self.staging,self.trash):
-            path.mkdir(parents=True,exist_ok=True)
-        self.index = self.dir/'state.json'
-        self.state = json.loads(self.index.read_bytes()) if self.index.exists() else {}
-        for key in ('active','previous','activation','leases','version','lru'):
-            self.state.setdefault(key,{})
-        self.lock = threading.RLock()
-        self.releases, self.locations, self.jobs, self.cancelled = {},defaultdict(dict),{},set()
-        self.blacklist = {}
-        self.rates = defaultdict(deque)
+    """The controller sends complete orders, one for every live rollout. `reconcile` makes the cache and the
+    transfers follow them, whatever has happened in between."""
+
+    def __init__(self, config):
+        self.id = config['id']
+        self.controller = config['controller_url'].rstrip('/') + '/internal/'
+        self.sources = {peer: url.rstrip('/') for peer, url in {**config['peers'], 'origin': config['origin_url']}.items()}
+        self.cache = Cache(Path(config['cache_dir']), config['capacity_bytes'])
+        self.lock = self.cache.lock
+        self.transfers = {}             # root -> Transfer
+        self.orders = []
+        self.epoch = None               # the controller process that sent the orders
+        self.synced = False             # whether that process knows every chunk that this node holds
+        self.announced = set()          # rollouts whose chunks have been announced to it
+        self.news = defaultdict(set)    # root -> verified digests that the controller has not acknowledged
+        self.changed = threading.Event()
         self.metrics = Metrics()
-        for source in ('origin','peer'):
-            self.metrics.add('bramble_daemon_ingress_bytes_total',0,node=self.id,source=source)
-            self.metrics.add('bramble_daemon_chunk_verify_failures_total',0,node=self.id,source=source)
-            self.metrics.add('bramble_daemon_retries_total',0,node=self.id,target=source)
-        self.metrics.add('bramble_daemon_peer_egress_bytes_total',0,node=self.id)
-        self.metrics.set('bramble_daemon_cache_capacity_bytes','gauge',cfg['capacity_bytes'],node=self.id)
-        self.recover()
+        for source in ('origin', 'peer'):
+            self.metrics.add('bramble_daemon_ingress_bytes_total', 0, node=self.id, source=source)
+            self.metrics.add('bramble_daemon_chunk_verify_failures_total', 0, node=self.id, source=source)
+            self.metrics.add('bramble_daemon_retries_total', 0, node=self.id, target=source)
+        self.metrics.add('bramble_daemon_peer_egress_bytes_total', 0, node=self.id)
 
-    def save(self):
-        durable(self.index,canonical(self.state))
+    # -- orders --------------------------------------------------------------
 
-    def recover(self):
-        for p in self.trash.iterdir():
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
-        for path in self.pub.iterdir():
+    def follow(self):
+        """Waits for orders and applies them. Orders that could not be applied are asked for again."""
+        seen = ''
+        while True:
             try:
-                m=validate((path/'MANIFEST.json').read_bytes(),path.name)
-                if {p.name for p in path.iterdir()}!={'MANIFEST.json',*(f['name'] for f in m['files'])}:
-                    raise ValueError('extra or missing files')
-                self.verify_files(path,m)
-            except (OSError,ValueError):
-                os.rename(path,self.trash/path.name); fsync_dir(self.pub)
-                shutil.rmtree(self.trash/path.name)
-                continue
-            root=path.name
-            self.releases[root]={'manifest':m,'state':'published','verified':{d for *_,d in chunks(m['files'])},'bytes':m['total_bytes']}
-            self.index_locations(root,m,path)
+                answer = call('GET', f'{self.controller}orders/{self.id}?after={seen}', timeout=2 * HOLD_S)
+                self.apply(answer)
+                seen = answer['cursor']
+            except Exception as exc:
+                if not isinstance(exc, OSError):
+                    traceback.print_exc()
+                time.sleep(random.uniform(.2, .4))
 
-    @staticmethod
-    def verify_files(path,m):
-        for f in m['files']:
-            p=path/f['name']
-            if p.is_symlink() or not p.is_file() or p.stat().st_size!=f['bytes']:
-                raise ValueError('invalid published file '+str(p))
-            whole=hashlib.sha256()
-            with p.open('rb') as file:
-                for expected in f['chunks']:
-                    data=file.read(CHUNK)
-                    if hashlib.sha256(data).hexdigest()!=expected:
-                        raise ValueError('chunk digest mismatch')
-                    whole.update(data)
-            if whole.hexdigest()!=f['sha256']:
-                raise ValueError('file digest mismatch')
+    def apply(self, answer):
+        with self.lock:
+            if answer['epoch'] != self.epoch:
+                self.epoch, self.synced = answer['epoch'], False
+                self.announced.clear()
+            self.orders = answer['orders']
+            self.reconcile()
 
-    def index_locations(self,root,m,path):
-        for name,offset,length,digest in chunks(m['files']):
-            self.locations[digest][root]=(path/name,offset,length)
+    def reconcile(self):
+        wanted = defaultdict(list)
+        for order in self.orders:
+            if order['action'] == 'abort':
+                self.cache.withdraw(order)
+            elif order['action'] == 'fetch':
+                wanted[order['root']].append(order)
+        for root, transfer in self.transfers.items():
+            if root in wanted:
+                transfer.rollouts = [order['rollout'] for order in wanted[root]]
+            else:
+                transfer.cancel()
+        # Abandoned downloads give their space back before another one asks for it.
+        self.cache.abandon(wanted)
+        live = [order for order in self.orders if order['action'] != 'abort']
+        for order in live:
+            self.cache.bind(order)
+        for root, orders in wanted.items():
+            if self.cache.is_published(root):
+                for order in orders:
+                    self.cache.activate(order)
+            elif root not in self.transfers:
+                # A transfer that was cancelled ends before the next one of its root starts.
+                transfer = self.transfers[root] = Transfer(self, root)
+                transfer.rollouts = [order['rollout'] for order in orders]
+                threading.Thread(target=transfer.run, daemon=True).start()
+        self.cache.flush()
+        for order in live:
+            if order['rollout'] not in self.announced and order['root'] in self.cache.releases:
+                self.news[order['root']] |= self.cache.releases[order['root']].verified
+        self.announced = {order['rollout'] for order in live}
+        self.changed.set()
 
-    def purge_expired(self):
-        leases=self.state['leases']; now=time.time()
-        for lid in [i for i,l in leases.items() if l['expires'] is not None and l['expires']<=now]:
-            del leases[lid]
+    def publish(self, transfer):
+        """Publishes a sealed download and activates it for every rollout that wants it."""
+        with self.lock:
+            if not transfer.stopped:
+                self.cache.publish(transfer.root)
+                self.reconcile()
 
-    def evict(self,needed):
-        self.purge_expired()
-        protected=set(self.state['active'].values())|set(self.state['previous'].values())|{l['root'] for l in self.state['leases'].values()}
-        eligible=sorted((r for r,e in self.releases.items() if r not in protected and e['state']=='published'),
-                        key=lambda r:self.state['lru'].get(r,0))
-        used=size_under(self.dir)
-        for root in eligible:
-            if used+needed<=self.cfg['capacity_bytes']:
-                break
-            e=self.releases.pop(root)
-            size=size_under(self.pub/root)
-            os.rename(self.pub/root,self.trash/root); fsync_dir(self.pub)
-            for digest in e['verified']:
-                self.locations[digest].pop(root,None)
-            shutil.rmtree(self.trash/root); used-=size
-        return used+needed<=self.cfg['capacity_bytes']
+    def finished(self, transfer):
+        with self.lock:
+            del self.transfers[transfer.root]
+            self.reconcile()
 
-    def release_info(self,root):
-        e=self.releases.get(root)
-        require(e,404,'NOT_FOUND')
-        m=e['manifest']; state=e['state']
-        return {'model':m['model'],'version':m['version'],'root':root,'state':state,'bytes_on_disk':e['bytes'],
-                'total_chunks':sum(len(f['chunks']) for f in m['files']),'verified_chunks':sum(d in e['verified'] for *_,d in chunks(m['files'])),
-                'path':str(self.pub/root) if state=='published' else None,'blocked_reason':'NO_SPACE' if state=='blocked' else None,
-                'leases':sum(l['root']==root for l in self.state['leases'].values())}
+    # -- messages to the controller ------------------------------------------
+
+    def announce(self, root, digest):
+        self.news[root].add(digest)
+
+    def take_news(self):
+        """Moves digests from the news into a message."""
+        news, room = {}, NEWS
+        for root in list(self.news):
+            digests = self.news.pop(root)
+            news[root] = [digests.pop() for _ in range(min(room, len(digests)))]
+            room -= len(news[root])
+            if digests:
+                self.news[root] = digests
+        return news
+
+    def tell(self, message, body):
+        """Sends a message. Its news stay news until the controller has answered."""
+        try:
+            return call('POST', self.controller + message, {'node': self.id, **body})
+        except OSError:
+            with self.lock:
+                for root, digests in body['have'].items():
+                    self.news[root].update(digests)
+            raise
+
+    def ask(self, transfer, question):
+        """The tracker's source for a chunk: a peer, 'origin', or None while it knows of none."""
+        with self.lock:
+            now = time.time()
+            body = {**question, 'rollouts': transfer.rollouts, 'have': self.take_news() if self.synced else {},
+                    'avoid': [peer for peer, until in self.cache.state['quarantine'].items() if until > now]}
+        return self.tell('source', body)['source']
 
     def report(self):
         while True:
+            self.changed.wait(REPORT_S)
+            self.changed.clear()
             try:
-                with self.lock:
-                    b={'node':self.id,'active':dict(self.state['active']),
-                       'active_rollout':{m:a.get('rollout') for m,a in self.state['activation'].items()},
-                       'states':{r:{'state':e['state'],'bytes':e['bytes']} for r,e in self.releases.items()},
-                       'releases':[r for r,e in self.releases.items() if e['state']=='published'],'cancelled':list(self.cancelled)}
-                response=post(self.cfg['controller_url'].rstrip('/')+'/internal/heartbeat',b)
-                for a in response['actions']:
-                    self.action(a)
-            except (OSError,ValueError,http.client.HTTPException):
-                pass
-            time.sleep(.25)
+                self.send_report()
+            except Exception as exc:
+                if not isinstance(exc, OSError):
+                    traceback.print_exc()
+                time.sleep(random.uniform(.2, .4))
+                self.changed.set()
 
-    def action(self,a):
-        root,model,rid=a['root'],a['model'],a['rollout']
+    def send_report(self):
         with self.lock:
-            job=self.jobs.get(root)
-            if a['action']=='abort':
-                if job:
-                    job.actions.pop(rid,None)
-                    if not job.actions:
-                        job.stop.set()
-                current=self.state['activation'].get(model,{})
-                if current.get('rollout')==rid:
-                    self.state['active'][model]=a['previous']
-                    self.state['previous'][model]=root
-                    self.state['activation'][model]={'version':current['previous_version']}
-                    self.save()
-                self.cancelled.add(rid)
-                return
-            if rid in self.cancelled:
-                return
-            name=model+'/'+a['version']
-            if self.state['version'].get(name)!=root:
-                self.state['version'][name]=root
-                self.save()
-            if a['action']!='fetch':
-                return
-            if self.releases.get(root,{}).get('state')=='published':
-                self.activate(a)
-            elif job:
-                # Wait for a cancelled worker to leave the staging tree.
-                if not job.stop.is_set():
-                    job.actions[rid]=a
-            else:
-                self.jobs[root]=job=Transfer(a)
-                threading.Thread(target=self.download,args=(job,),daemon=True).start()
-
-    def control(self,operation,job,**fields):
+            state, releases = self.cache.state, self.cache.releases
+            self.cache.flush()
+            have, epoch = self.take_news(), self.epoch
+            synced = epoch is not None and not self.news
+            incidents = [{'id': ident, **incident} for ident, incident in state['incidents'].items()]
+            body = {'epoch': epoch, 'synced': synced, 'have': have, 'incidents': incidents,
+                    'active': {model: root for model, root in state['active'].items() if root},
+                    'active_rollout': {model: a.get('rollout') for model, a in state['activation'].items()},
+                    'states': {root: {'state': r.state, 'bytes': r.bytes} for root, r in releases.items()},
+                    'releases': [root for root, r in releases.items() if r.state == 'published'],
+                    'cancelled': [order['rollout'] for order in self.orders if order['action'] == 'abort'],
+                    'fetching': {root: transfer.claims() for root, transfer in self.transfers.items()}}
+        self.tell('report', body)
         with self.lock:
-            rollouts=list(job.actions)
-        return post(self.cfg['controller_url'].rstrip('/')+'/internal/'+operation,
-                    {'node':self.id,'rollouts':rollouts,**fields})
+            if synced and epoch == self.epoch:
+                self.synced = True
+            for incident in incidents:
+                del state['incidents'][incident['id']]
+            if incidents:
+                self.cache.save()
 
-    def receive(self,base,path,source,root):
-        req=urllib.request.Request(base.rstrip('/')+path,headers={'X-Bramble-Node':self.id,'X-Bramble-Root':root})
-        data=bytearray()
-        try:
-            try:
-                res=urllib.request.urlopen(req,timeout=27)
-            except urllib.error.HTTPError as e:
-                res=e
-            with res:
-                length=int(res.headers['Content-Length'])
-                for block in iter(lambda:res.read(65536),b''):
-                    data.extend(block)
-                return (res.status if len(data)==length else 502),data
-        except (OSError,ValueError,http.client.HTTPException):
-            return 502,data
-        finally:
-            self.metrics.add('bramble_daemon_ingress_bytes_total',len(data),node=self.id,source=source)
+    # -- peers ---------------------------------------------------------------
 
-    def download(self,job):
-        root,stop=job.root,job.stop
-        path=self.staging/root
-        try:
-            while not stop.is_set():
-                status,raw=self.receive(self.cfg['origin_url'],'/v1/manifests/'+root,'origin',root)
-                if status==200:
-                    break
-                if status==404:
-                    raise ValueError('pinned manifest unavailable')
-                stop.wait(random.uniform(.2,.6))
-            if stop.is_set():
-                return
-            m=validate(raw,root)
-            grouped=defaultdict(list)
-            for name,offset,length,digest in chunks(m['files']):
-                grouped[digest].append((name,offset,length))
-            record={'manifest':m,'state':'downloading','verified':set(),'bytes':0}
-            with self.lock:
-                self.releases[root]=record
-            while not stop.is_set():
-                with self.lock:
-                    needed=m['total_bytes']+len(raw)+4096
-                    if path.exists():
-                        needed=max(0,needed-size_under(path))
-                    if self.evict(needed):
-                        path.mkdir(exist_ok=True)
-                        for f in m['files']:
-                            with (path/f['name']).open('ab') as out:
-                                out.truncate(f['bytes'])
-                        durable(path/'MANIFEST.json',raw)
-                        fsync_dir(self.staging)
-                        record['state']='downloading'
-                        break
-                    record['state']='blocked'
-                stop.wait(.25)
-            if stop.is_set():
-                return
-            journal=self.dir/('progress-'+root)
-            if journal.exists():
-                for digest in set(journal.read_text().splitlines()) & grouped.keys():
-                    parts=grouped[digest]
-                    if all(hashlib.sha256(read_part(path/n,o,l)).hexdigest()==digest for n,o,l in parts):
-                        name,offset,length=parts[0]
-                        with self.lock:
-                            record['verified'].add(digest); record['bytes']+=sum(l for _,_,l in parts)
-                            self.locations[digest][root]=(path/name,offset,length)
-            order=list(grouped)
-            random.Random(self.id+root).shuffle(order)
-            def fetch(digest):
-                if digest in record['verified']:
-                    self.control('source',job,digest=digest,verified=True)
-                    return
-                data=self.obtain(job,digest,grouped[digest][0][2])
-                if data is None or stop.is_set():
-                    return
-                for name,offset,length in grouped[digest]:
-                    with (path/name).open('r+b',buffering=0) as f:
-                        f.seek(offset); f.write(data); os.fsync(f.fileno())
-                with self.lock:
-                    with journal.open('a') as f:
-                        f.write(digest+'\n'); f.flush(); os.fsync(f.fileno())
-                    record['verified'].add(digest); record['bytes']+=sum(l for _,_,l in grouped[digest])
-                    name,offset,length=grouped[digest][0]
-                    self.locations[digest][root]=(path/name,offset,length)
-                self.control('source',job,digest=digest,verified=True)
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                for _ in pool.map(fetch,order):
-                    pass
-            if stop.is_set():
-                return
-            self.verify_files(path,m)
-            for p in path.iterdir():
-                with p.open('rb') as f:
-                    os.fsync(f.fileno())
-            fsync_dir(path)
-            with self.lock:
-                if stop.is_set():
-                    return
-                os.rename(path,self.pub/root); fsync_dir(self.pub); fsync_dir(self.staging)
-                self.index_locations(root,m,self.pub/root)
-                record['state']='published'
-                self.state['lru'][root]=time.time_ns()
-                journal.unlink(missing_ok=True)
-                for action in job.actions.values():
-                    self.activate(action)
-        except (OSError,ValueError,http.client.HTTPException) as exc:
-            if not stop.is_set():
-                print(f'download {root}: {exc}',flush=True)
-        finally:
-            with self.lock:
-                self.jobs.pop(root,None)
-
-    def activate(self,a):
-        # A root's manifest records the first seal, not the current model alias.
-        model=a['model']
-        current=self.state['activation'].get(model,{})
-        if current.get('rollout')==a['rollout']:
-            return
-        self.state['previous'][model]=self.state['active'].get(model)
-        self.state['active'][model]=a['root']
-        self.state['activation'][model]={'rollout':a['rollout'],'version':a['version'],
-                                         'previous_version':current.get('version')}
-        self.save()
-
-    def source_preferences(self,job,now):
-        # Blacklisted peers are unsafe. A low throughput measurement only
-        # affects ranking, since even a slow peer can avoid a duplicate fetch
-        # from the origin. Tiny chunks in particular can be latency dominated.
-        avoid=[n for n,t in self.blacklist.items() if t>now]
-        medians={n:statistics.median(v for t,v in values if t>=now-30) for n,values in self.rates.items()
-                 if any(t>=now-30 for t,v in values)}
-        # A slow response can outlive the fast samples in the rolling window.
-        defer=set()
-        for rates in (medians,job.last_rate):
-            if len(rates)>1:
-                threshold=statistics.median(rates.values())/4
-                defer.update(n for n,rate in rates.items() if rate<threshold)
-        return avoid,{n:medians[n] if n in medians else job.last_rate[n] for n in defer}
-
-    def obtain(self,job,digest,length):
-        root,stop=job.root,job.stop
-        failures={}; again=False; missing=None
+    def quarantined(self, peer):
         with self.lock:
-            for location in self.locations.get(digest,{}).values():
-                try:
-                    data=read_part(*location)
-                    if hashlib.sha256(data).hexdigest()==digest:
-                        return data
-                except OSError:
-                    continue
-        while not stop.is_set():
-            now=time.monotonic()
-            with self.lock:
-                avoid,defer=self.source_preferences(job,now)
-            answer=self.control('source',job,digest=digest,avoid=avoid,defer=defer,missing=missing)
-            missing=None; peer=answer.get('source')
-            if peer is None:
-                stop.wait(.12); continue
-            is_origin=peer=='origin'; source='origin' if is_origin else 'peer'
-            _,deadline=failures.get(peer,(0,0))
-            if stop.wait(max(0,deadline-time.monotonic())):
-                return None
-            with self.lock:
-                if self.blacklist.get(peer,0)>time.monotonic():
-                    continue
-            if again:
-                self.metrics.add('bramble_daemon_retries_total',1,node=self.id,target=source)
-            since=time.monotonic()
-            status,data=self.receive(self.cfg['origin_url'] if is_origin else self.cfg['peers'][peer],'/v1/chunks/'+digest,source,root)
-            # Time the transfer itself, excluding local hashing and lock waits.
-            received=time.monotonic()
-            if status==200 and len(data)==length and hashlib.sha256(data).hexdigest()==digest:
-                if not is_origin:
-                    rate=len(data)/max(.000001,received-since)
-                    with self.lock:
-                        series=self.rates[peer]; end=time.monotonic()
-                        job.last_rate[peer]=rate
-                        series.append((end,rate))
-                        while series and series[0][0]<end-30:
-                            series.popleft()
-                return data
-            if status==404 and not is_origin:
-                missing=peer; again=False; continue
-            again=True
-            if status==200:
-                self.metrics.add('bramble_daemon_chunk_verify_failures_total',1,node=self.id,source=source)
-                if not is_origin:
-                    with self.lock:
-                        fresh=self.blacklist.get(peer,0)<=time.monotonic()
-                        self.blacklist[peer]=time.monotonic()+301
-                    if fresh:
-                        self.control('blacklist',job,peer=peer)
-            k=failures.get(peer,(0,0))[0]+1
-            delay=min(8,.25*2**min(6,k-1))*random.uniform(.55,1.3)
-            failures[peer]=(k,time.monotonic()+delay)
-        return None
+            return self.cache.state['quarantine'].get(peer, 0) > time.time()
 
-    def handle(self,h,p,q):
-        verb=h.command
+    def quarantine(self, peer, rollouts):
+        """Ends all requests to a peer that has sent corrupt bytes, also those of a later process."""
+        with self.lock:
+            fresh = not self.quarantined(peer)
+            self.cache.state['quarantine'][peer] = time.time() + QUARANTINE_S
+            if fresh:
+                self.cache.state['incidents'][uuid.uuid4().hex] = {'peer': peer, 'rollouts': rollouts}
+            self.cache.save()
+        self.changed.set()
+
+    # -- HTTP ----------------------------------------------------------------
+
+    def handle(self, h, p, q):
         if h.server.peer:
-            require(len(p)==3 and p[:2]==['v1','chunks'] and verb=='GET',404,'NOT_FOUND')
-            digest=p[2]; require(valid(DIGEST,digest))
-            with self.lock:
-                locations=list(self.locations.get(digest,{}).values())
-                for location in locations:
-                    try:
-                        data=read_part(*location)
-                    except OSError:
-                        continue
-                    if hashlib.sha256(data).hexdigest()==digest:
-                        break
-                else:
-                    raise ApiError(404,'NOT_FOUND')
-            h.reply(200,data,'application/octet-stream')
-            self.metrics.add('bramble_daemon_peer_egress_bytes_total',len(data),node=self.id)
-            return
+            return self.serve(h, p)
+        if p == ['healthz']:
+            return h.reply(200, {'node': self.id, 'ready': True})
+        body = h.json_body() if h.command in ('POST', 'PUT') else {}
+        kind = 'application/json'
         with self.lock:
-            self.purge_expired()
-            if p==['healthz']:
-                return h.reply(200,{'node':self.id,'ready':True})
-            if p==['metrics']:
-                for kind,path in [('published',self.pub),('staging',self.staging)]:
-                    self.metrics.set('bramble_daemon_cache_bytes','gauge',size_under(path),node=self.id,kind=kind)
-                self.metrics.set('bramble_daemon_leases','gauge',len(self.state['leases']),node=self.id)
-                for root in self.releases:
-                    info=self.release_info(root)
-                    for state in ('total','verified'):
-                        self.metrics.set('bramble_daemon_release_chunks','gauge',info[state+'_chunks'],node=self.id,root=root,state=state)
-                for peer,t in self.blacklist.items():
-                    self.metrics.set('bramble_daemon_peer_blacklisted','gauge',int(t>time.monotonic()),node=self.id,peer=peer)
-                return h.reply(200,self.metrics.render(),'text/plain; version=0.0.4')
-            if p[:2]==['v1','releases'] and verb=='GET':
-                if len(p)==2:
-                    return h.reply(200,{'node':self.id,'releases':[self.release_info(r) for r in self.releases]})
-                require(len(p)==3 and valid(DIGEST,p[2]))
-                return h.reply(200,self.release_info(p[2]))
-            if p[:2]==['v1','versions'] and len(p)==4:
-                model,version=p[2:]; require(valid(MODEL,model) and valid(VERSION,version))
-                root=self.state['version'].get(model+'/'+version); require(root,404,'NOT_FOUND')
-                e=self.releases.get(root,{})
-                ready=e.get('state')=='published'
-                return h.reply(200,{'model':model,'version':version,'root':root,'state':'ready' if ready else 'downloading',
-                                    'path':str(self.pub/root) if ready else None})
-            if p[:2]==['v1','models'] and p[3:]==['active']:
-                model=p[2]; root=self.state['active'].get(model); require(root in self.releases,404,'NOT_FOUND')
-                version=self.state['activation'].get(model,{}).get('version') or self.releases[root]['manifest']['version']
-                return h.reply(200,{'model':model,'version':version,'root':root,'path':str(self.pub/root),
-                                    'previous_root':self.state['previous'].get(model)})
-            if p[:2] in (['v1','leases'],['v1','pins']):
-                return self.lease(h,p)
-        raise ApiError(404,'NOT_FOUND')
-
-    def lease(self,h,p):
-        leases=self.state['leases']; pin=p[1]=='pins'
-        if h.command=='GET' and len(p)==2 and not pin:
-            return h.reply(200,{'leases':[{'lease_id':k,'root':l['root'],'holder':l['holder'],
-                              'expires_in_ms':None if l['expires'] is None else max(1,int((l['expires']-time.time())*1000))}
-                             for k,l in leases.items()]})
-        if h.command=='POST' and len(p)==2:
-            b=h.json_body(); holder=b.get('holder'); require(isinstance(holder,str) and holder)
-            if pin:
-                root=self.state['version'].get(b['model']+'/'+b['version']); lid='pin:'+holder+':'+str(root); ttl=None
+            self.cache.flush()
+            self.cache.expire()
+            if p == ['metrics']:
+                status, answer, kind = 200, self.render(), 'text/plain; version=0.0.4'
+            elif p[:2] in (['v1', 'leases'], ['v1', 'pins']):
+                status, answer = self.protection(h.command, p[1], p[2:], body)
             else:
-                root=b.get('root'); ttl=b.get('ttl_ms'); require(type(ttl) is int and 5000<=ttl<=600000 and valid(DIGEST,root))
-                lid=uuid.uuid4().hex
-            require(self.releases.get(root,{}).get('state')=='published',404,'NOT_FOUND')
-            leases[lid]={'root':root,'holder':holder,'ttl':ttl,'expires':None if pin else time.time()+ttl/1000}
-            self.state['lru'][root]=time.time_ns(); self.save()
-            return h.reply(201,{'model':b['model'],'version':b['version'],'holder':holder} if pin else {'root':root,'lease_id':lid,'expires_in_ms':ttl})
-        if h.command=='PUT' and len(p)==3 and not pin:
-            l=leases.get(p[2]); require(l and l['ttl'] is not None,404,'NOT_FOUND')
-            l['expires']=time.time()+l['ttl']/1000; self.save()
-            return h.reply(200,{'root':l['root'],'lease_id':p[2],'expires_in_ms':l['ttl']})
-        if h.command=='DELETE' and len(p)==3:
-            ids=[k for k,l in leases.items() if (pin and l['ttl'] is None and l['holder']==p[2]) or (not pin and k==p[2])]
-            require(ids,404,'NOT_FOUND')
-            for k in ids:
-                del leases[k]
-            self.save(); return h.reply(204)
-        raise ApiError(404,'NOT_FOUND')
+                require(h.command == 'GET', 404, 'NOT_FOUND')
+                status, answer = 200, self.lookup(p)
+        h.reply(status, answer, kind)
+
+    def serve(self, h, p):
+        """The peer API. Only bytes that match their digest leave the node."""
+        require(h.command == 'GET' and len(p) == 3 and p[:2] == ['v1', 'chunks'], 404, 'NOT_FOUND')
+        require(valid(DIGEST, p[2]))
+        data = self.cache.read(p[2])
+        require(data is not None, 404, 'NOT_FOUND')
+        h.reply(200, data, 'application/octet-stream')
+        self.metrics.add('bramble_daemon_peer_egress_bytes_total', len(data), node=self.id)
+
+    def lookup(self, p):
+        state, releases = self.cache.state, self.cache.releases
+        if p == ['v1', 'releases']:
+            return {'node': self.id, 'releases': [self.describe(root) for root in releases]}
+        if len(p) == 3 and p[:2] == ['v1', 'releases']:
+            require(valid(DIGEST, p[2]))
+            require(p[2] in releases, 404, 'NOT_FOUND')
+            return self.describe(p[2])
+        if len(p) == 4 and p[:2] == ['v1', 'versions']:
+            model, version = p[2:]
+            require(valid(MODEL, model) and valid(VERSION, version))
+            root = state['version'].get(model + '/' + version)
+            require(root, 404, 'NOT_FOUND')
+            ready = self.cache.is_published(root)
+            return {'model': model, 'version': version, 'root': root, 'state': 'ready' if ready else 'downloading',
+                    'path': str(self.cache.path(root)) if ready else None}
+        if len(p) == 4 and p[:2] == ['v1', 'models'] and p[3] == 'active':
+            model = p[2]
+            root = state['active'].get(model)
+            require(self.cache.is_published(root), 404, 'NOT_FOUND')
+            # The manifest has the labels of the first seal. The activation has those of the rollout.
+            version = state['activation'].get(model, {}).get('version') or releases[root].manifest['version']
+            return {'model': model, 'version': version, 'root': root, 'path': str(self.cache.path(root)),
+                    'previous_root': state['previous'].get(model)}
+        raise ApiError(404, 'NOT_FOUND')
+
+    def describe(self, root):
+        release, manifest = self.cache.releases[root], self.cache.releases[root].manifest
+        return {'root': root, 'model': manifest['model'], 'version': manifest['version'], 'state': release.state,
+                'blocked_reason': 'NO_SPACE' if release.state == 'blocked' else None, 'bytes_on_disk': release.bytes,
+                'total_chunks': sum(len(places) for places in release.places.values()),
+                'verified_chunks': sum(len(release.places[digest]) for digest in release.verified),
+                'path': str(self.cache.path(root)) if release.state == 'published' else None,
+                'leases': sum(lease['root'] == root for lease in self.cache.state['leases'].values())}
+
+    def protection(self, verb, kind, rest, body):
+        """Leases, which expire, and legacy pins, which do not. Both protect a release."""
+        leases, pin = self.cache.state['leases'], kind == 'pins'
+        if verb == 'GET' and not rest and not pin:
+            now = time.time()
+            return 200, {'leases': [
+                {'lease_id': ident, 'root': lease['root'], 'holder': lease['holder'],
+                 'expires_in_ms': None if lease['expires'] is None else max(1, int((lease['expires'] - now) * 1000))}
+                for ident, lease in leases.items()]}
+        if verb == 'POST' and not rest:
+            holder = body.get('holder')
+            require(isinstance(holder, str) and holder)
+            if pin:
+                root, ttl = self.cache.state['version'].get(f"{body['model']}/{body['version']}"), None
+            else:
+                root, ttl = body.get('root'), body.get('ttl_ms')
+                require(type(ttl) is int and 5000 <= ttl <= 600000 and valid(DIGEST, root))
+            require(self.cache.is_published(root), 404, 'NOT_FOUND')
+            ident = self.cache.grant(root, holder, ttl)
+            if pin:
+                return 201, {'model': body['model'], 'version': body['version'], 'holder': holder}
+            return 201, {'root': root, 'lease_id': ident, 'expires_in_ms': ttl}
+        if verb == 'PUT' and len(rest) == 1 and not pin:
+            lease = leases.get(rest[0])
+            require(lease and lease['ttl'] is not None, 404, 'NOT_FOUND')
+            self.cache.renew(lease)
+            return 200, {'root': lease['root'], 'lease_id': rest[0], 'expires_in_ms': lease['ttl']}
+        if verb == 'DELETE' and len(rest) == 1:
+            if pin:
+                idents = [ident for ident, lease in leases.items() if lease['ttl'] is None and lease['holder'] == rest[0]]
+            else:
+                idents = [ident for ident in leases if ident == rest[0]]
+            require(idents, 404, 'NOT_FOUND')
+            self.cache.revoke(idents)
+            return 204, None
+        raise ApiError(404, 'NOT_FOUND')
+
+    def render(self):
+        """The counters, and gauges that show the state of this moment."""
+        cache, gauges = self.cache, Metrics()
+
+        def gauge(name, value, **labels):
+            gauges.set('bramble_daemon_' + name, 'gauge', value, node=self.id, **labels)
+        for name in ('peer_blacklisted', 'release_chunks'):
+            gauges.declare('bramble_daemon_' + name, 'gauge')
+        gauge('cache_capacity_bytes', cache.capacity)
+        gauge('cache_bytes', size_under(cache.published), kind='published')
+        gauge('cache_bytes', size_under(cache.staging), kind='staging')
+        gauge('leases', len(cache.state['leases']))
+        for root in cache.releases:
+            release = self.describe(root)
+            gauge('release_chunks', release['total_chunks'], root=root, state='total')
+            gauge('release_chunks', release['verified_chunks'], root=root, state='verified')
+        now = time.time()
+        for peer, until in cache.state['quarantine'].items():
+            gauge('peer_blacklisted', int(until > now), peer=peer)
+        return self.metrics.render() + gauges.render()

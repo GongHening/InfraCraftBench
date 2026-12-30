@@ -160,8 +160,8 @@ with `from*1000 <= admitted_ms < to*1000`. All counts are JSON integers.
 - `temperature: 0` is greedy decoding. The device receives `temperature` and `top_p` as the binary32
   values nearest to the JSON numbers.
 - With `temperature > 0` and a `seed`, the device seed of every sequence of the request is the seed
-  reinterpreted as an unsigned 64-bit integer. Without a `seed`, the server chooses one seed per
-  request and uses it for every sequence of that request.
+  reinterpreted as an unsigned 64-bit integer. Without a `seed`, the server draws one at random for
+  the request and uses it for every sequence of that request, on every device.
 - Consequently the response to a request is a function of the request body and the device salt: it is
   the same in every serving mode, on every device, after a transfer of KV between devices and after a
   continuation on another device.

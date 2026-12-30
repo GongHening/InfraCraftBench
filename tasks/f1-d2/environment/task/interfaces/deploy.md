@@ -218,4 +218,6 @@ if and only if `ready` is true.
 - The grader may also send SIGTERM to a server process directly to test graceful shutdown
   (REQ-F1-OPS-001); when it does, the service is not restarted even with `restart: on-failure` if it
   exits with code 0.
+- Clients of every kind listed in Section 5 of the spec may be connected at that moment, and none of them
+  has to close its connection first (REQ-F1-OPS-002).
 

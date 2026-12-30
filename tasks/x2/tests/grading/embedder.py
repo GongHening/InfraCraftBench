@@ -1,8 +1,8 @@
 """Reference embeddings and exact nearest neighbors (embedding.md sections 5-7).
 
 The pure-Python reference ``oracle/hng.py`` is a byte-identical copy of the participant's immutable
-``hng/python/hng.py``. An evaluator-built ``libhng.so`` (facility --hng-lib, pinned by the runtime
-lock) is used for bulk work only after it reproduces the reference on golden and random inputs.
+``hng/python/hng.py``. An evaluator-built ``libhng.so`` is used for bulk work only after it
+reproduces the reference on golden and random inputs.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import operator
 import random
 import struct
 
-from common import HERE, Incomplete, InfraError
+from common import HERE, InfraError
 
 _spec = importlib.util.spec_from_file_location("x2_hng_reference", HERE / "oracle" / "hng.py")
 hng = importlib.util.module_from_spec(_spec)
@@ -76,7 +76,7 @@ class Universe:
     """Every chunk of every version of one tenant (removed ones included), in ranking-key order of
     (collection, chunk_id), with its embedding under one model."""
 
-    def __init__(self, embedder, model, versions, allow_python=True):
+    def __init__(self, embedder, model, versions):
         self.embedder, self.model = embedder, model
         entries = []
         for version in versions:
@@ -84,10 +84,7 @@ class Universe:
                 chunk_id = "%s~%d~%d" % (version.doc_id, version.version, ordinal)
                 entries.append(((version.collection.encode(), chunk_id.encode()), version, ordinal))
         entries.sort(key=lambda e: e[0])
-        if embedder.lib is None and not allow_python and len(entries) > 200_000:
-            raise Incomplete("bulk exact neighbors over %d chunks need the hng_lib facility" % len(entries))
         self.keys = [(e[0][0].decode(), e[0][1].decode()) for e in entries]
-        self.owner = [(e[1], e[2]) for e in entries]
         self.index = {key: i for i, key in enumerate(self.keys)}
         self.by_version = {}
         matrix = bytearray(256 * len(entries))

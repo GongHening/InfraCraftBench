@@ -238,11 +238,15 @@ class Device:
         faults = self.rpc('ListFaults', {'include_ended': True})['fault']
         return next((f for f in faults if f['id'] == fault['id']), {})
 
-    def total_charged(self):
-        offset,total=0,0
+    def tags(self):
+        """The accounting of every tag that the device has seen."""
+        offset=0
         while True:
             page=self.rpc('ListTagStats',{'first_tag_id':offset,'limit':10000})
-            total+=sum(int(tag['device_ns']) for tag in page['tag'])
+            yield from page['tag']
             offset=int(page['next_tag_id'])
             if offset>=int(page['tags_total']):
-                return total
+                return
+
+    def total_charged(self):
+        return sum(int(tag['device_ns']) for tag in self.tags())

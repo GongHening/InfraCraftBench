@@ -202,7 +202,7 @@ class SingleHostGrader(Grader):
             time.sleep(.2)
 
     def run_test(self, test):
-        self.device_time_scale = 0.05 if test["suite"] == "slo" else 1.0
+        self.device_time_scale = self.hidden["calibration"]["slo_time_scale"] if test["suite"] == "slo" else 1.0
         return super().run_test(test)
 
     def case_seeds(self, test):
@@ -325,7 +325,7 @@ class SingleHostGrader(Grader):
                 stages["deploy"] = "ok" if self.deployed else "failed"
         except (Exception, KeyboardInterrupt, SystemExit) as exc:  # noqa: BLE001
             unrun = results.INCONCLUSIVE, f"not run: {type(exc).__name__}: {exc}"
-            (self.out / "traceback.txt").write_text(traceback.format_exc())
+            (self.out / "traceback.txt").write_text(traceback.format_exc(), errors="backslashreplace")
         recorded = {record["id"] for record in records}
         records.extend(self._unrun(test, *unrun) for test in tests if test["id"] not in recorded)
         self.checkpoint(records)

@@ -987,7 +987,7 @@ func (fakeCluster) Write(cmd []byte, done func(replica.Outcome)) {
 }
 
 // TestReplicatedTaskKeepsItsPath: with a cluster the log is not waited for in the server (the cluster answers
-// when the write is applied), and the write budget is used as before.
+// when the write is applied), and a write holds its share of the write budget until it is answered.
 func TestReplicatedTaskKeepsItsPath(t *testing.T) {
 	ts := startServer(t, func(cfg *Config) { cfg.Cluster = fakeCluster{} })
 	if ts.dur != nil {
@@ -1004,7 +1004,7 @@ func TestReplicatedTaskKeepsItsPath(t *testing.T) {
 	eventually(t, "the budget is returned", func() bool { return ts.budgetFree() == maxWriteBytes })
 }
 
-// TestBacklogBoundByTask: a replicated task keeps the bound of REQ-F1-RES-003 as it was, 16 MiB; a crash-recovery
+// TestBacklogBoundByTask: a replicated task uses the whole bound of REQ-F1-RES-003, 16 MiB; a crash-recovery
 // task, which keeps a private copy of what it holds, stops reading earlier.
 func TestBacklogBoundByTask(t *testing.T) {
 	d3 := startServer(t)

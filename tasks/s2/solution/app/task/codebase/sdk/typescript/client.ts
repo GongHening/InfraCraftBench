@@ -10,7 +10,7 @@ export type Config = {base_url: string; billing_url?: string; api_key: string; m
 type Args = Record<string, any>;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function classify(status: number): string {
-  const codes: Record<number, string> = {401:'authentication',403:'permission',404:'not_found',409:'conflict',
+  const codes: Record<number, string> = {401:'authentication',403:'permission',404:'not_found',408:'timeout',409:'conflict',
     413:'payload_too_large',429:'rate_limited',503:'overloaded'};
   return codes[status] || (status >= 500 ? 'internal' : 'invalid_request');
 }

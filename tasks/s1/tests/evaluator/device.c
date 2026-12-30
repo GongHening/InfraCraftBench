@@ -81,8 +81,10 @@ static struct event begin(int fd, uint32_t op) {
             uint64_t number = strtoull(name, &suffix, 10);
             if (suffix != name && !strcmp(suffix, ".log")) e.wal = number;
         }
+        /* One octal digit: reads are slow with bit 0, writes with bit 1, flushes with bit 2. */
         uint8_t mode = 0;
-        if (syscall(SYS_pread64, control, &mode, 1, 0) == 1 && mode == '1')
+        if (syscall(SYS_pread64, control, &mode, 1, 0) == 1 && mode >= '0' && mode <= '7'
+                && (((mode - '0') >> op) & 1))
             e.delay_ms = op == 2 ? 250 : 80;
         e.start = now();
         if (e.delay_ms) {

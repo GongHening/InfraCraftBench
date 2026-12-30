@@ -123,14 +123,16 @@ Control and billing receive `listen` (host:port on 8300 and 8400 respectively),
 `admin_token`, `internal_token` and `shared_capacity_blocks`. Control also receives
 `block_tokens` (16) and a `bootstrap` object whose `tenants` array uses the fields in §3.
 Billing receives `plans`, an object keyed by decimal tenant ID with `prices_nano`
-objects as values. Use the supplied inventory. The single-host fixture has three
-tenants with 32 quota blocks each and 32 shared blocks. Preserve tenant IDs exactly.
+objects as values. Use the supplied inventory. The single-host fixture starts with three
+tenants with 32 quota blocks each and has 32 shared blocks. `bootstrap`, `plans` and
+`LF_CACHE_QUOTAS` describe the tenants at the start; the admin API changes them while the
+services run. Preserve tenant IDs exactly.
 Gateways are named `c1`, `c2`, `c3` and engines `d1`, `d2`, `d3`.
 
 Each gateway receives `listen` (port 8080), `replica`, `data_dir` (`/state`),
 `model`, `control_url`, `billing_url`, `internal_token` and `engines` (an array
 of objects with `node` and `url`). Use the URLs as supplied. They include the
-dispatch proxies in §7 and can route control traffic through a relay.
+dispatch proxies in §7 and route billing and control traffic through the relays below.
 
 | Engine variable | Value or meaning |
 | --- | --- |
@@ -138,13 +140,13 @@ dispatch proxies in §7 and can route control traffic through a relay.
 | `LF_ENGINE_LISTEN` | Listen address, `0.0.0.0:8100` |
 | `LF_DEVICE_SOCKET` | SimAccel socket, `/device/sim.sock` |
 | `LF_MODEL_PATH` | Model path, `/data/weights/sim-7b-v1` |
-| `LF_CACHE_QUOTAS` | JSON object mapping decimal tenant IDs to integer block quotas |
+| `LF_CACHE_QUOTAS` | JSON object mapping decimal tenant IDs to integer block quotas at the start |
 | `LF_CACHE_RESERVE` | Reserved blocks, 64 |
 | `LF_SHARED_CAPACITY_BLOCKS` | Shared block capacity, 32 |
 | `LF_CONTROL_URL` | Base URL of the control service |
 | `LF_INTERNAL_TOKEN` | Token for internal requests |
 | `LF_MAX_RUNNING` | Concurrent execution limit, 4 |
-| `LF_QUEUE_LIMIT` | Queue limit, 12 |
+| `LF_QUEUE_LIMIT` | Queue limit, 12. How tenants share the queue is up to you within REQ-S14-EVC-005 |
 
 Read these settings at startup. The values above describe this profile. Do not
 derive configuration from host names, hard-code tenant IDs or bypass relays.
@@ -159,11 +161,16 @@ The deployment is ready once every readiness path succeeds, within 180 s of the 
 | Control | 8300 | `/healthz` | `/metrics` |
 | Billing | 8400 | `/healthz` | `/metrics` |
 
-The `control_url` of `c3` points to a relay in front of the control service. The relay supports
-`GET` only. It forwards the path with its query and the `X-LF-Internal-Token` header, and returns
-the status, `Content-Type` and complete body of the response. Other request headers, request bodies
-and other response headers are not forwarded. While the connection is interrupted (spec §5.9) it
-answers 503 to every call. All gateway calls to the control service must work within these limits.
+The `control_url` of `c3` points to a relay in front of the control service, the `billing_url` of
+every gateway to a relay in front of the billing service. Both forward the path with its query and
+the request headers, except those that belong to one connection, and return the status,
+`Content-Type` and complete body of the response, but no other response header. They close the
+connection after each response. The control relay supports `GET` only. The billing relay supports
+`GET` and `POST` with a request body. All gateway calls must work within these limits.
+
+While the connection to the control service is interrupted (spec §5.9), its relay answers 503 to every
+call. In spec §5.14 the billing relay first forwards every call but closes the connection without an
+answer, and then answers 503 to every call without forwarding it.
 
 Containers have a read-only root file system and no access outside the grading network. Control,
 billing and gateways may write below `/state`, which is kept across a restart, and every role may

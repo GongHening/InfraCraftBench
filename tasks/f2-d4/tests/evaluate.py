@@ -176,6 +176,7 @@ def main():
         package, params = materialize(args)
         submission = args.submission if args.submission else reference(args, params)
         fmt = lambda values: ",".join(map(str, values))
+        # This watchdog covers the grader process. The 3 GiB server cap is sampled per node in cluster.py.
         run_args = argparse.Namespace(task=package, submission=submission, out=args.out / "native",
             suites=None, tests=",".join(sorted(selected)) if selected else args.bootstrap,
             selected_seeds=selected, quick=False, sut_cpus=fmt(cpus[:8]),

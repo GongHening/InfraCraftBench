@@ -1,10 +1,10 @@
 """Offline tests of the F1-D3 suites: a compliant server passes and each violation fails. No containers."""
 from contextlib import contextmanager, suppress
+import importlib
 import json
 from pathlib import Path
 import queue
 import socket
-import sys
 from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
@@ -15,16 +15,21 @@ import yaml
 from cbtools import kvp
 from native_grader.context import Inconclusive, TestContext, TestFailure
 
-TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS / "package/tests/suites"))
-import _b_helpers  # noqa: E402
-import b_faults  # noqa: E402
-import b_operations  # noqa: E402
-import b_performance  # noqa: E402
-import contract  # noqa: E402
-import crash  # noqa: E402
-
-SCHEMA = kvp.Schema.load(TESTS / "package/tests/kvp.json")
+from kv_stub import SCHEMA, TESTS
+import _b_helpers
+import _key_history
+import _probe
+import b_faults
+import b_operations
+import b_performance
+import contract
+import crash
+import d2_capacity
+import d2_expiry
+import d2_shutdown
+import recovery
+import snapshots
+import stalled_fsync
 
 
 class Reply:
@@ -87,7 +92,7 @@ class Server:
     """The parts of TestContext that the suites use, over one in-memory server."""
 
     check, fail, note, wait_until = (getattr(TestContext, name) for name in ("check", "fail", "note", "wait_until"))
-    seed, run_index, quick, rebind = 7, 0, False, None
+    seed, quick, rebind = 7, False, None
 
     def __init__(self, names=("kv",), **behavior):
         self.rows, self.notes, self.log, self.exits = {}, {}, {name: "" for name in names}, []
@@ -114,7 +119,7 @@ class Server:
             self.armed.append((body["when"], body["op"]))
         if path == "/flip":
             self.recent.append(body["recent_bytes"])
-        return {"fsyncs": self.fsyncs, "armed_hit": True, "flipped": [{}]}
+        return {"writes": 0, "fsyncs": self.fsyncs, "armed_hit": True, "flipped": [{}]}
 
     def services(self):
         return [(SimpleNamespace(name="n1"), {"name": name, "state": "running" if self.stays else "exited"})
@@ -145,6 +150,7 @@ class Server:
 
     def redeploy(self, **_):
         self.rows.clear()
+        self.ready, self.exits = True, []
 
 
 EVENT = {"event": "corruption_detected", "file": "wal/1.log", "offset": 4096}
@@ -168,7 +174,7 @@ class SuiteTest(unittest.TestCase):
             check(*args)
 
     def test_scan_cursor_after_restart(self):
-        with patch("time.sleep"), patch.object(crash, "_snapshot_200", return_value=(200, {})):
+        with patch("time.sleep"), patch.object(crash, "post_snapshot", return_value=(200, {})):
             def run(**behavior):
                 server = Server(**behavior)
                 get = Connection.get
@@ -186,10 +192,11 @@ class SuiteTest(unittest.TestCase):
             self.fails("SEM-010: the pages",
                        lambda: run(on_restart=lambda s: s.rows.pop(s.key("snap/449"))))
 
-    def test_corruption_reads_every_service_and_both_places(self):
+    @patch.object(crash, "quiet_volume")
+    def test_corruption_reads_every_service_and_every_place(self, _):
         server = Server()
         crash.corruption(server)
-        self.assertEqual(server.recent, [4096, 0])
+        self.assertEqual(server.recent, [4096, 0, 16384])
         for name in ("front", "store"):
             crash.corruption(Server(("front", "store"), on_restart=lambda s, n=name: refuse(s, name=n)))
         self.fails("without a corruption_detected event", crash.corruption,
@@ -216,7 +223,7 @@ class SuiteTest(unittest.TestCase):
                 server.rows[key] = (3, server.rows[key][1])
         self.fails("before rename #1 of a snapshot", crash.snapshot_crash, Server(on_restart=lose))
 
-    def test_snapshot_crash_of_the_second_author_cuts_every_point(self):
+    def test_snapshot_crash_with_writes_in_flight_cuts_every_point(self):
         class Ledger:
             writes = 0
             key = staticmethod(lambda i: b"k%d" % i)
@@ -224,7 +231,7 @@ class SuiteTest(unittest.TestCase):
         counts = []
         server = Server()
         with patch.multiple(b_faults, seeded_ledger=lambda *a, **k: Ledger(), crash=lambda ctx, mode: None,
-                            recover=lambda ctx: None, save=lambda *a: None, server_kw=lambda ctx: {},
+                            recover=lambda ctx: None, save=lambda *a: None,
                             snapshot=lambda ctx, n, name: counts.append((n, name))):
             server.admin = lambda *a, **k: (200, {}, {})
             b_faults.crash_during_snapshot(server)
@@ -266,7 +273,7 @@ class SuiteTest(unittest.TestCase):
             self.fails("answered OVERLOADED", run, "OVERLOADED")
 
     def test_fsync_histogram_counts_the_writes(self):
-        with patch.object(crash, "_snapshot_200", side_effect=StopIteration):  # the rest of the test is not run
+        with patch.object(crash, "post_snapshot", side_effect=StopIteration):  # the rest of the test is not run
             for behavior in ({"fsyncs_per_put": 1, "observed_per_put": 1}, {}):  # {}: O_DSYNC, no fsync at all
                 with self.assertRaises(StopIteration):
                     crash.snapshot_endpoint(Server(**behavior))
@@ -296,7 +303,8 @@ def _clock():
 
 class WireServer:
     """Serves HELLO, PING, GET and PUT. "blocking" stops reading while a response does not fit, "ahead" executes
-    PUTs at once and stops at 16 MiB of requests without a response, "greedy" queues every request it can read."""
+    PUTs at once and stops at 16 MiB of requests without a response, "greedy" queues every request it can read.
+    "in place" is "blocking", but a PUT overwrites the memory from which a response to a GET may still be sent."""
 
     def __init__(self, kind, greets=True):
         self.kind, self.greets, self.rows = kind, greets, {}
@@ -317,9 +325,12 @@ class WireServer:
 
     def execute(self, name, fields):
         if name == "PUT":
-            version = self.rows.get(fields["Key"], (0, b""))[0] + 1
-            self.rows[fields["Key"]] = version, fields["Value"]
-            return "OK", {"Version": version}
+            version, memory = self.rows.get(fields["Key"], (0, None))
+            if memory is None or self.kind != "in place":
+                memory = bytearray(len(fields["Value"]))
+            memory[:] = fields["Value"]
+            self.rows[fields["Key"]] = version + 1, memory
+            return "OK", {"Version": version + 1}
         if name == "GET":
             version, value = self.rows.get(fields["Key"], (0, b""))
             return ("OK", {"Version": version, "Value": value}) if version else ("NOT_FOUND", None)
@@ -332,7 +343,14 @@ class WireServer:
         work, backlog, room = queue.Queue(), [0], threading.Condition()
 
         def answer(name, request_id, fields, result, size):
-            sock.sendall(SCHEMA.response(name, request_id, *(result or self.execute(name, fields))))
+            status, values = result or self.execute(name, fields)
+            frame = SCHEMA.response(name, request_id, status, values)
+            if self.kind == "in place" and name == "GET" and status == "OK":
+                value = values["Value"]                 # the end of the frame
+                sock.sendall(frame[:len(frame) - len(value)])
+                sock.sendall(value)                     # reads the memory of the store for as long as it sends
+            else:
+                sock.sendall(frame)
             with room:
                 backlog[0] -= size
                 room.notify()
@@ -342,7 +360,7 @@ class WireServer:
                 while True:
                     answer(*work.get())
 
-        if self.kind != "blocking":
+        if self.kind in ("ahead", "greedy"):
             threading.Thread(target=write, daemon=True).start()
         buffer = bytearray()
         with sock, suppress(OSError):
@@ -357,7 +375,7 @@ class WireServer:
                     item = (message["name"], frame.request_id, fields,
                             self.execute("PUT", fields) if ahead else None, size)
                     backlog[0] += size
-                    if self.kind == "blocking":
+                    if self.kind in ("blocking", "in place"):
                         answer(*item)
                         continue
                     work.put(item)
@@ -367,11 +385,13 @@ class WireServer:
 
 class ReadingStopsTest(unittest.TestCase):
     def held(self, kind):
+        keys, value = [b"big%02d" % i for i in range(contract.GETS)], bytes(range(256)) * 4096
         with WireServer(kind) as server:
+            server.rows.update((key, (1, bytearray(value))) for key in keys)
             ctx = Server(schema=SCHEMA, server_node=lambda: None,
                          connect=lambda timeout=10: kvp.connect(SCHEMA, server.address, timeout=timeout))
-            with patch.object(contract, "_on_node", lambda *_: Path("/proc/net/tcp").read_text()):
-                contract.reading_stops(ctx)
+            with patch.object(contract, "on_node", lambda *_: Path("/proc/net/tcp").read_text()):
+                contract.reading_stops(ctx, keys, value)
         return ctx.notes["reading_stops"]
 
     def test_server_that_stops_reading_passes(self):
@@ -382,6 +402,10 @@ class ReadingStopsTest(unittest.TestCase):
         with self.assertRaisesRegex(TestFailure, "had not processed"):
             self.held("greedy")
 
+    def test_server_that_changes_a_value_while_sending_it_fails(self):
+        with self.assertRaisesRegex(TestFailure, "GET 20.. returned version 1 with bytes that are not the value"):
+            self.held("in place")
+
 
 def socket_table(listening, connected=(7071,)):
     """/proc/net/tcp of a node with listeners on its loopback address and connections from other local ports."""
@@ -391,6 +415,41 @@ def socket_table(listening, connected=(7071,)):
 
 
 class ContractTest(unittest.TestCase):
+    def test_checks_use_the_numbers_of_the_contract(self):
+        numbers = yaml.safe_load((TESTS / "package/hidden/contract_constants.yaml").read_text())
+        semantics, resources, robustness, durability, operations = (
+            numbers[name] for name in ("semantics", "resources", "robustness", "durability", "operations"))
+        for used, stated in (
+            (1000 * _key_history.EARLY_S, semantics["ttl_early_tolerance_ms"]),
+            (1000 * _key_history.LATE_S, semantics["ttl_late_tolerance_ms"]),
+            (1000 * d2_expiry.RETAINED_S, semantics["tombstone_min_retention_ms"]),
+            (d2_expiry.KEYS, robustness["expiring_keys"]),
+            (d2_expiry.SETS * d2_expiry.KEYS, robustness["scanned_tombstones"]),
+            (d2_expiry.STORE_S, robustness["store_expiring_keys_s"]),
+            (1000 * _probe.LIMIT_S, robustness["other_keys_ms"]),
+            (d2_capacity.CHANNELS * d2_capacity.RENEWED, resources["rewritten_keys"]),
+            (d2_capacity.ROUNDS, resources["rewrite_rounds"]),
+            (3 * d2_capacity.CYCLES * resources["rewritten_keys"], resources["rewrites_per_round"]),
+            (d2_capacity.HOUR_MS, resources["rewrite_ttl_ms"]),
+            (d2_capacity.GROWTH, resources["rss_rewrite_growth_bytes"]),
+            (snapshots.EXTRA_RSS, resources["rss_overhead_bytes"]),
+            (d2_capacity.SPACE, durability["disk_extra_bytes"]),
+            (1000 * d2_capacity.SPACE_S, durability["disk_settle_ms"]),
+            (1000 * snapshots.GONE_S, durability["failed_snapshot_gone_ms"]),
+            (1000 * snapshots.GONE_S, durability["space_return_ms"]),
+            (1000 * recovery.READY_S, durability["restart_ready_ms"]),
+            (1000 * stalled_fsync.RESPONSE_S, durability["stalled_fsync_reads_ms"]),
+            (stalled_fsync.WRITERS * stalled_fsync.IN_FLIGHT, durability["stalled_fsync_waiting_puts"]),
+            (stalled_fsync.KEYS, durability["stalled_fsync_read_keys"]),
+            (d2_shutdown.EXIT_MS, operations["sigterm_exit_ms"]),
+        ):
+            self.assertEqual(used, stated)
+        self.assertLessEqual(d2_expiry.LOADED + d2_expiry.PROBED + d2_expiry.SETS * d2_expiry.KEYS,
+                             semantics["max_keys"])
+        self.assertLessEqual(d2_shutdown.IDLE, robustness["idle_connections"])
+        self.assertLessEqual(d2_shutdown.SLOW, robustness["slowloris_connections"])
+        self.assertLess(1000 * d2_shutdown.RESUME_S, operations["sigterm_resume_reading_ms"])
+
     def verdict(self, exceed, status="OK", loader_ok=True, tool=None):
         ctx = Server(cal={"p99_E_ms": 4.5, "rate_E": 500, "rate_A": 1, "p99_A_ms": 1})
         with TemporaryDirectory() as tmp:
@@ -439,7 +498,7 @@ class ContractTest(unittest.TestCase):
         ctx = Server(pkg=root, cluster=SimpleNamespace(app_dir=root / "app", nodes=[SimpleNamespace(name="n1")]),
                      endpoints={"services": {"kv": []}})
         with patch.object(contract.ops, "deploy_contract"), patch.object(contract, "reserved_variables"), \
-                patch.object(contract, "_on_node", lambda node, *command: socket_table(open_ports)):
+                patch.object(contract, "on_node", lambda node, *command: socket_table(open_ports)):
             contract.deployment(ctx)
 
     def test_deliverables_and_reserved_ports(self):
@@ -467,7 +526,7 @@ class ContractTest(unittest.TestCase):
             if node is nodes[-1] and path == "/proc/8/environ":
                 given.update(changed)
             return "".join(f"{key}={value}\0" for key, value in given.items())
-        with patch.object(contract, "_on_node", on_node):
+        with patch.object(contract, "on_node", on_node):
             contract.reserved_variables(Server(cluster=cluster))
 
     def test_reserved_variables(self):
@@ -514,16 +573,13 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(contract.forbidden_components(TESTS.parent / "solution/app"), [])
 
     def test_plan_names_existing_functions(self):
-        plan = yaml.safe_load((TESTS / "package/tests/tests.yaml").read_text())
-        local = {"contract": contract, "crash": crash, "b_faults": b_faults}
-        for check in plan:
+        for check in yaml.safe_load((TESTS / "package/tests/tests.yaml").read_text()):
             module, function = check["entry"].split(":")
-            if module in local:
-                self.assertTrue(callable(getattr(local[module], function, None)), check["entry"])
+            self.assertTrue(callable(getattr(importlib.import_module(module), function, None)), check["entry"])
 
 
 class PairedPerformanceTest(unittest.TestCase):
-    """Exercise the two shared owners with the original D3 and shorter D4 windows."""
+    """Test write and snapshot metrics with the default windows and shorter leader windows."""
 
     def fixture(self, *, deep=False, snapshot=False):
         cal = dict(rate_A=12000, window_s=600, p99_W_ms=99.1, p99_snp_ms=23.7, w_min_ops=33900)
@@ -553,7 +609,7 @@ class PairedPerformanceTest(unittest.TestCase):
                        put_witness_key=key, put_witness_version=version)
         return ctx, summary
 
-    def test_paired_policy_preserves_all_four_owners(self):
+    def test_every_metric_has_its_check(self):
         policy = json.loads((TESTS / "performance.json").read_text())
         expected = {"001": ("a_get_p99_ns", "a_put_p99_ns"), "003": ("idle_get_p99_ns", "idle_put_p99_ns"),
                     "004": ("w_put_ops_s", "w_put_p99_ns"), "006": ("snapshot_put_p99_ns",)}
@@ -663,7 +719,7 @@ class PairedPerformanceTest(unittest.TestCase):
         self.assertEqual(replies, list(range(start, end, 6 * ns)))
         self.assertEqual(ctx.notes["snapshot_overlap"]["completed_in_window"], len(replies))
 
-    def test_snapshot_uses_measured_window_and_checks_data_after_old_speed_miss(self):
+    def test_snapshots_run_in_the_measured_window_and_data_is_checked_whatever_the_speed(self):
         for deep in (False, True):
             ctx, summary = self.fixture(snapshot=True, deep=deep)
             self.snapshot_run(ctx, summary)

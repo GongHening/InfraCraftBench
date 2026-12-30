@@ -4,7 +4,6 @@ import json
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 from driver import ADMIN, DEVICES, GATEWAYS, TENANTS
 
@@ -13,7 +12,7 @@ PHASES = {"X": "snapshot-x", "Y": "snapshot-y", "Z": "snapshot-z", "B": "snapsho
           "cold": "snapshot-private-cold", "hit": "snapshot-private-hit"}
 
 
-def run(evaluation, holds=Path("/holds"), traces=Path("/dispatch")):
+def run(evaluation, holds, traces):
     rng = random.Random(f"S14-SNP-001:{evaluation.seed}")
     a, b = rng.sample([0, 1], 2)
     gx, gy, gz = rng.sample(GATEWAYS, 3)
@@ -86,6 +85,8 @@ def run(evaluation, holds=Path("/holds"), traces=Path("/dispatch")):
         finally:
             for slot in ("X", "Y"):
                 (holds / slot).unlink(missing_ok=True)
+    if changes[-1]["patch"]["status"] == 200:
+        evaluation.tenants[a] = dict(original, **plans[2])
     return dict(prompts=prompts, rows=rows, changes=changes, tenant=TENANTS[a], plans=plans)
 
 

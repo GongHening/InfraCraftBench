@@ -3,7 +3,9 @@
 
 The controller serves HTTP/1.1 JSON on `controller:8080`. Errors are
 `{"error": CODE, "detail": TEXT}` with the status and CODE below. Unknown
-routes return 404 `not_found`. Every request is answered within 5 s.
+routes return 404 `not_found`. Every request is answered within 5 s, whatever the
+platform is doing: launching or stopping ranks, validating, recovering or
+deleting checkpoints, or waiting for a slow volume.
 
 ## Jobs
 
@@ -27,10 +29,13 @@ Job view (`GET /v1/jobs/{id}`, also the 201 body):
 "world_size" (current attempt, or target during a resize), "attempt": {"id",
 "world_size", "resume_step", "nodes", "started_unix_ms"} | null,
 "last_completed_step", "last_committed_step", "restarts", "created_unix_ms"}`.
-`attempt.nodes` holds one distinct worker id per rank, in rank order. The `id`,
-`world_size`, `resume_step` and `nodes` of an attempt never change once
-returned. When the view first shows a terminal state, the checkpoint list, the
-events and `/metrics` already show the job's final state.
+`attempt.nodes` holds one distinct worker id per rank, in rank order.
+`resume_step` is the step of the checkpoint or import that the attempt was
+launched from, null for canonical initialization. The `id`, `world_size`,
+`resume_step` and `nodes` of an attempt never change once returned. A job stays
+RUNNING while a failed attempt is replaced. When the view first shows a terminal
+state, the checkpoint list, the events and `/metrics` already show the job's
+final state.
 `GET /v1/jobs` returns `{"jobs": [view, ...]}`. Unknown id: 404 `job_not_found`.
 
 `POST /v1/jobs/{id}/cancel` returns 200 `{"accepted": true|false, "state"}`
@@ -41,7 +46,10 @@ CANCELLED within 60 s.
 
 `POST /v1/jobs/{id}/resize` with `{"world_size": W}` returns 202
 `{"accepted": true, "from": W_old, "to": W}` and performs engine.md's stop,
-a stop checkpoint at the last completed step, and a resharded restart at W.
+a stop checkpoint at the last completed step, and a resharded restart at W. It is
+accepted at any time while the job is RUNNING. If the current attempt has not
+completed a step yet, there is nothing to save: the new attempt restores the
+checkpoint that the stopped one restored.
 
 | condition | status | error |
 |---|---:|---|
@@ -74,10 +82,10 @@ of a job is submitted and the last event of a completed job is completed:
 | submitted | world_size |
 | attempt_started | world_size, resume_step (int or null), nodes |
 | attempt_failed | reason, rank (int or null) |
-| checkpoint_committed | step, world_size, transaction_id, bytes (shards + job-state + v3 parity when present) |
+| checkpoint_committed | step, world_size, transaction_id, bytes (shards + job-state + v3 parity when present); `attempt_id` and world_size are those of the manifest, also when that attempt has already ended |
 | checkpoint_rejected | step, reason (v2/v3 validation code), transaction_id (null only if the manifest yields none) |
 | resize_requested | from, to |
-| resize_completed | from, to, resumed_step |
+| resize_completed | from, to, resumed_step (the step that the new attempt restores, null for canonical initialization) |
 | import_rejected | reason |
 | completed | final_step |
 | failed / cancelled | reason |

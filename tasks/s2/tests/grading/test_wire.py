@@ -78,6 +78,49 @@ class CaptureTest(unittest.TestCase):
         self.assertFalse(workers.threads)
         self.assertFalse(workers.idle)
 
+    def test_an_outage_refuses_and_records_every_settlement(self):
+        seen = []
+
+        class Billing(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                seen.append(self.rfile.read(int(self.headers['Content-Length'])))
+                self.send_response_only(200)
+                self.end_headers()
+
+        with tempfile.TemporaryDirectory() as directory:
+            upstream = ThreadingHTTPServer(('127.0.0.1', 0), Billing)
+            listener = threading.Thread(target=upstream.serve_forever, args=(.02,), daemon=True)
+            listener.start()
+            capture = Capture(SimpleNamespace(gateway='127.0.0.1'), time.monotonic_ns(), Path(directory))
+            try:
+                port = capture.proxy('settlement', 'gw', f'127.0.0.1:{upstream.server_port}')
+
+                def deliver(body):
+                    client = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                    try:
+                        client.request('POST', '/internal/usage', body, {'X-IDD-Request-Id': 'one'})
+                        return client.getresponse().status
+                    except (OSError, http.client.HTTPException):
+                        return None
+                    finally:
+                        client.close()
+
+                capture.hold_settlement()
+                self.assertEqual([deliver(b'first'), deliver(b'second')], [None, None])
+                self.assertEqual(capture.release_settlement(), 2)
+                self.assertEqual((deliver(b'second'), seen), (200, [b'second']))
+                capture.await_idle(3)
+            finally:
+                capture.close()
+                upstream.shutdown()
+                upstream.server_close()
+                listener.join()
+            self.assertEqual([(row['status'], row.get('refused', False)) for row in capture.rows], [(0, True), (0, True), (200, False)])
+            self.assertEqual(capture.errors, [])
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux SO_TIMESTAMPNS')
     def test_nested_proxy_preserves_stream_and_audit(self):
         release = threading.Event()

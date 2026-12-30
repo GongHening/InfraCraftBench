@@ -89,13 +89,19 @@ def configured_topology(r):
          "role resource caps differ")
 
 
+def discarded(cut):
+    need(cut["target_process_exited"] and cut["post_cut"]["dirty_bytes"] == 0 and
+         cut["post_cut"]["crashes"] == cut["pre_cut"]["crashes"] + 1, "private-cache discard not observed")
+
+
 def crash_schedule(release, r):
-    crash = r["crash"]
+    crash, terminal = r["crash"], r["rollout"]["terminal_t"]
     published = {row["node"]: row["t_published"] for row in r["completions"]}
     need(len(set(crash["targets"])) == 3 and crash["power_loss"] in crash["targets"], "invalid crash targets")
     for node in crash["targets"]:
-        kill = [e for e in r["process_events"] if e["node"] == node and e["action"] == "SIGKILL"]
-        start = [e for e in r["process_events"] if e["node"] == node and e["action"] == "start"]
+        # The power loss after the rollout belongs to S9-CRS-001 alone.
+        kill = [e for e in r["process_events"] if e["node"] == node and e["action"] == "SIGKILL" and e["t"] <= terminal]
+        start = [e for e in r["process_events"] if e["node"] == node and e["action"] == "start" and e["t"] <= terminal]
         need(len(kill) == 2 and len(start) == 3 and all(k["exit_code"] == 137 for k in kill), "missing owned SIGKILLs and restarts")
         need(all(2 <= second["t"] - first["signal_t"] <= 30 for first, second in zip(kill, start[1:])), "restart outside permitted window")
     cuts = {(item["node"], item["ordinal"]): item for item in crash["cuts"]}
@@ -106,8 +112,16 @@ def crash_schedule(release, r):
         need(0.30 <= share < 0.70 if ordinal == 1 else share >= 0.70, f"{node} cut {ordinal} missed its part of the download")
         need(published.get(node) is None or observed["t"] < published[node], f"{node} cut {ordinal} came after publication")
     cut = [x["cut"] for x in crash["cuts"] if "cut" in x]
-    need(len(cut) == 1 and cut[0]["target_process_exited"] and cut[0]["post_cut"]["dirty_bytes"] == 0 and
-         cut[0]["post_cut"]["crashes"] == cut[0]["pre_cut"]["crashes"] + 1, "private-cache discard not observed")
+    need(len(cut) == 1, "not exactly one power loss during the download")
+    discarded(cut[0])
+
+
+def power_losses(release, r):
+    crash_schedule(release, r)
+    final = r["crash"].get("final_cut")
+    need(final and final["node"] == r["crash"]["power_loss"] and final["t"] >= r["rollout"]["terminal_t"],
+         "no power loss after the rollout")
+    discarded(final["cut"])
 
 
 def reseal(release, r):
@@ -128,10 +142,11 @@ def full_window(r):
 
 
 # What each check reads, and the fault it has to have survived.
-STAGES = {"S9-LDR-003": (), "S9-EGR-002": ("proxies",), "S9-HRD-001": ("proxies",), "S9-ROL-001": ("publication",),
-          "S9-INT-002": ("proxies", "publication"), "S9-CRS-001": ("proxies", "publication"), "S9-SLW-001": ("proxies",)}
+STAGES = {"S9-LDR-003": ("power loss",), "S9-EGR-002": ("proxies",), "S9-HRD-001": ("proxies",),
+          "S9-ROL-001": ("publication",), "S9-INT-002": ("proxies", "publication"),
+          "S9-CRS-001": ("power loss", "proxies", "publication"), "S9-SLW-001": ("proxies",)}
 FAULTS = {("S9-LDR-003", "skew"): reseal, ("S9-ROL-001", "skew"): reseal, ("S9-ROL-001", "origin-errors"): origin_faults,
-          ("S9-ROL-001", "crash"): crash_schedule, ("S9-CRS-001", "crash"): crash_schedule}
+          ("S9-ROL-001", "crash"): crash_schedule, ("S9-CRS-001", "crash"): power_losses}
 
 
 def judge(cid, release, r):

@@ -20,8 +20,6 @@ elif args and args[0] in ("run", "create"):
         suffix = match[1]
         role = {"control-plane": "control-plane", "worker": "x3-control", "worker2": "x3-trainer",
                 **{f"worker{n+3}": f"x3-rollout-{n}" for n in range(4)}}[suffix]
-    elif name.startswith("cbx3-sdk-live-"):
-        role = "sdk-live"
     elif name.startswith("cbx3-deploy-cli-"):
         role = "deployment-client"
     args[1:1] = ["--label", run_label, "--label", "org.infracraftbench.role=" + role]

@@ -2,10 +2,13 @@
 libraries, metrics and restart persistence. Each function takes a
 harness.SeedRun (or a BuildRun for the build) and returns evidence on PASS."""
 import errno as errno_module
+import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shutil
+import signal
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -16,8 +19,10 @@ import metrics as prom
 import nsmodel
 import workload
 from common import MiB, Violation, need, require
+from datachecks import manifest
 from harness import ARTIFACTS, run
-from helpers import Sequential, expect_err, join, link_audit, ok, verify_path, walk_tree, write_tokened
+from helpers import (Crew, Sequential, compare_with_model, confirm_stopped, expect_err, join, link_audit, ok, parallel, v2,
+                     verify_path, walk_tree, write_tokened)
 
 HERE = Path(__file__).resolve().parent
 # lattice.h: a stage buffer shorter than 128 bytes returns -EINVAL. The testees always pass a large one.
@@ -498,6 +503,146 @@ def rmdir_race(ctx):
     return {"rounds": len(outcomes)}
 
 
+# ---------------------------------------------------------------- listings of a changing directory
+
+
+LISTING_ENTRIES = 4800  # more than one page of any client call, metadata call or shard scan of the packaged code
+LISTING_RUN_S = 15.0
+
+
+class EntryLog:
+    """The entries one sequential client owns in a shared directory, before and after each of its changes."""
+
+    def __init__(self, name):
+        self.name = name
+        self.states = [frozenset()]
+        self.invoked = [-math.inf]
+        self.returned = [-math.inf]
+
+    def change(self, reply, removed=(), added=()):
+        self.states.append(self.states[-1].difference(removed).union(added))
+        self.invoked.append(reply.invoke)
+        self.returned.append(reply.ret)
+
+
+def owned_entries(payload, static, logs):
+    """Check the entries that never change. Return the entries of every changing client."""
+    owners = {log.name.encode(): k for k, log in enumerate(logs)}
+    still, owned = [], [[] for _ in logs]
+    for row in payload:
+        k = owners.get(row[0][1:].partition(b"-")[0]) if row[0][:1] in (b"!", b"~") else None
+        (still if k is None else owned[k]).append(row)
+    if still != static:
+        missing, extra = sorted(set(static) - set(still))[:3], sorted(set(still) - set(static))[:3]
+        raise Violation(f"a listing of {len(payload)} entries lacks {missing}, adds {extra} or repeats entries that never change")
+    require(len({row[0] for row in payload}) == len(payload), "a listing repeats a name")
+    return [frozenset(rows) for rows in owned]
+
+
+def listing_fault(listings, logs):
+    """Say why no single order explains all listings and changes, or return None when one exists.
+
+    A listing is (invoke, return, entries of each client). The states of a client all differ, so a listing
+    names the last change it saw of every client. An order exists exactly when the listings can be sorted so
+    that these positions never decrease and every listing finds an instant that is not before the last changes
+    it saw were invoked, not before an earlier listing, and not after the next change of any client returned.
+    """
+    positions = [{state: k for k, state in enumerate(log.states)} for log in logs]
+    seen = []
+    for invoke, ret, owned in listings:
+        for log, known, entries in zip(logs, positions, owned):
+            if entries not in known:
+                nearest = min(log.states, key=lambda state: len(state ^ entries))
+                return (f"a listing shows a mixture of states of client {log.name}: compared with the nearest state it lacks "
+                        f"{sorted(nearest - entries)[:3]} and adds {sorted(entries - nearest)[:3]}")
+        seen.append((tuple(known[entries] for known, entries in zip(positions, owned)), invoke, ret))
+    seen.sort(key=lambda row: (sum(row[0]), row[1]))
+    previous, instant = None, -math.inf
+    for vector, invoke, ret in seen:
+        if previous is not None and any(a > b for a, b in zip(previous, vector)):
+            return "two listings show the changes of two clients in opposite orders"
+        earliest = max([instant, invoke] + [log.invoked[k] for log, k in zip(logs, vector)])
+        latest = min([ret] + [log.returned[k + 1] for log, k in zip(logs, vector) if k + 1 < len(log.returned)])
+        if earliest > latest:
+            return (f"a listing of {ret - invoke:.3f} s has no instant at which its entries existed together "
+                    f"({earliest - latest:.4f} s apart)")
+        previous, instant = vector, earliest
+    return None
+
+
+def listing_isolation(ctx):
+    c = ctx.cluster
+    path = f"/listing-{ctx.seed}"
+    setup = c.testee("c", "listing-setup")
+    workload.mkdirs(setup, path)
+    setup.close()
+
+    def fill(k, clients=12):
+        t = c.testee("c", f"listing-fill{k}", rotate=0)
+        rows = []
+        for i in range(k, LISTING_ENTRIES, clients):
+            name = f"e{i:05d}"
+            rows.append((name.encode(), int(ok(t.call("create", f"{path}/{name}")).values[0]), "f"))
+        t.close()
+        return rows
+
+    static = sorted(row for rows in parallel([lambda k=k: fill(k) for k in range(12)], 600) for row in rows)
+    # Names that start with ! sort before the static entries and names that start with ~ after them.
+    logs = [EntryLog(f"w{k}") for k in range(5)]
+    done = threading.Event()
+
+    def mover(k):
+        """Rename one entry back and forth between the two ends of the listing, always to a fresh name."""
+        t, log = c.testee("c", f"listing-w{k}", rotate=k), logs[k]
+        op, kind = ("mkdir", "d") if k == 0 else ("create", "f")
+        name = f"!w{k}-00000"
+        reply = ok(t.call(op, f"{path}/{name}"))
+        entry = (name.encode(), int(reply.values[0]), kind)
+        log.change(reply, added=[entry])
+        while not done.is_set():
+            fresh = f"{'~!'[len(log.states) % 2]}w{k}-{len(log.states):05d}"
+            reply = ok(t.call("rename", f"{path}/{name}", f"{path}/{fresh}"))
+            moved = (fresh.encode(), entry[1], kind)
+            log.change(reply, removed=[entry], added=[moved])
+            name, entry = fresh, moved
+        t.close()
+
+    def creator(k):
+        """Create entries in pairs at both ends of the listing, in random order. The second implies the first."""
+        t, log, rng = c.testee("c", f"listing-w{k}", rotate=k), logs[k], ctx.rng_for(f"listing-w{k}")
+        while not done.is_set():
+            for edge in rng.sample("!~", 2):
+                name = f"{edge}w{k}-{len(log.states):05d}"
+                reply = ok(t.call("create", f"{path}/{name}"))
+                log.change(reply, added=[(name.encode(), int(reply.values[0]), "f")])
+            done.wait(rng.uniform(0.0, 0.04))
+        t.close()
+
+    def reader(k):
+        t, rng = c.testee("py" if k == 2 else "c", f"listing-r{k}", rotate=k), ctx.rng_for(f"listing-r{k}")
+        rows = []
+        end = time.monotonic() + LISTING_RUN_S
+        while time.monotonic() < end:
+            reply = ok(t.call("readdir", path), "readdir of a directory that keeps changing")
+            rows.append((reply.invoke, reply.ret, owned_entries(reply.payload(), static, logs)))
+            time.sleep(rng.uniform(0.0, 0.05))
+        t.close()
+        return rows
+
+    writers = Crew([lambda k=k: (mover if k < 3 else creator)(k) for k in range(len(logs))])
+    try:
+        listings = [row for rows in parallel([lambda k=k: reader(k) for k in range(3)], 120) for row in rows]
+    finally:
+        done.set()
+    writers.join()
+    fault = listing_fault(listings, logs)
+    require(fault is None, f"readdir is not one instant of the directory: {fault}")
+    distinct = len({tuple(owned) for _invoke, _ret, owned in listings})
+    need(distinct >= 10, f"only {distinct} different listings of a changing directory")
+    return {"entries": len(static), "listings": len(listings), "distinct": distinct,
+            "changes": sum(len(log.states) - 1 for log in logs), "slowest_s": max(ret - invoke for invoke, ret, _ in listings)}
+
+
 # ---------------------------------------------------------------- histories
 
 
@@ -588,32 +733,473 @@ def histories_kv_faults(ctx):
     return {"faults": events, **counts}
 
 
+def busiest_meta(c, seconds=2.0):
+    """The metadata server that finishes most requests in this time. A system may send all changes through one of them.
+    The counters only aim the fault, they are no evidence."""
+    def finished(pid):
+        try:
+            return prom.Scrape(c.scrape(pid)).value("lattice_meta_requests_total") or 0.0
+        except (OSError, ValueError, Violation):
+            return 0.0
+
+    before = {pid: finished(pid) for pid in c.ids("meta")}
+    time.sleep(seconds)
+    return max(before, key=lambda pid: finished(pid) - before[pid])
+
+
+DOOMED_CALLS = 24  # per client at most, because the checker takes at most history.MAX_CELL_OPS operations of a cell
+DOOMED_CYCLES = ((("rename", ["burst/from/x", "burst/to/x"]), ("rename", ["burst/to/x", "burst/from/x"])),
+                 (("mkdir", ["burst/from/y"]), ("rmdir", ["burst/from/y"])))
+
+
+class DoomedCalls:
+    """One more client in every second cell. Its first server is the one that will be killed. Until then it repeats an
+    operation over several directories and the inverse without a pause. The cell histories include these calls."""
+
+    def __init__(self, cell, victim):
+        self.cell, self.victim = cell, victim
+        rotate = cell.cluster.ids("meta").index(victim)
+        self.clients = parallel([lambda k=k: self.connect(k, rotate) for k in range(0, cell.cells, 2)])
+
+    def connect(self, k, rotate):
+        t = self.cell.cluster.testee("c", f"doomed-{self.cell.seed_label}-{k}", rotate=rotate)
+        for path in ("burst", "burst/from", "burst/to", "burst/from/x"):
+            self.call(k, t, "mkdir", [path])
+        return k, t
+
+    def call(self, k, t, op, rel, after_send=None):
+        reply = t.call(op, *[workload.absolute(self.cell.base, k, r) for r in rel], after_send=after_send)
+        with self.cell.lock:
+            self.cell.records[k].append(workload.record(reply, f"{k}:doomed", rel))
+        return reply
+
+    def interrupt(self, delay):
+        """Kill the server this long after the clients have begun. Return the time and the number of calls in flight."""
+        sent, over = threading.Semaphore(0), threading.Event()
+
+        def repeat(k, t, cycle):
+            replies = []
+            for n in range(DOOMED_CALLS):
+                replies.append(self.call(k, t, *cycle[n % 2], after_send=sent.release))
+                if over.is_set() or replies[-1].outcome == "info":
+                    break
+            return replies
+
+        crew = Crew([lambda k=k, t=t, n=n: repeat(k, t, DOOMED_CYCLES[n % 2]) for n, (k, t) in enumerate(self.clients)])
+        begun = all(sent.acquire(timeout=10) for _ in self.clients)
+        time.sleep(delay)
+        killed = time.monotonic()
+        self.cell.cluster.signal(self.victim, signal.SIGKILL)
+        over.set()
+        self.cell.cluster.kill(self.victim)  # returns when the process is gone
+        in_flight = sum(reply.invoke < killed < reply.ret for replies in crew.join() for reply in replies)
+        parallel([t.close for _k, t in self.clients])
+        need(begun and in_flight, "no multi-shard operation was in flight when the metadata server was killed")
+        return killed, in_flight
+
+
 def histories_coordinator_kill(ctx):
     c = ctx.cluster
-    victim = f"meta-{ctx.rng_for('coordinator').randrange(1, 4)}"
-    cell = workload.CellRun(c, f"/coord-{ctx.seed}", 16, f"coord{ctx.seed}")
+    rng = ctx.rng_for("coordinator")
+    # A system may send all changes through one server. Every client then waits until another one has taken over, for
+    # which the spec allows 15 s. 28 cells still reach its 1,500 successful operations. The think time keeps the history
+    # of a cell below history.MAX_CELL_OPS operations, those of the additional client included.
+    cell = workload.CellRun(c, f"/coord-{ctx.seed}", 28, f"coord{ctx.seed}")
     cell.setup()
     probe = {}
 
     def coordinator_fault():
         start = time.monotonic()
-        time.sleep(8.0)
-        c.kill(victim)
-        time.sleep(max(0.0, start + 23.0 - time.monotonic()))
+        time.sleep(4.0)
+        victim = busiest_meta(c)
+        doomed = DoomedCalls(cell, victim)
+        time.sleep(max(0.0, start + 8.0 - time.monotonic()))
+        killed, probe["in_flight"] = doomed.interrupt(rng.uniform(0.0, 0.01))
+        time.sleep(max(0.0, killed + 15.0 - time.monotonic()))
         probe["slowest"], probe["problems"] = cell.walk(client="probe")
-        time.sleep(max(0.0, start + 38.0 - time.monotonic()))
+        time.sleep(max(0.0, killed + 30.0 - time.monotonic()))
         c.launch(victim)
+        return victim
 
-    cell.run(writers=2, readers=1, duration=45, think=(0.3, 0.6), writer_mix=workload.RENAME_HEAVY,
-             side=coordinator_fault)
+    victim = cell.run(writers=2, readers=1, duration=45, think=(0.33, 0.63), writer_mix=workload.RENAME_HEAVY,
+                      side=coordinator_fault)
     c.require_ready([victim])
     cell.walk()
-    require(not probe.get("problems"), f"in-doubt operations not resolved 15 s after the kill: {probe.get('problems', [])[:5]}")
+    require(not probe["problems"], f"in-doubt operations not resolved 15 s after the kill: {probe['problems'][:5]}")
     counts = cell.counts()
     need(counts["ok"] >= 1500, f"vacuous history: only {counts['ok']} successful operations")
     verdict = history.check_cells(cell.cells_for_checker())
     require(verdict["linearizable"], f"history across coordinator crash not linearizable: {verdict}")
-    return {"victim": victim, "probe_slowest_s": probe.get("slowest"), **counts}
+    return {"victim": victim, "in_flight": probe["in_flight"], "probe_slowest_s": probe["slowest"], **counts}
+
+
+# ---------------------------------------------------------------- a metadata server that stops answering
+
+
+STALL_S = (16.0, 18.0)  # longer than lease_ms + lease_grace_ms
+STALL_AFTER_S = (0.01, 0.1)  # how long the clients repeat their calls before the stop
+STALL_CAUGHT = 6  # of twelve clients
+STALL_WATCH_S = 3.0
+STALL_SETTLE_S = 6.0
+
+
+class EntryActor:
+    """An operation and its inverse on fixed names of a directory that nobody else uses.
+
+    The model knows every reply in advance. The inverse restores the conditions of the first operation, so that a
+    delayed duplicate of the first one would succeed again and leave a visible trace.
+    """
+
+    def __init__(self, path, cycle, prepare=()):
+        self.path, self.cycle, self.prepare = path, cycle, prepare
+        self.turn = self.extra = 0
+
+    def setup(self, t):
+        workload.mkdirs(t, self.path)
+        self.seq = Sequential(t, self.path, int(ok(t.call("stat", self.path)).values[0]))
+        for op, *args in (("mkdir", "left"), ("mkdir", "right"), *self.prepare):
+            self.seq.do(op, *args)
+
+    def arm(self, t):
+        """What the client does before the call under test."""
+
+    def strike(self, t):
+        """The call under test: one request."""
+        op, *args = self.cycle[self.turn % len(self.cycle)]
+        self.turn += 1
+        self.seq.t = t
+        return self.seq.do(op, *args)
+
+    def settle(self, t):
+        """What the same client still does after its reply."""
+
+    def undo(self, t):
+        """Another client changes the same names."""
+        self.strike(t)
+
+    def others(self, t):
+        """Operations on names that no call under test uses."""
+        self.seq.t = t
+        self.extra += 1
+        for op, *args in (("create", f"left/n{self.extra}"), ("rename", f"left/n{self.extra}", f"right/n{self.extra}"),
+                          ("unlink", f"right/n{self.extra}")):
+            self.seq.do(op, *args)
+
+    def check(self, t):
+        compare_with_model(t, self.path, self.seq.state)
+
+
+def sample(label, size=64):
+    """The start of the content stream of a label. A later walk of the whole namespace recognizes such a file."""
+    return content.stream(int.from_bytes(hashlib.sha256(label.encode()).digest()[:6], "big"), 0, size)
+
+
+class FileActor:
+    """A file replaced version by version. The call under test is the write open or the close that commits."""
+
+    def __init__(self, path, tested):
+        self.path, self.file, self.tested = path, f"{path}/file", tested
+        self.version = 0
+
+    def data(self, version=None):
+        return sample(f"{self.file} {self.version if version is None else version}")
+
+    def setup(self, t):
+        workload.mkdirs(t, self.path)
+        self.undo(t)
+
+    def arm(self, t):
+        if self.tested == "close":
+            self.version += 1
+            self.fd = ok(t.call("open", self.file, "w")).values[0]
+            ok(t.call("hexwrite", self.fd, 0, self.data().hex()))
+
+    def strike(self, t):
+        if self.tested == "close":
+            return ok(t.call("close", self.fd), "close of a written file")
+        reply = ok(t.call("open", self.file, "w"), "write open of a closed file")
+        self.fd = reply.values[0]
+        return reply
+
+    def settle(self, t):
+        if self.tested == "open":
+            self.version += 1
+            ok(t.call("hexwrite", self.fd, 0, self.data().hex()))
+            ok(t.call("close", self.fd))
+
+    def undo(self, t):
+        """A complete new version. The write open needs the lease that the last writer gave up."""
+        self.version += 1
+        fd = ok(t.call("open", self.file, "w"), "write open of a closed file").values[0]
+        ok(t.call("hexwrite", fd, 0, self.data().hex()))
+        ok(t.call("close", fd))
+
+    def others(self, t):
+        ok(t.call("stat", self.file))
+
+    def check(self, t):
+        size = int(ok(t.call("stat", self.file)).values[3])
+        fd = ok(t.call("open", self.file, "r")).values[0]
+        text = ok(t.call("hexread", fd, 0, 4096)).values[0]
+        ok(t.call("close", fd))
+        held = next((k for k in range(self.version, -1, -1) if self.data(k).hex() == text), None)
+        require((size, held) == (64, self.version), f"{self.file} has {size} bytes and holds version {held} of {self.version}")
+
+
+class CloneActor:
+    """clone of a public file into a stage, and unlink of that clone."""
+
+    def __init__(self, path, stager):
+        self.path, self.source, self.stager = path, f"{path}/source", stager
+        self.ino, self.used = None, set()
+
+    def setup(self, t):
+        workload.mkdirs(t, self.path)
+        fd = ok(t.call("open", self.source, "w")).values[0]
+        ok(t.call("hexwrite", fd, 0, sample(self.source).hex()))
+        ok(t.call("close", fd))
+        # The session that owns the stage outlives every stall.
+        self.copy = ok(v2(self.stager.call("stage", self.path, "clones"))).values[0] + "/copy"
+
+    def arm(self, t):
+        """Nothing to prepare."""
+
+    def strike(self, t):
+        if self.ino is not None:
+            self.ino = None
+            return ok(t.call("unlink", self.copy), "unlink of a staged clone")
+        reply = ok(v2(t.call("clone", self.source, self.copy)), "clone to a free name")
+        self.ino = reply.payload()
+        require(self.ino not in self.used, f"clone returned inode {self.ino} again")
+        self.used.add(self.ino)
+        return reply
+
+    def settle(self, t):
+        """The strike is the whole operation."""
+
+    def undo(self, t):
+        self.strike(t)
+
+    def others(self, t):
+        ok(t.call("stat", self.source))
+
+    def check(self, t):
+        seen = t.call("stat", self.copy)
+        if self.ino is None:
+            expect_err(seen, "ENOENT", "stat of a removed clone")
+            return
+        require(ok(seen).payload() == (self.ino, "f", 1), f"clone {self.copy} is {seen.values}, expected inode {self.ino}")
+        fd = ok(t.call("open", self.copy, "r")).values[0]
+        text = ok(t.call("hexread", fd, 0, 4096)).values[0]
+        ok(t.call("close", fd))
+        require(text == sample(self.source).hex(), f"clone {self.copy} differs from its source")
+
+
+# Two directories may be on different shards, so most of these operations change several shards.
+STALL_CYCLES = (
+    ((("create", "left/x"), ("unlink", "left/x")), ()),
+    ((("mkdir", "left/d"), ("rmdir", "left/d")), ()),
+    ((("rename", "left/f", "right/f"), ("rename", "right/f", "left/f")), (("create", "left/f"),)),
+    ((("rename", "left/t", "right/t"), ("rename", "right/t", "left/t")), (("mkdir", "left/t"), ("create", "left/t/leaf"))),
+    ((("rename", "left/new", "right/old"), ("create", "left/new")), (("create", "left/new"), ("create", "right/old"))),
+    ((("link", "left/f", "right/l"), ("unlink", "right/l")), (("create", "left/f"),)),
+)
+
+
+def stall_actors(base, stager):
+    """(client kind, actor) of one round."""
+    actors = [("c", EntryActor(f"{base}/a{k}", *cycle)) for k, cycle in enumerate(STALL_CYCLES)]
+    actors += [("c", FileActor(f"{base}/a6", "open")), ("c", FileActor(f"{base}/a7", "close")),
+               ("c", CloneActor(f"{base}/a8", stager)), ("py", CloneActor(f"{base}/a9", stager)),
+               ("py", FileActor(f"{base}/a10", "open")), ("py", EntryActor(f"{base}/a11", *STALL_CYCLES[4]))]
+    return actors
+
+
+class Resident:
+    """A session that lives through every stall with an open removed file, a write lease and a populated stage."""
+
+    def __init__(self, c, base, k):
+        self.t = c.testee("py", f"stall-resident{k}", rotate=k)
+        self.removed, self.leased, self.target = f"{base}/removed{k}", f"{base}/leased{k}", f"{base}/published{k}"
+        self.token = f"stall-{k}"
+        for path in (self.removed, self.leased):
+            self.write(path, path)
+        self.reader = ok(self.t.call("open", self.removed, "r")).values[0]
+        ok(self.t.call("unlink", self.removed))
+        self.writer = ok(self.t.call("open", self.leased, "rw")).values[0]
+        self.extend(64)
+        ok(self.t.call("fsync", self.writer))
+        self.stage = ok(v2(self.t.call("stage", base, f"published{k}"))).values[0]
+        self.write(f"{self.stage}/part", self.target)
+
+    def write(self, path, label):
+        fd = ok(self.t.call("open", path, "w")).values[0]
+        ok(self.t.call("hexwrite", fd, 0, sample(label).hex()))
+        ok(self.t.call("close", fd))
+
+    def extend(self, size):
+        """Append 64 bytes to the leased file, which has this size."""
+        ok(self.t.call("hexwrite", self.writer, size, sample(self.leased, size + 64)[size:].hex()), "write with a held lease")
+
+    def check(self, other):
+        """The handles still work here, and another client still sees the lease and the stage."""
+        require(ok(self.t.call("fstat", self.reader), "fstat of a held removed file").payload()[2] == 0,
+                "a removed file has links")
+        data = ok(self.t.call("hexread", self.reader, 0, 256), "read of a held removed file").values[0]
+        require(data == sample(self.removed).hex(), "a held removed file lost its bytes")
+        expect_err(other.call("open", self.leased, "rw"), "EBUSY", "write open while the lease holder is live")
+        require(int(ok(other.call("stat", f"{self.stage}/part"), "staged file of a live session").values[3]) == 64,
+                "a staged file of a live session changed its size")
+
+    def finish(self, other):
+        """The lease still commits and the stage can still be published."""
+        self.extend(128)
+        ok(self.t.call("close", self.writer), "close of a leased file")
+        ok(self.t.call("close", self.reader))
+        ok(self.t.call("publish", self.stage, manifest([("part", 64)]), self.token), "publish of a stage kept through the stalls")
+        for path, data in ((self.leased, sample(self.leased, 192)), (f"{self.target}/part", sample(self.target))):
+            fd = ok(other.call("open", path, "r")).values[0]
+            require(ok(other.call("hexread", fd, 0, 4096)).values[0] == data.hex(), f"{path} lost bytes")
+            ok(other.call("close", fd))
+        self.t.close()
+
+
+class StallRound:
+    """One metadata server stops while calls of twelve clients are in flight there, and continues much later."""
+
+    def __init__(self, ctx, number, rotate, stager):
+        self.c, self.number, self.rotate = ctx.cluster, number, rotate
+        self.victim = self.c.ids("meta")[rotate]
+        self.rng = ctx.rng_for(f"stall-{number}")
+        self.kinds, self.actors = zip(*stall_actors(f"/stall-{ctx.seed}/r{number}", stager))
+
+    def connect(self, label, turns=None):
+        """One client per actor. Unless turns says otherwise, the first server of each is the victim."""
+        def start(k, kind):
+            t = self.c.testee(kind, f"stall-{self.number}-{label}{k}", rotate=self.rotate + (turns[k] if turns else 0))
+            ok(t.call("hello"))
+            return t
+
+        return parallel([lambda k=k, kind=kind: start(k, kind) for k, kind in enumerate(self.kinds)])
+
+    def each(self, step, clients):
+        parallel([lambda a=a, t=t: getattr(a, step)(t) for a, t in zip(self.actors, clients)])
+
+    def repeat(self, clients, over):
+        """Every client repeats its call without a pause. The one that is in flight when over is set is its last one."""
+        def work(actor, t):
+            while True:
+                actor.arm(t)
+                reply = actor.strike(t)
+                actor.settle(t)
+                if over.is_set():
+                    return reply
+
+        return Crew([lambda a=a, t=t: work(a, t) for a, t in zip(self.actors, clients)])
+
+    def stop(self):
+        """Stop the victim at a random moment. Return the clients, their last calls, how many of these the stop has
+        caught, and the time of the stop.
+
+        Clients may leave the victim on their own, so an attempt that caught too few is repeated with new clients. A
+        client that asks another server after a few milliseconds never waits long; for it, a call in flight is enough.
+        """
+        for attempt in range(12):
+            clients = self.connect(f"near{attempt}-")
+            over = threading.Event()
+            crew = self.repeat(clients, over)
+            try:
+                time.sleep(self.rng.uniform(*STALL_AFTER_S))
+                self.c.pause(self.victim)
+                signalled = time.monotonic()
+            finally:
+                over.set()
+            stopped = confirm_stopped(self.c, self.victim)
+            time.sleep(0.3)
+            caught = calls_caught(crew.results, signalled)
+            if crew.busy() >= STALL_CAUGHT or attempt >= 6 and caught >= STALL_CAUGHT:
+                return clients, crew, caught, stopped
+            self.c.resume(self.victim)
+            crew.join()
+            parallel([t.close for t in clients])
+        need(False, f"too few calls were in flight whenever {self.victim} stopped")
+
+    def run(self):
+        clients = self.connect("setup")
+        self.each("setup", clients)
+        parallel([t.close for t in clients])
+        try:
+            near, crew, caught, stopped = self.stop()
+            replies = crew.join()
+            # Every second one of the other clients also asks the stopped server first.
+            far = self.connect("far", [k % 2 * (1 + k // 2 % 2) for k in range(len(self.actors))])
+            self.each("undo", far)
+            until = max(stopped + self.rng.uniform(*STALL_S), time.monotonic() + 1.5)
+
+            def work(actor, t):
+                while time.monotonic() < until - 1.0:
+                    actor.others(t)
+                    time.sleep(0.2)
+
+            parallel([lambda a=a, t=t: work(a, t) for a, t in zip(self.actors, far)])
+            time.sleep(max(0.0, until - 0.6 - time.monotonic()))
+            # The first request of these clients waits at the stopped server when it continues.
+            watchers = [self.c.testee("c", f"stall-{self.number}-watch{k}", rotate=self.rotate) for k in range(2)]
+            time.sleep(max(0.0, until - time.monotonic()))
+        finally:
+            self.c.resume(self.victim)
+        resumed = time.monotonic()
+
+        def watch(t):
+            sweeps = 0
+            while time.monotonic() < resumed + STALL_WATCH_S:
+                for actor in self.actors:
+                    actor.check(t)
+                sweeps += 1
+            return sweeps
+
+        sweeps = parallel([lambda t=t: watch(t) for t in watchers])
+        self.each("undo", near)
+        parallel([t.close for t in [*near, *far, *watchers]])
+        return {"victim": self.victim, "caught": caught, "stall_s": resumed - stopped,
+                "slowest_s": max(reply.elapsed for reply in replies), "sweeps": sum(sweeps)}
+
+
+def calls_caught(replies, moment):
+    """How many calls were in flight at this moment. None stands for a call that still waits."""
+    return sum(reply is None or reply.invoke < moment < reply.ret for reply in replies)
+
+
+def stalled_server(ctx):
+    c = ctx.cluster
+    base = f"/stall-{ctx.seed}"
+    setup = c.testee("c", "stall-setup")
+    workload.mkdirs(setup, base)
+    setup.close()
+    residents = parallel([lambda k=k: Resident(c, base, k) for k in range(3)])
+    actors, rounds = [], []
+    for number, rotate in enumerate(ctx.rng_for("stall-order").sample(range(3), 3)):
+        stall = StallRound(ctx, number, rotate, residents[number].t)
+        rounds.append(stall.run())
+        actors += stall.actors
+        other = c.testee("c", f"stall-{number}-other", rotate=rotate)
+        for resident in residents:
+            resident.check(other)
+        other.close()
+    time.sleep(STALL_SETTLE_S)
+
+    def compare(k):
+        t = c.testee("c", f"stall-final{k}", rotate=k)
+        for actor in actors:
+            actor.check(t)
+        return t
+
+    # Every server gives the same answers after each of them has been stopped once.
+    servers = parallel([lambda k=k: compare(k) for k in range(3)])
+    for resident, t in zip(residents, servers):
+        resident.finish(t)
+    parallel([t.close for t in servers])
+    return {"rounds": rounds}
 
 
 # ---------------------------------------------------------------- client libraries
@@ -792,6 +1378,9 @@ def deadline_semantics(ctx):
         require(result.errname not in ("ETIMEDOUT", "EAGAIN"), f"{op}{args} under a 2 s pause returned {result.describe()}")
         steps += 1
     t.close()
+    other = c.testee("py", "deadline-walk")
+    compare_with_model(other, base, seq.state)
+    other.close()
     return {"timeout_elapsed_s": reply.elapsed, "paused_steps": steps}
 
 

@@ -4,10 +4,10 @@
 // that reads a frame, executes it and writes the response. Because a
 // connection never reads while a write is blocked, a client that stops
 // reading stops the server from reading too (backpressure), and per-connection
-// memory is bounded by two bufio buffers plus one frame. Crash-recovery and
-// replicated tasks, whose responses wait for the log or for the cluster, give
-// the connection a second goroutine that writes them (durable.go, cluster.go),
-// and bound the waiting responses explicitly instead.
+// memory is bounded by two bufio buffers plus one request and one response.
+// Crash-recovery and replicated tasks, whose responses wait for the log or for
+// the cluster, give the connection a second goroutine that writes them
+// (durable.go, cluster.go), and bound the waiting responses explicitly instead.
 package server
 
 import (
@@ -16,7 +16,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -153,6 +152,8 @@ type conn struct {
 	held    int       // write budget the response being built gives back when its LSN is durable
 	out     *outQueue // crash-recovery and replicated tasks: responses are written by another goroutine
 	w       proto.Writer
+	hdr     [4 + proto.HeaderBytes]byte
+	req     []byte // see body
 }
 
 var errClose = errors.New("close connection")
@@ -160,9 +161,12 @@ var errClose = errors.New("close connection")
 // The 64 KiB buffers of a connection come from pools: clients that reconnect
 // often (a client whose request timed out opens a new connection) would
 // otherwise make the server allocate and collect them for every connection.
+// SCAN pages, up to 2 MiB each, come from a pool too, so that a connection
+// that has sent one SCAN does not hold the memory of a page until it closes.
 var (
 	readerPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
 	writerPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 64<<10) }}
+	pagePool   = sync.Pool{New: func() any { return new(proto.Writer) }}
 )
 
 func getReader(r io.Reader) *bufio.Reader {
@@ -271,12 +275,25 @@ func (c *conn) readFull(b []byte) error {
 	return err
 }
 
+// body returns memory for a request body of n bytes. It is the connection's own, used for one request after the other,
+// if nothing refers to the request once it is answered: the engine then copies every value that fits (engine.Owns),
+// and no other goroutine works on the request.
+func (c *conn) body(n int) []byte {
+	if c.out != nil || !c.s.cfg.Engine.Owns(n) {
+		return make([]byte, n)
+	}
+	if cap(c.req) < n {
+		c.req = make([]byte, n)
+	}
+	return c.req[:n]
+}
+
 func (c *conn) serveOne() error {
 	sc := c.s.cfg.Schema
 	if c.out != nil {
 		c.out.waitRoom() // backpressure (REQ-F1-RES-003)
 	}
-	var hdr [4 + proto.HeaderBytes]byte
+	hdr := c.hdr[:]
 	if err := c.readFull(hdr[:4]); err != nil {
 		return err
 	}
@@ -300,7 +317,7 @@ func (c *conn) serveOne() error {
 		c.errorResp(label, opcode, rid, proto.StFrameTooLarge, "frame too large", time.Now())
 		return errClose
 	}
-	body := make([]byte, plen-proto.HeaderBytes)
+	body := c.body(int(plen) - proto.HeaderBytes)
 	if err := c.readFull(body); err != nil {
 		return err
 	}
@@ -363,22 +380,10 @@ func (c *conn) serveOne() error {
 			return nil
 		}
 		if c.s.cfg.Cluster != nil {
-			c.clusterRead(op, opcode, rid, len(body), t0, func(cw *conn) { cw.getNow(op, opcode, rid, key, t0) })
+			c.clusterRead(op, opcode, rid, len(body), t0, func(cw *conn) { cw.get(op, opcode, rid, t0, key) })
 			return nil
 		}
-		ver, val, res, lsn := c.s.cfg.Engine.Get(key)
-		c.lsn = lsn
-		if res != engine.OK {
-			c.errorResp(label, opcode, rid, proto.StNotFound, "", t0)
-			return nil
-		}
-		c.w.B = c.w.B[:0]
-		start := sc.BeginFrame(&c.w, opcode|sc.RespBit, rid)
-		c.w.U16(sc.StatusCode[proto.StOK])
-		c.w.U64(ver)
-		c.w.U32(uint32(len(val)))
-		sc.EndFrame(&c.w, start, len(val))
-		c.answer(op, proto.StOK, t0, c.w.B, val)
+		c.get(op, opcode, rid, t0, key)
 	case proto.OpPut:
 		key := r.Bytes()
 		val := r.Bytes()
@@ -512,6 +517,31 @@ func (c *conn) checkKey(key []byte) int {
 	return proto.StOK
 }
 
+// get executes a GET and answers it.
+func (c *conn) get(op int, opcode uint8, rid uint64, t0 time.Time, key []byte) {
+	sc, eng := c.s.cfg.Schema, c.s.cfg.Engine
+	var fixed []byte // a value that never changes, written from where the engine has it
+	res, lsn := eng.Read(key, func(ver uint64, val []byte) {
+		c.w.B = c.w.B[:0]
+		start := sc.BeginFrame(&c.w, opcode|sc.RespBit, rid)
+		c.w.U16(sc.StatusCode[proto.StOK])
+		c.w.U64(ver)
+		if eng.Owns(len(val)) {
+			c.w.Bytes(val)
+		} else {
+			c.w.U32(uint32(len(val)))
+			fixed = val
+		}
+		sc.EndFrame(&c.w, start, len(fixed))
+	})
+	c.lsn = lsn
+	if res != engine.OK {
+		c.errorResp(op, opcode, rid, proto.StNotFound, "", t0)
+		return
+	}
+	c.answer(op, proto.StOK, t0, c.w.B, fixed)
+}
+
 const cursorTag = 0x01
 
 func (c *conn) handleScan(op int, opcode uint8, rid uint64, r *proto.Reader, t0 time.Time) {
@@ -540,7 +570,9 @@ func (c *conn) handleScan(op int, opcode uint8, rid uint64, r *proto.Reader, t0 
 		}
 	}
 	if c.s.cfg.Cluster != nil {
-		c.clusterRead(op, opcode, rid, len(r.B), t0, func(cw *conn) { cw.scanPage(op, opcode, rid, t0, start, end, from, limit) })
+		c.clusterRead(op, opcode, rid, len(r.B), t0, func(cw *conn) {
+			cw.scanPage(op, opcode, rid, t0, start, end, from, limit)
+		})
 		return
 	}
 	c.scanPage(op, opcode, rid, t0, start, end, from, limit)
@@ -549,28 +581,38 @@ func (c *conn) handleScan(op int, opcode uint8, rid uint64, r *proto.Reader, t0 
 // scanPage executes one SCAN page and answers it.
 func (c *conn) scanPage(op int, opcode uint8, rid uint64, t0 time.Time, start, end []byte, from string, limit uint32) {
 	sc := c.s.cfg.Schema
-	var entries []engine.ScanEntry
+	w := pagePool.Get().(*proto.Writer)
+	defer pagePool.Put(w)
+	w.B = w.B[:0]
+	frame := sc.BeginFrame(w, opcode|sc.RespBit, rid)
+	w.U16(sc.StatusCode[proto.StOK])
+	countAt := len(w.B)
+	w.U32(0) // the number of entries, known at the end
+	var count uint32
+	var last string
 	more := false
 	if !(len(end) > 0 && string(end) <= string(start)) {
 		// Header + Status + count + NextCursor (at most 1 + KeyMax) must also fit.
 		budget := sc.MaxFrame - proto.HeaderBytes - 2 - 4 - 4 - (1 + sc.KeyMax)
-		entries, more, c.lsn = c.s.cfg.Engine.Scan(from, string(end), int(limit), budget, 4+8+4)
+		more, c.lsn = c.s.cfg.Engine.Scan(from, string(end), int(limit), budget, 4+8+4,
+			func(key string, version uint64, value []byte) {
+				w.Str(key)
+				w.U64(version)
+				w.Bytes(value)
+				count++
+				last = key
+			})
 	}
-	c.okResp(op, opcode, rid, t0, func(w *proto.Writer) {
-		w.U32(uint32(len(entries)))
-		for _, e := range entries {
-			w.Str(e.Key)
-			w.U64(e.Version)
-			w.Bytes(e.Value)
-		}
-		if more && len(entries) > 0 {
-			w.U32(uint32(1 + len(entries[len(entries)-1].Key)))
-			w.U8(cursorTag)
-			w.B = append(w.B, entries[len(entries)-1].Key...)
-		} else {
-			w.U32(0)
-		}
-	})
+	binary.BigEndian.PutUint32(w.B[countAt:], count)
+	if more {
+		w.U32(uint32(1 + len(last)))
+		w.U8(cursorTag)
+		w.B = append(w.B, last...)
+	} else {
+		w.U32(0)
+	}
+	sc.EndFrame(w, frame, 0)
+	c.answer(op, proto.StOK, t0, w.B, nil)
 }
 
 func (c *conn) writeResult(op int, opcode uint8, rid uint64, t0 time.Time, ver uint64, res engine.Result) {
@@ -636,9 +678,4 @@ func (c *conn) lingerClose() {
 		io.Copy(io.Discard, io.LimitReader(c.nc, 64<<20))
 	}
 	c.nc.Close()
-}
-
-func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, os.ErrDeadlineExceeded)
 }

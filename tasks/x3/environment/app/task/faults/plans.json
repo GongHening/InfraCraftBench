@@ -15,10 +15,36 @@
       "id": "tenancy",
       "faults": [
         {
+          "kind": "reward_unavailable",
+          "target": "one sample in one group of update 6 or 7 of job A, under every version",
+          "trigger": "503 from the first request until A is resumed. A is cancelled while it waits for this reward."
+        },
+        {
+          "kind": "reward_unavailable",
+          "target": "one of the samples 4 to 7 in one group of update 6 or 7 of job B, under every version",
+          "trigger": "503 from the first request until A is resumed"
+        },
+        {
+          "kind": "reward_unavailable",
+          "target": "one sample in one group of update 5 of job CO1, under every version",
+          "trigger": "503 from the first request until A is resumed"
+        },
+        {
           "kind": "kill_pods",
           "target": "every participant Pod on the control node",
-          "trigger": "after the admin quota update",
+          "trigger": "after the 200 response to the cancel of A, which follows the admin quota update",
           "signal": "SIGKILL"
+        },
+        {
+          "kind": "kill_pods",
+          "target": "every participant Pod on all nodes at the same moment",
+          "trigger": "when A is CANCELLED and B waits for the withheld reward",
+          "signal": "SIGKILL"
+        },
+        {
+          "kind": "reward_fatal",
+          "target": "the sample of job CO1 that was withheld before",
+          "trigger": "500 with retryable false from the resume of A until CO1 is resumed"
         }
       ]
     },

@@ -28,6 +28,8 @@
  "foreground_rounds": {
   "baseline": 12,
   "healthy_window": 12,
+  "healthy_window_start": "cold_after_s after the first cold-set PUT",
+  "healthy_window_round_interval_s": 0.25,
   "fault_window": 3,
   "fault_window_slow_disk": 6,
   "start_after_last_fault_onset_s": 15,
@@ -74,8 +76,18 @@
    },
    "faults": [
     {
+     "kind": "hold-encode-request",
+     "target": "POST /internal/v1/encode for the force-migrated late object, on its way to the coordinator",
+     "delivered_after_kill_s": [
+      0,
+      3,
+      6
+     ],
+     "note": "one value per seed; the request always reaches the coordinator"
+    },
+    {
      "kind": "sigkill",
-     "target": "metadata primary",
+     "target": "metadata primary, while the late object is ENCODING and its encode request is held",
      "restart": "after the standby is primary and the foreground rounds have finished",
      "data_dir": "retained"
     },

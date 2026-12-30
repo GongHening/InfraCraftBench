@@ -912,6 +912,18 @@ func TestCloseAfterEOFAnswersEverything(t *testing.T) {
 	c.closed()
 }
 
+func TestShutdownBeforeAcceptLoop(t *testing.T) {
+	s := New(Config{})
+	if err := s.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	s.Shutdown(time.Second)
+	s.Serve()
+	if s.Ready() {
+		t.Fatal("a late accept loop restored readiness during shutdown")
+	}
+}
+
 // TestShutdownAnswersPendingRequests: SIGTERM does not drop a response that waits for the log (REQ-F1-OPS-001).
 func TestShutdownAnswersPendingRequests(t *testing.T) {
 	ts := startServer(t)
@@ -927,6 +939,9 @@ func TestShutdownAnswersPendingRequests(t *testing.T) {
 	case <-done:
 		t.Fatal("Shutdown returned while requests were unanswered")
 	case <-time.After(1500 * time.Millisecond): // the connection has stopped reading by now
+	}
+	if ts.Ready() {
+		t.Fatal("readiness stayed true while draining outstanding responses")
 	}
 	ts.log.advance(20)
 	select {
@@ -980,10 +995,42 @@ func TestIdleConnectionsAreNotHeld(t *testing.T) {
 // fakeCluster answers every operation at once.
 type fakeCluster struct{}
 
-func (fakeCluster) Leading() (bool, string)         { return true, "" }
-func (fakeCluster) Read(done func(replica.Outcome)) { go done(replica.Outcome{Kind: replica.Done}) }
+func (fakeCluster) Leading() (bool, string) { return true, "" }
+func (fakeCluster) ReadData(_ []byte, done func(replica.Outcome)) {
+	go done(replica.Outcome{Kind: replica.Done, View: replica.ReadView{At: replica.LocalTime()}})
+}
 func (fakeCluster) Write(cmd []byte, done func(replica.Outcome)) {
 	go done(replica.Outcome{Kind: replica.Done, Result: engine.OK, Version: 7})
+}
+
+// No tick can reach this engine. GET, SCAN and STATS should observe the
+// same expiry, while the next replicated command still sees its own time.
+func TestReplicatedReadsBeforeExpiryTick(t *testing.T) {
+	ts := startServer(t, func(cfg *Config) { cfg.Cluster = fakeCluster{} })
+	base := replica.LocalTime() - int64(time.Second)
+	ts.eng.SetClock(func() int64 { return base })
+	key := []byte("k")
+	if _, res, _ := ts.eng.Put(key, []byte("old"), false, 0, 50); res != engine.OK {
+		t.Fatal(res)
+	}
+	c := ts.dial()
+	get, scan, stats := c.get("k"), c.scan("", ""), c.stats()
+	rs := c.expect(get, scan, stats)
+	mustBe(t, rs[get], proto.StNotFound, 0)
+	mustBe(t, rs[scan], proto.StOK, 0)
+	mustBe(t, rs[stats], proto.StOK, 0)
+	if rs[scan].entries != 0 || rs[stats].live != 0 || rs[stats].used != 1 {
+		t.Fatalf("expired value counted: scan %+v, stats %+v", rs[scan], rs[stats])
+	}
+	if _, res, _ := ts.eng.Put(key, []byte("live"), true, 1, 0); res != engine.OK {
+		t.Fatal("the read changed the state seen by an earlier conditional write")
+	}
+	get, scan, stats = c.get("k"), c.scan("", ""), c.stats()
+	rs = c.expect(get, scan, stats)
+	mustBe(t, rs[get], proto.StOK, 2)
+	if rs[scan].entries != 1 || rs[stats].live != 1 || rs[stats].used != 5 {
+		t.Fatalf("obsolete expiry hid the replacement: scan %+v, stats %+v", rs[scan], rs[stats])
+	}
 }
 
 // TestReplicatedTaskKeepsItsPath: with a cluster the log is not waited for in the server (the cluster answers

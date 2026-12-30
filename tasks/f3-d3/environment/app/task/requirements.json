@@ -41,9 +41,10 @@
   {
     "id": "REQ-F3-CKP-001",
     "level": "MUST",
-    "text": "Atomically and durably checkpoint all state on schedule and safely retain keep_last commits.",
+    "text": "Atomically and durably checkpoint all state on schedule and safely retain keep_last commits, also across kills.",
     "checks": [
-      "F3D3-CHECKPOINT"
+      "F3D3-CHECKPOINT",
+      "F3D3-COMMIT-WINDOWS"
     ],
     "inherits": {
       "task": "F3-D2",
@@ -54,10 +55,12 @@
   {
     "id": "REQ-F3-REC-001",
     "level": "MUST",
-    "text": "Automatically recover from worker or runner kill and match every trajectory/state bit against replay.",
+    "text": "Automatically recover from a worker or controller kill at any point without overlapping attempts, and match every trajectory/state bit against replay.",
     "checks": [
       "F3D3-TRAJECTORY",
-      "F3D3-KILLS"
+      "F3D3-KILLS",
+      "F3D3-TAKEOVER",
+      "F3D3-COMMIT-WINDOWS"
     ],
     "inherits": {
       "task": "F3-D2",
@@ -68,13 +71,26 @@
   {
     "id": "REQ-F3-REC-002",
     "level": "MUST",
-    "text": "Validate checkpoint bytes, emit corruption events and fall back to the newest intact checkpoint.",
+    "text": "Validate every file of a checkpoint, emit corruption events and fall back to the newest intact checkpoint.",
     "checks": [
       "F3D3-CORRUPTION"
     ],
     "inherits": {
       "task": "F3-D2",
       "requirement": "REQ-F3-REC-002",
+      "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
+    }
+  },
+  {
+    "id": "REQ-F3-DUR-001",
+    "level": "MUST",
+    "text": "Keep everything that was reported true across a loss of power on every node and continue the job after deploy.sh start alone.",
+    "checks": [
+      "F3D3-POWER-LOSS"
+    ],
+    "inherits": {
+      "task": "F3-D2",
+      "requirement": "REQ-F3-DUR-001",
       "mapping": "inherited under D3 distributed topology; see task/inheritance.json"
     }
   },
@@ -194,9 +210,11 @@
   {
     "id": "REQ-F3-REC-003",
     "level": "MUST",
-    "text": "Any worker failure restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
+    "text": "Any worker that dies, stops responding or cannot communicate restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
     "checks": [
       "F3D3-WORKER-RESTART",
+      "F3D3-STALL",
+      "F3D3-TAKEOVER",
       "F3D3-TRAJECTORY",
       "F3D3-RANKS"
     ]

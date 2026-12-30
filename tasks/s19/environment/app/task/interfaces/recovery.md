@@ -22,10 +22,12 @@ of a group and differs between attempts and generations (for example by its port
 | Fault | Event | Attribution |
 |---|---|---|
 | stage process killed (any signal exit) | `worker_failed`, reason `process_exit` | the dead stage, its node and attempt, exactly one event |
-| stage process frozen (SIGSTOP or cgroup freeze) | `hang_detected`, reason `process_frozen` | `stages` = [frozen stage], `link` null |
+| stage process frozen (SIGSTOP) | `hang_detected`, reason `process_frozen` | `stages` = [frozen stage], `link` null |
 | stage link (s, s+1) drops all packets | `hang_detected`, reason `link_stall` | `link` = [s, s+1], `stages` = [s, s+1] |
 
-Measure detection from fault injection to the first observation of the event.
+Each incident is reported by exactly one event of this table. An attempt that
+stalls on a link that is still dropped is an incident of its own. Measure
+detection from fault injection to the first observation of the event.
 
 Peer stages that fail as a consequence of an incident (Gloo errors, closed
 connections, controlled shutdown) are reported as `peer_aborted` with
@@ -43,9 +45,11 @@ milliseconds at detection time.
 
 ## Fencing and relaunch
 
-Except for the split-update incident below, the controller fences the attempt: it emits `attempt_fenced`,
+Except for the split-update incident below, the controller fences the attempt: it emits exactly one `attempt_fenced`,
 ensures every stage process of the attempt has exited (SIGKILL is acceptable,
-including for stopped processes), and only then starts the next attempt. No stage
+including for stopped processes), and only then starts the next attempt. The
+events of a recovery therefore appear in the order `worker_failed` or
+`hang_detected`, `attempt_fenced`, `attempt_started`. No stage
 is ever restarted alone into a running attempt. The next attempt receives a new
 `attempt_id` ending in its attempt number (`job-api.md`), runs all four stages, uses a fresh attempt-scoped rendezvous and
 restores every stage from the same newest valid committed manifest available at
@@ -54,8 +58,8 @@ never publish or delete manifests. With four worker nodes each stage of the next
 attempt runs on a worker node; any placement that keeps one stage process per
 node is acceptable.
 
-After SIGKILL or SIGSTOP, start a new attempt and complete its first restored
-step on all ranks. Both times are measured from injection. After a 75 s link
+After a single SIGKILL or SIGSTOP, start exactly one new attempt and complete
+its first restored step on all ranks, measured from injection. After a 75 s link
 drop, the first restored step must complete on all ranks once connectivity
 returns. Measure its completion from release. The supervisor compares elapsed
 times to the matched reference solution.
@@ -70,6 +74,11 @@ a request already executed must return the existing process rather than start a
 second one. At no instant may two stage processes of the same job and stage be
 alive, across attempts as well as within one.
 
+A management request may arrive late or a second time (`deploy.md`, management
+traffic). A launch request that reaches a node after its attempt was fenced or
+its job was cancelled starts no process, also when no process of that attempt
+ever ran on this node. A late stop request does not touch a later attempt.
+
 Automatic launches of one job are at least 5 s apart; at most 4 automatic
 launches may start in any rolling 900 s window. When an incident occurs and a
 further automatic launch would exceed the budget, the job becomes FAILED with
@@ -77,7 +86,8 @@ further automatic launch would exceed the budget, the job becomes FAILED with
 `job_failed`, and no further stage process starts. An incident chain is a
 sequence of automatic launches in which no attempt completed 20 consecutive
 steps; within a chain the k-th relaunch SHOULD wait at least min(60, 5 x 2^(k-1))
-seconds after the previous launch.
+seconds after the previous launch. The launches of a job and their times count
+on after a controller restart.
 
 ## Controller restart
 
@@ -90,12 +100,42 @@ survive. Checkpoints whose steps completed during the outage must be committed
 and reported. The catalog must converge to the retained generations after
 restart. Stage processes must keep training during the controller outage.
 
+## Controller loss during a recovery (REQ-S19-REC-009)
+
+The evaluator may also SIGKILL the controller around a stage SIGKILL and run
+`deploy.sh start` 5 s later. The controller can die just before the stage, so
+that the failure happens during the outage, after `worker_failed` became
+visible, while the attempt is being fenced, or after a process of the next
+attempt has started, while the other launch requests are still in transit. The
+restarted controller finishes this recovery:
+
+- Events that were visible before the crash keep their `seq`. The whole recovery
+  has one `worker_failed`, one `attempt_fenced`, one `peer_aborted` for each peer
+  stage and one `attempt_started`, no matter which of them were written before
+  the crash.
+- An attempt that was announced or partly launched is completed under its own
+  `attempt_id`. It is neither fenced nor replaced by another attempt, so the job
+  has one automatic launch.
+
+The first restored step is measured from the end of `deploy.sh start`.
+
+## Cancellation during a recovery (REQ-S19-REC-011)
+
+A cancel request can arrive while an attempt is being fenced or the next one is
+being launched. No stage process of the job starts after the cancel response,
+although launch requests may still be in transit. Running stage processes are
+stopped, and the job ends as `job-api.md` describes, with `job_cancelled` as its
+only terminal event. An attempt that is already fenced gets no second
+`attempt_fenced`. An `attempt_started` from before the cancellation may remain
+without processes. If the controller is killed after it has answered, the
+restarted controller completes the cancellation.
+
 ## Local replacement during a split optimizer update (REQ-S19-REC-008)
 
 This is a separate v2 mode. Whole-attempt fencing, manifest selection and the
-usual recovery rules apply to every other incident. In `local_stage` mode
-the tested failure is a single process SIGKILL, with a healthy controller,
-agents, links and local disks. There is no requirement to interrupt a blocked
+usual recovery rules apply to every other incident. The steps below describe
+the loss of a single process with a healthy controller, agents, links and local
+disks. There is no requirement to interrupt a blocked
 collective in place. A job may lose any rank, including the rendezvous host.
 
 1. At each step finish all point-to-point work and the global norm exchange
@@ -143,3 +183,22 @@ collective in place. A job may lose any rank, including the rendezvous host.
    Outside scheduled shard files limit all additional files on /shared,
    including manifests and coordination metadata, to 1 MiB in aggregate at
    any time for this job. No alternate remote storage of recovery state.
+
+## Second loss during a local replacement (REQ-S19-REC-010)
+
+After the kill in the split update the evaluator may SIGKILL a second stage
+process of the same attempt before step t is redone: a survivor, as soon as the
+replacement has started or during the redo, or the replacement itself. The
+attempt then ends like any other:
+
+- Each of the two kills has its own `worker_failed`. The second one leads to
+  `attempt_fenced` and to one `peer_aborted` for each other stage, with the stage
+  killed second as `cause_stage`.
+- The next attempt runs four new processes and restores the newest valid
+  committed manifest. It never uses the node-local cut of the old attempt.
+- An attempt replaces at most one stage process. `stage_replaced` is reported at
+  most once and may be missing if the second kill came before the replacement
+  was complete.
+- The limit of 1 MiB for additional files on /shared applies here as well.
+
+The first restored step is measured from the second kill.

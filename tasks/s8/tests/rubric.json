@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Deployment, clients and observability",
-      "points": 8,
+      "points": 6,
       "checks": [
         "S8-BLD-001",
         "S8-REG-001",
@@ -15,7 +15,7 @@
     },
     {
       "name": "Restarts, node faults and topology",
-      "points": 10,
+      "points": 9,
       "checks": [
         "S8-OPS-001",
         "S8-CHK-001",
@@ -24,16 +24,18 @@
     },
     {
       "name": "Namespace and cross-shard transactions",
-      "points": 18,
+      "points": 22,
       "checks": [
         "S8-NS-001",
         "S8-NS-002",
         "S8-NS-003",
         "S8-NS-004",
         "S8-NS-005",
+        "S8-NS-006",
         "S8-TXN-001",
         "S8-TXN-002",
-        "S8-TXN-003"
+        "S8-TXN-003",
+        "S8-TXN-004"
       ]
     },
     {
@@ -41,6 +43,7 @@
       "points": 14,
       "checks": [
         "S8-IO-001",
+        "S8-IO-002",
         "S8-OUL-001",
         "S8-OUL-002",
         "S8-GC-001",
@@ -57,12 +60,13 @@
         "S8-PUB-003",
         "S8-CLONE-001",
         "S8-CLONE-002",
+        "S8-CLONE-003",
         "S8-PUB-004"
       ]
     },
     {
       "name": "Consistency scrubbing and workload verification",
-      "points": 8,
+      "points": 7,
       "checks": [
         "S8-FSCK-001",
         "S8-FSCK-002",

@@ -6,12 +6,16 @@ import json
 import os
 import tempfile
 import threading
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from bramble_loader.manifest import canonical
+
+HOLD_S = 10  # the controller answers a request for orders after this time even if nothing has changed
+TEMPORARY = '.tmp'
 
 
 class ApiError(Exception):
@@ -34,8 +38,9 @@ def fsync_dir(path):
 
 
 def durable(path, data):
+    """Replaces a file. After a crash it holds either the old or the new content."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=TEMPORARY, delete=False) as f:
         try:
             f.write(data)
             f.flush()
@@ -58,11 +63,15 @@ def request(method, url, body=None, headers=None, timeout=8):
         return res.status, res.read()
 
 
-def post(url, body):
-    status, data = request('POST', url, body)
-    if status != 200:
-        raise OSError('control request returned ' + str(status))
-    return json.loads(data)
+def call(method, url, body=None, timeout=8):
+    """A request to the controller. Every way in which it can fail is an OSError."""
+    try:
+        status, data = request(method, url, body, timeout=timeout)
+        if status == 200:
+            return json.loads(data)
+    except (ValueError, http.client.HTTPException) as exc:
+        raise OSError(f'{method} {url}: {exc}') from exc
+    raise OSError(f'{method} {url}: HTTP {status}')
 
 
 class Metrics:
@@ -73,6 +82,11 @@ class Metrics:
     def set(self, family, metric_type, value, **labels):
         with self.lock:
             self.series[family, metric_type][tuple(sorted(labels.items()))] = value
+
+    def declare(self, family, metric_type):
+        """A family has its TYPE line even when it has no sample yet."""
+        with self.lock:
+            self.series.setdefault((family, metric_type), {})
 
     def add(self, family, value=1, **labels):
         key = tuple(sorted(labels.items()))
@@ -103,6 +117,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = 120  # seconds without progress, so that a vanished client does not keep its thread
 
     def log_message(self, *_):
         pass
@@ -110,7 +125,9 @@ class Handler(BaseHTTPRequestHandler):
     def json_body(self):
         length = int(self.headers.get('Content-Length', 0))
         require(0 <= length <= 2**20)
-        return json.loads(self.rfile.read(length) or b'{}')
+        body = json.loads(self.rfile.read(length) or b'{}')
+        require(isinstance(body, dict))
+        return body
 
     def reply(self, status, body=None, content_type='application/json', headers=None):
         wire = body if isinstance(body, bytes) else (canonical(body) if body is not None else b'')
@@ -138,21 +155,29 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.server.app.handle(self,p,urllib.parse.parse_qs(url.query))
         except ApiError as e:
-            self.close_connection = True
-            self.reply(e.status, {'code': e.code, 'message': e.code.lower().replace('_',' ')})
+            self.fail(e.status, e.code, e.code.lower().replace('_',' '))
         except (ValueError, KeyError, TypeError) as e:
-            self.close_connection = True
-            self.reply(400, {'code':'INVALID_ARGUMENT','message':str(e)})
-        except (BrokenPipeError, ConnectionResetError, http.client.IncompleteRead):
-            self.close_connection = True
+            self.fail(400, 'INVALID_ARGUMENT', str(e))
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True  # the client is gone
+        except Exception:
+            traceback.print_exc()
+            self.fail(500, 'INTERNAL', 'internal error')
         finally:
             if hasattr(self.server.app, 'observed') and self.status is not None:
                 self.server.app.observed(self)
+
+    def fail(self, status, code, message):
+        self.close_connection = True
+        if self.status is None:  # an answer that has started can only be cut off
+            self.reply(status, {'code': code, 'message': message})
 
     do_GET = do_PUT = do_POST = do_DELETE = dispatch
 
 
 class App:
     def write(self, handler, data):
-        if data:
-            handler.wfile.write(data)
+        # Blocks, because the time limit of a socket covers one whole write.
+        view = memoryview(data)
+        for start in range(0, len(view), 2**18):
+            handler.wfile.write(view[start:start+2**18])

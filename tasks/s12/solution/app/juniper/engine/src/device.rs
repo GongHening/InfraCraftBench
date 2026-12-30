@@ -4,21 +4,16 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
+// Numbers of simaccel.h.
 pub const ERR_NOT_FOUND: i32 = 2;
-pub const ERR_FAILED_PRECONDITION: i32 = 3;
 pub const ERR_OUT_OF_MEMORY: i32 = 4;
 pub const ERR_LIMIT_EXCEEDED: i32 = 5;
 pub const ERR_BUSY: i32 = 6;
 pub const ERR_DEVICE_ERROR: i32 = 7;
 pub const ERR_ABORTED: i32 = 8;
+pub const ERR_STALE_EPOCH: i32 = 11;
 
 pub const REASON_UNKNOWN_SEQ: i32 = 30;
-pub const REASON_MODEL_FILES: i32 = 32;
-pub const REASON_NO_FREE_BLOCKS: i32 = 36;
-pub const REASON_NO_FREE_SLOT: i32 = 46;
-pub const REASON_LORA_IN_USE: i32 = 47;
-pub const REASON_UNKNOWN_LORA: i32 = 48;
-pub const REASON_BAD_LORA: i32 = 49;
 pub const REASON_BAD_WEIGHTS: i32 = 50;
 
 pub const STEP_PREFILL: u32 = 1;
@@ -28,25 +23,16 @@ pub const STEP_NO_SAMPLE: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Limits {
-    pub max_batch: u32,
     pub max_step_tokens: u32,
     pub max_context: u32,
     pub eos_token: u32,
-    pub block_tokens: u32,
     pub max_loras: u32,
-    pub n_available_loras: u32,
-    pub n_available_listed: u32,
     pub c0_ns: f64,
     pub c1_ns: f64,
     pub c2_ns: f64,
     pub c3_ns: f64,
     pub c4_ns: f64,
     pub c5_ns: f64,
-    pub lora_load_time_ns: u64,
-    pub hbm_bytes: u64,
-    pub kv_block_bytes: u64,
-    pub kv_blocks_total: u32,
-    pub reserved: u32,
 }
 
 /// Mirror of jn_entry.
@@ -64,8 +50,6 @@ extern "C" {
                err: *mut c_char, err_cap: usize) -> *mut c_void;
     fn jn_close(engine: *mut c_void);
     fn jn_limits_get(engine: *mut c_void, out: *mut Limits) -> c_int;
-    fn jn_available_lora(engine: *mut c_void, index: u32, lora_id: *mut c_char, version: *mut c_char,
-                         cap: usize) -> c_int;
     fn jn_loaded_loras(engine: *mut c_void, handles: *mut u32, releases: *mut c_char, cap: u32,
                        n: *mut u32) -> c_int;
     fn jn_load_lora(engine: *mut c_void, lora_id: *const c_char, version: *const c_char,
@@ -86,7 +70,6 @@ extern "C" {
     fn jn_reset(engine: *mut c_void, epoch: *mut u64) -> c_int;
     fn jn_epoch(engine: *mut c_void, epoch: *mut u64, state: *mut i32) -> c_int;
     fn jn_last_error(engine: *mut c_void) -> *const c_char;
-    fn jn_definite(status: c_int) -> c_int;
 }
 
 const RELEASE_MAX: usize = 64;
@@ -97,13 +80,6 @@ pub struct DeviceError {
     pub code: i32,
     pub reason: i32,
     pub message: String,
-}
-
-impl DeviceError {
-    /// The call had no effect on the device (simaccel.h, "Definite").
-    pub fn definite(&self) -> bool {
-        unsafe { jn_definite(self.code) == 1 }
-    }
 }
 
 /// An open device sequence together with its KV blocks and text decoder.
@@ -154,28 +130,6 @@ impl Device {
         DeviceError { code, reason, message }
     }
 
-    /// Adapter releases the device can load, as `<lora_id>-<version>`.
-    pub fn available_releases(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for index in 0..self.limits.n_available_listed {
-            let mut id_buffer = vec![0 as c_char; RELEASE_MAX];
-            let mut version_buffer = vec![0 as c_char; RELEASE_MAX];
-            let rc = unsafe {
-                jn_available_lora(self.raw, index, id_buffer.as_mut_ptr(), version_buffer.as_mut_ptr(), RELEASE_MAX)
-            };
-            if rc == 0 {
-                out.push(format!("{}-{}", c_text(id_buffer.as_ptr()), c_text(version_buffer.as_ptr())));
-            }
-        }
-        out
-    }
-
-    /// A truncated device catalog cannot prove absence; LoadLoRA then decides.
-    pub fn may_offer_release(&self, release: &str) -> bool {
-        self.limits.n_available_loras > self.limits.n_available_listed
-            || self.available_releases().iter().any(|offered| offered == release)
-    }
-
     /// Adapters loaded on the device now: (handle, release).
     pub fn loaded(&mut self) -> Result<Vec<(u32, String)>, DeviceError> {
         let mut handles = [0u32; MAX_LOADED];
@@ -205,7 +159,8 @@ impl Device {
         let mut free = 0u32;
         let mut reason = 0i32;
         let rc = unsafe {
-            jn_load_lora(self.raw, id.as_ptr(), ver.as_ptr(), dir.as_ptr(), &mut handle, &mut already, &mut free, &mut reason)
+            jn_load_lora(self.raw, id.as_ptr(), ver.as_ptr(), dir.as_ptr(), &mut handle, &mut already, &mut free,
+                         &mut reason)
         };
         if rc != 0 {
             return Err(self.error(rc, reason));
@@ -257,11 +212,13 @@ impl Device {
         Ok(Seq(out))
     }
 
+    /// Closes the sequence and keeps its blocks and its text decoder.
     pub fn park(&mut self, seq: &mut Seq) -> Result<(), DeviceError> {
         let rc = unsafe { jn_park(self.raw, seq.0) };
         if rc == 0 { Ok(()) } else { Err(self.error(rc, 0)) }
     }
 
+    /// Opens a sequence for the blocks of a parked one. Fails if a Reset has invalidated them.
     pub fn resume(&mut self, seq: &mut Seq, tag: &str, lora: u32, temperature: f32,
                   top_p: f32, seed: u64) -> Result<(), DeviceError> {
         let tag = cstring(tag);
@@ -307,15 +264,15 @@ impl Device {
         Ok(epoch)
     }
 
-    /// (epoch, state) from GetStats.
-    pub fn epoch(&mut self) -> Result<(u64, i32), DeviceError> {
+    /// The epoch from GetStats.
+    pub fn epoch(&mut self) -> Result<u64, DeviceError> {
         let mut epoch = 0u64;
         let mut state = 0i32;
         let rc = unsafe { jn_epoch(self.raw, &mut epoch, &mut state) };
         if rc != 0 {
             return Err(self.error(rc, 0));
         }
-        Ok((epoch, state))
+        Ok(epoch)
     }
 }
 

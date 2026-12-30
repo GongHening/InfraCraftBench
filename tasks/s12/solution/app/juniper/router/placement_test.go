@@ -9,6 +9,12 @@ import (
 
 func TestLongReleaseClaimsAndSimultaneousLoans(t *testing.T) {
 	pool := NewPool([]EngineRef{{Node: "x"}, {Node: "y"}, {Node: "z"}, {Node: "w"}})
+	if engine, _ := pool.claim(nil, "ax0-r8", true, 900); engine != nil {
+		t.Fatal("an engine took a request before its first probe")
+	}
+	for _, e := range pool.engines {
+		e.setHealthy(true)
+	}
 	var finish []func()
 	for i := 0; i < 32; i++ {
 		release := fmt.Sprintf("ax%d-r8", i)

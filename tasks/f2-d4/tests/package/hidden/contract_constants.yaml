@@ -64,9 +64,7 @@ slow_max_share_pct: 10
 slow_rate: 5
 slow_react_s: 3
 slow_window_s: 15
-soak_interval_s: 15
-soak_min_pct: 80
-soak_s: 60
+soak_s: 30
 tenants:
 - dev_key: sk-devbench000000000000000000000000
   id: bench

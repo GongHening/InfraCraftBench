@@ -146,9 +146,15 @@ func (w *snapWriter) write(b []byte) {
 	}
 }
 
+type snapshotCursor interface {
+	Next(int) ([]engine.Mutation, bool)
+	Valid() bool
+}
+
 // writeSnapshot writes meta, the session table and the engine entries read
 // from cur, and returns once the file is durable under its final name.
-func writeSnapshot(dir string, meta snapMeta, sess *sessions, cur interface{ Next(int) ([]engine.Mutation, bool) }) (string, int64, error) {
+func writeSnapshot(dir string, meta snapMeta, sess *sessions, cur snapshotCursor,
+	publish func(tmp, final string) error) (string, int64, error) {
 	tmp := filepath.Join(dir, fmt.Sprintf("snap-%020d.tmp", meta.Index))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -199,11 +205,17 @@ func writeSnapshot(dir string, meta snapMeta, sess *sessions, cur interface{ Nex
 	var count uint64
 	for {
 		chunk, done := cur.Next(1024)
+		if !cur.Valid() {
+			return "", 0, ErrSnapshotBusy
+		}
 		for i := range chunk {
 			b = encodeRecord(append(b[:0], 0, 0, 0, 0), &chunk[i])
 			binary.BigEndian.PutUint32(b, uint32(len(b)-4))
 			w.write(b)
 			count++
+		}
+		if w.err != nil {
+			return "", 0, w.err
 		}
 		if done {
 			break
@@ -231,11 +243,18 @@ func writeSnapshot(dir string, meta snapMeta, sess *sessions, cur interface{ Nex
 		return "", 0, err
 	}
 	final := filepath.Join(dir, snapName(meta.Index))
-	if err := os.Rename(tmp, final); err != nil {
+	if err := publish(tmp, final); err != nil {
 		return "", 0, err
 	}
 	ok = true
-	return final, w.written + 12, syncDir(dir)
+	return final, w.written + 12, nil
+}
+
+func renameSnapshot(tmp, final string) error {
+	if err := os.Rename(tmp, final); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(final))
 }
 
 // readSnapshot streams a snapshot: meta and sessions first, then every

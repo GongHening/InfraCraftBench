@@ -10,17 +10,25 @@ resume, quotas, metrics, traces, events, SDKs in three languages and a CLI. You 
 languages and internal decomposition; the public interfaces are fixed.
 
 Support the adaptive two-group prefetch mode in task/spec.md section 5.3 and the
-tenant PUT in task/interfaces/platform-api.md. The new paired jobs share a paid
+tenant PUT in task/interfaces/platform-api.md. Two paired jobs share a paid
 prefetch, then either retain it or tighten the bound to zero. A committed publication
 loses its acknowledgment before the trainer and control Pods die. Carry the decision
 through restoration, replay the prefix and account for all paid samples in both arms.
+
+In the [tenancy case](task/workload/README.md#tenancy-case), several tenants share
+the cluster. The evaluator cancels one job, injects a non-retryable reward error into
+another and kills all participant Pods during the run. Stopped jobs must wait for
+explicit resumption. Running jobs must recover automatically. Account for every billed
+sample and preserve a single lineage per job that an independent replay can reproduce
+bit for bit.
 
 ## Evaluation
 
 Every mandatory correctness check applies to the reference and the submission.
 On the same machine and profile, each measured submission duration multiplied by
 0.95 must be no greater than the reference duration. Rollout efficiency must reach
-at least 95% of the reference value. See SCORING.md for metrics and seed aggregation.
+at least 95% of the reference value. See [SCORING.md](SCORING.md#same-host-performance)
+for the duration floors, metrics and seed aggregation.
 
 ## Deliverables
 

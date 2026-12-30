@@ -19,7 +19,8 @@ delete still removes its old version from all views, caches and replays, and the
 still applies. Views stay usable across replica loss, rebuild, compaction, restart and upgrade. The
 evaluator opens one view before an online rebuild, isolates one replica per shard while members are
 removed, opens a second view after the rebuild and compaction, and asks fresh questions in both,
-again after the upgrade and rollback.
+again after the upgrade and rollback. For other tenants it opens views while several clients write;
+each of them must be one consistent cut.
 Read `task/interfaces/api.md` section 12 and `task/interfaces/index.md` section 8 for scope and
 exact scoring.
 

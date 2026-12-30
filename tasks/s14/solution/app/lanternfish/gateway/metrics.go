@@ -27,13 +27,13 @@ func NewMetrics(replica string) *Metrics {
 }
 
 // Request counts a finished request.
-func (m *Metrics) Request(tenant, code, affinity string) {
+func (m *Metrics) Request(tenant, code string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requests[requestLabels{tenant: tenant, code: code}]++
 }
 
-// UsageFailure counts usage events that could not be delivered to billing.
+// UsageFailure counts attempts to report a usage event that billing did not confirm.
 func (m *Metrics) UsageFailure() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -41,7 +41,7 @@ func (m *Metrics) UsageFailure() {
 }
 
 // Render writes the Prometheus text format.
-func (m *Metrics) Render(w io.Writer, cachedKeys, healthyEngines int) {
+func (m *Metrics) Render(w io.Writer, cachedKeys, healthyEngines, pendingUsage int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	labels := make([]requestLabels, 0, len(m.requests))
@@ -62,6 +62,8 @@ func (m *Metrics) Render(w io.Writer, cachedKeys, healthyEngines int) {
 	}
 	fmt.Fprintln(w, "# TYPE lf_gateway_usage_delivery_failures_total counter")
 	fmt.Fprintf(w, "lf_gateway_usage_delivery_failures_total{replica=%q} %d\n", m.replica, m.usageErr)
+	fmt.Fprintln(w, "# TYPE lf_gateway_usage_pending gauge")
+	fmt.Fprintf(w, "lf_gateway_usage_pending{replica=%q} %d\n", m.replica, pendingUsage)
 	fmt.Fprintln(w, "# TYPE lf_gateway_key_cache_entries gauge")
 	fmt.Fprintf(w, "lf_gateway_key_cache_entries{replica=%q} %d\n", m.replica, cachedKeys)
 	fmt.Fprintln(w, "# TYPE lf_gateway_engines_healthy gauge")

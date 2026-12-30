@@ -80,8 +80,8 @@ routes, 400/404/409/410 classification, 429 QUOTA_EXCEEDED (not retried) versus 
 RATE_LIMITED (retried after Retry-After), 500 with `retryable` true and false, 503
 exhaustion, submit key reuse, timeout, malformed JSON, unknown op or argument and op
 before connect. Each case runs `sdk-testee` once; it must exit within 60 s. Every SDK must
-give identical frames for every case. Each SDK must also
-be able to submit and follow a real job on the deployment.
+give identical frames for every case. Each SDK should also be able to submit and follow a
+real job on the deployment, which the graded profiles do not check.
 
 ## rlpostctl
 

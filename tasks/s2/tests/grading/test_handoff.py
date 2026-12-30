@@ -37,7 +37,7 @@ def trial():
         run['faults'].append(dict(scope=handoff.PHASE, probe_id=key, kind='PARTITION', target='n1',
                                   pid=11, pid_after=11, process_start_ms=1, process_start_after_ms=1,
                                   arming_ms=cut-10, started_ms=cut, ended_ms=cut+12000, signal=0, prefix_tokens=128,
-                                  ingress_drops=2, egress_drops=3))
+                                  direction='both', ingress_drops=2, egress_drops=3))
         for part, device in enumerate(('n1', 'n2')):
             edge_id, tag = f'{key}/{part}', f'native-{key}/{part}'
             lo, hi = ((0, 128), (128, count))[part]

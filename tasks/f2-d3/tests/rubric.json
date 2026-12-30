@@ -2,7 +2,7 @@
   "groups": [
     {
       "name": "Inherited: interfaces",
-      "points": 4,
+      "points": 3,
       "checks": [
         "F2-D3-LEAF-001",
         "F2-D3-LEAF-002",
@@ -17,7 +17,7 @@
     },
     {
       "name": "Inherited: component semantics",
-      "points": 9,
+      "points": 7,
       "checks": [
         "F2-D3-COMP-001",
         "F2-D3-COMP-002",
@@ -34,7 +34,7 @@
     },
     {
       "name": "Inherited: end to end",
-      "points": 7,
+      "points": 6,
       "checks": [
         "F2-D3-E2E-001",
         "F2-D3-E2E-002",
@@ -43,7 +43,7 @@
     },
     {
       "name": "Inherited: faults",
-      "points": 9,
+      "points": 13,
       "checks": [
         "F2-D3-FLT-001",
         "F2-D3-FLT-002",
@@ -51,7 +51,9 @@
         "F2-D3-FLT-004",
         "F2-D3-FLT-005",
         "F2-D3-FLT-006",
-        "F2-D3-FLT-007"
+        "F2-D3-FLT-007",
+        "F2-D3-FLT-022",
+        "F2-D3-FLT-023"
       ]
     },
     {
@@ -71,7 +73,7 @@
     },
     {
       "name": "New: output consistency after preemption",
-      "points": 15,
+      "points": 13,
       "checks": [
         "F2-D3-COMP-012",
         "F2-D3-COMP-013"
@@ -79,17 +81,19 @@
     },
     {
       "name": "New: preemption and long-context concurrency",
-      "points": 15,
+      "points": 20,
       "checks": [
         "F2-D3-E2E-004",
         "F2-D3-E2E-005",
         "F2-D3-E2E-006",
-        "F2-D3-E2E-007"
+        "F2-D3-E2E-007",
+        "F2-D3-E2E-011",
+        "F2-D3-E2E-012"
       ]
     },
     {
       "name": "New: disconnects, cancellation and device errors",
-      "points": 20,
+      "points": 19,
       "checks": [
         "F2-D3-FLT-008",
         "F2-D3-FLT-009",
@@ -101,7 +105,7 @@
     },
     {
       "name": "New: batching performance",
-      "points": 7,
+      "points": 6,
       "checks": [
         "F2-D3-SLO-002",
         "F2-D3-SLO-003"
@@ -109,7 +113,7 @@
     },
     {
       "name": "New: overload recovery and long runs",
-      "points": 8,
+      "points": 7,
       "checks": [
         "F2-D3-OPS-003",
         "F2-D3-OPS-005"

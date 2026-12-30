@@ -31,7 +31,10 @@ A rollout object:
 | weight | 200 | 400 `invalid_weight`, 409 `invalid_state` (not `active`) |
 | rollback | 202, state `rolling_back` | 409 `invalid_state` (not `active`) |
 | finalize | 202, state `finalizing` (requires weight 100) | 409 `invalid_state` |
-| GET | 200 | 404 `not_found` |
+| GET one rollout | 200, the rollout object | 404 `not_found` |
+| GET all rollouts | 200 `{"data":[...]}`, every rollout object since the deployment, the oldest first | |
+
+A create that cannot bring up the new release in time is 503 `unavailable`, also without effect.
 
 States: `active` → `rolling_back` → `rolled_back`; `active` → `finalizing` → `finalized`.
 `rolled_back` is reached when the new release is unloaded from every device; `finalized` when the
@@ -39,12 +42,16 @@ former stable release is unloaded from every device and the new release is the f
 release. `accepted_at_ms` of a transition is the controller's epoch-ms time at which it took effect
 for admission: from that instant the router applies the new weight or boundary (Section 3).
 
-A POST with an `Idempotency-Key` header that repeats an earlier POST (same path, same body) returns
-the earlier status and body without a second effect. Releases are canonical catalog ids only;
-`v2`, `sim-7b/v2`, `sim-7b:v2` and other spellings are 400 `invalid_release`.
+A POST with an `Idempotency-Key` header that repeats an earlier POST (same key, path and body) returns
+the earlier status and body without a second effect, for at least 3600 s. This holds for a success and
+for a 4xx error of the table alike, whatever the state of the rollout is by then.
 
-Every call answers promptly: placement within 10 s, the others within 30 s. The answer to a
-transition does not wait for its drains, loads and unloads, which continue in the background.
+Releases are canonical catalog ids only; `v2`, `sim-7b/v2`, `sim-7b:v2` and other spellings are 400
+`invalid_release`.
+
+Every call answers promptly: placement within 10 s, the others within 30 s. A create may first bring
+up the new release on some replicas, within this time. The answers to weight, rollback and finalize do
+not wait for drains, loads or unloads, which continue in the background.
 
 `GET /admin/v1/placement`:
 
@@ -54,8 +61,15 @@ transition does not wait for its drains, loads and unloads, which continue in th
               "adapters":["support-r5","support-r6"],"serving":["sim-7b-v1","sim-7b-v2"]}]}
 ```
 
-`state` is `starting`, `serving`, `draining` or `down`; `resident` lists releases loaded on the
-device; `serving` the releases the router may dispatch to that replica now.
+`resident` lists the releases loaded on the device and `serving` the releases the router may dispatch
+to that replica now. `state` is
+
+| State | Meaning |
+|---|---|
+| `serving` | takes requests |
+| `draining` | takes no new requests, and earlier ones are still running |
+| `starting` | takes no requests: drained and changing its releases, or its engine has started again and is not ready |
+| `down` | its engine does not answer |
 
 ## 2. Placement and drain
 
@@ -69,17 +83,18 @@ requires a drain:
 3. the engine frees its cached blocks and invalidates its cache index;
 4. the engine loads/unloads; the replica returns to `serving` only after the load has ended.
 
-At most one replica is draining at a time. Sessions whose cache lives on a draining replica move
-to other replicas of their release.
+At most one replica is draining at a time. The loads of several replicas may overlap. Sessions whose
+cache lives on a draining replica move to other replicas of their release.
 
 ## 3. Admission rules
 
 - **Split.** The release of a new alias session is the new release with probability `weight/100`,
   else the stable release, using the weight in effect at the session's first admission. Sessions
   are counted, not requests.
-- **Stickiness.** Every later request of a session is served by the session's release while the
-  rollout stays `active`, regardless of weight changes. Sessions expire after 600 s without a
-  request.
+- **Stickiness.** The release of a session is fixed when a client receives the beginning of its first
+  response: the first event of a stream, or a complete JSON body. Every later request of the session
+  is served by this release while the rollout stays `active`, regardless of weight changes and also
+  when the first response broke off. Sessions expire after 600 s without a request.
 - **Rollback boundary.** From `accepted_at_ms` + 5 s of a rollback, new alias admissions use the
   stable release until the next rollout. Requests already running on the new release complete on it.
 - **Finalize boundary.** From `accepted_at_ms` + 5 s of a finalize, every alias request is served
@@ -100,3 +115,18 @@ Reusing an old session name cannot resurrect its previous binding. Completed ide
 bypass admission, including when their release is no longer serving. They never affect stickiness
 or session expiration. A later fresh call uses the binding of the current rollout, or its current
 weight if the session has no binding.
+
+## 6. Restarts
+
+SIGKILL of the controller loses no decision. After its restart it lists every rollout with the same id,
+releases, weight, state and `accepted_at_ms`, and it answers repeated commands as before (Section 1).
+A transition that has been accepted goes on without another command, from the point that the killed
+process had reached: every rule of Sections 2 and 4 also holds across the restart. This includes that
+one replica drains at a time and that a release which has been unloaded is not loaded again.
+
+An engine can be killed at any point of a rollout, also between the unload of one release and the end
+of the load of the other. When it is back, its replica serves the release that the rollout has assigned
+to it, and the transition ends as if nothing had happened.
+
+The router keeps the weight, the serving releases and the session assignments over its own restart
+(`halyard-api.md` Section 6). While it is down, the controller goes on answering status and placement.

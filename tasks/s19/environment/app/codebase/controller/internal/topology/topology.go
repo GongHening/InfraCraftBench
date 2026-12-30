@@ -17,7 +17,7 @@ type Node struct {
 	Address string `json:"address"`
 }
 
-// Topology mirrors /run/heron/topology.json.
+// Topology mirrors the topology file of the node (HERON_TOPOLOGY_FILE).
 type Topology struct {
 	Nodes         []Node `json:"nodes"`
 	ControllerAPI string `json:"controller_api"`

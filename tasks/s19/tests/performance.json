@@ -31,10 +31,6 @@
     "check": "S19-HNG-003",
     "direction": "lower"
   },
-  "relaunch_s": {
-    "check": "S19-REC-003",
-    "direction": "lower"
-  },
   "restored_step_s": {
     "check": "S19-REC-003",
     "direction": "lower"
@@ -70,6 +66,14 @@
   },
   "local_redo_s": {
     "check": "S19-REC-008",
+    "direction": "lower"
+  },
+  "takeover_s": {
+    "check": "S19-REC-009",
+    "direction": "lower"
+  },
+  "escalation_s": {
+    "check": "S19-REC-010",
     "direction": "lower"
   },
   "commit_event_s": {

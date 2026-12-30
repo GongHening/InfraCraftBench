@@ -14,7 +14,7 @@ does not include. This release has eight workloads.
 | `WL-F2-EARLYSTOP.yaml` | Waves of requests that ask for far more tokens than they generate: the load of REQ-F2-KV-001 |
 | `WL-F2-PREEMPT.yaml` | Closed-loop long generations eight of which together need more than twice the KV capacity of the device: the load of the tests of REQ-F2-PRE-001 and of fault, disconnect and accounting tests; no latency objective |
 | `WL-F2-LONGCTX.yaml` | Closed-loop requests whose context ends at 90% to 100% of the KV capacity of the device: the load of tests of REQ-F2-PRE-001 and of fault and disconnect tests; no latency objective |
-| `WL-F2-SOAK.yaml` | A 3600 s composition of WL-F2-MIX, WL-F2-PREEMPT and WL-F2-LONGCTX with client disconnects: the load of REQ-F2-KV-002 |
+| `WL-F2-SOAK.yaml` | A composition of WL-F2-MIX, WL-F2-PREEMPT and WL-F2-LONGCTX with client disconnects: the load of REQ-F2-KV-002 |
 
 | Field | Meaning |
 |---|---|
@@ -34,7 +34,7 @@ does not include. This release has eight workloads.
 | `warmup_s` | seconds of offered load before the judged part of a run starts; no workload of this release has a warm-up |
 | `window_s`, `requests` | length of a run in seconds or in requests, unless the requirement or the test states another |
 | `response_wait_ms` | the time within which a response has to end, from the moment its request was completely sent; a response that has not ended by then is a failed request |
-| `components`, `cancellation`, `interval_s` | a composed workload (WL-F2-SOAK): the workloads that run together and the number of clients of each, the rule by which clients close connections, and the length of the intervals in which the numbers of successful requests are compared |
+| `components`, `cancellation` | a composed workload (WL-F2-SOAK): the workloads that run together and the number of clients of each, and the rule by which clients close connections |
 | `statuses` | which HTTP statuses the workload allows and how the requirement counts them |
 | `seed` | `per-run`: the fixed seed of the check that runs the workload; every check runs once |
 

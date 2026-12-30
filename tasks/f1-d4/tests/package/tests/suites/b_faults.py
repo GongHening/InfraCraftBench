@@ -6,14 +6,14 @@ import random
 import time
 from pathlib import Path
 
-from native_grader.context import Inconclusive
+from native_grader.context import Inconclusive, InfraError
 
 from _b_helpers import (Job, Ledger, assert_read, blob, crash, evidence, ok, recover,
-                      save, seeded_ledger, server_kw, service_key, sigterm_stop, snapshot, until)
+                      probe_member, save, seeded_ledger, server_kw, service_key, sigterm_stop, snapshot, until)
 
 from _b_helpers import observation_only
 from _d4_helpers import http_node
-from _space_error import switch as switch_space_error
+from _space_error import full_volumes
 
 
 def _attempt(conn, method, key, value=None):
@@ -216,10 +216,9 @@ def full_volume(ctx):
     before = ctx.fs("GET", "/stats")
     attempts = []
     members = ctx.members()
-    full_deadline = time.monotonic() + 60
-    try:
-        fill = switch_space_error(ctx, members, True)
-        evidence(ctx, "fill", result=fill)
+    with full_volumes(ctx, members) as window:
+        full_deadline = window["deadline"]
+        evidence(ctx, "fill", members=members, armed_s=window["armed"])
         with ctx.connect() as c:
             for i in range(24):
                 if time.monotonic() >= full_deadline:
@@ -252,11 +251,8 @@ def full_volume(ctx):
         ledger.verify(scan=True, deadline=full_deadline)  # GET and every SCAN page must keep working.
         ctx.note("full_volume", {"before": before, "during": ctx.fs("GET", "/stats"),
                                  "attempts": attempts})
-    finally:
-        freed = time.monotonic()  # begin the grader action, not its HTTP round trip's end
-        switch_space_error(ctx, members, False)
-        evidence(ctx, "space_freed")
-
+    freed = window["freed"]
+    evidence(ctx, "space_freed", last_clear_s=freed)
     # New independent requests after indefinite outcomes; never retry such a write.
     deadline, succeeded, probes = freed + 10, False, []
     i = 0
@@ -323,6 +319,31 @@ def _judge_damaged(ctx, node, event_count, deadline):
                     "with code 3 within 120 s of the restart")
     if seen == "refused":
         _check_event(ctx, {node})
+    return seen
+
+
+def _flip_one(ctx, members, with_snapshot):
+    """Change one persisted, nonzero byte. File names and on-disk formats are unrestricted."""
+    for recent in ([0, 1 << 20] if with_snapshot else [1 << 20, 0]):
+        for name in members:
+            plan = {"count": 1, "seed": ctx.seed, "nonzero_only": True, "recent_bytes": recent}
+            report = ctx.cluster.fs(ctx.cluster.node(name), "POST", "/flip", plan)
+            evidence(ctx, "flip", node=name, plan=plan, result=report)
+            if not isinstance(report, dict) or "flipped" not in report:
+                raise InfraError(f"missing bit-flip result on {name}")
+            changes = report["flipped"]
+            if changes is None or changes == []:
+                continue
+            if not isinstance(changes, list) or len(changes) != 1 or not isinstance(changes[0], dict):
+                raise InfraError(f"ambiguous bit-flip result on {name}")
+            change = changes[0]
+            if (not isinstance(change.get("file"), str) or not change["file"]
+                    or type(change.get("offset")) is not int or change["offset"] < 0
+                    or type(change.get("bit")) is not int or change["bit"] not in (1, 2, 4, 8, 16, 32, 64, 128)):
+                raise InfraError(f"invalid bit-flip evidence on {name}")
+            ctx.note("changed_byte", {"node": name, **change})
+            return name
+    raise InfraError("no stopped member volume yielded a persisted byte to corrupt")
 
 
 def _corruption(ctx, with_snapshot):
@@ -334,6 +355,8 @@ def _corruption(ctx, with_snapshot):
                 ledger.put(c, ledger.key(i), blob(ctx.seed, f"corruption-tail-{i}", 4096))
     ledger.verify(scan=True, whole=True)
     ledger.dump()
+    primary = ctx.bound_node()
+    members = [primary, *sorted(set(ctx.members()) - {primary})]
     # Wait for SIGTERM shutdown before changing any file (deploy.md Section 8).
     sigterm_stop(ctx)
     # The single changed bit is an independent, subsequent fault while stopped.
@@ -341,19 +364,13 @@ def _corruption(ctx, with_snapshot):
     if any(v["state"] == "running" for v in services):
         raise Inconclusive("automatic restart prevented a stopped-volume corruption experiment")
     event_count = len(ctx.lifecycle())
-    plan = {"count": 1, "seed": ctx.seed, "nonzero_only": True}
-    if not with_snapshot:
-        plan["recent_bytes"] = 1 << 20
-    flipped = ctx.fs("POST", "/flip", plan)
-    damaged = ctx.server_node().name  # the member whose volume ctx.fs addresses
+    damaged = _flip_one(ctx, members, with_snapshot)
     after_pairs = ctx.services()
     after = [v for _, v in after_pairs]
     events = ctx.lifecycle()[event_count:]
-    if any(v["state"] == "running" for v in after) or any(e.get("kind") == "start" for e in events):
+    if any(v["state"] == "running" for v in after) or any(e.get("kind") in ("start", "restart") for e in events):
         raise Inconclusive("automatic restart raced bit corruption; no SUT verdict is sound")
-    evidence(ctx, "flip", result=flipped)
-    if not flipped.get("flipped"):
-        raise Inconclusive("fault volume could not select a persisted byte to flip")
+
     # Every replica uses the same service name. Include the node in the key.
     before_start = {service_key(n, v): (v["pid"], v["started_at_ms"], v["restarts"]) for n, v in after_pairs}
     ctx.restart(wait_ready=False)
@@ -364,8 +381,8 @@ def _corruption(ctx, with_snapshot):
         observed["ready"] = ctx.http("admin", "/readyz", timeout=0.25)[0] == 200
         current["pairs"] = [(service_key(n, v), v) for n, v in ctx.services()]
         observed["services"] = [v for _, v in current["pairs"]]
-        observed["code3"] = [v["name"] for v in observed["services"] if v.get("exit_code") == 3]
-        observed["code3_at"] = [list(k) for k, v in current["pairs"] if v.get("exit_code") == 3]
+        observed["code3"] = [v["name"] for (node, _), v in current["pairs"]
+                             if node == damaged and v.get("exit_code") == 3]
         return observed["ready"] or bool(observed["code3"])
 
     restarted = time.monotonic()
@@ -373,7 +390,8 @@ def _corruption(ctx, with_snapshot):
     ctx.note("corruption_outcome", observed)
     if observed.get("ready"):
         ledger.verify(scan=True, whole=True)
-        _judge_damaged(ctx, damaged, event_count, restarted + 120)
+        state = _judge_damaged(ctx, damaged, event_count, restarted + 120)
+        probe_member(ctx, damaged, ledger, ready=state == "ready")
         return
     if not decided:
         started = all(k in before_start and
@@ -388,23 +406,8 @@ def _corruption(ctx, with_snapshot):
                   "REQ-F1-REC-004: corruption recovery exited without code 3")
         ctx.fail("REQ-F1-REC-004: after the changed byte the server neither became ready nor exited with code 3 "
                  "within 120 s of the restart")
-    _check_event(ctx, {node for node, _ in observed["code3_at"]})
-    # If a multi-process deployment still serves data after one process refuses,
-    # it is not allowed to expose damaged state behind a non-ready health flag.
-    # NOT_LEADER and TIMEOUT carry no data on replicated services (kvp.md 1.10).
-    no_data = ("UNAVAILABLE", "NOT_LEADER", "TIMEOUT") if getattr(ctx, "rebind", None) else ("UNAVAILABLE",)
-    try:
-        c = ctx.connect(timeout=0.25)
-    except (OSError, RuntimeError):
-        return
-    with c:
-        for key, (value, version, _) in ledger.rows.items():
-            try:
-                r = c.get(key)
-            except OSError:
-                break
-            if r.status not in no_data:
-                assert_read(ctx, r, value, version, key)
+    _check_event(ctx, {damaged})
+    probe_member(ctx, damaged, ledger, ready=False)
 
 
 @observation_only

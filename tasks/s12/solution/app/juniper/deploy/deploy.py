@@ -7,8 +7,8 @@ oracle is started here; they belong to the evaluator.
 """
 import argparse
 import json
-import secrets
 import os
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -40,16 +40,18 @@ def plan(inventory):
     registry_url = "http://%s:%d" % (ctl["address"], REGISTRY_PORT)
     blobstore = json.dumps({"url": inventory["blobstore"]["url"], "token": inventory["blobstore"]["token"]})
     usage_token = secrets.token_urlsafe(32)
-    services = [(ctl, "registry", ["python3", ".idd-build/services/registry/registryd.py"],
-                 {"JUNIPER_REGISTRY_LISTEN": "0.0.0.0:%d" % REGISTRY_PORT, "JUNIPER_BLOBSTORE": blobstore,
-                  "JUNIPER_USAGE_TOKEN": usage_token})]
+    services = [(ctl, "registry", ["python3", ".idd-build/services/registry/registryd.py"], {
+        "JUNIPER_REGISTRY_LISTEN": "0.0.0.0:%d" % REGISTRY_PORT,
+        "JUNIPER_FLEET_NODES": ",".join(node["name"] for node in devices),
+        "JUNIPER_BLOBSTORE": blobstore,
+        "JUNIPER_USAGE_TOKEN": usage_token,
+    })]
     engines = []
     for node in devices:
         engines.append({"node": node["name"], "url": "http://%s:%d" % (node["address"], ENGINE_PORT)})
         services.append((node, "engine", ["python3", ".idd-build/services/deploy/node_engine.py"], {
             "JUNIPER_NODE": node["name"],
             "JUNIPER_USAGE_TOKEN": usage_token,
-            "JUNIPER_FLEET_NODES": ",".join(n["name"] for n in devices),
             "JUNIPER_DEVICE_SOCKET": node["devices"][0]["socket"],
             "JUNIPER_LISTEN": "0.0.0.0:%d" % ENGINE_PORT,
             "JUNIPER_REGISTRY_URL": registry_url,
@@ -58,8 +60,11 @@ def plan(inventory):
         }))
     router_config = {"listen": "0.0.0.0:%d" % ROUTER_PORT, "tenants": inventory["config"]["tenants"],
                      "engines": engines, "registry_url": registry_url}
-    services.append((ctl, "router", [".idd-build/bin/router"],
-                     {"JUNIPER_ROUTER_CONFIG": json.dumps(router_config), "GOMAXPROCS": "2", "JUNIPER_USAGE_TOKEN": usage_token}))
+    services.append((ctl, "router", [".idd-build/bin/router"], {
+        "JUNIPER_ROUTER_CONFIG": json.dumps(router_config),
+        "JUNIPER_USAGE_TOKEN": usage_token,
+        "GOMAXPROCS": "2",
+    }))
     front = "%s:%d" % (ctl["address"], ROUTER_PORT)
     engine_addresses = ["%s:%d" % (n["address"], ENGINE_PORT) for n in devices]
     endpoints = {"services": {"llm": [front], "admin": [front], "metrics": [front] + engine_addresses,
@@ -119,12 +124,12 @@ def main():
         parser.error("up requires --out")
     started = time.monotonic()
     for node, name, command, env in services:
-        agent(node, "POST", "/v1/services", {"name": name, "command": command, "env": env, "restart": "on-failure"})
+        agent(node, "POST", "/v1/services", {"name": name, "command": command, "env": env})
     write_atomically(args.out, endpoints)
     while time.monotonic() - started < READY_SECONDS:
         if status(services, endpoints)["ready"]:
             return 0
-        time.sleep(2)
+        time.sleep(0.25)
     raise SystemExit("juniper did not become ready within %d s" % READY_SECONDS)
 
 

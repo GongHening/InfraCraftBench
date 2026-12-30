@@ -2,17 +2,7 @@
 """Reduce observed X2 durations without any machine-speed cutoff."""
 import math
 
-from common import Incomplete, NS, need, require
-
-
-def duration_s(record):
-    """The native driver owns both timestamps and its watchdog."""
-    need(not record.get("timed_out") and not record.get("timeout_expired"),
-         "command exceeded the collection watchdog")
-    start, end = record.get("start_ns"), record.get("end_ns")
-    need(type(start) is int and type(end) is int and 0 <= start <= end,
-         "missing or reversed command clock")
-    return (end - start) / NS
+from common import need, require
 
 
 def valid_number(value):

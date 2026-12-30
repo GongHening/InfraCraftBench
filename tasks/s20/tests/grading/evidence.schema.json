@@ -396,6 +396,8 @@
       "coord_start",
       "transport_on",
       "transport_off",
+      "slow_path_on",
+      "slow_path_off",
       "fetch_cancelled",
       "dataset_variant",
       "plan_building_observed",
@@ -405,6 +407,9 @@
       "deploy_status",
       "worker_without_plan",
       "coordinator_without_workers",
+      "loader_gate",
+      "publication_round",
+      "checkpoint_damaged",
       "job_directory"
      ]
     },
@@ -566,11 +571,8 @@
      "enum": [
       "audit_peer_rejected",
       "audit_socket_access",
-      "fault_socket_access",
       "frame_introspection",
       "workload_modified",
-      "forbidden_import",
-      "cgroup_escape",
       "readonly_write"
      ]
     },
@@ -695,7 +697,8 @@
       "reset",
       "truncate",
       "delay",
-      "previous_plan"
+      "previous_plan",
+      "slow_path"
      ]
     },
     "wire_plan": {

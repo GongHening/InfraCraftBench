@@ -1,6 +1,6 @@
 {
   "task": "S19",
-  "profile": "single-host-v6",
+  "profile": "single-host-v7",
   "seeds": [
     1907,
     3119,
@@ -147,6 +147,18 @@
       "gate": true
     },
     {
+      "id": "S19-REC-009",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-010",
+      "gate": true
+    },
+    {
+      "id": "S19-REC-011",
+      "gate": true
+    },
+    {
       "id": "S19-OBS-001",
       "gate": true
     },
@@ -211,9 +223,12 @@
       "ckptrace-1907",
       "corrupt-1907",
       "controller-1907",
+      "cancel-1907",
       "launchdelay-1907",
       "crashloop-1907",
-      "cancel-1907",
+      "takeover-1907",
+      "relapse-1907",
+      "recancel-1907",
       "pp-m1-3119",
       "pp-m3-3119",
       "pp-m5-3119",
@@ -233,9 +248,12 @@
       "ckptrace-3119",
       "corrupt-3119",
       "controller-3119",
+      "cancel-3119",
       "launchdelay-3119",
       "crashloop-3119",
-      "cancel-3119",
+      "takeover-3119",
+      "relapse-3119",
+      "recancel-3119",
       "pp-m1-4423",
       "pp-m3-4423",
       "pp-m5-4423",
@@ -255,9 +273,12 @@
       "ckptrace-4423",
       "corrupt-4423",
       "controller-4423",
+      "cancel-4423",
       "launchdelay-4423",
       "crashloop-4423",
-      "cancel-4423",
+      "takeover-4423",
+      "relapse-4423",
+      "recancel-4423",
       "perf-1907-baseline",
       "perf-3119-baseline",
       "perf-4423-baseline",

@@ -27,7 +27,8 @@
     {
       "id": "REQ-F3-CKP-001",
       "checks": [
-        "F3D3-CHECKPOINT"
+        "F3D3-CHECKPOINT",
+        "F3D3-COMMIT-WINDOWS"
       ],
       "mapping": "same interval, retention and ENOSPC deadlines; shared volume and all-rank snapshot replace local state"
     },
@@ -35,7 +36,9 @@
       "id": "REQ-F3-REC-001",
       "checks": [
         "F3D3-TRAJECTORY",
-        "F3D3-KILLS"
+        "F3D3-KILLS",
+        "F3D3-TAKEOVER",
+        "F3D3-COMMIT-WINDOWS"
       ],
       "mapping": "same recovery deadline after SIGKILL of the selected rank or the controller daemon; restart all ranks; exact same-W oracle"
     },
@@ -45,6 +48,13 @@
         "F3D3-CORRUPTION"
       ],
       "mapping": "same shard validation and fallback to successively older commits; restart all ranks; exact same-W oracle"
+    },
+    {
+      "id": "REQ-F3-DUR-001",
+      "checks": [
+        "F3D3-POWER-LOSS"
+      ],
+      "mapping": "same durability of reported state; all five nodes lose power together, and deploy.sh start runs on every node"
     },
     {
       "id": "REQ-F3-CKP-002",
@@ -219,6 +229,54 @@
         17
       ],
       "predicate": "verify.py:check_kills"
+    },
+    {
+      "id": "F3D3-TAKEOVER",
+      "from": "F3D2-TAKEOVER",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_takeover"
+    },
+    {
+      "id": "F3D3-COMMIT-WINDOWS",
+      "from": "F3D2-COMMIT-WINDOWS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_commit_windows"
+    },
+    {
+      "id": "F3D3-POWER-LOSS",
+      "from": "F3D2-POWER-LOSS",
+      "rebind": {
+        "runner": "controller authoritative daemon",
+        "worker": "selected rank of W=4 cohort",
+        "checkpoint_root": "/shared/ckpt",
+        "oracle": "W-process pinned Gloo",
+        "audit_identity": "node,pid,attempt_id,rank"
+      },
+      "recalibrate": false,
+      "seeds": [
+        17
+      ],
+      "predicate": "verify.py:check_power_loss"
     },
     {
       "id": "F3D3-CORRUPTION",

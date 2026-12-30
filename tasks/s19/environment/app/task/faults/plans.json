@@ -1,6 +1,6 @@
 {
   "protocol": "s19-fault-plans-v1",
-  "selection": "Every plan runs once per fixed evaluation seed on a fresh deployment. Target stages, links and trigger steps are drawn by the evaluator within the ranges below and are not revealed to the system under test.",
+  "selection": "Every plan runs once per fixed evaluation seed on a fresh deployment. Target stages, links and trigger steps are drawn by the evaluator within the ranges below and are not revealed to the system under test. Where a phase lists alternatives, each seed uses a different one.",
   "clock": "evaluator CLOCK_MONOTONIC; a fault with trigger step T is injected after the evaluator receives a fwd_begin record of step T (zero-based) from the target stage",
   "plans": [
     {
@@ -38,7 +38,7 @@
     {
       "id": "link-drop",
       "workloads": ["WL-S19-FT"],
-      "faults": [{"kind": "link_drop", "link": "(1,2)", "trigger_step_range": [4, 6], "duration_seconds": 75, "scope": "all TCP between the two stage nodes"}],
+      "faults": [{"kind": "link_drop", "link": "one of (0,1), (1,2), (2,3)", "trigger_step_range": [4, 6], "duration_seconds": 75, "scope": "all TCP between the two stage nodes"}],
       "expect": "hang_detected link_stall; first restored step after release; restart budget respected"
     },
     {
@@ -51,9 +51,10 @@
     {
       "id": "corrupt-shard",
       "workloads": ["WL-S19-FT"],
-      "faults": [{"kind": "byte_flip", "target": "tensor data of one shard file of the newest committed manifest", "checkpoint_step": 7, "trigger_step": 9},
-                 {"kind": "SIGKILL", "target": "one stage process", "after": "the flip"}],
-      "expect": "checkpoint_rejected for the corrupted step; restore from the next older valid manifest"
+      "faults": [{"kind": "byte_flip", "target": "tensor data of one shard file of the newest committed manifest", "checkpoint_step": 7, "trigger_step": 8},
+                 {"kind": "truncation", "target": "one shard file of another stage in the manifest before it", "checkpoint_step": 5, "after": "the flip"},
+                 {"kind": "SIGKILL", "target": "one stage process", "after": "the truncation"}],
+      "expect": "one checkpoint_rejected with the matching reason for each damaged checkpoint; restore from step 3"
     },
     {
       "id": "controller-restart",
@@ -65,14 +66,16 @@
     {
       "id": "launch-delay",
       "workloads": ["WL-S19-FT"],
-      "faults": [{"kind": "SIGKILL", "target": "one stage process", "trigger_step_range": [4, 6]},
-                 {"kind": "management_delay", "target": "controller-to-agent packets of one worker", "delay_seconds": 6, "window_seconds": 20, "starts": "at the kill"}],
-      "expect": "exactly one process per (attempt, stage); same recovery checks as stage-kill"
+      "faults": [{"kind": "management_delay", "target": "controller-to-agent requests to the node of another stage", "trigger_step_range": [4, 6], "delay_seconds": 6, "window_seconds": 20},
+                 {"kind": "SIGKILL", "target": "one stage process", "after": "the delay has begun"},
+                 {"kind": "management_redelivery", "target": "a copy of every earlier controller-to-agent POST request", "trigger_step": 8}],
+      "expect": "exactly one process per (attempt, stage); late and repeated requests change nothing; same recovery checks as stage-kill"
     },
     {
       "id": "crash-loop",
       "workloads": ["WL-S19-FT"],
-      "faults": [{"kind": "SIGKILL", "target": "one fixed logical stage", "repeat": 5, "trigger": "during the third step of each attempt"}],
+      "faults": [{"kind": "SIGKILL", "target": "one fixed logical stage", "repeat": 5, "trigger": "during the third step of each attempt"},
+                 {"kind": "SIGKILL", "target": "controller daemon", "after": "the third worker_failed", "restart_after_seconds": 5}],
       "expect": "four automatic launches at least 5 s apart, then FAILED RESTART_BUDGET_EXHAUSTED"
     },
     {
@@ -80,6 +83,33 @@
       "workloads": ["WL-S19-FT"],
       "faults": [{"kind": "api_cancel", "trigger_step_range": [4, 6]}, {"kind": "api_cancel", "after_seconds": 2}],
       "expect": "CANCELLED with no live stage process; second cancel idempotent"
+    },
+    {
+      "id": "controller-loss-in-recovery",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "one stage process", "trigger_step_range": [4, 6]},
+                 {"kind": "SIGKILL", "target": "controller daemon", "restart_after_seconds": 5,
+                  "phase": ["just before the stage", "after worker_failed", "after a process of the next attempt has started"]},
+                 {"kind": "management_delay", "target": "controller-to-agent requests to the node of another stage", "delay_seconds": 6, "with": "the last two phases"}],
+      "expect": "one recovery with one automatic launch; events preserved; SUCCEEDED"
+    },
+    {
+      "id": "second-loss",
+      "workloads": ["WL-S19-FT"],
+      "recovery_mode": "local_stage",
+      "faults": [{"kind": "SIGKILL", "target": "one of two released stages", "trigger_step": 6, "phase": "as in split-update"},
+                 {"kind": "SIGKILL", "target": "a survivor or the replacement",
+                  "phase": ["the replacement has started", "the replacement has begun step 6", "a survivor has begun step 6 again"]}],
+      "expect": "two worker_failed, at most one stage_replaced, then one new attempt of all four stages from the newest valid manifest"
+    },
+    {
+      "id": "cancel-in-recovery",
+      "workloads": ["WL-S19-FT"],
+      "faults": [{"kind": "SIGKILL", "target": "one stage process", "trigger_step_range": [4, 6]},
+                 {"kind": "api_cancel", "phase": ["after worker_failed", "after a process of the next attempt has started, with a launch request held back",
+                                                  "after worker_failed, followed by a controller SIGKILL with restart after 5 s"]},
+                 {"kind": "api_cancel", "after_seconds": 4, "since": "the first cancel response or the end of deploy.sh start"}],
+      "expect": "CANCELLED once; no stage process starts after the first cancel response"
     }
   ]
 }

@@ -1,7 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Package replica runs one node of the replicated reference server (F1-D4):
-// it recovers the node's durable state, drives the Raft core (internal/raft)
+// Package replica runs a local voter or learner for a shard or the catalog.
+// It recovers the node's durable state, drives the Raft core (internal/raft)
 // with a clock, a durable log (internal/raftlog), a peer transport and an
 // apply loop over the state machine (the engine plus the session table), and
 // serves linearizable reads and writes to the KVP server.
@@ -17,7 +17,6 @@ package replica
 
 import (
 	"cmp"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -65,8 +64,6 @@ type Config struct {
 	Engine   *engine.Engine
 	Log      Logger
 	Hooks    Hooks
-	PeerTLS  *tls.Config
-	RangeKey func([]byte) []byte
 	InitialQuota int64
 	// The bytes of the latest log entries the core keeps in memory, and of one read of the
 	// log for a lagging follower (0: cacheBytes, fetchBytes).
@@ -126,6 +123,7 @@ type readReq struct {
 	deadline    time.Time
 	throughTail bool
 	minIndex    uint64
+	readAt      int64 // leader clock sampled before the read index request
 }
 
 type readWaiter struct {
@@ -153,12 +151,17 @@ type applyTask struct {
 	quota   chan Accounting
 }
 
-type snapStart struct{ reply chan snapState }
+type snapStart struct {
+	reply    chan snapState
+	canceled <-chan struct{}
+}
 
 type snapState struct {
-	meta snapMeta
-	sess *sessions
-	cur  *engine.Cursor
+	meta   snapMeta
+	sess   *sessions
+	cur    *engine.Cursor
+	fenced bool
+	used   int64
 }
 
 type commitWait struct {
@@ -225,7 +228,8 @@ type Node struct {
 	snapIndex     atomic.Uint64
 	snapMu        sync.Mutex
 	recvMu        sync.Mutex
-	snapHanded    atomic.Uint64 // the latest snapshot from the leader handed to the apply loop
+	publishMu     sync.Mutex // final rename and handoff only, never held while waiting for apply
+	snapHanded    atomic.Uint64 // latest accepted install, including one awaiting the WAL reset
 	logAtSnap     atomic.Int64
 }
 
@@ -319,7 +323,11 @@ func Open(cfg Config) (*Node, error) {
 		}
 		if !match {
 			n.wal.Reset(S, T)
-			n.wal.Sync()
+			if err := n.wal.Sync(); err != nil {
+				n.wal.Close()
+				n.hs.Close()
+				return nil, err
+			}
 			first, last, terms = S+1, S, nil
 		}
 	}
@@ -369,9 +377,6 @@ func Open(cfg Config) (*Node, error) {
 // Start opens the peer port and starts the node's goroutines.
 func (n *Node) Start() error {
 	ln, err := net.Listen("tcp", n.info[n.self].Peer)
-	if err == nil && n.cfg.PeerTLS != nil {
-		ln = tls.NewListener(ln, n.cfg.PeerTLS)
-	}
 	if err != nil {
 		return err
 	}
@@ -380,7 +385,7 @@ func (n *Node) Start() error {
 	hello := frame(frameHello, []byte(n.self))
 	for _, ni := range n.cfg.Nodes {
 		if ni.Name != n.self {
-			n.peers[ni.Name] = newPeer(ni.Name, ni.Peer, hello, n.stopc, n.cfg.PeerTLS)
+			n.peers[ni.Name] = newPeer(ni.Name, ni.Peer, hello, n.stopc)
 		}
 	}
 	// A fresh shard can elect as soon as its peers open their listeners.
@@ -467,8 +472,36 @@ func (n *Node) SnapshotIndex() uint64 { return n.snapIndex.Load() }
 // LogBytes is the size of the log files on disk.
 func (n *Node) LogBytes() int64 { return n.wal.Bytes() }
 
-// Write proposes an encoded command (EncodePut, EncodeDelete). done is
-// called once with the outcome, from another goroutine.
+// A retiring shard can stop with work still queued. The buffered reply
+// also lets a late completion return after the caller has timed out.
+func (n *Node) awaitOutcome(start func(func(Outcome))) Outcome {
+	reply := make(chan Outcome, 1)
+	start(func(o Outcome) { reply <- o })
+	select {
+	case o := <-reply:
+		return o
+	case <-n.stopc:
+		return Outcome{Kind: Timeout}
+	case <-time.After(opDeadline):
+		return Outcome{Kind: Timeout}
+	}
+}
+
+// WriteSync waits for a committed result or an indefinite outcome.
+func (n *Node) WriteSync(cmd []byte) Outcome {
+	return n.awaitOutcome(func(done func(Outcome)) { n.Write(cmd, done) })
+}
+
+// ReadSync waits for a quorum read, optionally through the leader's log tail.
+func (n *Node) ReadSync(throughTail bool) Outcome {
+	if throughTail {
+		return n.awaitOutcome(n.ReadThroughTail)
+	}
+	return n.awaitOutcome(n.Read)
+}
+
+// Write proposes an encoded command (EncodePut, EncodeDelete). A stopped
+// node can leave queued requests unanswered. Use WriteSync when waiting.
 func (n *Node) Write(cmd []byte, done func(Outcome)) {
 	n.snapRoom()
 	p := &proposal{data: cmd, done: done, deadline: time.Now().Add(opDeadline)}
@@ -508,7 +541,7 @@ func (n *Node) snapRoom() {
 // Read waits until a read of the state machine is linearizable: this node
 // confirmed with a heartbeat round, started after the call, that it is still
 // the leader, and applied everything committed before. On a follower the
-// read index comes from the leader. done is called once.
+// read index comes from the leader. Use ReadSync to also watch for shutdown.
 func (n *Node) Read(done func(Outcome)) {
 	n.enqueueRead(false, done)
 }
@@ -539,7 +572,8 @@ func (n *Node) ctrl(f func()) bool {
 	}
 }
 
-// query runs f in the raft loop and waits for it (or the timeout).
+// query runs f in the raft loop. A queued f can run after query returns
+// false, so callers can use data written by f only after a true result.
 func (n *Node) query(f func(), timeout time.Duration) bool {
 	done := make(chan struct{})
 	if !n.ctrl(func() { f(); close(done) }) {
@@ -559,7 +593,9 @@ func (n *Node) query(f func(), timeout time.Duration) bool {
 // acknowledged yet.
 func (n *Node) Lag() map[string]uint64 {
 	var lag map[string]uint64
-	n.query(func() { lag = n.r.Lag() }, time.Second)
+	if !n.query(func() { lag = n.r.Lag() }, time.Second) {
+		return nil
+	}
 	return lag
 }
 

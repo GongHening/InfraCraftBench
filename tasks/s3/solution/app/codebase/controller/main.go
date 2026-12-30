@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -63,6 +64,13 @@ type Job struct {
 	Cancel  bool                       `json:"-"`
 	IOError string                     `json:"-"`
 }
+
+// Record is a job on disk. A restarted controller must still know why the job has to end.
+type Record struct {
+	*Job
+	Cancel  bool   `json:"cancel_requested"`
+	IOError string `json:"checkpoint_error"`
+}
 type Launch struct {
 	ID         string `json:"job_id"`
 	Attempt    string `json:"attempt_id"`
@@ -77,6 +85,7 @@ type Worker struct {
 	Attempt string `json:"attempt_id"`
 	PID     int    `json:"pid"`
 	Running bool   `json:"running"`
+	Alive   bool   `json:"alive"`
 	Exit    *int   `json:"exit_code"`
 	cmd     *exec.Cmd
 }
@@ -84,6 +93,7 @@ type Worker struct {
 var mu sync.Mutex
 var jobs = map[string]*Job{}
 var worker Worker
+var shuttingDown bool
 var topology Topology
 var local Node
 var client = &http.Client{Timeout: 10 * time.Second}
@@ -136,7 +146,12 @@ func (s *Spec) UnmarshalJSON(payload []byte) error {
 	return nil
 }
 func validate(s Spec) error {
-	if s.Name == "" || utf8.RuneCountInString(s.Name) > 96 || s.Tenant != "default" || s.Team != "default" || s.Script != "/opt/idd/train/train.py" || s.Args == nil || len(s.Args) != 0 || s.W != 4 || s.Steps < 1 || s.Steps > 10000 || s.Seed < 0 || s.Checkpoint.Interval < 1 || s.Checkpoint.Interval > 10000 || s.Checkpoint.Keep < 1 || s.Checkpoint.Keep > 16 || (s.OnError != "retry" && s.OnError != "fail") || s.Priority != 0 || s.Data != "corpus-v1" || s.PadMB != 1536 || s.QuotaGB < 8 || s.QuotaGB > 100 {
+	padMB, minQuotaGB := 1536, 8.0
+	if os.Getenv("IDD_CHECKPOINT_PROFILE") == "juniper-single-host-v4" {
+		// single-host.md replaces these two limits.
+		padMB, minQuotaGB = 16, 0.225
+	}
+	if s.Name == "" || utf8.RuneCountInString(s.Name) > 96 || s.Tenant != "default" || s.Team != "default" || s.Script != "/opt/idd/train/train.py" || s.Args == nil || len(s.Args) != 0 || s.W != 4 || s.Steps < 1 || s.Steps > 10000 || s.Seed < 0 || s.Checkpoint.Interval < 1 || s.Checkpoint.Interval > 10000 || s.Checkpoint.Keep < 1 || s.Checkpoint.Keep > 16 || (s.OnError != "retry" && s.OnError != "fail") || s.Priority != 0 || s.Data != "corpus-v1" || s.PadMB != padMB || s.QuotaGB < minQuotaGB || s.QuotaGB > 100 {
 		return errors.New("invalid job")
 	}
 	return nil
@@ -144,7 +159,7 @@ func validate(s Spec) error {
 func saveJob(j *Job) {
 	path := filepath.Join(dataRoot(), "jobs", j.ID)
 	_ = os.MkdirAll(path, 0700)
-	value, _ := json.Marshal(j)
+	value, _ := json.Marshal(Record{Job: j, Cancel: j.Cancel, IOError: j.IOError})
 	_ = os.WriteFile(filepath.Join(path, "record.json.tmp"), value, 0600)
 	_ = os.Rename(filepath.Join(path, "record.json.tmp"), filepath.Join(path, "record.json"))
 }
@@ -224,15 +239,23 @@ func stopGang(nodes []Node) {
 	}
 	stopping.Wait()
 }
+
+// endJob takes the write authority from the last cohort before it reports the terminal state.
+// BlobStore can still hold a complete upload of that cohort, which must not take effect later.
 func endJob(j *Job, state, cause string) {
+	for storage(j.ID, "end", map[string]any{}, nil) != nil {
+		time.Sleep(200 * time.Millisecond)
+	}
 	mu.Lock()
 	j.State = state
 	event(j, cause, nil)
 	mu.Unlock()
-	for {
-		if storage(j.ID, "switch", map[string]any{"attempt_id": nil}, nil) == nil {
-			return
-		}
+	releaseJob(j.ID)
+}
+
+// releaseJob lets the I/O node settle and clean up what the last cohort of an ended job left.
+func releaseJob(id string) {
+	for storage(id, "switch", map[string]any{"attempt_id": nil}, nil) != nil {
 		time.Sleep(time.Second)
 	}
 }
@@ -265,7 +288,7 @@ func runJob(j *Job) {
 		attempt := pending
 		var selected Selection
 		if err := storage(j.ID, "switch", map[string]any{"attempt_id": attempt, "spec": j.Spec}, &selected); err != nil {
-			time.Sleep(time.Second)
+			time.Sleep(200 * time.Millisecond)
 			generation--
 			continue
 		}
@@ -318,10 +341,7 @@ func runJob(j *Job) {
 				}
 			}
 			if done == 4 {
-				mu.Lock()
-				j.State = "COMPLETED"
-				event(j, "completed", nil)
-				mu.Unlock()
+				endJob(j, "COMPLETED", "completed")
 				return
 			}
 		}
@@ -351,7 +371,7 @@ func workerStart(w http.ResponseWriter, r *http.Request) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if worker.Running {
+	if worker.Running || shuttingDown {
 		response(w, 409, map[string]string{"error": "busy"})
 		return
 	}
@@ -414,7 +434,20 @@ func workerStart(w http.ResponseWriter, r *http.Request) {
 	}()
 	response(w, 200, map[string]int{"pid": command.Process.Pid})
 }
-func workerStop(w http.ResponseWriter, r *http.Request) {
+
+// processAlive asks the kernel. Running changes only once the agent has reaped the process.
+func processAlive(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// The state follows the command name, which can contain parentheses itself.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+}
+
+// stopTraining kills the local training group and returns when it is gone.
+func stopTraining() {
 	mu.Lock()
 	leader := worker.cmd
 	if worker.Running {
@@ -426,11 +459,10 @@ func workerStop(w http.ResponseWriter, r *http.Request) {
 		alive := worker.Running && worker.cmd == leader
 		mu.Unlock()
 		if !alive {
-			break
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	response(w, 200, map[string]bool{"ok": true})
 }
 func route(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
@@ -442,11 +474,14 @@ func route(w http.ResponseWriter, r *http.Request) {
 		case "/worker/start":
 			workerStart(w, r)
 		case "/worker/stop":
-			workerStop(w, r)
+			stopTraining()
+			response(w, 200, map[string]bool{"ok": true})
 		case "/worker/status":
 			mu.Lock()
-			response(w, 200, worker)
+			status := worker
 			mu.Unlock()
+			status.Alive = status.Running && processAlive(status.PID)
+			response(w, 200, status)
 		default:
 			response(w, 404, map[string]string{"error": "not_found"})
 		}
@@ -593,15 +628,32 @@ func main() {
 	if local.Role == "controller" {
 		paths, _ := filepath.Glob(filepath.Join(dataRoot(), "jobs", "*", "record.json"))
 		for _, path := range paths {
-			var j Job
+			var saved Record
 			payload, err := os.ReadFile(path)
-			if err == nil && json.Unmarshal(payload, &j) == nil {
-				jobs[j.ID] = &j
-				if j.State == "RUNNING" || j.State == "QUEUED" {
-					go runJob(&j)
-				}
+			if err != nil || json.Unmarshal(payload, &saved) != nil || saved.Job == nil {
+				continue
+			}
+			j := saved.Job
+			j.Cancel, j.IOError = saved.Cancel, saved.IOError
+			jobs[j.ID] = j
+			if j.State == "RUNNING" || j.State == "QUEUED" {
+				go runJob(j)
+			} else {
+				go releaseJob(j.ID)
 			}
 		}
+	} else {
+		// Training runs in its own process group, so the agent ends it before it exits itself.
+		terminate := make(chan os.Signal, 1)
+		signal.Notify(terminate, syscall.SIGTERM, syscall.SIGINT)
+		go func() {
+			<-terminate
+			mu.Lock()
+			shuttingDown = true
+			mu.Unlock()
+			stopTraining()
+			os.Exit(0)
+		}()
 	}
 	server := http.Server{Addr: fmt.Sprintf(":%d", local.Port), Handler: http.HandlerFunc(route), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())

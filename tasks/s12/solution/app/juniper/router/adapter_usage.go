@@ -1,10 +1,15 @@
+// INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
+
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,9 +40,11 @@ type billableRequest struct {
 	delivered int64
 }
 
+// adapterUsage accounts the adapter requests in a journal, so that a new router process goes on with the same numbers.
 type adapterUsage struct {
 	mu       sync.Mutex
 	file     *os.File
+	size     int64 // The length of the complete events in the file.
 	requests map[string]*billableRequest
 }
 
@@ -50,31 +57,30 @@ func openAdapterUsage(dir string) (*adapterUsage, error) {
 		return nil, err
 	}
 	u := &adapterUsage{file: file, requests: map[string]*billableRequest{}}
-	reader := bufio.NewReader(file)
-	var offset int64
+	if err := u.replay(); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return u, nil
+}
+
+// replay reads the journal and removes the event that the last process did not finish.
+func (u *adapterUsage) replay() error {
+	reader := bufio.NewReaderSize(u.file, 1<<20)
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := reader.ReadSlice('\n')
 		if err == io.EOF {
-			if len(line) != 0 {
-				err = file.Truncate(offset)
-				if err != nil {
-					file.Close()
-					return nil, err
-				}
-			}
-			return u, nil
+			return u.file.Truncate(u.size)
 		}
 		if err != nil {
-			file.Close()
-			return nil, err
+			return err
 		}
 		var event billingEvent
 		if err := json.Unmarshal(line, &event); err != nil {
-			file.Close()
-			return nil, err
+			return err
 		}
 		u.apply(event)
-		offset += int64(len(line))
+		u.size += int64(len(line))
 	}
 }
 
@@ -89,14 +95,18 @@ func (u *adapterUsage) apply(event billingEvent) {
 	}
 }
 
+// append records an event. Once it is written, it survives the end of this process.
 func (u *adapterUsage) append(event billingEvent) error {
 	line, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	if _, err := u.file.Write(append(line, '\n')); err != nil {
-		return err
+	line = append(line, '\n')
+	if _, err := u.file.Write(line); err != nil {
+		// What was written of the line must not run into the next one.
+		return errors.Join(err, u.file.Truncate(u.size))
 	}
+	u.size += int64(len(line))
 	u.apply(event)
 	return nil
 }
@@ -112,6 +122,8 @@ func (u *adapterUsage) admit(tenant, key, id string, at time.Time, adapter bound
 	}})
 }
 
+// deliver records that the client is about to have `completion` tokens of a request. Requests for the base model have
+// no id and are not accounted here.
 func (u *adapterUsage) deliver(id string, prompt, completion int64) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -131,12 +143,15 @@ type adapterUsageRow struct {
 	DeviceTokens     int64  `json:"device_tokens"`
 }
 
+// tokenCount is how many tokens an engine has sampled for a request.
 type tokenCount struct {
 	ID      string `json:"usage_id"`
 	Release string `json:"release"`
 	Tokens  int64  `json:"tokens"`
 }
 
+// report lists the usage of the units whose first request was admitted in [from, to). The requests of a tenant with the
+// same key within an hour are one unit, which counts as its longest answer.
 func (u *adapterUsage) report(tenant string, from, to int64, sampled []tokenCount) []*adapterUsageRow {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -206,55 +221,63 @@ func (u *adapterUsage) report(tenant string, from, to int64, sampled []tokenCoun
 	return result
 }
 
+// deviceTokens asks an engine for the tokens that its device has sampled for each request.
+func (s *Server) deviceTokens(ctx context.Context, engine *Engine) ([]tokenCount, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, engine.URL+"/internal/device-usage", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+os.Getenv("JUNIPER_USAGE_TOKEN"))
+	response, err := s.pool.client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %d", engine.Node, response.StatusCode)
+	}
+	var counts []tokenCount
+	err = json.NewDecoder(response.Body).Decode(&counts)
+	return counts, err
+}
+
 func (s *Server) handleAdapterUsage(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := s.authenticate(r)
 	if !ok {
-		writeError(w, apiError{401, "unauthorized", "missing or unknown API key", false})
+		writeError(w, &apiError{401, "unauthorized", "missing or unknown API key", false})
 		return
 	}
 	if r.Method != http.MethodGet {
-		writeError(w, apiError{405, "invalid_request", "use GET", false})
+		writeError(w, &apiError{405, "invalid_request", "use GET", false})
 		return
 	}
 	from, first := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 	to, last := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
 	if first != nil || last != nil || from >= to || uint64(to)-uint64(from) > 2678400 {
-		writeError(w, apiError{400, "invalid_request", "invalid usage window", false})
+		writeError(w, &apiError{400, "invalid_request", "invalid usage window", false})
 		return
 	}
-	type result struct {
-		rows []tokenCount
-		err  error
+	type reply struct {
+		counts []tokenCount
+		err    error
 	}
-	results := make(chan result, len(s.pool.engines))
+	replies := make(chan reply, len(s.pool.engines))
 	for _, engine := range s.pool.engines {
 		go func(engine *Engine) {
-			request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, engine.URL+"/internal/device-usage", nil)
-			var rows []tokenCount
-			if err == nil {
-				var response *http.Response
-				request.Header.Set("Authorization", "Bearer "+os.Getenv("JUNIPER_USAGE_TOKEN"))
-				response, err = s.pool.client.Do(request)
-				if err == nil {
-					defer response.Body.Close()
-					if response.StatusCode == http.StatusOK {
-						err = json.NewDecoder(response.Body).Decode(&rows)
-					} else {
-						err = errors.New("device usage unavailable")
-					}
-				}
-			}
-			results <- result{rows, err}
+			counts, err := s.deviceTokens(r.Context(), engine)
+			replies <- reply{counts, err}
 		}(engine)
 	}
 	var sampled []tokenCount
 	for range s.pool.engines {
-		response := <-results
-		if response.err != nil {
-			writeError(w, apiError{503, "overloaded", "device usage temporarily unavailable", true})
+		answer := <-replies
+		if answer.err != nil {
+			// Without one engine the numbers would be too low, and nothing would show it.
+			log.Printf("juniper-router: device usage: %v", answer.err)
+			writeError(w, &apiError{503, "overloaded", "device usage temporarily unavailable", true})
 			return
 		}
-		sampled = append(sampled, response.rows...)
+		sampled = append(sampled, answer.counts...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "juniper.usage", "tenant": tenant.ID, "from": from, "to": to,

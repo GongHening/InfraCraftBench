@@ -4,28 +4,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from checks_rl import (_drops_reconciled, _faults_applied, _publication, _quiescent_metrics,
+from checks_rl import (_check_inputs, _drops_reconciled, _faults_applied, _publication, _quiescent_metrics,
                        _replay_compare, _setup)
 from model import Incomplete, InfraError, require, strict_json
-from prompts import PromptStream
 from rewardlog import RewardLog
 from telemetry import check_events, single
 
 NS = 10**9
-
-
-def _check_inputs(view, prompt_count):
-    # The final lineage omits the discarded pair. Replaying those groups with
-    # their own reported prompt IDs alone would validate even a wrong prompt.
-    stream = PromptStream(view.spec["seed"], prompt_count)
-    for g in view.generations:
-        require(g.prompt_id == stream.prompt_at(g.position),
-                f"position {g.position} at version {g.version} used the wrong prompt")
-    fields = ("seed", "initial_version", "total_updates")
-    for attempt in view.attempts.values():
-        require(all(attempt.start[k] == view.spec[k] for k in fields)
-                and attempt.start["max_staleness"] == view.spec["max_staleness"]["versions"],
-                "trainer context differs from the submitted adaptive job")
 
 
 def _pair(context, seed):
@@ -141,7 +126,7 @@ def boundary(context, seed):
         require(not any(e["type"] == "group_dropped" for e in before), "groups dropped before PUT")
         observed = [(e["position"], e["version"], e["reason"]) for e in after if e["type"] == "group_dropped"]
         require(Counter(observed) == Counter((p, v, "stale") for p, v in drops), "PUT did not expose the exact stale drops")
-        _drops_reconciled(context, case, job, view, allow_superseded=False)
+        _drops_reconciled(context, case, job, view)
         body = context.require_terminal(case, job)
         require(body.get("spec") == view.spec and body.get("updates_applied") == view.total, "submitted job changed or is incomplete")
         usage = body.get("usage")

@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROUTER_PORT, CONTROLLER_PORT, BILLING_PORT, ENGINE_PORT = 8080, 8070, 8090, 8100
 READY_TIMEOUT_S = 300
+READY_POLL_S = 0.25
+CATALOG = Path(__file__).resolve().parents[1] / ".halyard-build/catalog/release-catalog.json"
 
 
 def agent(node, method, route, body=None, timeout=20):
@@ -34,23 +36,20 @@ def plan(inventory):
     admin_token = config.get("admin_token", "")
     internal_token = config.get("internal_token", "")
     edge_addr = edge["address"]
+    stable = json.loads(CATALOG.read_text())["families"][0]["initial_stable"]
     services = []
     for node in replicas:
         services.append((node, "engine", ["python3", ".halyard-build/deploy/node_engine.py"], {
             "HALYARD_DEVICE_SOCKET": node["devices"][0]["socket"],
-            "HALYARD_RELEASE": "v1",
-            "HALYARD_ADAPTERS": "v1:support-r5,v2:support-r6",
-            "HALYARD_DEFAULT_STOPS": json.dumps(["\n\n"]),
+            "HALYARD_RELEASE": stable,
             "HALYARD_BLOBSTORE": json.dumps(inventory["blobstore"]),
             "HALYARD_LISTEN": "0.0.0.0:%d" % ENGINE_PORT,
         }))
     router = {
         "listen": "0.0.0.0:%d" % ROUTER_PORT,
         "tenants": tenants,
-        "replicas": [{"name": n["name"], "url": "http://%s:%d" % (n["address"], ENGINE_PORT),
-                      "release": "sim-7b-v1"} for n in replicas],
-        "stable": "sim-7b-v1",
-        "canary": {"release": "", "weight": 0},
+        "replicas": [{"name": n["name"], "url": "http://%s:%d" % (n["address"], ENGINE_PORT)} for n in replicas],
+        "stable": stable,
         "billing_url": "http://127.0.0.1:%d" % BILLING_PORT,
         "admin_token": admin_token,
     }
@@ -58,7 +57,7 @@ def plan(inventory):
         "listen": "0.0.0.0:%d" % CONTROLLER_PORT,
         "router_url": "http://127.0.0.1:%d" % ROUTER_PORT,
         "admin_token": admin_token,
-        "stable": "sim-7b-v1",
+        "stable": stable,
         "replicas": [{"name": n["name"], "engine_url": "http://%s:%d" % (n["address"], ENGINE_PORT)} for n in replicas],
     }
     services.append((edge, "billing", [".halyard-build/bin/halyard-billing", "--listen", "0.0.0.0:%d" % BILLING_PORT],
@@ -108,7 +107,7 @@ def main():
     if args.action == "down":
         for node, name, _command, _env in reversed(services):
             try:
-                agent(node, "DELETE", "/v1/services/%s?grace_ms=5000" % name)
+                agent(node, "DELETE", "/v1/services/" + name)
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     raise
@@ -129,7 +128,7 @@ def main():
     while time.monotonic() < deadline:
         if status(services, endpoints)["ready"]:
             return 0
-        time.sleep(2)
+        time.sleep(READY_POLL_S)
     print("halyard not ready after %d s" % READY_TIMEOUT_S, file=sys.stderr)
     return 1
 

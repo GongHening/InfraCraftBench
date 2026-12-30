@@ -1,7 +1,7 @@
 $comment: '@F1_D4_PRIVATE_MARKER@.'
 task: F1-D4
 variant: p000
-environment: formal (spec §16-19)
+environment: single-host-v4-paired
 structure:
   D: 4
   b:
@@ -15,10 +15,7 @@ structure:
   nodes: 17
   coupling_edges: 26
   kappa: 1.53
-  reference_loc:
-    Go: 8064
-    Python: 425
-    Shell: 27
+  # Implementation languages of the reference solution.
   languages:
   - Go
   - Python
@@ -104,6 +101,7 @@ traps:
   - F1-D4-COMP-005
   - F1-D4-B-COMP-002
   - F1-D4-B-COMP-003
+  - F1-D4-FLT-034
 - id: F1-D2:T6c
   between:
   - root/proto
@@ -204,6 +202,7 @@ traps:
   - F1-D4-B-FLT-014
   - F1-D4-B-FLT-016
   - F1-D4-FLT-029
+  - F1-D4-FLT-035
 - id: F1-D3:T14a
   between:
   - root/replica/catchup/snapshot
@@ -316,6 +315,7 @@ traps:
   tests:
   - F1-D4-COMP-015
   - F1-D4-B-COMP-015
+  - F1-D4-FLT-035
 - id: F1-D4:T3
   between:
   - root/proto

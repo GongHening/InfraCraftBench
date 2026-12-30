@@ -17,7 +17,7 @@ without a deployment runs only the library tests and exits 2. What exists and wo
 
 | Path | What it is |
 | --- | --- |
-| `task/` | specification, 78 requirements, interface cards, schemas, workload profiles, fault plans |
+| `task/` | specification, 82 requirements, interface cards, schemas, workload profiles, fault plans |
 | `hng/` | immutable embedding library, C and Python, with golden vectors |
 | `task/workload/generate.py` | immutable deterministic synthetic workload generator |
 | `clients/` | raw HTTP clients in Python, TypeScript and Go |

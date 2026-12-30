@@ -26,5 +26,5 @@ def long_sessions(ctx):
                        in ("OK", "NOT_FOUND", "VERSION_MISMATCH") for a, b in writes)
         ctx.note("definite_session_writes", {"definite": definite, "total": len(writes)})
         ctx.check(definite >= 0.8 * len(writes), "too few session writes completed in the fault-free history")
-    availability(ctx, members, "long-session-end", start / 1e9 + 10)
+    availability(ctx, members, "long-session-end", start / 1e9 + 10, check_reads=True)
     ledger.verify()

@@ -97,8 +97,9 @@ failure). Arguments and values (every integer as a **decimal string**):
 * `chat` args: `model`, `adapter` (optional), `messages`, `max_tokens`, `temperature` (optional),
   `top_p` (optional), `seed`, `stream`, `include_usage` (optional), `idempotency_key` (optional),
   `request_id` (optional). Value: `{"text", "finish_reason", "adapter": null | {"name", "version",
-  "release"}, "usage": {"prompt_tokens", "completion_tokens", "total_tokens"}, "token_events": null |
-  [strings], "request_id", "idempotency_key"}`.
+  "release"}, "usage": null | {"prompt_tokens", "completion_tokens", "total_tokens"},
+  "token_events": null | [strings], "request_id", "idempotency_key"}`; `usage` is null if the server
+  sent none.
 * `usage` args `from`, `to`; value: list of `{"adapter", "version", "release", "requests",
   "prompt_tokens", "completion_tokens", "device_tokens"}`.
 * `publish` args `adapter`, `version`, `release`, `blob_prefix`, `manifest_sha256`; value

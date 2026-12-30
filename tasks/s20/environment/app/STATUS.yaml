@@ -1,5 +1,4 @@
 task: S20
-variant: p000
 claims:
 - req: REQ-S20-OPS-001
   status: not_done
@@ -57,6 +56,10 @@ claims:
   status: not_done
   p_pass: 0.0
   evidence: []
+- req: REQ-S20-CKP-001
+  status: not_done
+  p_pass: 0.0
+  evidence: []
 - req: REQ-S20-STA-001
   status: not_done
   p_pass: 0.0
@@ -74,6 +77,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S20-FLT-003
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S20-FLT-004
   status: not_done
   p_pass: 0.0
   evidence: []
@@ -114,6 +121,10 @@ claims:
   p_pass: 0.0
   evidence: []
 - req: REQ-S20-REV-002
+  status: not_done
+  p_pass: 0.0
+  evidence: []
+- req: REQ-S20-REV-003
   status: not_done
   p_pass: 0.0
   evidence: []

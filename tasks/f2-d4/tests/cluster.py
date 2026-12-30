@@ -23,6 +23,27 @@ ENGINE = shlex.split(os.environ.get("CB_DOCKER", "docker"))
 LABEL = "org.infracraftbench.run"
 
 
+# POSIX shell builtins avoid starting a process per thread in a PID-limited node.
+SERVICE_THREADS = r"""
+for file in /proc/[0-9]*/task/[0-9]*/status; do
+    [ -r "$file" ] || continue
+    while read -r field value rest; do
+        case "$field" in
+            State:) state=$value ;;
+            Tgid:) pid=$value ;;
+            Pid:) tid=$value ;;
+            Uid:)
+                if [ "$value" = "$1" ] && [ "$state" != Z ]; then
+                    printf '%s %s %s\n' "$pid" "$tid" "$state"
+                fi
+                break
+                ;;
+        esac
+    done < "$file"
+done
+"""
+
+
 def docker(*args, **kwargs):
     return sh(*ENGINE, *args, **kwargs)
 
@@ -34,7 +55,9 @@ def sample_rss(ctx):
     complete = []
     sampled = threading.Event()
     limit = ctx.cal["node_rss_budget_bytes"]
-    names = [node.name for node in ctx.cluster.nodes]
+    deployment = ctx.cluster
+    names = [node.name for node in deployment.nodes]
+
     def collect():
         with (ctx.out / "rss.jsonl").open("w") as stream:
             while not quit_monitor.is_set():
@@ -64,11 +87,18 @@ def sample_rss(ctx):
         quit_monitor.set()
         monitor.join()
         ctx.note("case_elapsed_ns", time.monotonic_ns() - began)
+        # Preserve independently observed group/thread evidence even if a
+        # pause or its cleanup failed before the checker could record a window.
+        events = getattr(deployment, "fault_log", ())
+        if events:
+            ctx.note("node_events", list(events))
         ctx.note("rss_sample_count", len(complete))
-        ctx.note("rss_peak_bytes", {node: max((size for name, size in complete if name == node), default=0)
-                                    for node in names})
-    if not complete:
-        raise InfraError("node agents recorded no service memory samples")
+        peaks = {node: max((size for name, size in complete if name == node), default=None)
+                 for node in names}
+        ctx.note("rss_peak_bytes", peaks)
+    missing = [name for name, peak in peaks.items() if peak is None]
+    if missing or not complete:
+        raise InfraError(f"no service memory observations on {', '.join(missing) or 'any node'}")
     ctx.check(all(size <= limit for _, size in complete), "node RSS exceeded the 3 GiB software budget")
 
 
@@ -83,6 +113,7 @@ class Cluster(InferenceCluster):
         self.network_created = False
         self.commands = {}
         self.inert = {}
+        self.paused = {}
         self.simulators = {}
 
     def start(self):
@@ -200,11 +231,100 @@ class Cluster(InferenceCluster):
                 time.sleep(.1)
         raise InfraError(f"{node.name} agent did not start")
 
+    def _active_services(self, node):
+        services = self.services(node)[node.name]
+        return {s["name"]: s["pid"] for s in services if s["state"] == "running" and s["pid"] > 1}
+
+    def _stopped_threads(self, node, services):
+        """Check each task in the service UID, including children in their own process groups."""
+        # Read in the node's PID namespace. The root observer, init and idnode all keep running.
+        snapshot = docker("exec", "--user", "0", node.container, "/bin/sh", "-c", SERVICE_THREADS,
+                          "service-threads", SERVICE_UID.split(":")[0], timeout=2).stdout
+        states = {}
+        for line in snapshot.splitlines():
+            pid, tid, state = line.split()
+            states.setdefault(int(pid), {})[int(tid)] = state
+        if (set(services.values()) <= states.keys()
+                and all(state == "T" for threads in states.values() for state in threads.values())):
+            return states
+        return None
+
+    def _signal_services(self, node, services, sig):
+        # Signal all groups together. One failed group must not strand a peer in SIGSTOP.
+        def send(name, pid):
+            result = self.signal(name, sig, node=node, group=True)
+            received = time.monotonic_ns()
+            if result.get("signal") != sig or result.get("pid") != pid:
+                raise InfraError("signal or process changed")
+            return received
+
+        times, errors = {}, []
+        with ThreadPoolExecutor(max_workers=len(services)) as pool:
+            pending = {name: pool.submit(send, name, pid) for name, pid in services.items()}
+            for name, future in pending.items():
+                try:
+                    times[name] = future.result()
+                except (InfraError, AgentError, OSError, http.client.HTTPException, ValueError) as exc:
+                    errors.append(f"{name}: {exc}")
+        if errors:
+            self._event("service_signal_error", node=node.name, signal=sig, services=services,
+                        signals_ns=times, errors=errors)
+            raise InfraError(f"{node.name} SIG{sig} not confirmed: {', '.join(errors)}")
+        return times
+
+    def _release_services(self, node):
+        services = self.paused.pop(node.name)
+        return self._signal_services(node, services, "CONT")
+
+    def pause_services(self, node):
+        """Stop only the services of a device node. Neither its agent nor its device is paused."""
+        if node.name not in ("n1", "n2", "n3") or self.paused:
+            raise InfraError("expected one live device node for a service pause")
+        services = self._active_services(node)
+        if not services:
+            raise InfraError(f"{node.name} has no running service to pause")
+        self.paused[node.name] = services
+        sent = None
+        try:
+            sent = self._signal_services(node, services, "STOP")
+            stopped_ns = max(sent.values())
+            # The five-second service deadline runs from the last signal, including our observation.
+            deadline = stopped_ns + 2_000_000_000
+            while time.monotonic_ns() < deadline:
+                states = self._stopped_threads(node, services)
+                if states is not None:
+                    self._event("services_stopped", node=node.name, services=services, signals_ns=sent,
+                                stopped_ns=stopped_ns, threads=states)
+                    return stopped_ns
+                time.sleep(.02)
+            raise InfraError(f"{node.name}: could not confirm a stop of every service thread")
+        except BaseException:
+            if sent is not None:
+                self._event("service_stop_unconfirmed", node=node.name, services=services, signals_ns=sent)
+            released = self._release_services(node)
+            self._event("service_pause_cleanup", node=node.name, services=services, signals_ns=released)
+            raise
+
+    def resume_services(self, node):
+        """Witness the held state, release all groups and measure from the last SIGCONT."""
+        services = self.paused[node.name]
+        states = None
+        try:
+            states = self._stopped_threads(node, services)
+        finally:
+            sent = self._release_services(node)
+            resumed_ns = max(sent.values())
+            self._event("services_resumed", node=node.name, services=services, signals_ns=sent,
+                        resumed_ns=resumed_ns, before_resume=states)
+        if states is None:
+            raise InfraError(f"{node.name}: service threads were not stopped at release")
+        return resumed_ns
+
     def node_down(self, name, **kwargs):
         if name == "n4" or kwargs:
             raise InfraError("invalid single-host node fault")
         node = self.node(name)
-        self.stop_node(node)
+        down_begin_ns, down_ns = self.stop_node(node)
         node.down = True
         inert = node.container + "-down"
         self.launch(inert, node.name, ["--ip", node.address, "--pids-limit", "16",
@@ -213,14 +333,18 @@ class Cluster(InferenceCluster):
         for device in self.devices:
             if device.node == name:
                 device.rpc("Wipe")
-        return self._event("node_down", node=name, mechanism="container removed")
+        return self._event("node_down", node=name, mechanism="container removed",
+                           down_begin_ns=down_begin_ns, down_ns=down_ns)
 
     def stop_node(self, node):
         log = docker("logs", node.container, check=False)
         with (node.root / "idnode.log").open("a") as stream:
             stream.write(log.stdout + log.stderr)
+        before = time.monotonic_ns()
         docker("rm", "-f", node.container)
+        removed = time.monotonic_ns()
         self.started.remove(node.container)
+        return before, removed
 
     def node_up(self, name, **kwargs):
         node = self.node(name)
@@ -229,6 +353,7 @@ class Cluster(InferenceCluster):
         self.started.remove(inert)
         self.launch(node.container, node.name, self.commands[node.name])
         self.await_agent(node)
+        up_ns = time.monotonic_ns()
         node.down = False
         # Reapply inventory using the same participant deploy contract. Its up is idempotent.
         try:
@@ -239,7 +364,7 @@ class Cluster(InferenceCluster):
         if invocation.returncode:
             raise TestFailure(f"the second deploy.sh up exited {invocation.returncode} after {name} came back: "
                               f"{invocation.stderr.decode(errors='replace')[-300:]}")
-        return self._event("node_up", node=name)
+        return self._event("node_up", node=name, up_ns=up_ns)
 
     def deployer(self, args, timeout):
         return self.deploy_exec(args, timeout)

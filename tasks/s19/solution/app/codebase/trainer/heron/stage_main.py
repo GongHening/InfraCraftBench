@@ -7,6 +7,7 @@ import signal
 import sys
 
 from .config import ConfigError, StageConfig
+from .errors import PEER_LOST, PeerLost
 
 LOG = logging.getLogger("heron.stage")
 
@@ -26,7 +27,7 @@ def run(cfg: StageConfig) -> int:
     from heron_workload.audit import Audit
     from heron_workload.corpus import Corpus, file_sha256
     from heron_workload.model import build_stage, components
-    from heron_workload.sampling import CanonicalFeed
+    from heron_workload.sampling import CanonicalFeed, microbatch_sizes
 
     from . import comm
     from .beacon import Beacon
@@ -34,7 +35,6 @@ def run(cfg: StageConfig) -> int:
     from .engine import PipelineEngine
     from .evaluation import PipelineEvaluator
     from .local_recovery import LocalRecovery
-    from heron_workload.sampling import microbatch_sizes
     from .telemetry import Telemetry
 
     spec = cfg.spec
@@ -137,7 +137,11 @@ def main(argv=None) -> int:
     except ConfigError as exc:
         LOG.error("%s", exc)
         return 2
-    return run(cfg)
+    try:
+        return run(cfg)
+    except PeerLost as exc:
+        LOG.error("another stage went away: %s", exc)
+        return PEER_LOST
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
-"""Initial F3-D3 live-case adapter for terminal observations and slot holds."""
+"""One planned job on a deployment of its own: its submission, its faults and actions, and its end."""
 from __future__ import annotations
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 import json
 import threading
 import time
@@ -9,13 +9,13 @@ from urllib.parse import quote, urlsplit
 
 from .multinode_capacity import CapacityFault
 from .multinode_checkpoints import CheckpointSurvey, checkpoint_root
-from .multinode_faults import RecoveryFault, proxy_gates
-from .multinode_legacy import LegacyKill
+from .multinode_faults import Corruption, FaultSequence, Kill, Site, Stop, proxy_gates
 from .multinode_operations import OperationTrial
-from .multinode_probe import (TRAINCTL, SubmissionFailure, http, inventory, job_identity, mounted_environment, readiness,
-                              stage_input, started_nodes, submit_job, worker_processes)
+from .multinode_power import PowerLoss
+from .multinode_probe import (TRAINCTL, SubmissionFailure, http, inventory, job_identity, mounted_environment,
+                              readiness, stage_input, started_nodes, submit_job, worker_processes)
 from .multinode_queries import http_all, restart_controller
-from .multinode_retention import RetentionScans
+from .multinode_takeover import Takeover
 from .multinode_trace import GlooTrace
 from .multinode_training import LiveTraining
 
@@ -59,6 +59,28 @@ class SlotHold:
         self.path.write_text(json.dumps(self.events, indent=2) + "\n")
 
 
+def fault_sequence(plan, job, site, location, timeout, **capacity):
+    """The planned faults of a job in their order, each with an output file and the gate installed for it."""
+    if plan["kind"].startswith("gang_"):
+        return FaultSequence([])  # The hold of a slot begins before the job is submitted.
+    rows, faults = list(zip(plan["faults"], site.storage.gates, strict=True)), []
+    while rows:
+        planned, gate = rows.pop(0)
+        group, options = [planned], {}
+        if rows and rows[0][0].get("phase") == "relaunch":
+            kind = Takeover
+            group.append(rows.pop(0)[0])
+        elif planned["kind"] == "ENOSPC":
+            kind, options = CapacityFault, capacity
+        elif planned.get("target") == "nodes":
+            kind, options = PowerLoss, {"queue_job": not faults}
+        else:
+            kind = {"SIGKILL": Kill, "SIGSTOP": Stop, "corrupt_then_kill": Corruption}[planned["kind"]]
+        faults.append(kind(plan, group, job, site, location / f"fault-{len(faults)}.json", timeout, gate=gate,
+                           **options))
+    return FaultSequence(faults)
+
+
 def collect_terminal_case(args, request, plan, root, app, network, runtime, seen, *, cpus=None):
     """Observe one planned job to its terminal state and preserve independent fault witnesses.
 
@@ -79,32 +101,30 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
                for row in ready[-1]["node_probes"].values()):
             raise SubmissionFailure("case roles did not reach readiness")
         origin = ready[-1]["api_url"]
-        baseline = ready[-1]["node_probes"]
+        site = Site(network, nodes, audit, storage, args.out, origin, agents=dict(ready[-1]["node_probes"]))
+        if any(fault.get("phase") == "relaunch" for fault in plan["faults"]):
+            # Include long-lived worker connections opened by the next controller.
+            site.launch_relay = stack.enter_context(Takeover.observe_launches(site))
         controller = nodes["controller"]
-        scans = None
-        if plan["kind"] == "kill" and plan["faults"][0]["phase"] == "retention":
-            scans = RetentionScans(storage, nodes, baseline, location)
-            stack.callback(scans.close)
         training, gloo, survey = None, None, None
         must_fail = plan.get("expected_terminal") == "FAILED"
         if must_fail:
             library, = (runtime / "venv/lib").glob("python*/site-packages/torch/lib/libtorch_cpu.so")
             gloo = stack.enter_context(GlooTrace(library, location / "gloo.trace"))
         else:
-            training = stack.enter_context(LiveTraining(nodes, audit, storage, network, runtime,
-                                                        location, args.out, plan))
+            training = site.training = stack.enter_context(LiveTraining(nodes, audit, storage, network, runtime,
+                                                                        location, args.out, plan))
         hold, running_ns = None, None
         fault = plan["faults"][0] if plan["kind"].startswith("gang_") else None
         late_workers = set()
         if fault and fault["mode"] in ("late", "absent"):
             name = f"worker-{fault['slot']}"
-            held_url = baseline[name]["api_url"]
+            held_url = site.agents[name]["api_url"]
             port = urlsplit(held_url).port or 80
             hold = stack.enter_context(SlotHold(network, name, port, location / "slot-hold.json"))
         input_path = stage_input(controller, "planned.job", json.dumps(plan["job"], allow_nan=False))
-        with scans.polling("submit") if scans else nullcontext():
-            case["submit"], early = submit_job(controller, (TRAINCTL, "submit", input_path, "--json"),
-                                               origin, nodes, baseline)
+        case["submit"], early = submit_job(controller, (TRAINCTL, "submit", input_path, "--json"),
+                                           origin, nodes, site.agents)
         if case["submit"]["exit_code"] != 0:
             case.update(outcome="agent_fail", reason="a valid planned job was rejected")
             return
@@ -116,25 +136,18 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
             case.update(outcome="agent_fail", reason="job submission did not return a job identity")
             return
         if training:
-            training.track_job(case["job_id"], origin, scans=scans)
+            training.track_job(case["job_id"], origin)
         else:
             survey = stack.enter_context(CheckpointSurvey(controller, origin, storage.data, job_id,
                                                           location / "checkpoints"))
-        allowed_time = request["case_timeout_seconds"] + request["extra_seconds_per_fault"] * len(plan.get("faults", []))
-        recovery_fault = None
-        if plan["kind"] in {"enospc_retry", "enospc_fail"}:
-            recovery_fault = stack.enter_context(CapacityFault(
-                plan, job_id, network, nodes, audit, storage, location / "fault.json", allowed_time,
-                runtime, args.canonical_workload.parent))
-        elif plan["kind"] == "kill":
-            recovery_fault = stack.enter_context(LegacyKill(
-                plan, job_id, network, nodes, audit, storage, location / "fault.json", allowed_time, scans=scans))
-        elif plan["kind"] in {"partition", "rank_kill", "corruption"}:
-            recovery_fault = stack.enter_context(RecoveryFault(
-                plan, job_id, network, nodes, audit, storage, location / "fault.json", allowed_time))
+        allowed_time = request["case_timeout_seconds"] + request["extra_seconds_per_fault"] * len(plan["faults"])
+        sequence = stack.enter_context(fault_sequence(plan, job_id, site, location, allowed_time, runtime=runtime,
+                                                      grader_dir=args.canonical_workload.parent))
+        capacity = next((fault for fault in sequence.faults if isinstance(fault, CapacityFault)), None)
         operator = None
         if plan["kind"] == "operations":
-            operator = stack.enter_context(OperationTrial(plan, job_id, nodes, audit, origin, location / "operations.json", allowed_time))
+            operator = stack.enter_context(OperationTrial(plan, job_id, nodes, audit, origin,
+                                                          location / "operations.json", allowed_time, capacity))
         deadline = time.monotonic() + allowed_time
         last = None
         lost_connection = None
@@ -151,9 +164,18 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
             for row in early:
                 sink.write(json.dumps(row, allow_nan=False) + "\n")
             while time.monotonic() < deadline:
+                broken = sequence.broken()
+                if broken:
+                    if isinstance(broken, SubmissionFailure):
+                        case["outcome"] = "agent_fail"
+                    case["reason"] = f"the job cannot be observed any further: {broken}"
+                    return
+                if site.dark.is_set():
+                    lost_connection = None
+                    time.sleep(.1)
+                    continue
                 try:
-                    with scans.polling("status") if scans else nullcontext():
-                        status, body = http(origin, "GET", path)
+                    status, body = http(origin, "GET", path)
                 except OSError as error:
                     now = time.monotonic_ns()
                     sink.write(json.dumps({"at_ns": now, "transport_error": str(error)}) + "\n")
@@ -167,7 +189,7 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
                     continue
                 now = time.monotonic_ns()
                 row = {"at_ns": now, "http_status": status, "value": body,
-                       "live_worker_pids": worker_processes(nodes, baseline)}
+                       "live_worker_pids": worker_processes(nodes, site.agents)}
                 if hold and not hold.confirmed():
                     code, response = http(held_url, "GET", "/readyz")
                     row["held_node_probe"] = {"status": code, "body": response}
@@ -190,28 +212,30 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
                 lost_connection = None
                 last = body
                 observed.append(row)
-                if isinstance(recovery_fault, CapacityFault):
-                    recovery_fault.observe_status(row)
-                    if recovery_fault.failure:
-                        case["reason"] = f"capacity observer unavailable: {recovery_fault.failure}"
-                        return
-                    if recovery_fault.pending_failure(row):
+                if capacity and capacity.failure:
+                    if isinstance(capacity.failure, SubmissionFailure):
+                        case["outcome"] = "agent_fail"
+                    case["reason"] = f"the volume did not fill up as planned: {capacity.failure}"
+                    return
+                if plan["kind"] == "enospc_fail":
+                    capacity.observe_status(row)
+                    if capacity.pending_failure(row):
                         # Keep polling during the bounded write_error trace
                         # lookup. A missing reply is an observer failure.
-                        if now - recovery_fault.dispatch_ns > 10_000_000_000:
-                            case["reason"] = f"no ENOSPC trace after dispatch at {recovery_fault.dispatch_ns}"
+                        if now - capacity.dispatch_ns > 10_000_000_000:
+                            case["reason"] = f"no ENOSPC trace after dispatch at {capacity.dispatch_ns}"
                             return
                         time.sleep(.1)
                         continue
-                    if plan["kind"] == "enospc_fail" and recovery_fault.error_ns is not None:
-                        if recovery_fault.failure_snapshot is None and now - recovery_fault.error_ns > 10_000_000_000:
+                    if capacity.error_ns is not None:
+                        if capacity.failure_snapshot is None and now - capacity.error_ns > 10_000_000_000:
                             case.update(outcome="agent_fail", reason="job did not stop within the capacity case deadline")
                             return
-                        if body["state"] == "FAILED" and (recovery_fault.resume is None or
-                                                            now <= recovery_fault.resume["settled_ns"]):
+                        if body["state"] == "FAILED" and (capacity.resume is None or
+                                                          now <= capacity.resume["settled_ns"]):
                             time.sleep(.1)
                             continue
-                        if recovery_fault.resume and recovery_fault.resume["exit_code"] != 0:
+                        if capacity.resume and capacity.resume["exit_code"] != 0:
                             case.update(outcome="agent_fail", reason="explicit resume after capacity failure was rejected")
                             return
                 if operator:
@@ -221,9 +245,7 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
                             case["outcome"] = "agent_fail"
                         case["reason"] = f"operations did not finish: {operator.failure}"
                         return
-
-                    if body["state"] == "CANCELLED" and (operator.resume is None or
-                                                            now <= operator.resume["settled_ns"]):
+                    if body["state"] in ("CANCELLED", "FAILED") and operator.awaits_resume(body["state"], now):
                         time.sleep(.1)
                         continue
                 if fault and body["state"] == "RUNNING" and running_ns is None:
@@ -269,7 +291,7 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
             if not final.is_file():
                 case.update(outcome="agent_fail", reason="job reported success without a final model")
             elif training:
-                data = training.finish(observed, recovery_fault, operator)
+                data = training.finish(observed, sequence, operator)
                 if "faults" in case:  # The slot hold of the late gang is not one of the training faults.
                     data["faults"] = case["faults"]
                 with data.observing("environment_observation"):

@@ -30,6 +30,11 @@ def capture_worker(pipe, facility, out, cpus):
                 pipe.send(('ok', None))
             elif command == 'replays':
                 pipe.send(('ok', capture.settlement_replays(value)))
+            elif command == 'hold':
+                capture.hold_settlement()
+                pipe.send(('ok', None))
+            elif command == 'release':
+                pipe.send(('ok', capture.release_settlement()))
             elif command == 'watch':
                 from continuation import PrefixBarrier
                 from predicates import parse_wire
@@ -126,6 +131,15 @@ class CaptureProcess:
     def await_replays(self, tenants):
         self.parent.send(('replays', tenants))
         return self.receive(20)
+
+    def hold_settlement(self):
+        self.parent.send(('hold', None))
+        self.receive(5)
+
+    def release_settlement(self):
+        """End the outage. Returns the number of requests to billing that it refused."""
+        self.parent.send(('release', None))
+        return self.receive(5)
 
     def watch(self, identifiers, minimum, *, positions=False):
         self.parent.send(('watch', (identifiers, minimum, positions)))

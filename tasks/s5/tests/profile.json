@@ -1,6 +1,6 @@
 {
   "task": "S5",
-  "profile": "single-host-v6",
+  "profile": "single-host-v7",
   "seeds": [
     52711,
     52727,
@@ -59,7 +59,15 @@
       "gate": true
     },
     {
+      "id": "S5-RBK-004",
+      "gate": true
+    },
+    {
       "id": "S5-SPC-001",
+      "gate": true
+    },
+    {
+      "id": "S5-SPC-003",
       "gate": true
     },
     {
@@ -68,6 +76,14 @@
     },
     {
       "id": "S5-MDS-002",
+      "gate": true
+    },
+    {
+      "id": "S5-MDS-004",
+      "gate": true
+    },
+    {
+      "id": "S5-MDS-005",
       "gate": true
     },
     {
@@ -168,7 +184,7 @@
     },
     {
       "id": "S5-PLC-002",
-      "gate": false
+      "gate": true
     }
   ],
   "coverage": {

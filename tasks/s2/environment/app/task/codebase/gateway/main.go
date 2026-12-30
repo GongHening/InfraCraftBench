@@ -1,6 +1,6 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-// Cinder edge service, before the incident remediation.
+// Cinder edge service.
 package main
 
 import (
@@ -45,14 +45,14 @@ func validate(m map[string]any)bool{
 func (s *Server) pick(release string)(Replica,bool){
     choices:=make([]Replica,0);for _,r:=range s.cfg.Replicas{if r.Release==release{choices=append(choices,r)}}
     if len(choices)==0{return Replica{},false}
-    // Heartbeat-based membership predates per-replica queue telemetry.
+    // Take the replicas of the release in turn.
     return choices[(s.cursor.Add(1)-1)%uint64(len(choices))],true
 }
 func emit(w http.ResponseWriter,value any)error{b,err:=json.Marshal(value);if err!=nil{return err};_,err=fmt.Fprintf(w,"data: %s\n\n",b);if f,ok:=w.(http.Flusher);ok{f.Flush()};return err}
 func chunk(id,model string,index int,delta any,finish any)map[string]any{return map[string]any{"id":id,"object":"chat.completion.chunk","created":time.Now().Unix(),"model":model,"choices":[]any{map[string]any{"index":0,"delta":delta,"finish_reason":finish}},"s2_index":index}}
 func (s *Server) charge(tenant,key,tag,model string,admitted int64,prompt,completion int){
     body,_:=json.Marshal(map[string]any{"tenant":tenant,"key":key,"request_id":tag,"model":model,"admitted_ms":admitted,"prompt_tokens":prompt,"completion_tokens":completion})
-    // This queue retries delivery; the receiver historically treated every row as new.
+    // Try the delivery up to three times.
     for i:=0;i<3;i++{response,err:=(&http.Client{Timeout:2*time.Second}).Post(s.cfg.Billing+"/internal/usage","application/json",bytes.NewReader(body));if err==nil{io.Copy(io.Discard,response.Body);response.Body.Close();if response.StatusCode==200{return}};time.Sleep(50*time.Millisecond)}
 }
 func (s *Server) chat(w http.ResponseWriter,r *http.Request){
@@ -68,7 +68,7 @@ func (s *Server) chat(w http.ResponseWriter,r *http.Request){
     for attempt:=0;attempt<3;attempt++{
         replica,_:=s.pick(release);request,_:=http.NewRequest("POST",replica.URL+"/generate",bytes.NewReader(payload))
         request.Header.Set("Content-Type","application/json");request.Header.Set("X-IDD-Request-Id",tag)
-        // Legacy edge watchdog is independent of the caller and of device queue age.
+        // Limit each attempt to 10 s.
         candidate,err:=(&http.Client{Timeout:10*time.Second}).Do(request)
         if err==nil&&candidate.StatusCode==200{response=candidate;break}
         if candidate!=nil{io.Copy(io.Discard,candidate.Body);candidate.Body.Close()}

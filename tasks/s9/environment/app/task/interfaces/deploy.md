@@ -49,8 +49,9 @@ runs one component in the foreground until it receives SIGTERM, and exits nonzer
 on startup failure (before its listeners accept requests). The evaluator
 supervises it. On SIGTERM it exits within 3 s with status 0 or 143. SIGKILL of the
 launched process must also close the component's listeners, so `deploy.sh` replaces
-itself with the component (`exec`). A node restarted after SIGKILL or power loss is
-launched the same way with the same inventory.
+itself with the component (`exec`). A node or a controller restarted after SIGKILL or
+power loss is launched the same way with the same inventory, on the same `cache_dir`
+or `state_dir`.
 
 In the 24-node topology every role runs this mode in its own container as an
 unprivileged user:
@@ -62,6 +63,10 @@ unprivileged user:
   limits of `topology.json`. There is no swap.
 * `/healthz` must report ready within 18 s of every launch, including a restart on
   a populated cache.
+* The cache volume of the node that loses power is a FUSE file system. File data is
+  volatile there until `fsync` or `fdatasync` of that file returns. Call them on a
+  descriptor that is open for writing: with unsynced data a read-only descriptor
+  gets `EBADF`. `fsync` of a directory works as on any other file system.
 * The engine process that uses the loader runs in a separate container with 512 MiB
   of memory, at most 64 processes and threads, and a read-only view of the node's
   `cache_dir`.

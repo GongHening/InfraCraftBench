@@ -64,7 +64,7 @@ UTF-8 bytes of the stored document text, end exclusive.
 Body `{"text": string, "labels": {key: value}}`; `labels` MAY be absent (empty). `text` is 1 to
 `ingest.max_document_bytes` UTF-8 bytes after JSON decoding (empty text: `400 INVALID_TEXT`;
 longer text: `413 PAYLOAD_TOO_LARGE`). JSON escapes are decoded to Unicode
-scalar values: `😀` is the single character U+1F600 (four UTF-8 bytes); a lone
+scalar values: `\ud83d\ude00` is the single character U+1F600 (four UTF-8 bytes); a lone
 surrogate escape is `400 INVALID_TEXT`. The text is stored exactly: no Unicode normalization, no
 newline conversion, no trimming. Unknown body keys are `400 BAD_REQUEST`.
 
@@ -159,7 +159,14 @@ Non-streaming response `200`:
    and never ends inside a UTF-8 character;
 3. exactly one `done`: `{"finish_reason", "usage": {"prompt_tokens", "completion_tokens"}}`.
 
-A failure after the status line is one `error` event `{"error": {...}}` that ends the stream.
+Send each `token` event when the device has generated its token, without waiting for later ones.
+The evaluator compares the arrival of the events with the production times in the device log. In
+at least 75% of its answers with 32 tokens or more the event of the middle token must arrive before
+the device produces the last token.
+
+A failure after the status line is one `error` event `{"error": {...}}` that ends the stream. The
+loss of a device or of a generator is not such a failure while the other one can serve: the client
+then receives the events that it would have received without the loss, each exactly once.
 The concatenation of all token texts is the answer text. An answer is charged when, and only
 when, its `done` event or its non-streaming 200 body was written.
 
@@ -172,9 +179,18 @@ platform returns the stored status and body and `Idempotent-Replay: true` withou
 charging, or opening a device sequence; while the first execution is still running the replay
 waits for it. A known key with a different method, path or body is `409 IDEMPOTENCY_CONFLICT`
 (definite). Failed requests that were rejected with `definite=true` do not record their key.
-Exception (`deletion.md`): a replay whose stored response contains a chunk of a version removed
-at least 2000 ms earlier returns `409 REPLAY_EXPIRED` instead. Streaming answers are replayed as
-an identical event sequence. Keys and stored responses survive restarts of any Pod.
+Exception (`deletion.md` section 1): a replay whose stored response contains a chunk of a version
+removed at least 2000 ms earlier returns `409 REPLAY_EXPIRED` instead, and sooner after the removal
+it may. Streaming answers are replayed as an identical event sequence. Keys and stored responses
+survive restarts of any Pod.
+
+An ingest, overwrite or delete is one unit with the record of its key and its charge. A client can
+fail to learn the outcome because a connection breaks, the ingest instance dies, or the reply to a
+write into the BlobStore never arrives. A repeat with the same key then returns the response of the
+attempt that took effect, with its version and its status (`201` for a document that this attempt
+created), or executes the operation if no attempt did. `Idempotent-Replay: true` is required on
+that response only if an earlier attempt had been answered with success. An attempt that took
+effect, or can still take effect, is never answered with `definite=true`.
 
 ## 8. Sessions
 
@@ -211,7 +227,7 @@ charges whose charge time lies in `[from, to)` (`metering.md`).
 | `GET /admin/v1/topology` | `index.md` section 5 |
 | `POST /admin/v1/index/rebuild` | body `{"embedding_model": "hng-128-v2"}`; `202 {"operation_id","kind":"rebuild","state":"RUNNING"}`; `409 CONFLICT` when one is running |
 | `POST /admin/v1/index/compact` | body `{}`; `202 {"operation_id","kind":"compact","state":"RUNNING"}` |
-| `GET /admin/v1/index/operations/{id}` | `{"operation_id","kind","state","embedding_model","started_ms","finished_ms"}`; states RUNNING, SWITCHED (rebuild), COMPLETED (compact), FAILED |
+| `GET /admin/v1/index/operations/{id}` | `{"operation_id","kind","state","embedding_model","started_ms","finished_ms"}`; states RUNNING, SWITCHED (rebuild), COMPLETED (compact), FAILED; `404 OPERATION_NOT_FOUND` for an ID that was never returned |
 | `GET /admin/v1/alerts` | `observability.md` section 4 |
 
 Health (health token): `GET /readyz` is 200 with empty body only when the endpoint can serve

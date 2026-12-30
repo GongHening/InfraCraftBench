@@ -96,14 +96,12 @@ def validate_slowdown(run, devices):
             first_active_ns = round(found[0]["at_ms"] * 1e6)
 
     # SLOW affects a Step on acceptance, never retroactively. Use the daemon's
-    # monotonic activation time, bounded by the existing +/-100 ms sample
-    # tolerance and the first observation of 4x. No fixed grace interval.
+    # monotonic activation time, bounded by the +/-100 ms sample tolerance
+    # and the first observation of 4x. No fixed grace interval.
     slow = slows[0]
-    scheduled_ns = round(slow["started_ms"] * 1e6)
-    require(("applied_ns" in slow) == ("first_effect_ns" in slow), "incomplete SLOW timing")
-    # Older signed captures lack both fields and must pass from exactly 120 s.
-    applied_ns = slow.get("applied_ns", scheduled_ns)
-    require(type(applied_ns) is int and scheduled_ns <= applied_ns <= first_active_ns,
+    require("applied_ns" in slow and "first_effect_ns" in slow, "incomplete SLOW timing")
+    applied_ns, effect = slow["applied_ns"], slow["first_effect_ns"]
+    require(type(applied_ns) is int and round(slow["started_ms"] * 1e6) <= applied_ns <= first_active_ns,
             "SLOW activation outside the observed start window")
 
     steps = []
@@ -116,11 +114,9 @@ def validate_slowdown(run, devices):
             steps.append(step)
     require(len(steps) >= 10, "insufficient raw slow-device steps")
     require(all(s["charged_ns"] >= 3.9*s["unscaled_model_ns"] for s in steps), "ineffective slowdown")
-    if "first_effect_ns" in slow:
-        first = min(steps, key=lambda step: step["started_ms"])
-        effect = slow["first_effect_ns"]
-        require(type(effect) is int and round(first["started_ms"] * 1e6) <= effect <= round(first["ended_ms"] * 1e6),
-                "first SLOW effect does not match the first affected Step")
+    first = min(steps, key=lambda step: step["started_ms"])
+    require(type(effect) is int and round(first["started_ms"] * 1e6) <= effect <= round(first["ended_ms"] * 1e6),
+            "first SLOW effect does not match the first affected Step")
     affected_ids = {s["id"] for s in steps}
     affected_samples = sum(t["step_id"] in affected_ids and 120000 <= t["at_ms"] < 150000
                            for s in run["sequences"] if s["device"] == target

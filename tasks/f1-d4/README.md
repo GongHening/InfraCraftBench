@@ -6,6 +6,8 @@ Run `./icb grade --task F1-D4 --out NEW_DIR` from the repository root to grade t
 Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 The common image supplies the [F1 load generator](../../docs/grading.md#f1-load-generator).
 
+The verifier profile is `single-host-v4-paired`. Each of the 118 required checks earns its assigned points once. The 3 diagnostic checks have no weight.
+
 ## Task
 
 The agent implements KV-3, a key-value service with several replicas. The data is held on three members at once. When any one member crashes, loses power, is cut off by the network or becomes slow, the service stays available, acknowledged writes are not lost, and the behavior as a whole stays linearizable. A client can connect to any member, and the service directs the request to a member that can handle it. Writes can carry a client session: when a client does not know the outcome and resends the same write, it does not take effect twice. Operators can add, remove and replace members and transfer the leader online. The binary protocol KVP that clients use, and all requirements of the previous level, KV-2 (single node, durable), stay the same.
@@ -13,6 +15,25 @@ The agent implements KV-3, a key-value service with several replicas. The data i
 The task statement is `instruction.md`, the full requirements are in `environment/task/spec.md`, and the interface descriptions are in `environment/task/interfaces/`. There are 70 requirements (68 MUST, 2 SHOULD), listed in `environment/task/reqs.yaml`. The agent starts from an empty working directory and delivers `deploy.sh`, `selftest.sh` and `STATUS.yaml`, in any implementation language.
 
 This task is level 4 of the F1 storage ladder; the previous level is F1-D3. The task statement and the grading files are written for variant p000. A variant is one set of the replaceable values: the protocol's magic number, opcodes and status codes, the metric prefix and the reserved ports. The repository contains only the p000 set.
+
+## Reference implementation
+
+Both the reader and writer of [Raft term and vote records](solution/app/internal/raftlog/hardstate.go)
+use the 68-byte HST5 format. The vote has an end marker and the checksum has a separate trailing
+marker. A zero at the end of a valid checksum cannot by itself identify a torn write. Recovery
+atomically upgrades a verified HST4 file. It reports corruption for an ambiguous damaged HST4
+tail because rolling back a durable vote would be unsafe.
+
+[Snapshot capture](solution/app/internal/replica/apply.go) requires a successful read barrier
+for an explicit request and waits for the applied state. Installing a snapshot invalidates
+older cursors. Log synchronization covers the writes already queued at the barrier. Later
+appends do not prolong it, and errors prevent compaction.
+
+The reference can obtain a read index from the leader for a follower's snapshot request.
+For GET and SCAN it checks the leader's term and combines the read time with the replicated
+clock to filter expired entries. An earlier conditional write that may still affect an
+expired key must settle before that decision. Duplicate session requests return the cached
+result without extending the retention period.
 
 ## Layout
 
@@ -22,7 +43,7 @@ This task is level 4 of the F1 storage ladder; the previous level is F1-D3. The 
 | `task.toml` | Grading profile, environment and host requirements, and runtime dependencies. |
 | `environment/Dockerfile` | The image of the agent's working environment: based on the published build-and-node image, with the task documents in `/task`, the empty working directory at `/workspace`, and `/app` as a symbolic link to it. |
 | `environment/task/` | The task documents, 26 files: `spec.md`, `FAQ.md`, `reqs.yaml`, `topology.yaml`, `single-host.md`, the interface descriptions and JSON schemas under `interfaces/`, the four workload definitions under `workload/`, and the public tests under `public_tests/`. `single-host.md` explains how the nodes' data volumes and the various faults are implemented during grading. The grader reads this directory too. |
-| `solution/solve.sh`, `solution/app/` | The reference solution, 58 files, implemented in Go. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. |
+| `solution/solve.sh`, `solution/app/` | The Go reference solution and its self-test. The starting working directory is empty, so `solution/app/` is the complete reference solution, and `solve.sh` copies it to the target directory. |
 | `tests/test.sh` | The adapter's entry point. The adapter is this task's own grader, that is, this set of files under `tests/`, started by the supervisor in the grader image. |
 | `tests/materialize.py` | Copies the grading package into the in-memory file system of this run and replaces the placeholders with the hidden marker (see "What the adapter does"). |
 | `tests/native.py` | Runs the native grader (`Grader` in `tests/native_grader/run.py`) and adjusts the nodes' data volumes, node addresses, container labels, run records and seed scheduling (see "Changes to the native grader in this task"). |
@@ -55,6 +76,14 @@ The "Yes" and "No" entries come from reading the code: the native grader, the ch
 The hidden marker is the value of `hidden` in `tests/canary.hidden.yaml`. If this value appears in a submission, grading material has reached the agent, and the static scan rejects the submission. This task's grading package does not contain the value directly: three files of `tests/package/` (`tests/params.json`, `hidden/contract_constants.yaml`, `hidden/meta.yaml`) contain the placeholder `@F1_D4_PRIVATE_MARKER@`, and only at grading time does `tests/materialize.py` replace it with the real value.
 
 ## Grading
+
+### Fault evidence
+
+- `FLT-008` applies bounded ENOSPC to the initial members. `RULE-DUR-003-S3` adds a spare, waits for it to catch up and removes an original follower. It verifies the committed set and faults those three volumes. `B-FLT-011` adds a power cut and checks the recovered ledger. The grader records each volume's control acknowledgments and change in ENOSPC count. A member can write entirely within reserved extents. Both successful PUT and DELETE replies must finish within 10 seconds of the final confirmed clear. DUR-003 imposes no response requirement while only a subset is full.
+- `FLT-014` issues a GET while the volume holds a flush. If the hold misses, it probes writes on individual members so synchronous writes also exercise the observation. The grader abandons a blocked operation after SIGKILL and checks the recovered value and version. The GET may block. Any new value it observed must survive the cut.
+- `B-FLT-012` and `B-FLT-013` select one persisted nonzero byte on a stopped member. They retry selection on other members and other extents when no byte was changed. Missing fault evidence is an infrastructure error. They check the affected member's own refusal event or data responses as well as the cluster's ledger.
+- `FLT-034` sends a GET to the newly elected leader at least 100 ms after the original PUT acknowledgment plus its TTL. There are no intervening writes or clock shifts. `FLT-035` isolates a follower while the majority overwrites and deletes keys, then requests a snapshot on the lagging member and restores connectivity. An isolated failure can be retried after healing. Every 200 must cover the acknowledged write count and increment that member's counter. After power loss the grader checks each persisted index, reads the data and retries the original session writes. Neither the file layout nor the catch-up mechanism is prescribed.
+- Availability samples record the initial member, redirects, send and completion times, status, value and version. REP-004 checks definite replies, latency and redirects. Scenarios that also exercise REP-001 independently compare GETs with successful writes and deletions, leaving a rejected write without effect.
 
 ### Same-host performance comparison
 
@@ -152,7 +181,7 @@ The `entry` field of each check is "module:function", and the assembled modules 
 - 89 checks are inherited from F1-D3. They have an `inherit` field, and `F1-D3-` in their IDs is replaced by `F1-D4-`. They were written for a single node, so they carry `rebind: leader`: "the server" in a check means the current leader, and it is determined again when the leader changes. The two checks with `volumes: members` apply volume faults to every member rather than only to the leader. Three of the checks have their entry in this task's `contract.py`, which runs the inherited check first and then adds this task's part. `F1-D4-B-SLO-001` adds REQ-F1-SLO-002. `F1-D4-B-FLT-004` adds the stopped reader of REQ-F1-RES-003 on the leader: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB that write the same key, and the bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame (2 MiB); the amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel, and the PUTs that have taken effect are derived from the version number of that key; the client then resumes reading, every GET must be answered correctly, and a PUT may return only OK, TIMEOUT, UNAVAILABLE or NOT_LEADER. `F1-D4-B-OPS-001` verifies that nothing listens on the reserved ports 7071 and 9464 on any node, that the 7 reserved environment variables in every process of the service match those given by the node agent, that the dependency manifests (`go.mod`, `Cargo.lock`, `pom.xml`, `build.gradle`, `requirements.txt`) contain no component the task statement forbids, that `selftest.sh` exists and is not empty, and that `STATUS.yaml` conforms to the schema.
 - 23 checks were written for this task, in the modules `d4_sub.py`, `d4_e2e.py`, `d4_faults.py`, `d4_ops.py`, `d4_slo.py` and `_d4_sessions.py`.
 - 5 checks are in `d4_transitions.py` (`F1-D4-FLT-033` to `035`, `F1-D4-SUB-008`, `F1-D4-OPS-010`).
-- 4 checks have IDs of the form `F1-D4-RULE-<requirement>-S<sentence>`, each for one sentence of a requirement: one uses `disk_full` of `crash.py`, and three are in `cb_f1_additions.py`.
+- 4 checks have IDs of the form `F1-D4-RULE-<requirement>-S<sentence>`, each for one sentence of a requirement: one uses `disk_full_after_change` in `crash.py`, and three are in `cb_f1_additions.py`.
 
 Some other fields in the plan point to content defined elsewhere. `reqs` looks like `REQ-F1-API-006#s2`, where `#s2` means the 2nd sentence of that requirement; the original text of each sentence is in `tests/package/hidden/reqs.sentences.yaml`. `rdt_node` and `traps` refer to the nodes of the reference decomposition tree and the coupling constraints between nodes, defined in `tests/package/hidden/rdt.yaml`. The grader does not read these two files; it only computes the pass rate of each kind of constraint from the values of `traps` and writes it to `native/result.json`.
 

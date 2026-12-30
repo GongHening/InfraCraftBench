@@ -24,7 +24,7 @@ class ControllerObserver(unittest.TestCase):
         self.obs.cgroups["controller"] = Path("/sys/fs/cgroup/case/controller")
         self.obs.processes[(5, 25)] = {"role": "stage", "pid": 5, "node": "worker-0", "end_ns": None,
                                         "env": {"HERON_STAGE": "0", "HERON_ATTEMPT_ID": "a1"}}
-        self.obs.audit = [{"pid": 5, "record": {"event": "fwd_begin", "step": 4}}]
+        self.obs.audit = [{"pid": 5, "at_ns": 1, "record": {"event": "fwd_begin", "step": 4}}]
         plan = {"kind": "controller", "faults": [{"id": "f0", "kind": "controller_kill",
                                                    "trigger_step": 4, "restart_after_seconds": 5}]}
         self.faults = Faults(plan, self.obs, "job")
@@ -50,6 +50,13 @@ class ControllerObserver(unittest.TestCase):
         self.cmdline = ARGV
         self.assertIs(self.obs.register("controller", PID), row)
         self.assertEqual((row["argv"][0], row["role"]), (CONTROLLER, "controller"))
+
+    def test_creation_precedes_the_first_sample(self):
+        self.ticks = 5900
+        with (patch("observe.TICK_NS", 10_000_000), patch("observe.time.monotonic_ns", return_value=50_000_000_000),
+              patch("observe.time.clock_gettime_ns", return_value=60_000_000_000)):
+            row = self.obs.register("controller", PID)
+        self.assertEqual((row["created_ns"], row["start_ns"]), (49_000_000_000, 50_000_000_000))
 
     def check_trigger_refresh(self, argv, exe):
         self.cmdline, self.exe = argv, exe

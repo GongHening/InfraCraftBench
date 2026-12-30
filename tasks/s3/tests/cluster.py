@@ -349,13 +349,15 @@ class Cluster:
         payload = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(f"http://{addr}:{port}{endpoint}", data=payload,
                                          headers={"Content-Type": "application/json"})
+        started = time.monotonic_ns()
         try:
             response = urllib.request.urlopen(request, timeout=8)
         except urllib.error.HTTPError as error:
             response = error
         with response:
             result = response.status, json.load(response)
-        self.trace.record(op="http", role=role, endpoint=endpoint, body=body, status=result[0], reply=result[1])
+        self.trace.record(op="http", role=role, endpoint=endpoint, body=body, status=result[0], reply=result[1],
+                          started_ns=started)
         return result
 
     def submit(self, job, fallback_name=None):

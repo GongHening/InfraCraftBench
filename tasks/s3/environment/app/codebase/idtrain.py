@@ -1,9 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Juniper v0 training integration: synchronous whole-checkpoint transport.
+"""Juniper v0 training integration.
 
-This is functioning legacy code, not a reference solution. Rank zero gathers
-small rank metadata, copies the whole state and waits for every durable PUT;
-other ranks wait at a barrier. Directory discovery predates commit manifests.
+Rank zero gathers the rank metadata and hands the whole state to the node-local
+checkpoint agent through io_client.
 """
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -72,8 +71,7 @@ def restore(state, step=None):
     if selected is None:
         return 0
     directory = _root() / str(selected)
-    # Old launchers already chose a directory. They did not pass a manifest or
-    # checksum decision; this still trusts their choice, including partial data.
+    # The controller chose this step when it launched the attempt.
     model, optimizer, extra = read_snapshot(directory)
     with (directory / "padding.bin").open("rb") as source:
         target = memoryview(state["pad"].numpy())
@@ -108,7 +106,6 @@ def checkpoint(step, state):
                        "completed_step": step, "next_step": step + 1, "rank_states": extras}
         prefix = f"{_ctx.job_id}/{step}/"
         files = []
-        # This is the synchronous full-state path implicated by the incident.
         for name, data in (("model.safetensors", save(model)),
                            ("optim.safetensors", save(optimizer)),
                            ("extra.json", canonical_json(distributed)),

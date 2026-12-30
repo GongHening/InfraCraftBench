@@ -103,7 +103,7 @@ def main():
         root = Path(temporary); children = []
         try:
             for rank in range(args.world_size):
-                command = [sys.executable, '-I', str(Path(__file__).resolve()), '--dataset', str(args.dataset),
+                command = [sys.executable, '-I', '-B', str(Path(__file__).resolve()), '--dataset', str(args.dataset),
                            '--lock', str(args.lock), '--seed', str(args.seed), '--steps', str(args.steps),
                            '--world-size', str(args.world_size), '--out', str(root / f'rank-{rank}.json'),
                            '--rank', str(rank), '--init-method', (root / 'rendezvous').as_uri()]

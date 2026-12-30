@@ -32,6 +32,7 @@ class Origin(App):
         self.metrics = Metrics()
         self.metrics.set('bramble_origin_egress_limit_bytes_per_second','gauge',self.cap)
         self.metrics.add('bramble_origin_egress_bytes_total',0,node='unknown')
+        self.metrics.declare('bramble_origin_requests_total','counter')
 
     def write(self, h, data):
         for start in range(0,len(data),65536):
@@ -58,26 +59,9 @@ class Origin(App):
         length = int(h.headers.get('Content-Length','-1'))
         require(length >= 0)
         with self.lock:
-            with self.db:
-                self.db.execute('INSERT OR IGNORE INTO versions VALUES(?,?,NULL,1)',(model,version))
-                drafting, = self.db.execute('SELECT drafting FROM versions WHERE model=? AND version=?',(model,version)).fetchone()
-                if drafting:
-                    digests, whole, remaining = [], hashlib.sha256(), length
-                    while remaining:
-                        data = h.rfile.read(min(CHUNK,remaining))
-                        require(len(data) == min(CHUNK,remaining))
-                        remaining -= len(data)
-                        digest = hashlib.sha256(data).hexdigest()
-                        whole.update(data)
-                        digests.append(digest)
-                        dest = self.blobs/digest
-                        if not dest.exists():
-                            durable(dest,data)
-                    entry = {'name':name,'bytes':length,'sha256':whole.hexdigest(),'chunks':digests}
-                    self.db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?)',(model,version,name,canonical(entry)))
-        if not drafting:
-            # A legacy client sends the full request before reading the
-            # 409. Drain it outside the origin lock and without persisting it.
+            row = self.db.execute('SELECT drafting FROM versions WHERE model=? AND version=?',(model,version)).fetchone()
+        if row and not row[0]:
+            # A legacy client sends the full request before reading the 409.
             remaining = length
             while remaining:
                 discarded = h.rfile.read(min(65536, remaining))
@@ -85,6 +69,24 @@ class Origin(App):
                     break
                 remaining -= len(discarded)
             raise ApiError(409, 'SEALED')
+        # The body arrives outside the lock, so that a slow upload does not hold up downloads.
+        digests, whole, remaining = [], hashlib.sha256(), length
+        while remaining:
+            data = h.rfile.read(min(CHUNK,remaining))
+            require(len(data) == min(CHUNK,remaining))
+            remaining -= len(data)
+            digest = hashlib.sha256(data).hexdigest()
+            whole.update(data)
+            digests.append(digest)
+            dest = self.blobs/digest
+            if not dest.exists():
+                durable(dest,data)
+        entry = {'name':name,'bytes':length,'sha256':whole.hexdigest(),'chunks':digests}
+        with self.lock, self.db:
+            self.db.execute('INSERT OR IGNORE INTO versions VALUES(?,?,NULL,1)',(model,version))
+            drafting, = self.db.execute('SELECT drafting FROM versions WHERE model=? AND version=?',(model,version)).fetchone()
+            require(drafting,409,'SEALED')  # it was sealed while the body arrived
+            self.db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?)',(model,version,name,canonical(entry)))
         return h.reply(201,{k:v for k,v in entry.items() if k != 'chunks'})
 
     def handle(self,h,p,q):

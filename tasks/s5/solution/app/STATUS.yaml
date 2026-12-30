@@ -1,168 +1,184 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# Source-based confidence estimates. Timing and failure recovery require runtime evidence.
+# Evidence names the code and the tests that support a claim. The probabilities are estimates.
 task: S5
 claims:
 - req: REQ-S5-COD-001
   status: done
-  p_pass: 0.8
-  evidence: ["chunkserver/src/rs.cc", "chunkserver/src/gf256.cc", "chunkserver/src/store.cc", "chunkserver/src/container.cc"]
+  p_pass: 0.95
+  evidence: ["chunkserver/src/rs.cc", "chunkserver/src/gf256.cc", "chunkserver/tests/unit_tests.cc"]
 - req: REQ-S5-COD-002
   status: done
-  p_pass: 0.8
-  evidence: ["chunkserver/src/rs.cc", "chunkserver/src/gf256.cc", "chunkserver/src/store.cc", "chunkserver/src/container.cc"]
+  p_pass: 0.95
+  evidence: ["chunkserver/src/store.cc", "chunkserver/src/container.cc", "chunkserver/tests/unit_tests.cc"]
 - req: REQ-S5-PLC-001
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/placement/placement.go", "meta/internal/repair/repair.go"]
+  p_pass: 0.9
+  evidence: ["meta/internal/placement/placement.go", "meta/internal/placement/placement_test.go", "meta/internal/placement/complete_test.go", "meta/internal/repair/repair.go"]
 - req: REQ-S5-PLC-002
-  status: partial
-  p_pass: 0.65
-  evidence: ["meta/internal/repair/repair.go", "meta/internal/state/state.go", "meta/internal/migrate/migrate.go", "meta/internal/repair/rebalance_test.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/repair/repair.go", "meta/internal/repair/rebalance_test.go"]
 - req: REQ-S5-MIG-001
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  p_pass: 0.9
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/state/state_test.go", "meta/internal/api/views.go"]
 - req: REQ-S5-MIG-002
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  p_pass: 0.9
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/cluster/core.go", "meta/internal/cluster/core_test.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-MIG-003
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  p_pass: 0.95
+  evidence: ["meta/internal/migrate/migrate.go", "chunkserver/src/store.cc", "chunkserver/src/server.cc"]
 - req: REQ-S5-MIG-004
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/cluster/core.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-MIG-005
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  status: done
+  p_pass: 0.9
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/cluster/core.go", "meta/internal/state/state.go"]
 - req: REQ-S5-MIG-006
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/api/views.go"]
+  p_pass: 0.95
+  evidence: ["meta/internal/api/server.go", "meta/internal/migrate/migrate.go", "meta/internal/state/state.go"]
 - req: REQ-S5-DUR-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["chunkserver/src/store.cc", "meta/internal/state/reclaim_test.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/placement/placement.go", "chunkserver/src/store.cc", "meta/internal/state/reclaim_test.go"]
 - req: REQ-S5-RD-001
   status: done
-  p_pass: 0.8
-  evidence: ["chunkserver/src/server.cc", "chunkserver/src/store.cc"]
+  p_pass: 0.9
+  evidence: ["chunkserver/src/server.cc", "chunkserver/tests/unit_tests.cc"]
 - req: REQ-S5-RD-002
   status: done
-  p_pass: 0.8
-  evidence: ["chunkserver/src/server.cc", "chunkserver/src/store.cc"]
+  p_pass: 0.9
+  evidence: ["chunkserver/src/server.cc", "chunkserver/src/store.cc", "chunkserver/tests/unit_tests.cc"]
 - req: REQ-S5-SAF-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/api/server.go", "meta/internal/cluster/core.go", "meta/internal/replication/replication.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/cluster/core.go", "meta/internal/cluster/core_test.go", "meta/internal/replication/replication.go", "meta/internal/api/server.go"]
 - req: REQ-S5-AVL-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/replication/replication.go", "chunkserver/src/server.cc"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/replication/replication.go", "chunkserver/src/server.cc", "sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java"]
 - req: REQ-S5-MDS-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/replication/replication.go", "meta/internal/witness/witness.go", "chunkserver/src/server.cc"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/cluster/core.go", "meta/internal/replication/replication.go", "meta/internal/witness/witness.go"]
 - req: REQ-S5-MDS-002
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/replication/replication.go", "meta/internal/witness/witness.go", "chunkserver/src/server.cc"]
+  status: done
+  p_pass: 0.9
+  evidence: ["chunkserver/src/server.cc", "chunkserver/tests/unit_tests.cc", "meta/internal/cluster/core.go", "meta/internal/witness/fencing_test.go"]
 - req: REQ-S5-MDS-003
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/replication/replication.go", "meta/internal/witness/witness.go", "chunkserver/src/server.cc"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/replication/replication.go", "meta/internal/witness/witness.go", "meta/internal/witness/fencing_test.go", "meta/internal/state/records.go"]
+- req: REQ-S5-MDS-004
+  status: done
+  p_pass: 0.8
+  evidence: ["meta/internal/replication/replication.go", "meta/internal/witness/witness.go", "meta/internal/cluster/core.go", "meta/internal/cluster/core_test.go", "meta/internal/witness/fencing_test.go"]
+- req: REQ-S5-MDS-005
+  status: done
+  p_pass: 0.8
+  evidence: ["meta/internal/cluster/core.go", "meta/internal/cluster/core_test.go", "meta/internal/replication/replication.go", "meta/internal/wal/wal.go", "meta/internal/wal/prefix_test.go", "meta/internal/wal/batch_test.go"]
 - req: REQ-S5-SLO-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/migrate/migrate.go", "chunkserver/src/server.cc"]
+  status: done
+  p_pass: 0.85
+  evidence: ["chunkserver/src/server.cc", "meta/internal/api/server.go"]
 - req: REQ-S5-SLO-002
-  status: partial
-  p_pass: 0.55
+  status: done
+  p_pass: 0.85
   evidence: ["meta/internal/migrate/migrate.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-BW-001
-  status: partial
-  p_pass: 0.55
+  status: done
+  p_pass: 0.9
   evidence: ["chunkserver/src/server.cc", "chunkserver/src/main.cc"]
 - req: REQ-S5-RPR-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/repair/repair.go", "meta/internal/placement/placement.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/repair/repair.go", "meta/internal/cluster/core.go"]
 - req: REQ-S5-RPR-002
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/repair/repair.go", "meta/internal/placement/placement.go"]
+  status: done
+  p_pass: 0.9
+  evidence: ["meta/internal/repair/repair.go", "meta/internal/repair/rebalance_test.go"]
 - req: REQ-S5-SCR-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["chunkserver/src/scrub.cc", "meta/internal/repair/repair.go"]
+  status: done
+  p_pass: 0.9
+  evidence: ["chunkserver/src/scrub.cc", "meta/internal/repair/repair.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-SCR-002
-  status: partial
-  p_pass: 0.55
-  evidence: ["chunkserver/src/scrub.cc", "meta/internal/repair/repair.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/repair/repair.go", "chunkserver/src/server.cc", "chunkserver/src/scrub.cc"]
 - req: REQ-S5-RBK-001
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/api/admin.go", "meta/internal/state/reclaim_test.go", "chunkserver/src/server.cc"]
+  p_pass: 0.9
+  evidence: ["meta/internal/api/admin.go", "meta/internal/migrate/migrate.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-RBK-002
   status: done
-  p_pass: 0.8
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/api/admin.go", "meta/internal/state/reclaim_test.go", "chunkserver/src/server.cc"]
+  p_pass: 0.9
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/cluster/core.go"]
 - req: REQ-S5-RBK-003
-  status: partial
-  p_pass: 0.65
-  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/api/admin.go", "meta/internal/state/reclaim_test.go", "chunkserver/src/server.cc", "chunkserver/src/container.cc", "meta/internal/chunkclient/client.go", "tests/public_test.py"]
-- req: REQ-S5-SPC-001
+  status: done
+  p_pass: 0.85
+  evidence: ["chunkserver/src/server.cc", "meta/internal/chunkclient/client.go", "meta/internal/chunkclient/client_test.go", "meta/internal/state/reclaim_test.go", "tests/public_test.py"]
+- req: REQ-S5-RBK-004
   status: done
   p_pass: 0.8
-  evidence: ["meta/internal/api/admin.go", "meta/internal/migrate/migrate.go", "meta/internal/api/space_test.go"]
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/migrate/rehydrate_test.go", "meta/internal/placement/placement.go", "meta/internal/placement/complete_test.go"]
+- req: REQ-S5-SPC-001
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/api/admin.go", "meta/internal/api/space_test.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-SPC-002
-  status: partial
-  p_pass: 0.55
-  evidence: ["meta/internal/api/admin.go", "meta/internal/migrate/migrate.go", "meta/internal/api/space_test.go"]
+  status: done
+  p_pass: 0.85
+  evidence: ["meta/internal/migrate/migrate.go", "meta/internal/state/state.go", "meta/internal/state/reclaim_test.go"]
+- req: REQ-S5-SPC-003
+  status: done
+  p_pass: 0.8
+  evidence: ["meta/internal/sweep/sweep.go", "meta/internal/sweep/sweep_test.go", "meta/internal/state/state.go", "meta/internal/state/state_test.go"]
 - req: REQ-S5-SDK-001
-  status: partial
-  p_pass: 0.55
+  status: done
+  p_pass: 0.9
   evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java"]
 - req: REQ-S5-SDK-002
   status: done
-  p_pass: 0.8
-  evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java"]
+  p_pass: 0.9
+  evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java", "sdk/java/src/io/tidewater/sdk/Json.java"]
 - req: REQ-S5-SDK-003
   status: done
-  p_pass: 0.8
+  p_pass: 0.9
   evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java"]
 - req: REQ-S5-SDK-004
   status: done
-  p_pass: 0.8
-  evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java"]
+  p_pass: 0.9
+  evidence: ["sdk/python/tidewater/client.py", "sdk/java/src/io/tidewater/sdk/TideClient.java", "meta/internal/api/server.go"]
 - req: REQ-S5-OBS-001
   status: done
-  p_pass: 0.8
+  p_pass: 0.9
   evidence: ["meta/internal/api/admin.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-OBS-002
-  status: partial
-  p_pass: 0.65
+  status: done
+  p_pass: 0.8
   evidence: ["chunkserver/src/server.cc", "chunkserver/src/store.cc", "chunkserver/tests/unit_tests.cc"]
 - req: REQ-S5-ALR-001
-  status: partial
-  p_pass: 0.55
+  status: done
+  p_pass: 0.85
   evidence: ["meta/internal/repair/repair.go", "chunkserver/src/scrub.cc"]
 - req: REQ-S5-ALR-002
-  status: partial
-  p_pass: 0.55
+  status: done
+  p_pass: 0.85
   evidence: ["meta/internal/repair/repair.go", "chunkserver/src/scrub.cc"]
 - req: REQ-S5-REG-001
   status: done
-  p_pass: 0.8
-  evidence: ["tests/public_test.py", "meta/internal/api/server.go"]
+  p_pass: 0.95
+  evidence: ["tests/public_test.py", "meta/internal/api/server.go", "chunkserver/src/server.cc"]
 - req: REQ-S5-OPS-001
-  status: partial
-  p_pass: 0.55
-  evidence: ["build.sh", "deploy.sh", "selftest.sh", "tools/tidectl/tidectl.py"]
+  status: done
+  p_pass: 0.95
+  evidence: ["build.sh", "deploy.sh", "selftest.sh", "scripts/local_cluster.py"]
 - req: REQ-S5-OPS-002
-  status: partial
-  p_pass: 0.55
-  evidence: ["build.sh", "deploy.sh", "selftest.sh", "tools/tidectl/tidectl.py"]
+  status: done
+  p_pass: 0.95
+  evidence: ["tidectl", "tools/tidectl/tidectl.py"]
