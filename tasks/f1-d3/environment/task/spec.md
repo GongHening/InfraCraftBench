@@ -222,9 +222,9 @@ test's own clients connected.
 
 ### 6.7 Snapshots and log truncation
 
-**REQ-F1-SNP-001** (MUST, ubiquitous): After 10 minutes of workload WL-F1-A at 2000 operations per second, the files under `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, where occupied space is the allocated disk blocks (`st_blocks` × 512 bytes; a file with two or more hard links counted once).
+**REQ-F1-SNP-001** (MUST, ubiquitous): After 60 s of WL-F1-A at 2000 operations per second followed by 120 s at 10000 operations per second on the same data, the files under `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, where occupied space is the allocated disk blocks (`st_blocks` × 512 bytes; a file with two or more hard links counted once).
 
-**REQ-F1-SNP-002** (MUST, state-driven): While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole measurement window (each request is sent 5000 ms after the previous one was answered), and the whole window is judged.
+**REQ-F1-SNP-002** (MUST, state-driven): While snapshots are being taken during a 120 s window after a 60 s warm-up, the p99 latency of PUT under workload WL-F1-A at 12000 operations per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole measurement window (each request is sent 5000 ms after the previous one was answered), and the whole window is judged.
 
 **REQ-F1-SNP-003** (MUST, unwanted behavior): If a crash or a power loss happens at any moment while a snapshot is being written, then the server MUST NOT lose any acknowledged write.
 
@@ -237,6 +237,10 @@ test's own clients connected.
 **REQ-F1-SNP-007** (MUST, ubiquitous): From 30000 ms after the last write on, the files under `$IDD_DATA_DIR` MUST occupy at most three times the used bytes plus 256 MiB, however often the same keys have been overwritten, deleted or have expired, and however often the server has been killed and restarted.
 
 ## 7. Non-functional requirements
+
+For REQ-F1-SNP-001 the grader loads the dataset once and changes the rate on the same deployment.
+Both phases must include successful overwrites. The grader records the actual write counts and samples
+allocated space three times after the second phase. The space limit fails if all three readings exceed it.
 
 Workloads are defined in `task/workload/` (arrival process, operation mix, key and value
 distributions, warm-up, load phase).
@@ -253,7 +257,7 @@ Every applicable comparison must pass for that check to earn its assigned weight
 The offered rates, windows,
 connection counts, response rules and resource limits remain mandatory.
 
-**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
+**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 60 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 
 **REQ-F1-SLO-002** (SHOULD, ubiquitous): Under workload WL-F1-E at 500 operations per second, the p99 latency of SCAN, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, SHOULD be at most 4.5 ms.
 

@@ -72,11 +72,11 @@ platform.
 
 | ID | Task | Domain | Format | Grading profile | Configuration |
 | --- | --- | --- | --- | --- | --- |
-| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | `single-host-v3-paired-compact1` | [task.toml](tasks/f1-d2/task.toml) |
-| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | `single-host-v4-paired-compact1` | [task.toml](tasks/f1-d3/task.toml) |
+| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | `single-host-v3-paired-compact2` | [task.toml](tasks/f1-d2/task.toml) |
+| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | `single-host-v4-paired-compact2` | [task.toml](tasks/f1-d3/task.toml) |
 | [F1-D4](tasks/f1-d4/) | KV-3: replication and high availability | Storage | Ladder, depth 4 | `single-host-v4-paired-compact1` | [task.toml](tasks/f1-d4/task.toml) |
 | [F1-D5](tasks/f1-d5/) | KV-4: sharded durable storage and client SDKs | Storage | Ladder, depth 5 | `single-host-v8-shard-state-paired` | [task.toml](tasks/f1-d5/task.toml) |
-| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | `single-host-v3-paired-compact1` | [task.toml](tasks/f2-d2/task.toml) |
+| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | `single-host-v3-paired-compact2` | [task.toml](tasks/f2-d2/task.toml) |
 | [F2-D3](tasks/f2-d3/) | INF-2: continuous batching and preemption | Inference | Ladder, depth 3 | `single-host-v4-paired-compact1` | [task.toml](tasks/f2-d3/task.toml) |
 | [F2-D4](tasks/f2-d4/) | INF-3: inference cluster with prefix caching | Inference | Ladder, depth 4 | `single-host-v2-paired-compact1` | [task.toml](tasks/f2-d4/task.toml) |
 | [F3-D2](tasks/f3-d2/) | Single-node training runner | Training | Ladder, depth 2 | `single-host-v4` | [task.toml](tasks/f3-d2/task.toml) |

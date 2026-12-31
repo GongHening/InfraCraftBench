@@ -36,7 +36,7 @@ This task is level 2 of the F1 storage ladder; the next level is F1-D3. The task
 
 ### Same-host performance comparison
 
-`B-SLO-001` uses WL-F1-A with 24,000 scheduled arrivals per second. `B-SLO-003` keeps the same load and adds 1,000 idle connections and 10 slow connections. Both measurements are timed from the scheduled send time, and GET and PUT are compared separately, which gives 4 metrics.
+`B-SLO-001` uses WL-F1-A with 24,000 scheduled arrivals per second. Both scored loads retain a 60-second warm-up and use a 60-second measurement window. `B-SLO-003` keeps the same load and adds 1,000 idle connections and 10 slow connections. Both measurements are timed from the scheduled send time, and GET and PUT are compared separately, which gives 4 metrics.
 
 Tail latency is the smallest time bound that satisfies the binomial test of Section 3 of the specification at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. For latency, submission × 0.95 ≤ reference must hold.
 

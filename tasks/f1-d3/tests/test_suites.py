@@ -582,7 +582,7 @@ class PairedPerformanceTest(unittest.TestCase):
     """Test write and snapshot metrics with the default windows and shorter leader windows."""
 
     def fixture(self, *, deep=False, snapshot=False):
-        cal = dict(rate_A=12000, window_s=600, p99_W_ms=99.1, p99_snp_ms=23.7, w_min_ops=33900)
+        cal = dict(rate_A=12000, window_s=60, snapshot_window_s=120, p99_W_ms=99.1, p99_snp_ms=23.7, w_min_ops=33900)
         if deep:
             cal.update(rate_A=4000, fast_load_warmup_s=20, fast_snapshot_window_s=45,
                        fast_write_window_s=30, p99_W_ms=250, p99_snp_ms=75, w_min_ops=4000)
@@ -603,7 +603,7 @@ class PairedPerformanceTest(unittest.TestCase):
         summary = dict(workload="WL-F1-A" if snapshot else "WL-F1-W", classes=classes,
                        load_phase_s=0, loader_ok=True, measured=2000 if snapshot else 1000,
                        seed=ctx.seed, connections=64, rate=cal["rate_A"] if snapshot else 0,
-                       window_s=cal.get("fast_snapshot_window_s", 600) if snapshot else cal.get("fast_write_window_s", 120),
+                       window_s=cal.get("fast_snapshot_window_s", 120) if snapshot else cal.get("fast_write_window_s", 120),
                        warmup_s=cal.get("fast_load_warmup_s", 60 if snapshot else 30),
                        broken_connections=0, thresholds_ms={"PUT": threshold},
                        put_witness_key=key, put_witness_version=version)
@@ -686,6 +686,7 @@ class PairedPerformanceTest(unittest.TestCase):
         @contextmanager
         def generator(ctx, label, args):
             self.assertIn("--no-load-phase", args)
+            self.assertEqual(int(args[args.index("--window") + 1]), summary["window_s"])
             path = Path(args[args.index("--window-clock") + 1])
             self.assertFalse(path.exists())
             path.write_text(json.dumps({"start_ns": start, "end_ns": end}))
@@ -775,10 +776,27 @@ class PairedPerformanceTest(unittest.TestCase):
         self.assertEqual((report["recovery_lower_s"], report["recovery_upper_s"]), (2, 9))
         self.assertIsNone(b_operations._recovery_timing(0, None, None, [], {})["recovery_upper_s"])
 
+    def test_disk_load_fills_once_and_changes_rate(self):
+        ctx, data = self.fixture(snapshot=True)
+        ctx.cal = json.loads((TESTS / "package/tests/params.json").read_text())["calibration"]
+        warm = dict(data, warmup_s=0, seed=ctx.seed + 1, load_phase_s=1, rate=2000, window_s=60)
+        measured = dict(data, warmup_s=0, rate=10000, window_s=120)
+        with patch.object(b_operations, "tool_run", side_effect=[warm, measured]) as tool:
+            report = b_operations._disk_load(ctx)
+        self.assertEqual([c.kwargs for c in tool.call_args_list], [
+            dict(rate=2000, window=60, warmup=0, seed=ctx.seed + 1, no_load=False),
+            dict(rate=10000, window=120, warmup=0, seed=ctx.seed, no_load=True)])
+        self.assertEqual((report["warmup_puts"], report["warmup_put_ok"]), (1000, 999))
+        for change in (dict(rate=2000), dict(load_phase_s=1), dict(window_s=600), dict(seed=ctx.seed + 1)):
+            with self.subTest(change=change), patch.object(b_operations, "tool_run",
+                                                          side_effect=[warm, dict(measured, **change)]):
+                with self.assertRaises(Inconclusive):
+                    b_operations._disk_load(ctx)
+
     def test_disk_diagnostic_requires_matched_successful_overwrites(self):
         ctx, summary = self.fixture(snapshot=True)
-        ctx.cal.update(snp_rate=2000, snp_minutes=10)
-        summary.update(rate=2000, warmup_puts=50, warmup_put_ok=50, load_phase_s=1)
+        ctx.cal.update(snp_warmup_rate=2000, snp_rate=10000, snp_minutes=2)
+        summary.update(rate=10000, warmup_rate=2000, warmup_seed=ctx.seed + 1, warmup_puts=50, warmup_put_ok=50, load_phase_s=1)
         put = summary["classes"]["PUT"]
         observations = [{"fs": {"allocated_bytes": n}} for n in (100, 150, 200)]
 

@@ -315,7 +315,7 @@
   level: MUST
   ears: ubiquitous
   text: Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic of the requests
-    scheduled in a 1200 s measurement window that starts after a 60 s warm-up MUST meet the paired speed
+    scheduled in a 300 s measurement window that starts after a 60 s warm-up MUST meet the paired speed
     rule of Section 7 of spec.md. Every request of such a run, warm-up included, MUST succeed with a response
     that matches the oracle within 120 s of the time at which the last request of the run was scheduled
     to be sent; a single missing, late or incorrect response fails the requirement. At least 99% of the

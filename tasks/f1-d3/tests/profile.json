@@ -1,6 +1,6 @@
 {
   "task": "F1-D3",
-  "profile": "single-host-v4-paired-compact1",
+  "profile": "single-host-v4-paired-compact2",
   "roles": [
     "n1",
     "deployer",

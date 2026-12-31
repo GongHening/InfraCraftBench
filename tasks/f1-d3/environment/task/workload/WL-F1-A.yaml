@@ -11,5 +11,5 @@ values: {bytes: 1024, content: random}
 mix: {GET: 0.5, PUT: 0.5}
 load_phase: {enabled: true}
 warmup_s: 60
-window_s: 600
+window_s: 60  # Baseline. Snapshot and disk checks use the windows in spec.md.
 seed: per-run

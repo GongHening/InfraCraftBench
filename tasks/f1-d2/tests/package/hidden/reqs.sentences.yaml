@@ -192,7 +192,7 @@ REQ-F1-ROB-003:
   sentences:
     s1: While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99
       latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side
-      by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired
+      by the grader from the scheduled send time over a 60 s window after warm-up, MUST meet the paired
       speed rule of Section 7, with no error responses.
 REQ-F1-ROB-004:
   level: MUST
@@ -207,7 +207,7 @@ REQ-F1-SLO-001:
   level: MUST
   sentences:
     s1: Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately,
-      of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after
+      of PUT, measured client-side by the grader from the scheduled send time over a 60 s window after
       warm-up, MUST meet the paired speed rule of Section 7.
     s2: During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 REQ-F1-SLO-002:

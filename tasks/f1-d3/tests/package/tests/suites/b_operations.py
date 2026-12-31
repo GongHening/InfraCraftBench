@@ -241,26 +241,49 @@ def _disk_diagnostics(ctx, summary, observations, used):
             and put.get("timeouts") == put.get("wrong") == summary.get("broken_connections") == 0
             and summary["load_phase_s"] > 0 and summary["workload"] == "WL-F1-A"
             and summary["seed"] == ctx.seed and summary["rate"] == ctx.cal["snp_rate"]
+            and summary["warmup_rate"] == ctx.cal["snp_warmup_rate"] and summary["warmup_seed"] == ctx.seed + 1
             and summary["window_s"] == ctx.cal["snp_minutes"] * 60 and summary["warmup_s"] == 60):
         plan = {k: summary[k] for k in ("workload", "seed", "rate", "connections", "warmup_s", "window_s")}
-        plan.update(warmup_puts=warmup, measured_puts=ok_count, used_bytes=used)
+        plan.update(warmup_rate=summary["warmup_rate"], warmup_seed=summary["warmup_seed"],
+                    warmup_puts=warmup, measured_puts=ok_count, used_bytes=used)
         evidence.update(comparable=True, successful_overwrites=warmup_ok + ok_count,
                         comparison_key=hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest(),
                         allocated_per_used=[o["fs"]["allocated_bytes"] / used for o in observations])
     ctx.note("disk_amplification", evidence)
 
 
+def _disk_load(ctx):
+    """Keep one deployment and one initial fill across the two open-loop rates."""
+    def phase(label, rate, seconds, seed, *, preload):
+        report = tool_run(ctx, label, "WL-F1-A", rate=rate, window=seconds, warmup=0,
+                          seed=seed, no_load=not preload)
+        if (report["workload"] != "WL-F1-A" or report["seed"] != seed
+                or report["rate"] != rate or report["connections"] != 64
+                or report["window_s"] != seconds or report["warmup_s"] != 0
+                or (report["load_phase_s"] > 0) != preload):
+            raise Inconclusive(f"{label} did not use the declared workload")
+        return report
+
+    # A distinct deterministic seed prevents replaying the warm-up's overwrite stream.
+    warm = phase("disk-warmup", ctx.cal["snp_warmup_rate"], 60, ctx.seed + 1, preload=True)
+    put = warm["classes"]["PUT"]
+    ctx.check(put["statuses"].get("OK", 0) > 0, "disk workload performed no successful warm-up writes")
+    measured = phase("disk-load", ctx.cal["snp_rate"], ctx.cal["snp_minutes"] * 60, ctx.seed, preload=False)
+    # Retain the complete two-phase plan and both counts for the disk diagnostic.
+    return dict(measured, warmup_rate=warm["rate"], warmup_s=warm["window_s"], warmup_seed=warm["seed"],
+                warmup_puts=put["count"], warmup_put_ok=put["statuses"].get("OK", 0),
+                load_phase_s=warm["load_phase_s"],
+                broken_connections=warm["broken_connections"] + measured["broken_connections"])
+
+
 @observation_only
-def disk_bound_after_ten_minutes(ctx):
-    # Exact named keyspace and key lengths: prefixing these million keys could
-    # itself violate the default 1 GiB capacity, so this test always redeploys.
-    # Use the task's snapshot rate and duration from ctx.cal.
-    summary = tool_run(ctx, "disk-load", "WL-F1-A", rate=ctx.cal["snp_rate"],
-                       window=ctx.cal["snp_minutes"] * 60, warmup=60)
+def disk_bound_after_overwrites(ctx):
+    summary = _disk_load(ctx)
     put = summary["classes"]["PUT"]
     ctx.check(put["statuses"].get("OK", 0) > 0, "disk workload performed no successful measured writes")
-    ctx.note("disk_workload_completion", {"broken_connections": summary["broken_connections"],
-                                         "classes": summary["classes"]})
+    ctx.note("disk_workload_completion", {k: summary[k] for k in (
+        "warmup_s", "warmup_rate", "warmup_seed", "warmup_puts", "warmup_put_ok",
+        "seed", "rate", "window_s", "broken_connections", "classes")})
     # REQ-F1-OBS-003 requires STATS to agree with the ledger during quiescence.
     until(ctx, time.monotonic() + 2)
     with ctx.connect() as c:

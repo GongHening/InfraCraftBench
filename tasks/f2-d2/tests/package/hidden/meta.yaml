@@ -253,8 +253,7 @@ thresholds:
     a serial engine; 0.7 is more than the serial engine can serve
   ttft_add_ms: room for an engine that admits requests only when its batch has finished; no request of the workload
     has a max_tokens above 1024
-  slo_decision: K is the largest k with P[Bin(n, 0.01) <= k] <= 0.01, so the (K+1)th largest of n joint ratios is,
-    with a confidence of 99%, an upper bound of their 99th percentile
+  slo_percentile: nearest-rank 95th percentile of the measured per-request joint latency ratios
   event_lag_ms: the lag contains no device time; only a server that holds tokens back needs 250 ms
   resume_ms: 'after the DEVICE_ERROR of FLT-022 the KV of about 14000 tokens has to be written again: 1.0 to 1.4
     s of device time in chunks of 2048 tokens, about 3 s in chunks of 64; to decode or to sample the 800 tokens

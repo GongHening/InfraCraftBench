@@ -60,7 +60,7 @@
   "calibration": {
     "capacity_bytes": 1073741824,
     "max_connections": 1200,
-    "window_s": 600,
+    "window_s": 60,
     "rate_A": 24000,
     "p99_A_ms": 4.7,
     "p99_rob_ms": 9.4,

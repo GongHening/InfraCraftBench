@@ -17,7 +17,7 @@ class AdapterTest(unittest.TestCase):
         seed = config["seeds"][0]
         note = {"performance_metrics": {"a_get_p99_ns": 100, "a_put_p99_ns": 20,
                                         "idle_put_p99_ns": 1, "unexpected": 0},
-                "performance_workload": plan or {"rate": 12000, "window": 600}}
+                "performance_workload": plan or {"rate": 12000, "window": 60}}
         rows = [{"id": owner, "status": "PASS", "notes": [note],
                  "observed_runs": [{"case": owner + "/run-1", "seed": seed, "status": "PASS"}],
                  "missing_seeds": [seed] if missing else []},

@@ -35,11 +35,13 @@ This task is level 3 of the F1 storage ladder. The task statement and the gradin
 
 ### Same-host performance comparison
 
-`B-SLO-001` measures baseline GET and PUT on WL-F1-A with 12,000 scheduled arrivals per second. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot, and must prove that the snapshot succeeded and overlapped the measurement. The compact profile compares five metrics. It omits the dedicated slow-connection latency workload.
+`B-SLO-001` measures baseline GET and PUT on WL-F1-A with 12,000 scheduled arrivals per second for 60 seconds after a 60-second warm-up. `B-SLO-004` compares successful PUT/s and write tail latency together in a 120-second window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency over 120 seconds after a 60-second warm-up, and must prove that the snapshot succeeded and overlapped the measurement. The compact profile compares five metrics. It omits the dedicated slow-connection latency workload.
 
 Tail latency is the smallest time bound that satisfies the binomial test of Section 3 of the specification at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. Closed-loop writes count from the actual send time. For latency, submission × 0.95 ≤ reference must hold. For successful throughput, submission ≥ reference × 0.95 must hold.
 
 The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the [live reference plan](../../docs/grading.md#qualified-reference-measurements), sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. A check earns its points only if its hard requirements and all of its comparisons pass. The thresholds `p99_A_ms`, `p99_W_ms`, `p99_snp_ms` and `w_min_ops` in `tests/package/tests/params.json` only split the recorded measurements for the evidence; no verdict depends on them. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
+
+`B-OPS-005` preloads one million keys once. It runs WL-F1-A for 60 seconds at 2,000 operations per second, then for 120 seconds at 10,000 operations per second on the same data. The two runs use separate deterministic streams. The grader records the actual PUT counts, checks live data and samples allocated blocks three times against the same limit of three times the used bytes plus 256 MiB.
 
 ### Running the adapter
 

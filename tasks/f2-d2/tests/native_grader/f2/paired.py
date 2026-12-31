@@ -78,26 +78,25 @@ def normalized_samples(ctx, responses, add_ms):
 
 
 def record_latency(ctx, measured, add_ms, *, scheduled, plan):
-    """D2 has one joint allowance. D3 and D4 require both maxima on a zero-miss window."""
+    """Use the nearest-rank P95 of the per-request joint ratios for the complete CONV window."""
+    warmup, window = ctx.cal["warmup_s"], ctx.cal["slo_window_s"]
+    count = round(ctx.cal["rate_conv"] * (warmup + window))
+    if (ctx.cal["slo_percentile"] != 95 or not measured or len(scheduled) != count or
+            plan != dict(name="CONV", warmup_s=warmup, window_s=window, measured=len(measured))):
+        raise InfraError("incomplete CONV latency plan")
+    # The trace starts at offset zero. Equal-time requests retain their original order.
+    cutoff = scheduled[0].scheduled_ns + warmup * 1_000_000_000
+    expected = [r for r in scheduled if r.scheduled_ns >= cutoff]
+    if len(expected) != len(measured) or any(a is not b for a, b in zip(expected, measured)):
+        raise InfraError("missing or mismatched CONV measurements")
     samples = normalized_samples(ctx, measured, add_ms)
-    allowed = [row["max_misses"] for row in ctx.cal["slo_decision"] if len(samples) >= row["min_requests"]]
-    if not allowed:
-        raise InfraError(f"SLO window has {len(samples)} requests, below the decision table")
-    k = max(allowed)
-    joint = [max(a, b) if b is not None else a for a, b in samples]
-    misses = sum(value > 1 for value in joint)
-    tpots = [b for _, b in samples if b is not None]
-    if ctx.depth == 2:
-        metrics = {"slo_001_joint_critical": sorted(joint, reverse=True)[k]}
-    else:
-        if (ctx.depth == 3 and len(samples) != 459) or k or not tpots:
-            raise InfraError("invalid SLO sample count, allowance or empty TPOT set")
-        prefix = ctx.test["id"].split("-", 2)[2].lower().replace("-", "_")
-        metrics = {prefix + "_ttft_max": max(a for a, _ in samples), prefix + "_tpot_max": max(tpots)}
-    ctx.note("slo", {"requests": len(samples), "tpot_requests": len(tpots), "misses": misses,
-                     "allowed": k, "absolute_pass": misses <= k})
-    ctx.note("performance_metrics", metrics)
-    ctx.note("performance_workload", workload_digest(ctx, scheduled, plan=plan))
+    joint = sorted(max(a, b) if b is not None else a for a, b in samples)
+    rank = (ctx.cal["slo_percentile"] * len(joint) + 99) // 100
+    p95 = joint[rank - 1]
+    ctx.note("slo", {"requests": len(samples), "tpot_requests": sum(b is not None for _, b in samples),
+                     "p95_rank": rank, "misses": sum(value > 1 for value in joint), "absolute_pass": p95 <= 1})
+    ctx.note("performance_metrics", {"slo_001_joint_p95": p95})
+    ctx.note("performance_workload", workload_digest(ctx, scheduled, plan=dict(plan, percentile=95)))
 
 
 def result_fields(checks, policy):

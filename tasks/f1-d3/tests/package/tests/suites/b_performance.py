@@ -48,7 +48,7 @@ def _write_workload(ctx, measure):
 
 def _workload_plan(ctx, summary, *, snapshot_load=False):
     name = "WL-F1-A" if snapshot_load else "WL-F1-W"
-    window = (ctx.cal.get("fast_snapshot_window_s", ctx.cal["window_s"]) if snapshot_load
+    window = (ctx.cal.get("fast_snapshot_window_s", ctx.cal["snapshot_window_s"]) if snapshot_load
               else ctx.cal.get("fast_write_window_s", 120))
     warmup = ctx.cal.get("fast_load_warmup_s", 60 if snapshot_load else 30)
     plan = dict(workload=name, seed=ctx.seed, connections=64, window_s=window,
@@ -162,7 +162,7 @@ def snapshot_latency(ctx):
     _loaded_samples(ctx)
     pre_index = snapshot(ctx, 1000000, "premeasurement_snapshot")
     warmup = ctx.cal.get("fast_load_warmup_s", 60)
-    window = ctx.cal.get("fast_snapshot_window_s", ctx.cal["window_s"])
+    window = ctx.cal.get("fast_snapshot_window_s", ctx.cal["snapshot_window_s"])
     bound = ctx.cal["p99_snp_ms"]
     args = load_args(ctx, "snapshot-load", "WL-F1-A", rate=ctx.cal["rate_A"], window=window,
                      warmup=warmup, no_load=True, slo=f"PUT={bound}")

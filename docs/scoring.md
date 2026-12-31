@@ -67,6 +67,16 @@ Special cases:
 F1 and F2 define their latency statistics precisely, for example how F1-D5 pairs its write windows and how F2 combines time to
 first token with time per output token. Each task's `README.md` has the details.
 
+In the `compact2` profiles, F1-D2 measures baseline and slow-connection GET and PUT latency for 60 seconds each.
+F1-D3 measures baseline latency for 60 seconds and snapshot PUT latency for 120 seconds. Each measurement
+follows a 60-second warm-up. The independent F1-D3 disk check runs on the same keys for 60 seconds at 2,000
+operations/s and 120 seconds at 10,000 operations/s.
+
+F2-D2 measures 300 seconds of WL-F2-CONV after 60 seconds of warm-up. Its single performance item compares
+the nearest-rank 95th percentile of the per-request joint ratios. For example, 203 measured requests select the
+193rd smallest ratio. The percentile is separate from the paired speed rule. The full trace, including warm-up,
+still has to satisfy the response, device, deadline and token pacing checks.
+
 ## Ranking score
 
 `./icb summarize --ranking weighted-v2` rewards finished capabilities more than scattered checks. Each task is worth 100 points:

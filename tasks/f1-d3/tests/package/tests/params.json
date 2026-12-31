@@ -61,7 +61,7 @@
   "calibration": {
     "capacity_bytes": 1073741824,
     "max_connections": 1200,
-    "window_s": 600,
+    "window_s": 60,
     "sync_default": "always",
     "rate_A": 12000,
     "p99_A_ms": 7.9,
@@ -73,8 +73,10 @@
     "p99_W_ms": 99.1,
     "rec_live_mib": 1024,
     "rec_ready_s": 30,
-    "snp_minutes": 10,
-    "snp_rate": 2000
+    "snapshot_window_s": 120,
+    "snp_warmup_rate": 2000,
+    "snp_minutes": 2,
+    "snp_rate": 10000
   },
   "hidden_canary": "INFRACRAFTBENCH-HIDDEN-CANARY ca807b90-1195-4ecf-8c6b-a87ac4bcc1ae"
 }

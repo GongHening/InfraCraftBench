@@ -2051,7 +2051,7 @@
   seeds: 1
   timeout_s: 900
 - id: F1-D3-B-OPS-005
-  entry: b_operations:disk_bound_after_ten_minutes
+  entry: b_operations:disk_bound_after_overwrites
   suite: ops
   reqs:
   - REQ-F1-SNP-001#s1

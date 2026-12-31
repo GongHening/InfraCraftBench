@@ -217,7 +217,7 @@ REQ-F2-SLO-001:
   level: MUST
   sentences:
     s1: Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic
-      of the requests scheduled in a 1200 s measurement window that starts after a
+      of the requests scheduled in a 300 s measurement window that starts after a
       60 s warm-up MUST meet the paired speed rule of Section 7 of spec.md.
     s2: Every request of such a run, warm-up included, MUST succeed with a response
       that matches the oracle within 120 s of the time at which the last request of

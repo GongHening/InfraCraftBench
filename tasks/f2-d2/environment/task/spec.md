@@ -296,26 +296,15 @@ the measurement window. The run passes if both of these conditions hold.
 1. Every request of the run, warm-up included, succeeds with a response that matches the oracle, and
    has finished 120 s after the last request of the run was scheduled to be sent. A
    single request that is answered with an error (a 503 included), fails, does not match or is
-   unfinished at that time fails the run, whatever the table below allows.
-2. The joint latency statistic meets the paired speed rule. With n requests scheduled in the
-   measurement window and K from the table below, the statistic is the (K+1)th largest joint ratio of
-   the window: the K requests with the largest ratios are left out.
+   unfinished at that time fails the run regardless of the latency percentile.
+2. The joint latency statistic meets the paired speed rule. The statistic is the nearest-rank
+   95th percentile of the joint ratios of requests scheduled in the measurement window. For n
+   measured requests, sort the n ratios from smallest to largest and take the value at position
+   ⌈95 × n / 100⌉, counting from 1. Warm-up requests do not enter this percentile.
 
-A window with fewer than 459 scheduled requests is too small for a decision. The grader
-then repeats the measurement on a fresh deployment, at most twice; without a window of sufficient size
-the requirement does not pass.
-
-| n (requests scheduled in the window) | K (requests left out) |
-|---|---|
-| 459 to 661 | 0 |
-| 662 to 837 | 1 |
-| 838 to 1000 | 2 |
-| 1001 to 1156 | 3 |
-| 1157 to 1306 | 4 |
-| 1307 or more | 5 |
-
-At 0.7 requests per second, a measurement window of 1200 s holds
-840 scheduled requests on average.
+The grader replays 252 scheduled requests over a 60 s warm-up and a 300 s measurement window
+at 0.7 requests per second. The arrival trace determines how many fall in each interval.
+The complete schedule must be verified. A missing measurement cannot be dropped.
 
 **Token pacing.** The lag of a token event is the time from the production of its token by the device
 (`interfaces/simaccel.md` Section 6.3) to the arrival of the event at the grader, both on the grading
@@ -326,7 +315,7 @@ judged over all requests together: at least 99% of the token events of the whole
 must have a lag of at most 250 ms. A run that misses this bound fails, whatever its joint latency
 statistic is.
 
-**REQ-F2-SLO-001** (MUST, ubiquitous): Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic of the requests scheduled in a 1200 s measurement window that starts after a 60 s warm-up MUST meet the paired speed rule of Section 7 of spec.md. Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent; a single missing, late or incorrect response fails the requirement. At least 99% of the token events of such a run, and at least 99% of the token events of every streaming request that is the only chat completion request in flight, MUST arrive at the grader at most 250 ms after the device produced their token, measured as Section 7 of spec.md states.
+**REQ-F2-SLO-001** (MUST, ubiquitous): Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic of the requests scheduled in a 300 s measurement window that starts after a 60 s warm-up MUST meet the paired speed rule of Section 7 of spec.md. Every request of such a run, warm-up included, MUST succeed with a response that matches the oracle within 120 s of the time at which the last request of the run was scheduled to be sent; a single missing, late or incorrect response fails the requirement. At least 99% of the token events of such a run, and at least 99% of the token events of every streaming request that is the only chat completion request in flight, MUST arrive at the grader at most 250 ms after the device produced their token, measured as Section 7 of spec.md states.
 
 ## 8. Operational requirements
 

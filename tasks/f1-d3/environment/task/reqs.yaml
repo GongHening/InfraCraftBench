@@ -338,7 +338,7 @@
   level: MUST
   ears: ubiquitous
   text: Under workload WL-F1-A at 12000 operations per second, the p99 latency of GET and, separately,
-    of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after
+    of PUT, measured client-side by the grader from the scheduled send time over a 60 s window after
     warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return
     any status other than OK and NOT_FOUND.
   interfaces:
@@ -583,7 +583,7 @@
 - id: REQ-F1-SNP-001
   level: MUST
   ears: ubiquitous
-  text: "After 10 minutes of workload WL-F1-A at 2000 operations per second, the files under `$IDD_DATA_DIR`\
+  text: "After 60 s of WL-F1-A at 2000 operations per second followed by 120 s at 10000 operations per second on the same data, the files under `$IDD_DATA_DIR`\
     \ MUST occupy at most three times the used bytes plus 256 MiB, where occupied space is the allocated\
     \ disk blocks (`st_blocks` \xD7 512 bytes; a file with two or more hard links counted once)."
   interfaces:
@@ -593,7 +593,7 @@
 - id: REQ-F1-SNP-002
   level: MUST
   ears: state-driven
-  text: While snapshots are being taken, the p99 latency of PUT under workload WL-F1-A at 12000 operations
+  text: While snapshots are being taken during a 120 s window after a 60 s warm-up, the p99 latency of PUT under workload WL-F1-A at 12000 operations
     per second, measured client-side by the grader, MUST meet the paired speed rule of Section 7. For
     this requirement the grader requests a snapshot through the admin API every 5000 ms over the whole
     measurement window (each request is sent 5000 ms after the previous one was answered), and the whole

@@ -63,5 +63,5 @@ connections: >-
   no connection while a response is outstanding.
 cancellation: none                # this workload never disconnects a client
 warmup_s: 60
-window_s: 1200  # default; a requirement may state another
+window_s: 300  # default; a requirement may state another
 seed: per-run                     # the fixed seed of the check

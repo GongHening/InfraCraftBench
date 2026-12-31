@@ -19,7 +19,7 @@ from _b2_load import exact_bound, judge_load  # noqa: E402
 class Context:
     check, note = TestContext.check, TestContext.note
     quick, seed = False, 1380
-    cal = {"rate_A": 24000, "p99_A_ms": 4.7, "p99_rob_ms": 9.4}
+    cal = {"window_s": 60, "rate_A": 24000, "p99_A_ms": 4.7, "p99_rob_ms": 9.4}
 
     def __init__(self, out):
         self.out, self.notes = out, {}
@@ -47,7 +47,7 @@ def load(limit=4.7):
                         "PUT": sample(p99_bound_ns=int(limit * 1e6))},
             "workload": "WL-F1-A", "thresholds_ms": {"GET": limit, "PUT": limit},
             "measured": 2000, "rate": 24000, "connections": 64, "warmup_s": 60,
-            "window_s": 600, "load_phase_s": 3, "broken_connections": 0,
+            "window_s": 60, "load_phase_s": 3, "broken_connections": 0,
             "loader_ok": True, "loader_problems": [], "seed": Context.seed,
             "put_witness_key": "k000000000000123", "put_witness_version": 4}
 
@@ -120,9 +120,9 @@ class WorkloadTest(unittest.TestCase):
             self.run_load(load(9.4), True, fault_error=TestFailure("idle client closed"))
 
     def test_shared_workload_keeps_each_depths_rate_and_window(self):
-        for depth, rate, limit, window, warmup in ((3, 12000, 7.9, 600, 60), (4, 4000, 25, 30, 20)):
+        for depth, rate, limit, window, warmup in ((3, 12000, 7.9, 60, 60), (4, 4000, 25, 30, 20)):
             with self.subTest(depth=depth):
-                cal = {"rate_A": rate, "p99_A_ms": limit}
+                cal = {"window_s": 60, "rate_A": rate, "p99_A_ms": limit}
                 if depth == 4:
                     cal.update(fast_load_window_s=window, fast_load_warmup_s=warmup)
                 data = dict(load(limit), rate=rate, window_s=window, warmup_s=warmup)
@@ -174,7 +174,7 @@ class AdapterTest(unittest.TestCase):
         seed = config["seeds"][0]
         note = {"performance_metrics": {"a_get_p99_ns": 100, "a_put_p99_ns": 20,
                                         "idle_put_p99_ns": 1, "unexpected": 0},
-                "performance_workload": plan or {"rate": 12000, "window": 600}}
+                "performance_workload": plan or {"rate": 12000, "window": 60}}
         rows = [{"id": owner, "status": "PASS", "notes": [note],
                  "observed_runs": [{"case": owner + "/run-1", "seed": seed, "status": "PASS"}],
                  "missing_seeds": [seed] if missing else []},
@@ -192,7 +192,7 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(set(doc["performance_workloads"]), {"F1-D2-B-SLO-001"})
         self.assertRegex(doc["performance_workloads"]["F1-D2-B-SLO-001"], r"^[0-9a-f]{64}$")
         self.assertEqual(self.export(missing=True)["performance_metrics"], {})
-        self.assertEqual(self.export(plan={"window": 600, "rate": 12000})["performance_workloads"],
+        self.assertEqual(self.export(plan={"window": 60, "rate": 12000})["performance_workloads"],
                          doc["performance_workloads"])
         self.assertNotEqual(self.export(plan={"rate": 12001})["performance_workloads"],
                             doc["performance_workloads"])

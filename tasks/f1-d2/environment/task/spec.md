@@ -177,7 +177,7 @@ the test's own clients connected.
 
 **REQ-F1-ROB-002** (MUST, event-driven): When clients disconnect, the connections gauge and the number of open file descriptors of the server processes MUST return to their previous values within 5000 ms. Over twenty consecutive cycles of opening 1000 connections, completing HELLO on each, and closing them all, with the resident set size of the server processes measured 1000 ms after each cycle, the smallest measurement of the last five cycles MUST NOT exceed the largest measurement of the first five cycles by more than 64 MiB.
 
-**REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses.
+**REQ-F1-ROB-003** (MUST, state-driven): While 1000 idle connections that completed HELLO and 10 slowloris connections are open, the p99 latency of GET and of PUT under workload WL-F1-A at 24000 operations per second, measured client-side by the grader from the scheduled send time over a 60 s window after warm-up, MUST meet the paired speed rule of Section 7, with no error responses.
 
 **REQ-F1-ROB-004** (MUST, state-driven): While workload WL-F1-A runs at 24000 operations per second and up to 200,000 keys expire at the same moment, or their tombstones are reclaimed, or SCANs read a range that holds up to 600,000 tombstones, the server MUST in every second answer at least 99% of the GETs and at least 99% of the PUTs of other keys with OK within 25 ms. Under the same workload it MUST execute 200,000 PUTs with a TTL, sent 128 at a time over each of four connections, within 10 s.
 
@@ -193,7 +193,7 @@ Section 3 MUST satisfy `95 × C ≤ 100 × R`. GET and PUT are compared separate
 and a check earns its points only if all of its comparisons pass. The offered rates,
 windows, connection counts, response rules and resource limits are absolute requirements.
 
-**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
+**REQ-F1-SLO-001** (MUST, ubiquitous): Under workload WL-F1-A at 24000 operations per second, the p99 latency of GET and, separately, of PUT, measured client-side by the grader from the scheduled send time over a 60 s window after warm-up, MUST meet the paired speed rule of Section 7. During that window the server MUST NOT return any status other than OK and NOT_FOUND.
 
 **REQ-F1-SLO-002** (SHOULD, ubiquitous): Under workload WL-F1-E at 500 operations per second, the p99 latency of SCAN, measured client-side by the grader from the scheduled send time over a 600 s window after warm-up, SHOULD be at most 4.7 ms.
 

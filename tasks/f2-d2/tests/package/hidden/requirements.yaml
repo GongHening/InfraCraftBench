@@ -1010,17 +1010,16 @@
 - id: REQ-F2-SLO-001#s1
   level: MUST
   text: Under workload WL-F2-CONV at 0.7 requests per second, the joint latency statistic
-    of the requests scheduled in a 1200 s measurement window that starts after a 60
+    of the requests scheduled in a 300 s measurement window that starts after a 60
     s warm-up MUST meet the paired speed rule of Section 7 of spec.md.
   checks:
   - F2-D2-SLO-001
   gate_checks:
   - F2-D2-SLO-001
-  observable: one open-loop run (60 s warm-up, 1200 s window, drain 120 s) on the
-    trace window that the seed selects, against the submission and against the reference;
-    the joint ratio of each request and the (K+1)th largest one of the window; the
-    pair is compared by the paired speed rule. A window below 459 requests is repeated
-    on a fresh deployment, at most twice
+  observable: one open-loop run (60 s warm-up, 300 s window, drain 120 s) on the
+    trace window selected by the seed. Compare the nearest-rank 95th percentile
+    of per-request joint ratios with the same-host reference. Require the full
+    schedule, including warm-up, to match the oracle and finish on time.
   needs:
   - oracle
   - device_log

@@ -140,7 +140,7 @@ class PairedLatency(unittest.TestCase):
         self.ctx = fake(test={"id": "F2-D2-SLO-001"})
         self.ctx.cal = dict(self.ctx.cal, ttft_mult=1, tpot_mult=1, tpot_add_ms=0)
         self.ctx.params = {"device": {"latency_ns": dict(c0=100, c1=0, c2=0, c3=0, c4=0)}}
-        self.ctx.note("workload", dict(name="CONV", warmup_s=60, window_s=1200, measured=662))
+        self.ctx.note("workload", dict(name="CONV", warmup_s=60, window_s=300, measured=203))
 
     @staticmethod
     def sample(offset, first=100, gap=100, n=16):
@@ -150,22 +150,32 @@ class PairedLatency(unittest.TestCase):
                              scheduled_ns=start, sent_ns=start + 10,
                              event_ns=[start + 10] + [start + first + i * gap for i in range(n)])
 
-    def test_joint_misses_use_one_allowance_and_the_scheduled_origin(self):
-        responses = [self.sample(1, first=250), self.sample(2, gap=180),
-                     self.sample(3, n=15, gap=999)] + [self.sample(i) for i in range(4, 663)]
-        self.ctx.slo_schedule = [self.sample(0)] + responses
+    def measured(self, count=203):
+        rows = [self.sample(60 * SECOND + i * SECOND) for i in range(count)]
+        self.ctx.slo_schedule = [self.sample(i) for i in range(252 - count)] + rows
+        self.ctx.notes["workload"]["measured"] = count
+        return rows
+
+    def test_joint_p95_uses_scheduled_origin_and_excludes_only_warmup(self):
+        responses = self.measured()
+        # Rank 193 of 203. Ten slower TTFTs precede the critical TPOT in descending order.
+        for i in range(10):
+            responses[i].event_ns = self.sample(60 * SECOND + i * SECOND, first=250).event_ns
+        responses[10].event_ns = self.sample(70 * SECOND, gap=180).event_ns
+        short = self.sample(71 * SECOND, n=15, gap=999)
+        responses[11].event_ns, responses[11].expected = short.event_ns, short.expected
+        self.ctx.slo_schedule[0].event_ns = self.sample(0, first=500).event_ns
         workloads.judge_slo(self.ctx, responses, 0)
         notes = self.ctx.notes
-        self.assertEqual(notes["performance_metrics"], {"slo_001_joint_critical": 1.8})
-        self.assertEqual(notes["slo"], {"requests": 662, "tpot_requests": 661, "allowed": 1,
-                                        "misses": 2, "absolute_pass": False})
+        self.assertEqual(notes["performance_metrics"], {"slo_001_joint_p95": 1.8})
+        self.assertEqual(notes["slo"], {"requests": 203, "tpot_requests": 202, "p95_rank": 193,
+                                        "misses": 11, "absolute_pass": False})
         self.assertRegex(notes["performance_workload"], "^[0-9a-f]{64}$")
-        # A warm-up change must prevent pairing, without changing the measured metric.
         previous = notes["performance_workload"]
         self.ctx.slo_schedule[0].body["temperature"] = .7
         workloads.judge_slo(self.ctx, responses, 0)
         self.assertNotEqual(previous, notes["performance_workload"])
-        self.assertEqual(notes["performance_metrics"]["slo_001_joint_critical"], 1.8)
+        self.assertEqual(notes["performance_metrics"]["slo_001_joint_p95"], 1.8)
 
     def test_drain_covers_warmup_and_is_tied_to_last_planned_arrival(self):
         for late in (False, True):
@@ -189,17 +199,22 @@ class PairedLatency(unittest.TestCase):
                     self.assertEqual(len(ctx.slo_schedule), 2)
                 self.assertEqual(ctx.verify.call_count, 2)
 
-    def test_decision_table_and_short_windows(self):
-        for n, allowance in ((459, 0), (662, 1), (838, 2), (1001, 3), (1157, 4), (1307, 5)):
+    def test_nearest_rank_boundaries_and_incomplete_windows(self):
+        for n, rank in ((199, 190), (200, 190), (201, 191), (203, 193)):
             with self.subTest(n=n):
-                rows = [self.sample(i, first=200 if i < allowance else 100) for i in range(n)]
-                self.ctx.slo_schedule = rows
+                rows = self.measured(n)
+                for i in range(n - rank):
+                    rows[i].event_ns = self.sample(60 * SECOND + i * SECOND, first=200).event_ns
                 workloads.judge_slo(self.ctx, rows, 0)
-                self.assertEqual(self.ctx.notes["slo"]["allowed"], allowance)
+                self.assertEqual(self.ctx.notes["slo"]["p95_rank"], rank)
                 self.assertTrue(self.ctx.notes["slo"]["absolute_pass"])
-                self.assertEqual(self.ctx.notes["performance_metrics"]["slo_001_joint_critical"], 1.0)
+                self.assertEqual(self.ctx.notes["performance_metrics"]["slo_001_joint_p95"], 1.0)
+        for invalid in ([], rows[:-1], rows[1:] + [rows[-1]]):
+            with self.assertRaises(InfraError):
+                workloads.judge_slo(self.ctx, invalid, 0)
+        self.ctx.slo_schedule.pop(0)
         with self.assertRaises(InfraError):
-            workloads.judge_slo(self.ctx, rows[:458], 0)
+            workloads.judge_slo(self.ctx, rows, 0)
 
     def test_digest_covers_order_and_outcome_but_not_observed_time_or_tags(self):
         def digest(rows):
@@ -231,7 +246,7 @@ class PairedLatency(unittest.TestCase):
 
     def test_only_hard_pass_with_complete_evidence_is_exported(self):
         identity = self.ctx.test["id"]
-        fields = {"slo_001_joint_critical": 1.23}
+        fields = {"slo_001_joint_p95": 1.23}
         note = {"performance_metrics": fields, "performance_workload": "a" * 64}
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
@@ -246,7 +261,7 @@ class PairedLatency(unittest.TestCase):
             self.assertEqual(doc["performance_metrics"], fields)
             self.assertEqual(doc["performance_workloads"], {identity: "a" * 64})
             for status, sample in (("FAIL", note), ("PASS", {}),
-                                   ("PASS", dict(note, performance_metrics={"slo_001_joint_critical": -1})),
+                                   ("PASS", dict(note, performance_metrics={"slo_001_joint_p95": -1})),
                                    ("PASS", dict(note, performance_workload=""))):
                 doc = export(status, sample)
                 self.assertEqual(doc["performance_metrics"], {})

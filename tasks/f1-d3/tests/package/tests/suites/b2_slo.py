@@ -65,7 +65,8 @@ def _paired_metrics(ctx, name, summary, thresholds):
 
 
 def _run(ctx, name, workload, rate, thresholds):
-    window = ctx.cal.get('fast_load_window_s', 150 if ctx.quick else 600)
+    default = ctx.cal['window_s'] if workload == 'WL-F1-A' else 600
+    window = ctx.cal.get('fast_load_window_s', min(default, 150) if ctx.quick else default)
     warmup = ctx.cal.get('fast_load_warmup_s', 60)
     args = run_args(ctx, name, workload, rate, window, warmup, thresholds)
     tool_result(ctx, args, name, 1500)
