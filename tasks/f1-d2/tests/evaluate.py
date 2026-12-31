@@ -190,6 +190,11 @@ def main():
                                  )
     print(f"CPU assignment: participant {options.sut_cpus}, verifier {options.grader_cpus}", flush=True)
     grader = SingleHostGrader(options)
+    if PROFILE.get("reference_measurement"):
+        if args.submission or args.preflight or args.bootstrap:
+            raise InfraError("a measurement plan requires the bundled reference")
+        wanted = {row["id"] for row in PROFILE["checks"]}
+        grader.tests = [test for test in grader.tests if test["id"] in wanted]
     if {t["id"]: t["gate"] for t in grader.tests} != {t["id"]: t["gate"] for t in PROFILE["checks"]}:
         raise InfraError("materialized checks differ from the profile")
     plan = {f"{test['id']}/run-{index + 1}": seed

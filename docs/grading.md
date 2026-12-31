@@ -74,11 +74,41 @@ The summarizer first checks the rubric, the task configurations, the receipts an
 ## Same-host reference and evidence
 
 - **Standalone reference.** Without `--submission`, only the reference solution and its evidence are verified, and usable measurements are kept. A successful standalone run does not mean that a pair has been completed. A missing required reference measurement makes the corresponding pair invalid.
-- **F1/F2.** Each of the 21 SLOs becomes eligible for comparison by its own hard requirements and case evidence. If at least one item is eligible, one complete reference is run. `checks` keeps the hard verdicts, and `tests` gives the combined verdicts. An ID earns its assigned weight only when all of its applicable metrics pass. The W workload of F1-D5 is judged jointly over windows in the same order; see the [scoring rules](scoring.md).
+- **F1/F2.** Each of the 21 SLOs becomes eligible for comparison by its own hard requirements and case evidence. If at least one item is eligible, the supervisor runs a live reference. The default plan is complete. `checks` keeps the hard verdicts, and `tests` gives the combined verdicts. An ID earns its assigned weight only when all of its applicable metrics pass. The W workload of F1-D5 is judged jointly over windows in the same order; see the [scoring rules](scoring.md).
 - **S/X.** The reference runs only after all required functional checks pass, and performance scores separately as `perf:<ID>`. Without eligibility the performance status is `NOT_RUN` and the performance score is zero. F3 does not use formal performance pairing.
 - **Comparison.** The submission and the reference run one after the other on the same dedicated host in the same grading environment. `tests/performance.json` maps each metric to a check ID (`check`) and a direction (`direction`). With submission value C and reference value R, `higher` requires `100 × C ≥ 95 × R` and `lower` requires `95 × C ≤ 100 × R`. If the submission lacks a required value or a value is invalid, the item is FAIL. `optional: true` waives the comparison only when the reference side provides explicit evidence that the event did not occur.
 - **Reruns.** If the reference does not pass a hard check, lacks a required measurement, or does not match in pairing conditions or amount of work, the reference is retried once. If it is still invalid, the receipt is kept, the exit code is 2, and the task must be rerun. Each side has its own adapter timeout budget, so an external scheduler must reserve time for the submission, the reference and one possible retry of the reference. After troubleshooting, run the complete pair again in a new output directory.
 - **Re-verification.** The result and the receipt keep the raw measurements, their applicability and the identity of the run. The summarizer rereads the native records of both sides, the result of the selected reference and its receipt, checks the digests, host, engine, pairing environment and run order, and then recomputes the verdict with [comparison.py](../src/infracraftbench/scoring/comparison.py). A pair cannot be reproduced by calling only the adapter or by keeping only the outer score.
+
+### Qualified reference measurements
+
+An operator running repeated evaluations may set `CB_REFERENCE_CACHE` to an existing private directory
+(absolute path, owned by the grader user, mode 0700) on the dedicated host. Keep it separate from
+submissions and run outputs. Leave it unset to require a complete reference on every pair.
+Standalone references and submission plans always run in full. The cache is used only for these paired references.
+
+| Task | Live checks after a full qualification |
+| --- | --- |
+| F1-D2, F1-D3, F1-D4 | Every performance owner and B-OPS-001, which judges initial readiness |
+| F2-D4 | Every performance owner, COMP-011, OPS-002, E2E-006 and OPS-003 |
+
+The first eligible pair uses the complete reference. Only a successful, attested reference with a valid
+comparison can populate the cache. The supervisor checks the full reference's hard verdicts, cases, seeds,
+roles, inputs, policy, rubric, image identities, engine, host boot and resource limits before reuse.
+It ignores stale, incomplete or unreadable qualifications. Mutable local kits disable reuse.
+F2-D2 and F2-D3 retain the full run because their simulator uses the pair's private conditions for every case.
+
+The `reference-measurement-v1` plan preserves the native order, fresh deployments, seed identities,
+workloads and windows of its live checks. It includes every F2-D4 case using pair-specific randomness.
+Both sides execute sequentially with the current pair's conditions. Only live measurements enter the comparison.
+A failed measurement consumes the first attempt and forces a full second attempt. An invalid second attempt
+leaves the submission unscored.
+
+The inner result names the derived profile with a `+reference-measurement-v1` suffix. Its PASS and coverage
+apply only to that plan. The profile digest still identifies the input declaration. The inner receipt binds
+`.bench/qualification.json` by digest. This file contains the previous full reference result, receipt and native
+observations for independent verification. Keep it when exporting the reference. The summarizer derives the
+measurement plan again and verifies both records without consulting the host cache.
 
 ## How to grade
 

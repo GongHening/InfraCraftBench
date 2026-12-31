@@ -20,11 +20,11 @@ import time
 import traceback
 from uuid import uuid4
 
-from . import performance
+from . import performance, reference_cache
 from .sources import external_inputs
 from .config import engine_command
 from .docker import DockerError, Engine, LABEL
-from ..scoring import comparison
+from ..scoring import comparison, qualification
 from ..scoring.checks import binary_checks, score_submission, unscored
 from ..scoring.rubric import RUBRIC_VERSION, TASKS, rubric_for
 from ..scoring.verified_failure import validate_failure
@@ -48,6 +48,7 @@ def _environment():
     credentials, which grading does not use, and without the PYTHONPATH entry that made this package
     importable. An adapter sets the import paths it needs itself."""
     environment = {key: value for key, value in os.environ.items() if key not in MODEL_ENV
+                   and key not in ("CB_REFERENCE_CACHE", "ICB_REFERENCE_RUNTIME")
                    and not key.startswith("ICB_PAIR_")}
     entries = environment.get("PYTHONPATH")
     if entries is not None:
@@ -599,7 +600,7 @@ def run_reference(root, task, out, *, submission=None, docker_command=None, time
             signal.signal(sig, original)
 
 
-def _paired_reference(root, task, profile, audit, receipt, docker_command, timeout, interrupted, pair=None):
+def _paired_reference(root, task, profile, audit, receipt, docker_command, timeout, interrupted, pair=None, qualified=None):
     """Run the trusted answer in the same grader, outside the submission's Docker monitor."""
     # Use a short sibling path during the run (some adapters create Unix sockets).
     work = audit.parent / (".ref-" + uuid4().hex[:12])
@@ -607,7 +608,7 @@ def _paired_reference(root, task, profile, audit, receipt, docker_command, timeo
     if folder.exists():
         folder.rename(audit / "reference-first")
     try:
-        rc = _run_reference(root, task, work, None, docker_command, timeout, interrupted, pair)
+        rc = _run_reference(root, task, work, None, docker_command, timeout, interrupted, pair, qualified)
     finally:
         if work.is_dir():
             work.rename(folder)
@@ -625,6 +626,12 @@ def _paired_reference(root, task, profile, audit, receipt, docker_command, timeo
                 "rubric_version", "rubric_sha256", "pair_environment"):
         if receipt.get(key) != other.get(key):
             raise ValueError(f"paired reference differs in {key}")
+    if qualified is not None:
+        proof, profile = qualified
+        qualification.check_context(receipt, other)
+        if (other["performance"] != dict(mode=qualification.MODE, qualification_sha256=qualification.digest(proof))
+                or _digest(folder / qualification.PROOF) != qualification.digest(proof)):
+            raise ValueError("paired reference lost its qualification")
     for key in ("task", "profile", "seeds"):
         if profile[key] != ref[key]:
             raise ValueError(f"paired reference differs in {key}")
@@ -644,6 +651,8 @@ def _compare_pair(root, task, profile, audit, receipt, docker_command, timeout, 
         report.update(comparison.compare(task, policy, checks, native, None))
         return
     attempts = report["attempts"] = []
+    path = reference_cache.location(task, receipt)
+    qualified = reference_cache.load(path, receipt, profile, policy)
     links = ("reference_result", "reference_run_id", "reference_result_sha256")
     for index in (1, 2):
         if interrupted:
@@ -656,11 +665,17 @@ def _compare_pair(root, task, profile, audit, receipt, docker_command, timeout, 
         attempts.append(attempt)
         try:
             ref = _paired_reference(root, task, profile, audit, receipt, docker_command,
-                                    timeout, interrupted, pair)
+                                    timeout, interrupted, pair, qualified)
             report.update(comparison.compare(task, policy, checks, native, ref))
+            if qualified is None:
+                reference_cache.save(path, audit / "reference", receipt, profile, policy)
             attempt["status"] = "PASS"
             return
         except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            # A failed measurement consumes the first attempt. Always retry with the full reference.
+            if qualified is not None:
+                reference_cache.invalidate(path, receipt)
+                qualified = None
             attempt["reason"] = str(exc) or type(exc).__name__
             receipt["warnings"].append(f"paired reference attempt {index}: {attempt['reason']}")
         finally:
@@ -703,7 +718,9 @@ def _graded_checks(profile, native, coverage, errors):
             if row["id"] in missing and row["status"] == "PASS" else row for row in native["checks"]]
 
 
-def _run_reference(root, task, out, submission, docker_command, timeout, interrupted, pair=None):
+def _run_reference(root, task, out, submission, docker_command, timeout, interrupted, pair=None, qualified=None):
+    if qualified is not None and (submission is not None or not pair):
+        raise ValueError("a measurement plan is restricted to the paired bundled reference")
     root = Path(root).resolve(strict=True)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", task):
         raise ValueError(f"invalid task id: {task}")
@@ -781,11 +798,22 @@ def _run_reference(root, task, out, submission, docker_command, timeout, interru
         before = _foreign_state(engine, run_id)
         receipt["foreign_before"] = before
         if graded:
-            _inventory([path for path in paths if path != submission], root, submission, known)
+            trusted = _inventory([path for path in paths if path != submission], root, submission, known)
             begun = True
         inventory = _inventory(paths, root, submission, known)
         _json(audit / "source-inputs.json", inventory)
         receipt["source_inputs_sha256"] = inventory["sha256"]
+        if pair and task in qualification.PREREQUISITES and os.environ.get("ICB_REFERENCE_RUNTIME"):
+            receipt.update(reference_inputs_sha256=(trusted if graded else inventory)["sha256"],
+                           reference_runtime_sha256=os.environ["ICB_REFERENCE_RUNTIME"])
+        if qualified is not None:
+            proof, profile = qualified
+            receipt["performance"] = dict(mode=qualification.MODE, qualification_sha256=qualification.digest(proof))
+            (audit / "qualification.json").write_bytes(proof)
+            _json(audit / "profile.json", profile)
+            (audit / "performance.json").write_bytes(policy_path.read_bytes())
+            environment.update(ICB_PAIR_PROFILE=str(audit / "profile.json"),
+                               ICB_PAIR_CHECKS=",".join(c["id"] for c in profile["checks"]))
         command = [str(directory / "test.sh"), "--repo", str(root), "--out", str(out)]
         if submission is not None:
             command.extend(["--submission", str(submission)])

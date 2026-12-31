@@ -35,8 +35,8 @@ The host Docker engine starts the grader and the task containers as siblings.
 3. **Build.** The submission is copied and built from scratch without network access.
 4. **Exercise.** The adapter deploys the system, sends requests, injects faults and records what happens, for each seed and case
    of the profile.
-5. **Compare.** If the submission is eligible, the supervisor runs the reference solution in the same way and compares the
-   metrics.
+5. **Compare.** If the submission is eligible, the supervisor runs the [live reference plan](grading.md#qualified-reference-measurements)
+   on the same host and compares the metrics.
 6. **Decide.** The supervisor confronts the adapter's verdicts with its own observations, applies the
    [scoring rules](scoring.md), writes the results and removes leftovers.
 

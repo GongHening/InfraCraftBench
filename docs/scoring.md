@@ -41,8 +41,10 @@ reference solution instead, on the same host and under the same load.
 
 1. **Eligibility.** In F1 and F2, each SLO check qualifies on its own once its hard requirements pass. In S and X, all required
    checks must pass first. Otherwise performance is `NOT_RUN` and the separate performance items count as FAIL.
-2. **Reference run.** After the submission, the supervisor runs the complete reference solution with the same configuration, seeds
-   and private random conditions. The reference must pass all hard checks.
+2. **Reference run.** After the submission, the supervisor runs the reference with the same configuration, seeds
+   and private random conditions. All reference hard checks must pass. With a
+   [qualified reference](grading.md#qualified-reference-measurements), the full pass is verified from prior evidence
+   and the current measurement plan must pass independently. Only the current pair supplies metric values.
 3. **Comparison.** With submission value C and reference value R, a higher-is-better metric needs `100 × C ≥ 95 × R`. A
    lower-is-better metric needs `95 × C ≤ 100 × R`. Equality passes.
 4. **Verdict.** All applicable metrics of a check must pass. The write load of F1-D5 is the exception: it is measured in three windows,

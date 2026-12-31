@@ -93,7 +93,7 @@ cleanup() {
     if [[ -n $bootstrap ]]; then
         [[ -z $ids && -z $networks && -z $mounts ]] || rc=2
     elif [[ -n $evaluator ]]; then
-        python3 "$adapter/result.py" "$selected/tests/profile.json" "$out"
+        python3 "$adapter/result.py" "${ICB_PAIR_PROFILE:-$selected/tests/profile.json}" "$out"
         rc=$?
     elif ((rc != 3)); then
         refuse 'this host could not prepare the run; the lines above name the step that failed'
@@ -142,6 +142,10 @@ evaluator_options=(--init --network "$net" --label "$label" --read-only --memory
 "${engine[@]}" run --rm --name "$net-preflight" --label org.infracraftbench.role=preflight "${evaluator_options[@]}" \
     python3 "$out/source/tasks/f1-d3/tests/evaluate.py" --preflight > "$out/preflight.log" 2>&1 ||
     refuse "$(tail -n 1 "$out/preflight.log")"
+if [[ -n ${ICB_PAIR_PROFILE:-} ]]; then
+    [[ -z $submission && ${ICB_PAIR_SIDE:-} == reference ]] || exit 2
+    cp "$ICB_PAIR_PROFILE" "$out/source/tasks/f1-d3/tests/profile.json"
+fi
 evaluator="$("${engine[@]}" run -d --name "$eval_name" --label org.infracraftbench.role=evaluator \
     "${evaluator_options[@]}" sleep infinity)"
 printf '{"name":"%s","role":"evaluator","id":"%s"}\n' "$eval_name" "$evaluator" > "$out/containers.jsonl"

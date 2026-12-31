@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from ..paths import checkout_root
+from .reference_cache import bind_runtime
 from .resources import docker_command, prepare_images, runtime_environment, runtime_for, stage_assets
 
 ROOT = checkout_root()
@@ -102,6 +103,7 @@ def launch():
     images = prepare_images(engine, runtime, env, pull_only=args.pull_only)
     if args.pull_only:
         return 0
+    bind_runtime(task, engine, runtime, images, env)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cb-assets-", dir=args.out.parent) as stage:
         stage_assets(engine, runtime, images, env, stage)

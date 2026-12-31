@@ -110,7 +110,7 @@ complete grades.
 `SLO-004` separately compare maximum normalized time to first token and time per output token.
 Only responses with at least 16 completion tokens contribute to the latter. `SLO-005` compares
 the pooled p99 gap between events of short streams that overlap long requests. The supervisor
-runs a complete reference on the same host for eligible comparisons. For each lower-is-better
+runs the [live reference plan](../../docs/grading.md#qualified-reference-measurements) on the same host for eligible comparisons. For each lower-is-better
 metric the rule is `95 × submission ≤ 100 × reference`. A zero reference requires zero, and a
 missing submission value fails. Every applicable measurement and the owning check's functional
 requirements must pass. Section 7 of the specification defines the workload, normalization,

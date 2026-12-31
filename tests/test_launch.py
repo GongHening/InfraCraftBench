@@ -67,3 +67,26 @@ class RuntimeImages(unittest.TestCase):
             calls, sources = self.resolve(runtime, {"CB_ASSET_DIR": cache}, aliases)
             self.assertEqual(calls, [])
             self.assertEqual(list(sources.values()), packages)
+
+    def test_qualification_requires_resolved_grader_node_build_and_asset_images(self):
+        from infracraftbench.runner import reference_cache
+        for task in ("F1-D2", "F1-D3", "F1-D4", "F2-D4"):
+            with self.subTest(task=task):
+                env = {"CB_GRADER_IMAGE": "sha256:" + "a"*64, "CB_REFERENCE_CACHE": "/private"}
+                spec = runtime_for(ROOT, task)
+                _, images = self.resolve(spec, env)
+                with patch.object(reference_cache, "engine_run") as inspect:
+                    names = [env["CB_GRADER_IMAGE"], *(a for group in spec["tags"].values() for a in group),
+                             *(env[key] for key in spec["image_environment"]), *images.values()]
+                    ids = ["sha256:" + "b"*64] * len(names)
+                    inspect.return_value.stdout = "\n".join(ids)
+                    reference_cache.bind_runtime(task, ["docker"], spec, images, env)
+                    self.assertEqual(inspect.call_args.args[1][4:], names)
+                    first = env["ICB_REFERENCE_RUNTIME"]
+                    ids[-1] = "sha256:" + "f"*64
+                    inspect.return_value.stdout = "\n".join(ids)
+                    reference_cache.bind_runtime(task, ["docker"], spec, images, env)
+                    self.assertNotEqual(first, env["ICB_REFERENCE_RUNTIME"])
+                    images[next(iter(images))] = Path("/local/kit")
+                    reference_cache.bind_runtime(task, ["docker"], spec, images, env)
+                    self.assertNotIn("ICB_REFERENCE_RUNTIME", env)

@@ -90,16 +90,18 @@ def take_pair_seed():
     return seed
 
 
-def report(out):
+def report(out, profile=None):
     """Write result.json from the checks that the native grader recorded. Returns the exit status."""
+    if profile is None:
+        profile = PROFILE
     recorded = out / "native/tests.json"
     details = {row["id"]: row for row in json.loads(recorded.read_text())} if recorded.is_file() else {}
     rows = []
-    for row in PROFILE["checks"]:
+    for row in profile["checks"]:
         detail = details.get(row["id"])
         status = detail["status"] if detail else "INCONCLUSIVE"
         # A pass counts only with the record of its own planned case.
-        planned = [case for case in PROFILE["coverage"]["case_ids"] if case.startswith(row["id"] + ":")]
+        planned = [case for case in profile["coverage"]["case_ids"] if case.startswith(row["id"] + ":")]
         if status == "PASS" and [note.get("case_identity") for note in detail["notes"]] != planned:
             status = "INCONCLUSIVE"
         rows.append({**row, "status": status if status in ("PASS", "FAIL") else "INCONCLUSIVE",
@@ -111,9 +113,9 @@ def report(out):
                 "reference.json", "runtime-build.log", "runtime-assemble.log"]
     evidence = [name for name in evidence if (out / name).is_file()]
     evidence.extend(str(path.relative_to(out)) for path in (out / "native").glob("nodes/*/containers.jsonl"))
-    write_json(out / "result.json", {"task": PROFILE["task"], "profile": PROFILE["profile"],
+    write_json(out / "result.json", {"task": profile["task"], "profile": profile["profile"],
                **result_fields(rows, PERFORMANCE),
-               "seeds": PROFILE["seeds"], "checks": rows, "status": status,
+               "seeds": profile["seeds"], "checks": rows, "status": status,
                "complete": "INCONCLUSIVE" not in gates, "score_valid": status != "INCONCLUSIVE",
                "success": {"PASS": True, "FAIL": False, "INCONCLUSIVE": None}[status], "evidence": evidence})
     return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}[status]
@@ -161,9 +163,15 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--bootstrap", help="explicit filtered development selection")
     selection.add_argument("--cases", type=Path, help="exact native case identities to replay from a JSON file")
+    selection.add_argument("--reference-profile", type=Path)
     args = parser.parse_args()
+    profile = PROFILE
+    if args.reference_profile:
+        if args.submission or os.environ.get("ICB_PAIR_SIDE") != "reference":
+            parser.error("a measurement plan requires the paired bundled reference")
+        profile = json.loads(args.reference_profile.read_bytes())
     if args.report:
-        return report(args.out)
+        return report(args.out, profile)
     def interrupted(*unused):
         raise SystemExit(143)
     signal.signal(signal.SIGTERM, interrupted)
@@ -183,6 +191,9 @@ def main():
             grader_cpus=fmt(cpus[8:14]), tools_bin=None, build="docker",
             canary="record", rss_limit_gib=6, backend="containers")
         grader = Grader(run_args)
+        if args.reference_profile:
+            wanted = {row["id"] for row in profile["checks"]}
+            grader.tests = [test for test in grader.tests if test["id"] in wanted]
         grader.pair_seed = pair_seed
         grader.host_requirements()
     except Exception as error:
@@ -194,7 +205,7 @@ def main():
     except (Exception, SystemExit):
         (args.out / "driver-error.txt").write_text(traceback.format_exc())
         traceback.print_exc()
-    return report(args.out)
+    return report(args.out, profile)
 
 
 if __name__ == "__main__":

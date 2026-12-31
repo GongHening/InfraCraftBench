@@ -119,6 +119,10 @@ env CB_REPO_ROOT="$source" PYTHONPATH="$source/infrastructure" PYTHONDONTWRITEBY
     "$py" -B -m cbtools runtime --out "$work/runtime" > "$out/runtime-assemble.log" 2>&1
 
 args=(--out "$out" --work "$work")
+if [[ -n ${ICB_PAIR_PROFILE:-} ]]; then
+    [[ -z $submission && ${ICB_PAIR_SIDE:-} == reference ]] || exit 2
+    args+=(--reference-profile "$ICB_PAIR_PROFILE")
+fi
 [[ -z "$submission" ]] || args+=(--submission "$submission")
 [[ -z ${CB_F2_BOOTSTRAP_TESTS:-} ]] || args+=(--bootstrap "$CB_F2_BOOTSTRAP_TESTS")
 [[ -z ${CB_F2_REPLAY_CASES:-} ]] || args+=(--cases "$(realpath "$CB_F2_REPLAY_CASES")")

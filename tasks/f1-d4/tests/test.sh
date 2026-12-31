@@ -77,7 +77,7 @@ cleanup() {
         exit 3
     fi
     printf '{"clean":%s,"network":"%s","run_id":"%s"}\n' "$clean" "$network" "$run_id" > "$out/cleanup.json"
-    "$python" "$here/normalize.py" "$here/profile.json" "$out"
+    "$python" "$here/normalize.py" "${ICB_PAIR_PROFILE:-$here/profile.json}" "$out"
     exit $?
 }
 trap cleanup EXIT
@@ -159,7 +159,10 @@ exec > >(tee "$out/bootstrap.log") 2>&1
 printf 'SUT CPUs %s; grader CPUs %s\n' "$sut_cpus" "$grader_cpus"
 touch "$out/containers.jsonl"
 probe=()
-if [[ -n ${CB_F1_D4_BOOTSTRAP_PROBE:-} ]]; then
+if [[ -n ${ICB_PAIR_PROFILE:-} ]]; then
+    [[ $bundled == 1 && ${ICB_PAIR_SIDE:-} == reference ]] || exit 2
+    probe=(--tests "${ICB_PAIR_CHECKS:?}")
+elif [[ -n ${CB_F1_D4_BOOTSTRAP_PROBE:-} ]]; then
     probe=(--tests "$CB_F1_D4_BOOTSTRAP_PROBE")
 fi
 set +e

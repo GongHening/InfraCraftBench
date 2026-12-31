@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from infracraftbench.runner import performance, single_host
+from infracraftbench.scoring import qualification, replay
 
 
 RULES = {"seconds": {"check": "a", "direction": "lower"},
@@ -107,7 +108,7 @@ class ComparisonTests(unittest.TestCase):
 
 class PairingTests(unittest.TestCase):
     def grade(self, *, reference=False, fail=None, metrics=True, seconds=20, change_engine=False,
-              task="test", other_gate=False, bad_first=False):
+              task="test", other_gate=False, bad_first=False, value=42, source_change=""):
         area = TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root = Path(area.name).resolve()
@@ -117,7 +118,6 @@ class PairingTests(unittest.TestCase):
             source = Path(__file__).resolve().parents[1] / "tasks" / task.lower() / "tests"
             profile = json.loads((source / "profile.json").read_text())
             profile.pop("inputs", None)
-            profile.pop("coverage", None)
             rules = performance.policy_for(source, profile)
         owners = {v["check"] for v in rules.values()}
         unrelated = next((r["id"] for r in profile["checks"] if r["gate"] and r["id"] not in owners), None)
@@ -131,6 +131,7 @@ class PairingTests(unittest.TestCase):
         if task != "test":
             (tests / "rubric.json").write_bytes((source / "rubric.json").read_bytes())
         (tests / "test.sh").touch(mode=0o755)
+        (tests / "test.sh").write_text(source_change)
         candidate = root / "candidate"
         candidate.write_text("submission")
         out = root / "out"
@@ -145,15 +146,18 @@ class PairingTests(unittest.TestCase):
             (dest / "proof").write_text(name)
             unrelated_fail = is_submission and other_gate
             status = "FAIL" if fail == name or unrelated_fail else "PASS"
-            data = dict(profile, status=status, success=status == "PASS", complete=True,
+            active = json.loads(Path(env["ICB_PAIR_PROFILE"]).read_bytes()) if "ICB_PAIR_PROFILE" in env else profile
+            if is_submission:
+                self.assertIs(active, profile)
+            data = dict(active, status=status, success=status == "PASS", complete=True,
                         score_valid=True, evidence=["proof"],
                         checks=[dict(row, status="FAIL" if not row["gate"] or fail == name
                                      or (unrelated_fail and row["id"] == unrelated) else "PASS", detail=name)
-                                for row in profile["checks"]])
+                                for row in active["checks"]])
             if task != "test":
                 data["performance_workloads"] = {key: "f" * 64 for key in owners}
                 if is_submission or (metrics and not (bad_first and len(self.calls) == 2)):
-                    data["performance_metrics"] = dict.fromkeys(rules, 42)
+                    data["performance_metrics"] = dict.fromkeys(rules, 42 if is_submission else value)
             elif metrics or is_submission:
                 data["performance_metrics"] = (dict(seconds=seconds, rate=95) if is_submission
                                                else dict(seconds=19, rate=100))
@@ -165,14 +169,19 @@ class PairingTests(unittest.TestCase):
                                                   "image_id": "sha256:" + "0"*64, "role": "worker"}}
         engine = Mock(env={}, command=["docker"])
         def local_engine(*_):
-            return engine, {"endpoint": "test", "ID": int(change_engine and bool(self.calls))}
+            return engine, {"endpoint": "test", "ID": 1 + int(change_engine and bool(self.calls))}
         event = unittest.mock.MagicMock(return_value=monitor)
         monitor.__enter__ = Mock(return_value=monitor)
         monitor.__exit__ = Mock(return_value=False)
         empty = Mock(return_value={})
+        def coverage(plan, *_):
+            return (dict(attested=True, issues=[], seeds=plan["seeds"], observations_valid=True,
+                         roles={role: {"docker": [role]} for role in plan["roles"]},
+                         cases=plan.get("coverage", {}).get("case_ids", [])), set())
+
         with patch.multiple(single_host, _driver=driver, _Events=event, _local_engine=local_engine,
                             _foreign_state=empty, _settled_state=empty, _resource_state=empty,
-                            verify_coverage=Mock(return_value=({"attested": True, "issues": []}, set()))):
+                            verify_coverage=coverage):
             rc = single_host.run_reference(root, task, out, submission=None if reference else candidate)
         self.out = out
         if rc == 2 and task != "test":
@@ -283,3 +292,101 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(json.loads(a)["pair_environment"], json.loads(b)["pair_environment"])
         self.grade(task="S1")
         self.assertNotEqual(seed, self.pair_env[0]["ICB_PAIR_SEED"])
+
+    def cache(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name).resolve()
+        env = patch.dict("os.environ", CB_REFERENCE_CACHE=str(path), ICB_REFERENCE_RUNTIME="a"*64)
+        env.start()
+        self.addCleanup(env.stop)
+        return path
+
+    def test_qualified_pairs_replay_with_live_values_and_all_submission_checks(self):
+        self.cache()
+        for task, count in (("F1-D2", 3), ("F1-D3", 5), ("F1-D4", 6), ("F2-D4", 9)):
+            with self.subTest(task=task):
+                first = self.grade(task=task)
+                self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])
+                self.assertEqual(replay.read_run(self.out)[0], task)
+                current = self.grade(task=task, value=84)
+                self.assertEqual(self.calls, ["submission", "reference"])
+                self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[0])
+                self.assertNotIn("CB_REFERENCE_CACHE", self.pair_env[0])
+                self.assertIn("ICB_PAIR_PROFILE", self.pair_env[1], current.get("warnings"))
+                self.assertEqual(first["checks"], current["checks"])
+                self.assertEqual(len(first["tests"]), len(current["tests"]))
+                self.assertTrue(all(m["reference"] == 84 for m in current["performance"]["metrics"].values()))
+                folder = self.out / ".bench/reference"
+                result = json.loads((folder / "result.json").read_bytes())
+                self.assertEqual(len(result["checks"]), count)
+                self.assertEqual(result["performance"]["mode"], qualification.MODE)
+                self.assertEqual(result["profile"], current["profile"] + "+" + qualification.MODE)
+                self.assertEqual(replay.read_run(self.out)[0], task)
+                (folder / qualification.PROOF).write_text("{}")
+                with self.assertRaisesRegex(ValueError, "qualification"):
+                    replay.read_run(self.out)
+
+    def test_invalid_qualification_falls_back_to_full_and_warm_failure_retries_full(self):
+        path = self.cache() / "F1-D2.json"
+        self.grade(task="F1-D2")
+        self.assertTrue(path.is_file())
+        path.write_text("broken")
+        self.grade(task="F1-D2")
+        self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])
+        self.grade(task="F1-D2", source_change="different inputs")
+        self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])
+        result = self.grade(task="F1-D2", source_change="different inputs", bad_first=True)
+        self.assertEqual(self.calls, ["submission", "reference", "reference"])
+        self.assertIn("ICB_PAIR_PROFILE", self.pair_env[1])
+        self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[2])
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(replay.read_run(self.out)[0], "F1-D2")
+        with patch.dict("os.environ", ICB_REFERENCE_RUNTIME="c"*64):
+            self.grade(task="F1-D2", source_change="different inputs")
+            self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])
+
+    def test_no_reuse_for_standalone_or_cases_with_pair_wide_randomness(self):
+        path = self.cache()
+        for task in ("F1-D5", "F2-D2", "F2-D3", "S1"):
+            self.grade(task=task)
+            self.assertFalse((path / (task + ".json")).exists())
+        self.grade(task="F1-D2")
+        self.grade(task="F1-D2", reference=True)
+        self.assertEqual(self.calls, ["reference"])
+        self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[0])
+
+    def test_reject_wrong_host_and_incomplete_qualification_even_with_fresh_digests(self):
+        path = self.cache() / "F1-D2.json"
+        self.grade(task="F1-D2")
+        for change in ("boot", "seed", "cases", "roles", "status"):
+            with self.subTest(change=change):
+                folder = self.out / ".bench/reference"
+                receipt_path = folder / ".bench/receipt.json"
+                receipt = json.loads(receipt_path.read_bytes())
+                if change == "boot":
+                    receipt["host"]["boot_id_sha256"] = "e" * 64
+                elif change == "status":
+                    receipt["strict_status"] = "FAIL"
+                elif change == "roles":
+                    receipt["coverage"]["roles"].clear()
+                else:
+                    receipt["coverage"]["seeds" if change == "seed" else "cases"].pop()
+                receipt_path.write_text(json.dumps(receipt))
+                result = json.loads((folder / "result.json").read_bytes())
+                result["receipt_sha256"] = single_host._digest(receipt_path)
+                (folder / "result.json").write_text(json.dumps(result))
+                path.write_bytes(qualification.pack(folder))
+                self.grade(task="F1-D2")
+                self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])
+
+    def test_both_reference_attempts_invalid_leave_no_grade_or_qualification(self):
+        path = self.cache() / "F1-D2.json"
+        self.grade(task="F1-D2")
+        result = self.grade(task="F1-D2", metrics=False)
+        self.assertEqual(result["performance"]["status"], "INCONCLUSIVE")
+        self.assertEqual(self.calls, ["submission", "reference", "reference"])
+        self.assertIn("ICB_PAIR_PROFILE", self.pair_env[1])
+        self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[2])
+        self.assertFalse(path.exists())
+        self.assertFalse((self.out / "result.json").exists())

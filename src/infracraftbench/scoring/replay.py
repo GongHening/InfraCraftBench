@@ -12,7 +12,7 @@ import re
 import runpy
 
 from ..paths import checkout_root
-from . import comparison
+from . import comparison, qualification
 from .checks import score_submission
 from .rubric import PERFORMANCE_POINTS, RUBRIC_VERSION, rubric_for, unique_keys
 from .verified_failure import validate_failure
@@ -91,6 +91,10 @@ def _read_bound(root, name, digest):
 
 def _native(root, result, receipt, profile):
     native = _read_bound(root, ".bench/native-result.json", receipt["native_result_sha256"])
+    return _observations(native, result, receipt, profile)
+
+
+def _observations(native, result, receipt, profile):
     if (not isinstance(native, dict) or any(not _same(native[k], profile[k]) for k in ("task", "profile", "seeds"))
             or result["source_inputs_sha256"] != receipt["source_inputs_sha256"]
             or not re.fullmatch("[0-9a-f]{64}", result["source_inputs_sha256"])):
@@ -150,10 +154,7 @@ def _attempts(root, report, task):
             return data
 
 
-def _reference(root, receipt, profile, report):
-    ref = _attempts(root, report, profile["task"])
-    folder = root / ".bench/reference"
-    other = _read_bound(folder, RECEIPT, ref["receipt_sha256"])
+def _reference_pass(receipt, profile, ref, other, native, mode):
     if (ref["receipt"] != RECEIPT or ref["run_id"] != other["run_id"] or ref["run_id"] == receipt["run_id"]
             or other["source"] != "bundled-reference" or other["errors"] or other["strict_status"] != "PASS"
             or ref["status"] != "PASS" or not all(ref[k] is True for k in
@@ -161,30 +162,85 @@ def _reference(root, receipt, profile, report):
             or other["coverage"]["attested"] is not True or other["coverage"]["issues"]
             or any(data["score"] is not None or data["partial_score"] is not None or data["tests"] != []
                    or data["performance_score_status"] != "REFERENCE_ONLY" for data in (ref, other))
-            or other["performance"]["mode"] != "reference-correctness"
+            or other["performance"]["mode"] != mode
             or not _same(ref["performance"], other["performance"])
             or any(not _same(ref[k], profile[k]) for k in ("task", "profile", "seeds"))):
         raise ValueError("paired reference is not an attested correctness PASS")
     for key in ("profile_sha256", "performance_policy_sha256", "rubric_version", "rubric_sha256"):
         if receipt[key] != other[key] or ref[key] != other[key]:
             raise ValueError(f"paired reference differs in {key}")
-    for key in ("host", "engine", "pair_environment"):
+    for key in ("host", "engine"):
         if not isinstance(receipt[key], dict) or not receipt[key] or not _same(receipt[key], other[key]):
             raise ValueError(f"paired reference differs in {key}")
-    if not all(re.fullmatch("[0-9a-f]{64}", receipt["pair_environment"][k])
+    if not all(re.fullmatch("[0-9a-f]{64}", other["pair_environment"][k])
                for k in ("seed_sha256", "resources_sha256")):
         raise ValueError("invalid pair environment")
-    times = [receipt["started"], other["started"], other["finished"], receipt["finished"]]
-    if (not all(isinstance(t, str) and re.fullmatch(r"[0-9]{1,16}\.[0-9]{9}", t) for t in times)
-            or list(map(Fraction, times)) != sorted(map(Fraction, times))):
-        raise ValueError("reference outside the submission run")
-    native = _native(folder, ref, other, profile)
+    _observations(native, ref, other, profile)
     if (native["status"] != "PASS" or native.get("success") != 1
             or native.get("complete") is not True or native.get("score_valid") is not True
             or not _same(native["checks"], ref["checks"])
             or any(c["gate"] and c["status"] != "PASS" for c in native["checks"])):
         raise ValueError("reference hard checks must pass")
     return native
+
+
+def _ordered_times(*times):
+    if (not all(isinstance(t, str) and re.fullmatch(r"[0-9]{1,16}\.[0-9]{9}", t) for t in times)
+            or list(map(Fraction, times)) != sorted(map(Fraction, times))):
+        raise ValueError("reference outside the submission run")
+
+
+def _exact_coverage(profile, other):
+    coverage = other["coverage"]
+    if (not _same(sorted(profile["coverage"]["case_ids"]), sorted(coverage["cases"]))
+            or not _same(profile["seeds"], coverage["seeds"])
+            or set(profile["roles"]) != set(coverage["roles"])
+            or coverage["observations_valid"] is not True):
+        raise ValueError("incomplete reference coverage")
+
+
+def qualified_profile(raw, receipt, profile, policy, *, previous=True):
+    ref, other, native = qualification.unpack(raw)
+    qualification.check_context(receipt, other)
+    _reference_pass(receipt, profile, ref, other, native, "reference-correctness")
+    _exact_coverage(profile, other)
+    if not re.fullmatch(rf"single-host-{profile['task'].lower()}-[a-f0-9]{{32}}", ref["run_id"]):
+        raise ValueError("invalid qualification identity")
+    if previous:
+        _ordered_times(other["started"], other["finished"], receipt["started"])
+        if other["pair_environment"]["seed_sha256"] == receipt["pair_environment"]["seed_sha256"]:
+            raise ValueError("qualification must be from a different pair")
+    else:
+        _ordered_times(receipt["started"], other["started"], other["finished"])
+        if not _same(receipt["pair_environment"], other["pair_environment"]):
+            raise ValueError("qualification does not match its pair")
+    return qualification.measurement_profile(profile, policy)
+
+
+def _reference(root, receipt, profile, report, policy):
+    ref = _attempts(root, report, profile["task"])
+    folder = root / ".bench/reference"
+    other = _read_bound(folder, RECEIPT, ref["receipt_sha256"])
+    if not _same(receipt["pair_environment"], other["pair_environment"]):
+        raise ValueError("paired reference differs in pair_environment")
+    _ordered_times(receipt["started"], other["started"], other["finished"], receipt["finished"])
+    mode = other["performance"]["mode"]
+    if mode == qualification.MODE:
+        if len(report["attempts"]) != 1:
+            raise ValueError("the retry must use a full reference")
+        qualification.check_context(receipt, other)
+        path = folder / qualification.PROOF
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("missing or unsafe reference qualification")
+        raw = path.read_bytes()
+        if qualification.digest(raw) != other["performance"]["qualification_sha256"]:
+            raise ValueError("reference qualification digest mismatch")
+        profile = qualified_profile(raw, receipt, profile, policy)
+        _exact_coverage(profile, other)
+    elif mode != "reference-correctness":
+        raise ValueError("unexpected reference mode")
+    native = _read_bound(folder, ".bench/native-result.json", other["native_result_sha256"])
+    return _reference_pass(receipt, profile, ref, other, native, mode)
 
 
 def performance_statuses(directory, result, receipt, profile, policy):
@@ -200,7 +256,7 @@ def performance_statuses(directory, result, receipt, profile, policy):
     if comparison.eligible(task, policy, checks):
         root = directory.resolve()
         candidate = _native(root, result, receipt, profile)
-        reference = _reference(root, receipt, profile, report)
+        reference = _reference(root, receipt, profile, report, policy)
     elif any(report.get(k) for k in ("attempts", "reference_result", "reference_result_sha256", "reference_run_id")):
         raise ValueError("reference supplied without eligible checks")
     replay = comparison.compare(task, policy, checks, candidate, reference)
