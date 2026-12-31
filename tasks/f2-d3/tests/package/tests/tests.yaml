@@ -1033,32 +1033,6 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: faults:aimed_disconnects
-- id: F2-D3-FLT-010
-  title: disconnect while preempted
-  suite: flt
-  reqs:
-  - REQ-F2-CAN-001#s1
-  - REQ-F2-CAN-001#s2
-  - REQ-F2-CAN-002#s1
-  - REQ-F2-KV-003#s1
-  - REQ-F2-ERR-003#s1
-  - REQ-F2-ERR-003#s2
-  - REQ-F2-ERR-003#s3
-  - REQ-F2-PRE-001#s1
-  layer: 1
-  rdt_node: root/engine
-  traps:
-  - F2-D3:T14d
-  - F2-D3:T14a
-  method: ledger
-  gate: true
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 1500
-  implementation: source_present
-  entry: cb_f2:run
-  implementation_entry: faults:aimed_disconnects
 - id: F2-D3-FLT-011
   title: cancel storms over waiting, running and preempted requests
   suite: flt

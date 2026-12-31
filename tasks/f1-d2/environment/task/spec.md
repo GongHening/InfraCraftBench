@@ -280,8 +280,7 @@ clients, SLO measurements and operational checks. A requirement without a dedica
 part of the contract. Section 7 governs performance comparisons.
 
 A run succeeds only if every graded check of every MUST requirement passes; SHOULD requirements do not
-affect success or the score. REQ-F1-SLO-002 is measured over a shorter window, 60 s after a load phase and
-a 10 s warm-up, and only reported. Reporting a requirement as `blocked` does not waive its checks. A run also
+affect success or the score. REQ-F1-SLO-002 is an optional self-test. Reporting a requirement as `blocked` does not waive its checks. A run also
 receives a score from 0 to 100: each capability group has a fixed number of points, split equally
 among its checks. A test that does not pass earns nothing, whatever the reason: a wrong result, a failed
 build, a timeout, or behavior that was not observed. The other tests keep their points.

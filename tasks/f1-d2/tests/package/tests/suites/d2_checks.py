@@ -161,7 +161,7 @@ def reserved_names(ctx) -> None:
                 ctx.check(given.get(variable, value) == value, f"a process of service {name} runs with its own {variable}")
 
 
-# ---------------------------------------------------------------- F1-D2-PUB-001 (diagnostic)
+# Standalone diagnostic for the public examples and SCAN latency.
 def public_tests(ctx):
     """The public tests, then REQ-F1-SLO-002 (SHOULD) over a short window."""
     pub.public_tests(ctx)

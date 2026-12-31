@@ -20,7 +20,7 @@ sample the requirements, and a detail without a dedicated check is still part of
 the contract. SHOULD requirements are reported as diagnostics and earn no points.
 
 * **Evidence.** The evaluator builds your submission once, deploys it on a fresh
-  topology per seed, runs the public plan (`task/faults/plans.json`) with three
+  topology per seed, runs the public plan (`task/faults/plans.json`) with two
   evaluator-chosen seeds, and records process, audit, cgroup memory, file-system,
   API, CLI, event and metric observations itself. It replays the canonical
   training trajectory in an independent single process, parses committed

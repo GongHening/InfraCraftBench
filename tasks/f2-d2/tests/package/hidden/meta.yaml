@@ -24,7 +24,6 @@ traps:
   - F2-D2-COMP-001
   - F2-D2-COMP-003
   - F2-D2-COMP-005
-  - F2-D2-E2E-001
 - id: F2-D2:T6b
   between:
   - root/engine
@@ -54,7 +53,6 @@ traps:
   - F2-D2-LEAF-008
   - F2-D2-COMP-001
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
 - id: F2-D2:T13b
   between:
   - root/engine
@@ -67,7 +65,6 @@ traps:
   - REQ-F2-USG-002#s1
   tests:
   - F2-D2-COMP-003
-  - F2-D2-E2E-001
 - id: F2-D2:T1
   between:
   - root/engine
@@ -237,7 +234,6 @@ traps:
   tests:
   - F2-D2-COMP-007
   - F2-D2-COMP-010
-  - F2-D2-E2E-001
 deliberate_blanks:
   design_freedom:
   - batching policy (static, iteration-level or other)

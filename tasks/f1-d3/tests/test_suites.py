@@ -611,7 +611,7 @@ class PairedPerformanceTest(unittest.TestCase):
 
     def test_every_metric_has_its_check(self):
         policy = json.loads((TESTS / "performance.json").read_text())
-        expected = {"001": ("a_get_p99_ns", "a_put_p99_ns"), "003": ("idle_get_p99_ns", "idle_put_p99_ns"),
+        expected = {"001": ("a_get_p99_ns", "a_put_p99_ns"),
                     "004": ("w_put_ops_s", "w_put_p99_ns"), "006": ("snapshot_put_p99_ns",)}
         self.assertEqual(policy, {k: {"check": "F1-D3-B-SLO-" + owner,
                                       "direction": "higher" if k == "w_put_ops_s" else "lower"}

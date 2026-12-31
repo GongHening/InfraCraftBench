@@ -123,14 +123,14 @@ Each deployment creates a new set of `device`, `n1` and `deployer`. All 50 check
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`. It has 54 checks, of which 53 are required. The one that is not required is `F2-D3-LEAF-008`, which corresponds to the SHOULD requirement. A check whose ID ends like that of a check of F2-D2 has the same subject, and the load is adapted to a device with less memory; 18 checks are new at this level. By the `suite` field:
+The check plan is `tests/package/tests/tests.yaml`. It has 53 checks, of which 52 are required. The one that is not required is `F2-D3-LEAF-008`, which corresponds to the SHOULD requirement. A check whose ID ends like that of a check of F2-D2 has the same subject, and the load is adapted to a device with less memory; 18 checks are new at this level. By the `suite` field:
 
 | suite | Checks | Contents |
 | --- | ---: | --- |
 | leaf | 10 | Interface behavior of single requests: request validation, the request body limit, unknown models, the format of non-streaming responses, the context-length boundary, the request ID header, unknown members, unpaired surrogates (LEAF-008), whether the metrics are complete, and the flush endpoint. |
 | comp | 13 | Output semantics (COMP-001 to COMP-009), the origin, order and arrival delay of tokens (COMP-010), the readiness state, 503s and endpoint file before the model finishes loading (COMP-011), and outputs across preemption (COMP-012, COMP-013). |
 | e2e | 9 | A mixed concurrent workload (E2E-001), metrics that agree with the responses and the device records (E2E-002), flushes during and after a load (E2E-003), and the workloads that need more memory than the device has (see "Memory and fairness checks"). |
-| flt | 15 | The device fault DEVICE_ERROR, clients that leave, overload, and clients that misbehave (see "Fault and overload checks"). |
+| flt | 14 | The device fault DEVICE_ERROR, clients that leave, overload, and clients that misbehave (see "Fault and overload checks"). |
 | slo | 3 | The latency comparison when the conversation trace is replayed (SLO-001) and when the code completion workload arrives as a Poisson process (SLO-002) and as in the trace (SLO-003). |
 | ops | 4 | The deployment contract (OPS-002), overload and recovery (OPS-003), and draining 16 requests before exit on SIGTERM (OPS-001, OPS-005). |
 
@@ -184,7 +184,7 @@ The checks judge from outside: by the HTTP responses, the device's log of produc
 | FLT-005 | A client leaves in the middle of a prefill of 5000 tokens, 8 more leave at events 2 to 9, 4 streams stay | As FLT-004, and the 4 streams match the oracle. |
 | FLT-006 | 32 requests, streaming or not, that need three times the memory of the device; 8 more after one second | The 32 succeed. The 8 get their 503 within 100 ms and no work on the device. |
 | FLT-007 | 4 clients that never read their stream of 1216 tokens and together need the whole device, two of which leave after 8 seconds, and 64 that send incomplete, random or invalid requests, next to 8 clients with WL-F2-MIX for 25 seconds | The 8 clients get the oracle's output, truncated JSON gets 400, and nothing remains of the 4 streams 1000 ms after their clients have left. |
-| FLT-008, FLT-009, FLT-010 | Clients leave while a Step recomputes the KV of their request (FLT-008), while it waits for its first Step (FLT-009), and while it is preempted and waits (FLT-010); waves of 10 or 12 requests until at least 20 clients have left and the device's records show that enough of them hit the state | As FLT-004, and the requests whose clients stay match the oracle. |
+| FLT-008, FLT-009 | Clients leave while a Step recomputes the KV of their request (FLT-008) or while it waits for its first Step (FLT-009). The check sends waves of 10 or 12 requests until at least 20 clients have left and the device's records show that enough of them hit the state | As FLT-004, and the requests whose clients stay match the oracle. |
 | FLT-011 | The clients of 8 requests of WL-F2-PREEMPT and 2 of WL-F2-LONGCTX leave within 75 ms, in three storms: during the first prefill, 0.5 seconds after it began, and 1.5 seconds after it began | As FLT-004. A flush leaves the device empty, and the next requests succeed. |
 | FLT-012, FLT-013 | DEVICE_ERROR in a Step that recomputes the KV of a preempted request (FLT-012) and while a preempted request waits (FLT-013), under the load of FLT-011 | All 10 streams go on and match the oracle. |
 | FLT-022 | DEVICE_ERROR in the middle of 5 generations of 800 tokens, some of which hold text back that could become a stop string; a request has just come, and the client of one generation leaves at this moment | The other 4 generations and the new request succeed and match the oracle. The abandoned generation does not come back. The metrics agree with the responses and the device. |
@@ -198,9 +198,9 @@ A fault or a shutdown that did not hit the requests as planned is an infrastruct
 
 ### Seeds and cases
 
-The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists run number 1, and `coverage.case_ids` lists 54 cases (`<check-id>/run-1`).
+The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists run number 1, and `coverage.case_ids` lists 53 cases (`<check-id>/run-1`).
 
-For each run that has request records, `acquisition.py` writes one line to `native/acquisition.jsonl`: the case, run number, seed, the check's verdict, the number of requests, the number of responses per HTTP status code, the first and last times, and the path and SHA-256 of the request record file. The coverage rules in `profile.json` require such a record for all 54 cases and run number 1, and `coverage.docker_roles` states the container role label that corresponds to each of the five roles; the supervisor verifies against these rules.
+For each run that has request records, `acquisition.py` writes one line to `native/acquisition.jsonl`: the case, run number, seed, the check's verdict, the number of requests, the number of responses per HTTP status code, the first and last times, and the path and SHA-256 of the request record file. The coverage rules in `profile.json` require such a record for all 53 cases and run number 1, and `coverage.docker_roles` states the container role label that corresponds to each of the five roles; the supervisor verifies against these rules.
 
 This task does not measure the machine's baseline speed (`canary` is set to off).
 
@@ -208,7 +208,7 @@ This task does not measure the machine's baseline speed (`canary` is set to off)
 
 A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-Each check gets its own PASS, FAIL or INCONCLUSIVE (the evaluation program did not observe the facts a verdict needs). `status` in `result.json` combines the 53 required checks: FAIL if any is FAIL, otherwise INCONCLUSIVE if any is INCONCLUSIVE, and PASS if all pass; the adapter's exit code is 1, 2 or 0 accordingly. F2-D3-LEAF-008 does not affect the combination. If the host or the evaluation assets do not meet the requirements, the adapter exits with 3 and there is no `result.json`.
+Each check gets its own PASS, FAIL or INCONCLUSIVE (the evaluation program did not observe the facts a verdict needs). `status` in `result.json` combines the 52 required checks: FAIL if any is FAIL, otherwise INCONCLUSIVE if any is INCONCLUSIVE, and PASS if all pass; the adapter's exit code is 1, 2 or 0 accordingly. F2-D3-LEAF-008 does not affect the combination. If the host or the evaluation assets do not meet the requirements, the adapter exits with 3 and there is no `result.json`.
 
 - A failed deployment fails only the check that needed it; the next check redeploys as usual. If none of the first three checks gets a ready deployment, grading stops, and the remaining checks take the status of the third.
 - The first deployment is not used by the other checks. If it fails, the deployment contract check F2-D3-OPS-002 fails and the other checks run as usual.

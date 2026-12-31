@@ -353,17 +353,12 @@ def preemption(ctx):
     ctx.empty(idle=1,flush=ctx.depth>=4)
 
 
-@check('E2E-001')
-def mixed_load(ctx):
-    """32 clients with WL-F2-MIX, after three requests that need care with characters, stop strings and seeds."""
-    body,_=utf8_holdback_case(ctx)
-    ctx.parallel([body,cross_token_stop_case(ctx,body),high_seed_case(ctx,body)],clients=3)
-    closed(ctx,'MIX',32,60)
-
-
 @check('E2E-003')
 def flush_under_load(ctx):
-    """Flushes disturb none of 32 clients with WL-F2-MIX, and one directly after the last response empties the device for good."""
+    """Check streaming boundaries before testing flush and device cleanup under mixed load."""
+    body, _ = utf8_holdback_case(ctx)
+    for request in (body, cross_token_stop_case(ctx, body), high_seed_case(ctx, body)):
+        ctx.chat(request)
     with ThreadPoolExecutor(max_workers=1) as pool:
         load=pool.submit(closed,ctx,'MIX',32,60)
         while not load.done():

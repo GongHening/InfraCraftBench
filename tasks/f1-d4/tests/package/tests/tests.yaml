@@ -70,7 +70,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D4-PUB-001
+  public_twin: PUB-001
   inherit:
     from: F1-D3-LEAF-004
     recalibrate: false
@@ -202,7 +202,7 @@
   reset: none
   seeds: 1
   timeout_s: 60
-  public_twin: F1-D4-PUB-002
+  public_twin: PUB-002
   inherit:
     from: F1-D3-COMP-001
     recalibrate: false
@@ -501,27 +501,6 @@
   timeout_s: 300
   inherit:
     from: F1-D3-OPS-002
-    recalibrate: false
-  rebind: leader
-- id: F1-D4-PUB-001
-  entry: pub:public_tests
-  suite: pub
-  reqs:
-  - REQ-F1-API-002#s1
-  - REQ-F1-SEM-002#s1
-  - REQ-F1-SEM-001#s1
-  - REQ-F1-OBS-001#s1
-  layer: 1
-  rdt_node: root
-  traps: []
-  method: binary
-  gate: false
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 600
-  inherit:
-    from: F1-D3-PUB-001
     recalibrate: false
   rebind: leader
 - id: F1-D4-B-LEAF-001
@@ -1169,7 +1148,7 @@
   seeds: 1
   timeout_s: 1800
   inherit:
-    from: F1-D3-B-SLO-003
+    from: F1-D2-B-SLO-003
     recalibrate: true
   rebind: leader
 - id: F1-D4-B-OPS-001

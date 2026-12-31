@@ -6,7 +6,7 @@ words; they model the shape of the traffic (long private system prompts reused b
 questions, cold prompts that a tenant sends once) and nothing else. No production trace was used.
 
 `generate.py` reproduces WL-REUSE and the latency pairs with the public development seeds 7, 11
-and 13 so that you can load-test locally. The grader uses its own implementation with three fixed
+and 13 so that you can load-test locally. The grader uses its own implementation with two fixed
 seeds. See [`SCORING.md`](../../SCORING.md) and spec §5.12 for the single-host evaluation.
 Use the same behavior for development and evaluation traffic.
 

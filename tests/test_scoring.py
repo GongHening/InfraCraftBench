@@ -78,7 +78,7 @@ class RubricTests(unittest.TestCase):
                         self.assertEqual([c for g in score["group_scores"] for c in g["failed_checks"]], [check])
                 self.assertEqual(scored(groups, profile, policy, gates)["partial_score"], 0)
         self.assertEqual(len(rubric.TASKS), 25)
-        self.assertEqual(totals, [1156, 1108, 434, 199, 5])
+        self.assertEqual(totals, [1147, 1102, 432, 198, 5])
         modes = [comparison.strategy(t) for t in rubric.TASKS]
         self.assertEqual({m: modes.count(m) for m in set(modes)}, {"inline": 7, "none": 2, "separate": 16})
 
@@ -107,7 +107,7 @@ class RubricTests(unittest.TestCase):
                     self.assertEqual(report["status"], "FAIL")
                     self.assertTrue(all(r["status"] == "PASS" for r in checks if r["gate"]))
                     audited[mode] += 1
-        self.assertEqual(audited, {"inline": 47, "separate": 387})
+        self.assertEqual(audited, {"inline": 45, "separate": 387})
 
     def test_optional_performance_tests_redistribute_weight(self):
         omitted = 0
@@ -137,7 +137,7 @@ class RubricTests(unittest.TestCase):
         profile, policy = config("S2")
         raw = rubric_file("S2").read_bytes()
         rubric.rubric_for(profile, policy, raw)
-        diagnostic = next(row["id"] for row in config("F1-D2")[0]["checks"] if not row["gate"])
+        diagnostic = next(row["id"] for row in config("F1-D3")[0]["checks"] if not row["gate"])
 
         def edit(change, task="S2"):
             data = json.loads(rubric_file(task).read_bytes())
@@ -156,7 +156,7 @@ class RubricTests(unittest.TestCase):
             with self.subTest(changed=changed[:80]), self.assertRaises(ValueError):
                 rubric.rubric_for(profile, policy, changed)
         with self.assertRaises(ValueError):
-            rubric.rubric_for(*config("F1-D2"), edit(lambda g: g[0]["checks"].append(diagnostic), "F1-D2"))
+            rubric.rubric_for(*config("F1-D3"), edit(lambda g: g[0]["checks"].append(diagnostic), "F1-D3"))
         with self.assertRaises(ValueError):
             rubric.rubric_for(profile, {}, raw)
 

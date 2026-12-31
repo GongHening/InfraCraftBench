@@ -35,11 +35,11 @@ This task is level 3 of the F1 storage ladder. The task statement and the gradin
 
 ### Same-host performance comparison
 
-`B-SLO-001` and `B-SLO-003` measure GET and PUT in the baseline and slow-connection scenarios on WL-F1-A with 12,000 scheduled arrivals per second. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot, and must prove that the snapshot succeeded and overlapped the measurement. That makes 7 metrics.
+`B-SLO-001` measures baseline GET and PUT on WL-F1-A with 12,000 scheduled arrivals per second. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot, and must prove that the snapshot succeeded and overlapped the measurement. The compact profile compares five metrics. It omits the dedicated slow-connection latency workload.
 
 Tail latency is the smallest time bound that satisfies the binomial test of Section 3 of the specification at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. Closed-loop writes count from the actual send time. For latency, submission × 0.95 ≤ reference must hold. For successful throughput, submission ≥ reference × 0.95 must hold.
 
-The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the [live reference plan](../../docs/grading.md#qualified-reference-measurements), sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. A check earns its points only if its hard requirements and all of its comparisons pass. The thresholds `p99_A_ms`, `p99_rob_ms`, `p99_W_ms`, `p99_snp_ms` and `w_min_ops` in `tests/package/tests/params.json` only split the recorded measurements for the evidence; no verdict depends on them. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
+The supervisor verifies the hard requirements and the evidence by check ID. If at least one SLO is eligible for comparison, it runs the [live reference plan](../../docs/grading.md#qualified-reference-measurements), sequentially on the same host, and compares the eligible items by the [metric list](tests/performance.json). A failure of another, independent check does not cancel that eligibility. A check earns its points only if its hard requirements and all of its comparisons pass. The thresholds `p99_A_ms`, `p99_W_ms`, `p99_snp_ms` and `w_min_ops` in `tests/package/tests/params.json` only split the recorded measurements for the evidence; no verdict depends on them. The adapter's record is in `.bench/native-result.json`; the final score is in `tests` of the outer `result.json`.
 
 ### Running the adapter
 
@@ -64,7 +64,7 @@ At the end of a deployment `cluster.py` stops this container, confirms that the 
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`, with 115 checks, 112 of them required. The diagnostic checks are `F1-D3-PUB-001`, `F1-D3-FLT-010` and `F1-D3-B-FLT-010`. By the `suite` field there are 23 leaf, 33 comp, 10 e2e, 35 flt, 4 slo, 9 ops and 1 pub checks.
+The check plan is `tests/package/tests/tests.yaml`, with 112 checks, 110 of them required. The diagnostic checks are `F1-D3-FLT-010` and `F1-D3-B-FLT-010`. By the `suite` field there are 23 leaf, 33 comp, 9 e2e, 35 flt, 3 slo and 9 ops checks.
 
 A test that did not pass never scores, whether because of a failed build, a timeout or a missing observation; the other tests score as usual.
 
@@ -72,7 +72,7 @@ A test that did not pass never scores, whether because of a failed build, a time
 
 The [rubric](tests/rubric.json) assigns 31 points to inherited capabilities and 69 to capabilities introduced here.
 
-77 checks are carried over from the F1-D2 check plan. Each has an `inherit` field that gives its ID there; the IDs differ in the prefix, and `F1-D3-E2E-005`, `F1-D3-E2E-006` and `F1-D3-FLT-015` also in the number. Their `traps` still use IDs starting with `F1-D2:`. These checks run on this task's deployment (`sync` is `always` unless the check asks for `batch`, the data is on the virtual volume) and take their thresholds from this task's `tests/package/tests/params.json`. Most are in the local modules `leaf.py`, `comp.py`, `e2e.py`, `flt.py`, `ops.py`, `pub.py` and `b2_*.py`. `slo.py` is present too, but the check plan does not reference it. Three have their entry in this task's `contract.py`, which runs the inherited check first and then the assertions of this task:
+74 checks are carried over from the F1-D2 check plan. Each has an `inherit` field that gives its ID there; the IDs differ in the prefix, and `F1-D3-E2E-005`, `F1-D3-E2E-006` and `F1-D3-FLT-015` also in the number. Their `traps` still use IDs starting with `F1-D2:`. These checks run on this task's deployment (`sync` is `always` unless the check asks for `batch`, the data is on the virtual volume) and take their thresholds from this task's `tests/package/tests/params.json`. Most are in the local modules `leaf.py`, `comp.py`, `e2e.py`, `flt.py`, `ops.py`, `pub.py` and `b2_*.py`. `slo.py` is present too, but the check plan does not reference it. Three have their entry in this task's `contract.py`, which runs the inherited check first and then the assertions of this task:
 
 | Check | Added assertions |
 | --- | --- |
@@ -80,7 +80,7 @@ The [rubric](tests/rubric.json) assigns 31 points to inherited capabilities and 
 | `F1-D3-FLT-004` | The stopped reader of REQ-F1-RES-003: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB. The bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame (2 MiB). The amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel; a PUT that another connection can see counts as processed. Another connection then overwrites every value that the first one has asked for. The first one resumes reading, and every request must be answered correctly: a GET returns the old version with the old value or the new version with the new value (REQ-F1-SEM-001). |
 | `F1-D3-OPS-003` | Every kv address in the endpoints file can complete HELLO and PING; nothing listens on the reserved ports 7071 and 9464; the 7 reserved environment variables in every process of the service match those given by the node agent; the dependency manifests (`go.mod`, `Cargo.lock`, `pom.xml`, `build.gradle`, `requirements.txt`) contain no component the task statement forbids; `selftest.sh` exists and is not empty; `STATUS.yaml` conforms to the schema. |
 
-Five more of the 77 are the rubric group "Inherited: expiry, capacity and shutdown under load". They use the local modules `d2_*.py` with their helpers `_bulk.py`, `_key_history.py` and `_probe.py`, and ask in addition what a crash makes of the same situation:
+Five more of the 74 are the rubric group "Inherited: expiry, capacity and shutdown under load". They use the local modules `d2_*.py` with their helpers `_bulk.py`, `_key_history.py` and `_probe.py`, and ask in addition what a crash makes of the same situation:
 
 | Check | Situation and verdict | Fails, for example |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ Some other fields in the check plan point to content defined elsewhere:
 
 ### Seeds and repetitions
 
-Each check runs once, per its `seeds: 1`, with seed `1000 + (CRC-32 of the check ID mod 997)`. `profile.json` pins 109 distinct seeds and 115 cases (`<check-id>/run-1`).
+Each check runs once, per its `seeds: 1`, with seed `1000 + (CRC-32 of the check ID mod 997)`. `profile.json` pins 106 distinct seeds and 112 cases (`<check-id>/run-1`).
 
 ### Host requirements
 

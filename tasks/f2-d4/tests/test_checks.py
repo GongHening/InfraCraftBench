@@ -307,6 +307,21 @@ class SharingTests(unittest.TestCase):
 
 
 class CacheTests(unittest.TestCase):
+    def test_idle_reuse_checks_each_pair_and_rejects_a_miss(self):
+        ctx = synthetic("COMP-015")
+        ctx.chat.return_value = SimpleNamespace(tag="t", sent_complete_ns=2, ended_ns=1)
+        ctx.tag_stats.return_value = {"prefill_tokens": 0}
+        inference.prefix_reuse(ctx)
+        self.assertEqual([c.args[0] for c in ctx.sleep.call_args_list], [2, 28, 2, 28])
+        messages = [c.args[0]["messages"][0]["content"] for c in ctx.chat.call_args_list]
+        self.assertEqual(messages, [f"1123:{i}: cache /{n}" for i, n in
+                                    enumerate((1024, 1500, 2048, 2999)) for _ in range(2)])
+        self.assertEqual(ctx.verify.call_count, 8)
+        ctx.note.assert_called_once_with("prefix_hits", [1.0] * 4)
+        ctx.tag_stats.return_value = {"prefill_tokens": 1024}
+        with self.assertRaisesRegex(TestFailure, "did not reuse"):
+            inference.prefix_reuse(ctx)
+
     def test_view_is_bounded_by_the_devices(self):
         ctx = synthetic()
         ctx.allocated_blocks.return_value = 300

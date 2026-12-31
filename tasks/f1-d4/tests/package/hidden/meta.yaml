@@ -1,7 +1,7 @@
 $comment: '@F1_D4_PRIVATE_MARKER@.'
 task: F1-D4
 variant: p000
-environment: single-host-v4-paired
+environment: single-host-v4-paired-compact1
 structure:
   D: 4
   b:

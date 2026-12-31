@@ -304,7 +304,7 @@ class PairingTests(unittest.TestCase):
 
     def test_qualified_pairs_replay_with_live_values_and_all_submission_checks(self):
         self.cache()
-        for task, count in (("F1-D2", 3), ("F1-D3", 5), ("F1-D4", 6), ("F2-D4", 9)):
+        for task, count in (("F1-D2", 3), ("F1-D3", 4), ("F1-D4", 6), ("F2-D4", 9)):
             with self.subTest(task=task):
                 first = self.grade(task=task)
                 self.assertNotIn("ICB_PAIR_PROFILE", self.pair_env[1])

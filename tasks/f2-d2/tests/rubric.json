@@ -36,7 +36,6 @@
       "name": "Concurrent end-to-end behavior",
       "points": 15,
       "checks": [
-        "F2-D2-E2E-001",
         "F2-D2-E2E-002",
         "F2-D2-E2E-003"
       ]

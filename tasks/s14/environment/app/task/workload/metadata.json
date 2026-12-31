@@ -2,7 +2,7 @@
   "schema": "s14-workload-v1",
   "provenance": "original synthetic; random English words; no production trace",
   "development_seeds": [7, 11, 13],
-  "evaluator_seeds": "three fixed seeds published with the grader",
+  "evaluator_seeds": "two fixed seeds published with the grader",
   "workloads": {
     "WL-REUSE": {"tenants": 6, "system_prompts_per_tenant": 2, "system_prompt_words": 380, "duration_s": 300,
                  "arrival": "poisson", "rate_per_tenant_per_s": 1.0, "question_words": [15, 150], "max_tokens": 16},

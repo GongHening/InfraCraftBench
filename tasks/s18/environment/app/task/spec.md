@@ -103,7 +103,7 @@ memory rows and two warm-up steps:
 * a job of nine steps with 2^20 memory rows, resized from W=6 to W=4.
 
 The two import cases also submit an import that must be rejected. The cases run
-one after another for each of three evaluator seeds, on a fresh deployment per
+one after another for each of two evaluator seeds, on a fresh deployment per
 seed, together with invalid requests, one cancelled job and a stop of all nodes
 while a job runs. The large job runs for one seed. Faults are external and
 unannounced. The evaluator compares every completed step and every committed
@@ -168,7 +168,7 @@ profile.
 | REQ-S18-OBS-001 | MUST | The controller /metrics endpoint MUST expose every metric of metrics.md with the stated name, type, unit and labels, and values consistent with evaluator observations within the card's tolerances (including osprey_train_loss equal to the canonical global loss as float32 and osprey_optimizer_state_bytes equal to 8 times the owned elements of each rank). |
 | REQ-S18-OBS-002 | MUST | Counters MUST never decrease during a controller lifetime across rank restarts, recoveries and resizes, and osprey_checkpoint_save_seconds MUST be a cumulative histogram in seconds with exactly the card's buckets and a _count equal to the number of committed checkpoints. |
 | REQ-S18-OBS-003 | MUST | GET /v1/jobs/{id}/events MUST return events in strictly increasing seq order with the types and fields of jobs.md, including attempt_started, attempt_failed, checkpoint_committed, checkpoint_rejected, resize_requested, resize_completed and completed whenever the corresponding transition occurs. |
-| REQ-S18-PRF-001 | MUST | Each clean W=4 run MUST complete the full ordered step sequence in one attempt. Median steady throughput across the three seeds MUST reach at least 95% of the correct reference solution's rate on the same machine and configuration (measurements.md). |
+| REQ-S18-PRF-001 | MUST | Each clean W=4 run MUST complete the full ordered step sequence in one attempt. Median steady throughput across the two seeds MUST reach at least 95% of the correct reference solution's rate on the same machine and configuration (measurements.md). |
 | REQ-S18-PRF-002 | SHOULD | The resharding run SHOULD provide W=4 and W=6 segment throughputs after warm-up. The evaluator records their ratio for diagnostics only. |
 | REQ-S18-XOR-001 | MUST | All saves of a job with checkpoint.parity = xor-v1 MUST publish exactly the osprey-ckpt-v3 files, authenticated shard prefixes and section-local XOR stripes defined by checkpoint-v3.md, durably commit parity before manifest publication and include its bytes in events and metrics. Other jobs MUST retain v2 behavior. |
 | REQ-S18-XOR-002 | MUST | A v3 import with at most one damaged data block per stripe MUST be validated and reconstructed read-only at the requested world size, starting at s+1 with the imported state. The first and every subsequent checkpoint, including after resize, MUST match the canonical continuation bitwise. |

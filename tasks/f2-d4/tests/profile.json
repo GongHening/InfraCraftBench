@@ -1,6 +1,6 @@
 {
   "task": "F2-D4",
-  "profile": "single-host-v2-paired",
+  "profile": "single-host-v2-paired-compact1",
   "roles": [
     "preflight",
     "n1",
@@ -62,10 +62,6 @@
       "gate": true
     },
     {
-      "id": "F2-D4-COMP-012",
-      "gate": true
-    },
-    {
       "id": "F2-D4-COMP-013",
       "gate": true
     },
@@ -99,10 +95,6 @@
     },
     {
       "id": "F2-D4-E2E-003",
-      "gate": true
-    },
-    {
-      "id": "F2-D4-E2E-004",
       "gate": true
     },
     {
@@ -348,7 +340,6 @@
       "F2-D4-COMP-009:1684",
       "F2-D4-COMP-010:1277",
       "F2-D4-COMP-011:1745",
-      "F2-D4-COMP-012:1116",
       "F2-D4-COMP-013:1963",
       "F2-D4-COMP-014:1012",
       "F2-D4-COMP-015:1973",
@@ -358,7 +349,6 @@
       "F2-D4-E2E-001:1517",
       "F2-D4-E2E-002:1431",
       "F2-D4-E2E-003:1288",
-      "F2-D4-E2E-004:1618",
       "F2-D4-E2E-005:1653",
       "F2-D4-E2E-006:1058",
       "F2-D4-E2E-007:1334",

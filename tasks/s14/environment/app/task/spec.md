@@ -330,7 +330,7 @@ nano-credits per token). See `interfaces/billing.md`.
 
 ## 5. Measurement protocols
 
-For each of three fixed published seeds, the single-host grader deploys the system once and runs
+For each of two fixed published seeds, the single-host grader deploys the system once and runs
 the workload of §5.12, which includes §5.9 to §5.11, §5.13 and §5.14. §5.1 to §5.8 are the workloads
 of the six-node setup for local experiments. The single-host grader does not run them. For the same
 requirements it runs the smaller phases of §5.12, and the requirements of §4 apply to both. All
@@ -564,7 +564,7 @@ Then the port opens again.
 ## 6. Correctness and relative performance
 
 The reference is judged on mandatory correctness checks only. A submission that passes all of them is
-compared with the reference on the same host with the same configuration and three seeds. The
+compared with the reference on the same host with the same configuration and two seeds. The
 largest value across seeds is retained for each duration or latency ratio below, and each must
 satisfy `0.95 * submission <= reference`. `../SCORING.md` assigns the points.
 

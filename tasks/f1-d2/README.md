@@ -75,7 +75,7 @@ If any step before the evaluator container starts in step 7 fails, the adapter e
 
 1. Allocates CPUs (see "Host requirements").
 2. Reads the grading package and checks that the check plan agrees with `profile.json`: the check IDs and whether each is required must match item by item, and the seeds derived from the plan must equal the profile's `seeds`. `--preflight` stops here.
-3. Runs the native grader (`Grader` in `tests/native_grader/run.py`). It scans the submission statically: the hidden marker from `tests/params.json` appearing in a file, a symbolic link pointing outside the submission, a special file such as a device file, a single file over 100 MB or a total over 2 GB all count as violations. A submission with a violation is not built, and all its checks are recorded as FAIL. The native grader then runs `deploy.sh build` in the build container, starts the node and deployer containers, runs `deploy.sh up`, waits for `deploy.sh status` to report ready, and observes for 30 seconds that the service does not exit or restart and that the readiness endpoint keeps returning 200 (each later redeployment is observed for only 3 seconds). Finally it runs the checks one by one in the order leaf, comp, e2e, flt, slo, ops, pub.
+3. Runs the native grader (`Grader` in `tests/native_grader/run.py`). It scans the submission statically: the hidden marker from `tests/params.json` appearing in a file, a symbolic link pointing outside the submission, a special file such as a device file, a single file over 100 MB or a total over 2 GB all count as violations. A submission with a violation is not built, and all its checks are recorded as FAIL. The native grader then runs `deploy.sh build` in the build container, starts the node and deployer containers, runs `deploy.sh up`, waits for `deploy.sh status` to report ready, and observes for 30 seconds that the service does not exit or restart and that the readiness endpoint keeps returning 200 (each later redeployment is observed for only 3 seconds). Finally it runs the checks one by one in the order leaf, comp, e2e, flt, slo, ops.
 4. Updates the ledger `native/tests.json` after every check; `result.py` relies on it.
 
 ### Containers and roles
@@ -93,19 +93,18 @@ Each deployment creates a new pair of `n1` and `deployer`. Checks marked `reset:
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`, with 77 checks, 76 of them required. The diagnostic check is `F1-D2-PUB-001`. By the `suite` field there are 20 leaf, 27 comp, 8 e2e, 12 flt, 2 slo, 7 ops and 1 pub checks.
+The check plan is `tests/package/tests/tests.yaml`, with 76 required checks. By the `suite` field there are 20 leaf, 27 comp, 8 e2e, 12 flt, 2 slo and 7 ops checks.
 
-The `entry` of each check names a module and a function. All 27 modules are in `tests/package/tests/suites/`, including `d2_checks.py`. The checks form two groups that were written independently. The latency requirements are checked by `F1-D2-B-SLO-001` (REQ-F1-SLO-001) and `F1-D2-B-SLO-003` (REQ-F1-ROB-003) of group B. `REQ-F1-SLO-002` is a SHOULD; the diagnostic check `F1-D2-PUB-001` measures it, and it affects neither the verdict nor the score.
+The `entry` of each check names a module and a function. All 27 modules are in `tests/package/tests/suites/`, including `d2_checks.py`. The checks form two groups that were written independently. The latency requirements are checked by `F1-D2-B-SLO-001` (REQ-F1-SLO-001) and `F1-D2-B-SLO-003` (REQ-F1-ROB-003) of group B. `REQ-F1-SLO-002` is an optional self-test. The scoring run omits public test replay.
 
-`d2_checks.py` has three entries. Each runs the check of the same name from the other local modules first and then the assertions this task adds:
+`d2_checks.py` has two scheduled entries. Each runs the check of the same name from the other local modules first and then the assertions this task adds:
 
 | Check | Added assertions |
 | --- | --- |
 | `F1-D2-FLT-004` | The stopped reader of REQ-F1-RES-003: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB. The bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame. The amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel; a PUT that another connection can see counts as processed. Another connection then overwrites every value that the first one has asked for. The first one resumes reading, and every request must be answered correctly: a GET returns the old version with the old value or the new version with the new value (REQ-F1-SEM-001). A server that reuses the memory of a value while a response is still being sent from it returns something else. |
 | `F1-D2-OPS-003` | `selftest.sh` exists and `STATUS.yaml` conforms to the schema; every kv address in the endpoints file can complete HELLO and PING; nothing on the node listens on 7071 or 9464; in the environment of every process of the service, the values of the 7 reserved variables match those given by the node agent. |
-| `F1-D2-PUB-001` | REQ-F1-SLO-002: WL-F1-E runs at 500 operations per second, measured for 60 seconds after loading the data and warming up for 10 seconds; the p99 of SCAN must not exceed 4.7 ms and every status must be OK. |
 
-- The group with IDs like `F1-D2-LEAF-001` is in the modules `leaf.py`, `comp.py`, `e2e.py`, `flt.py`, `ops.py` and `pub.py`, with shared functions in `_common.py`. `slo.py` is assembled too, but the check plan does not reference it.
+- The group with IDs like `F1-D2-LEAF-001` is in the modules `leaf.py`, `comp.py`, `e2e.py`, `flt.py`, and `ops.py`, with shared functions in `_common.py`. `slo.py` is assembled too, but the check plan does not reference it.
 - Checks such as `F1-D2-B-LEAF-001` use the `b2_*.py` modules and the shared helpers in `_b2_*.py`.
 
 The five checks in “Expiry, capacity and shutdown under load” are worth five points each. The 10 s write deadline and 25 ms response limit in REQ-F1-ROB-004 apply independently of the same-host latency comparisons. The write window starts after the grader prepares the frames and includes the last reply on every connection. For REQ-F1-OPS-002 the grader matches each SIGTERM receipt to an exit by service name and PID and measures each deadline on the node agent’s clock.
@@ -130,7 +129,7 @@ Some other fields in the check plan point to content defined elsewhere:
 
 ### Seeds and repetitions
 
-Each check runs once, per its `seeds: 1`, with the seed `1000 + (CRC-32 of the check ID mod 997)`. The 77 checks make 77 runs in total. `seeds` in `profile.json` lists 77 seeds, and `coverage.case_ids` lists 77 cases (`<check-id>/run-1`).
+Each check runs once, per its `seeds: 1`, with the seed `1000 + (CRC-32 of the check ID mod 997)`. The 76 checks make 76 runs in total. `seeds` in `profile.json` lists 76 seeds, and `coverage.case_ids` lists 76 cases (`<check-id>/run-1`).
 
 For every completed run, `native_coverage.py` writes a record to `native-check-observations.jsonl` with the case, seed, duration, verdict and number of assertions. The supervisor uses it to verify that every case and seed was observed.
 

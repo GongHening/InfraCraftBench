@@ -22,17 +22,19 @@ GATE = evaluate.READINESS_GATE
 
 
 class ResultTest(unittest.TestCase):
-    def grade(self, statuses, drop=()):
-        rows = [{"id": row["id"], "status": statuses.get(row["id"], "PASS")} for row in PROFILE["checks"]
+    def grade(self, statuses, drop=(), profile=PROFILE):
+        rows = [{"id": row["id"], "status": statuses.get(row["id"], "PASS")} for row in profile["checks"]
                 if row["id"] not in drop]
-        doc = result.result(PROFILE, rows)
-        self.assertEqual([row["id"] for row in doc["checks"]], [row["id"] for row in PROFILE["checks"]])
+        doc = result.result(profile, rows)
+        self.assertEqual([row["id"] for row in doc["checks"]], [row["id"] for row in profile["checks"]])
         self.assertTrue(all(row["detail"] for row in doc["checks"]))
         return doc
 
     def test_status_follows_the_gates_only(self):
         gate, other = [row["id"] for row in PROFILE["checks"] if row["gate"]][:2]
-        diagnostic = next(row["id"] for row in PROFILE["checks"] if not row["gate"])
+        self.assertTrue(all(row["gate"] for row in PROFILE["checks"]))
+        diagnostic = "F1-D2-EXAMPLE"
+        with_diagnostic = dict(PROFILE, checks=[*PROFILE["checks"], dict(id=diagnostic, gate=False)])
         for statuses, drop, expected in (
             ({}, (), ("PASS", True, True, True)),
             ({diagnostic: "FAIL"}, (), ("PASS", True, True, True)),
@@ -44,7 +46,7 @@ class ResultTest(unittest.TestCase):
             ({gate: "FAIL"}, (other,), ("FAIL", False, True, False)),
         ):
             with self.subTest(statuses=statuses, drop=drop):
-                doc = self.grade(statuses, drop)
+                doc = self.grade(statuses, drop, with_diagnostic if diagnostic in statuses or diagnostic in drop else PROFILE)
                 self.assertEqual((doc["status"], doc["complete"], doc["score_valid"], doc["success"]), expected)
 
     def test_a_dead_evaluator_keeps_its_verdicts(self):

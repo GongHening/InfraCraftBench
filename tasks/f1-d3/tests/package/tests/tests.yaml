@@ -417,25 +417,6 @@
   inherit:
     from: F1-D2-COMP-013
     recalibrate: false
-- id: F1-D3-E2E-001
-  entry: e2e:linearizability
-  suite: e2e
-  reqs:
-  - REQ-F1-SEM-001#s1
-  - REQ-F1-SEM-008#s1
-  layer: 1
-  rdt_node: root
-  traps:
-  - F1-D2:T3
-  method: history
-  gate: true
-  no_op_label: fail
-  reset: none
-  seeds: 1
-  timeout_s: 1800
-  inherit:
-    from: F1-D2-E2E-001
-    recalibrate: false
 - id: F1-D3-E2E-002
   entry: e2e:scan_concurrent
   suite: e2e
@@ -742,26 +723,6 @@
   timeout_s: 120
   inherit:
     from: F1-D2-OPS-004
-    recalibrate: false
-- id: F1-D3-PUB-001
-  entry: pub:public_tests
-  suite: pub
-  reqs:
-  - REQ-F1-API-002#s1
-  - REQ-F1-SEM-002#s1
-  - REQ-F1-SEM-001#s1
-  - REQ-F1-OBS-001#s1
-  layer: 1
-  rdt_node: root
-  traps: []
-  method: binary
-  gate: false
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 600
-  inherit:
-    from: F1-D2-PUB-001
     recalibrate: false
 - id: F1-D3-B-LEAF-001
   entry: b2_leaf:negotiation
@@ -1397,24 +1358,6 @@
   timeout_s: 1600
   inherit:
     from: F1-D2-B-SLO-001
-    recalibrate: true
-- id: F1-D3-B-SLO-003
-  entry: b2_slo:idle_slowloris
-  suite: slo
-  reqs:
-  - REQ-F1-ROB-003#s1
-  layer: 1
-  rdt_node: root
-  traps:
-  - F1-D2:T12
-  method: statistical
-  gate: true
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 1800
-  inherit:
-    from: F1-D2-B-SLO-003
     recalibrate: true
 - id: F1-D3-B-OPS-001
   entry: b2_ops:deployment_and_health

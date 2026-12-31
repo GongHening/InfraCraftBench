@@ -21,7 +21,7 @@ class AdapterTest(unittest.TestCase):
         rows = [{"id": owner, "status": "PASS", "notes": [note],
                  "observed_runs": [{"case": owner + "/run-1", "seed": seed, "status": "PASS"}],
                  "missing_seeds": [seed] if missing else []},
-                {"id": config["task"] + "-B-SLO-003", "status": "FAIL", "notes": [note]}]
+                {"id": config["task"] + "-B-SLO-004", "status": "FAIL", "notes": [note]}]
         with TemporaryDirectory() as directory:
             out = Path(directory)
             (out / "native").mkdir()

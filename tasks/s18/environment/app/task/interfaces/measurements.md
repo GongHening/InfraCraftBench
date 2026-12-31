@@ -16,7 +16,7 @@ and fails the checks of its case.
 
 An attempt's `E_s` is the last rank's observed `step_end` at step s. Durations
 below use nanoseconds. For each seed take the largest duration of each kind
-over all indicated events. Report the median across the three seeds for each
+over all indicated events. Report the median across the two seeds for each
 duration and for throughput. Missing measurements have no numeric substitute.
 
 * `start_ns` and `stop_ns` cover both invocations on every node. After the

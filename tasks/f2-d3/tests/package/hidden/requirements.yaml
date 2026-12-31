@@ -774,7 +774,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-004
@@ -785,7 +784,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   observable: 'no token of a request whose client has left is produced later than
     1000 ms after the close. FLT-004: eight streams of WL-F2-PREEMPT closed at their
@@ -817,7 +815,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-004
@@ -828,7 +825,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   observable: '1000 ms after the last close, the device''s statistics of the closed
     requests'' tags show no open sequence; the same checks as for #s1'
@@ -873,7 +869,6 @@
   - F2-D3-FLT-023
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
@@ -891,14 +886,13 @@
   - F2-D3-FLT-023
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
   - F2-D3-OPS-003
   observable: 'GetStats shows kv_blocks_allocated 0 and seqs_open 0 without a flush,
     as soon as the grader has the last response: after 32 concurrent requests of WL-F2-MIX
-    (E2E-003), after every wave of FLT-008 to FLT-010, and after the requests that
+    (E2E-003), after every wave of FLT-008 and FLT-009, and after the requests that
     follow the faults, disconnects, stuck clients and overloads of FLT-001 to FLT-007
     and FLT-011 to FLT-013; in a quiescent window (FLT-022, FLT-023); 1 s after the
     last response of WL-F2-OVER (OPS-003)'
@@ -1111,7 +1105,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
@@ -1128,7 +1121,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   - F2-D3-FLT-012
   - F2-D3-FLT-013
@@ -1151,7 +1143,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-005
@@ -1160,14 +1151,13 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   observable: 'FLT-007: eight clients of WL-F2-MIX run while 64 connections hold unfinished
     header blocks, unfinished bodies, random bytes and truncated JSON and four streams,
     whose generations need the whole device, are not read by their clients; every
     response matches the oracle. FLT-006: the 32 requests up to the limit match it.
     FLT-005: four streams match it while nine clients next to them leave. E2E-005
-    and FLT-008 to FLT-010: the same for every request whose client stays, while others
+    and FLT-008 and FLT-009: the same for every request whose client stays, while others
     are preempted. FLT-011: one request of WL-F2-PREEMPT and one of WL-F2-LONGCTX
     after the storms'
   needs:
@@ -1189,7 +1179,6 @@
   - F2-D3-FLT-007
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   gate_checks:
   - F2-D3-FLT-001
   - F2-D3-FLT-002
@@ -1199,8 +1188,7 @@
   - F2-D3-FLT-007
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
-  observable: 'FLT-001, FLT-002 and FLT-004 to FLT-010: short streams are sent one
+  observable: 'FLT-001, FLT-002 and FLT-004 to FLT-009: short streams are sent one
     after the other, each given up after 2 s, until one succeeds, at most 15 s after
     the scenario has ended'
   needs:
@@ -1781,7 +1769,6 @@
   - F2-D3-E2E-012
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   gate_checks:
   - F2-D3-FLT-006
   - F2-D3-FLT-023
@@ -1793,13 +1780,12 @@
   - F2-D3-E2E-012
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   observable: 'every response is compared with the oracle token by token (unseeded
     ones against the device tokens). COMP-012: twelve requests of 192 to 256 + 512
     to 1024 tokens, which fit on the device at first; COMP-013: the same with text
     held back; E2E-004: 8 clients of WL-F2-PREEMPT; E2E-005: WL-F2-SOAK; FLT-006 and
     FLT-023: 32 requests of 480 tokens; E2E-011 and E2E-012: requests of very different
-    sizes; FLT-008 to FLT-010: the requests whose clients stay. COMP-012, COMP-013
+    sizes; FLT-008 and FLT-009: the requests whose clients stay. COMP-012, COMP-013
     and E2E-004 pass only when the device''s records show a recomputation'
   needs:
   - oracle
@@ -1918,7 +1904,6 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   gate_checks:
   - F2-D3-FLT-004
@@ -1929,13 +1914,11 @@
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
   observable: 'no Step that includes the tag of a request whose client has left starts
     later than 1000 ms after the close. FLT-009 closes requests of WL-F2-PREEMPT and
-    WL-F2-LONGCTX that have waited 200 ms for their first Step, FLT-010 requests that
-    have waited 200 ms since they were preempted, FLT-008 requests whose KV a Step
-    recomputes. The waves of ten or twelve requests go on until at least 20 clients
+    WL-F2-LONGCTX that have waited 200 ms for their first Step. FLT-008 closes requests
+    whose KV a Step recomputes. The waves of ten or twelve requests go on until at least 20 clients
     have left and, as the device''s records show afterwards, 20 of the closes (3 in
     FLT-008) hit that state. FLT-011: ten requests are given up within 75 ms, in the
     first prefill, among generations and after preemptions. FLT-004, FLT-005, FLT-007,
@@ -1947,7 +1930,7 @@
   - clock
   notes: 'stricter than CAN-001: recomputation chunks that sample nothing count as
     device work. An engine that keeps a sequence open for a waiting or preempted request,
-    or that never preempts, gives FLT-008 to FLT-010 no such request, and they do
+    or that never preempts, gives FLT-008 and FLT-009 no such request, and they do
     not pass (spec.md Section 6.7).'
   observable_source_depth: 3
 - id: REQ-F2-CAN-002#s2

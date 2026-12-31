@@ -809,14 +809,16 @@ class DriverTests(unittest.TestCase):
                 restart(**failure)
 
     def test_result_is_decided_by_the_gates(self):
+        seeds = len(driver.PROFILE["seeds"])
         def results(**changes):
-            rows = {check["id"]: [dict(ok=True)] * (1 if "BLD" in check["id"] else 3) for check in driver.PROFILE["checks"]}
+            rows = {check["id"]: [dict(ok=True)] * (1 if check["id"] == "S14-BLD-001" else seeds)
+                    for check in driver.PROFILE["checks"]}
             return {**rows, **{"S14-" + name.replace("_", "-"): value for name, value in changes.items()}}
         self.assertEqual(driver.decide(results())[1:], (True, "PASS"))
         # Diagnostics never change the result.
-        self.assertEqual(driver.decide(results(OBS_002=[], REV_004=[dict(ok=False)] * 3))[1:], (True, "PASS"))
-        self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True)] * 2))[1:], (False, "INCONCLUSIVE"))
-        self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True), dict(ok=None), dict(ok=True)]))[2], "INCONCLUSIVE")
+        self.assertEqual(driver.decide(results(OBS_002=[], REV_004=[dict(ok=False)] * seeds))[1:], (True, "PASS"))
+        self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True)] * (seeds - 1)))[1:], (False, "INCONCLUSIVE"))
+        self.assertEqual(driver.decide(results(HIT_001=[dict(ok=True)] * (seeds - 1) + [dict(ok=None)]))[2], "INCONCLUSIVE")
         rows, complete, status = driver.decide(results(HIT_001=[dict(ok=False)], OUT_001=[]))
         self.assertEqual((complete, status), (False, "FAIL"))
         self.assertEqual({row["id"]: row["status"] for row in rows if row["status"] != "PASS"},
@@ -867,7 +869,7 @@ class DriverTests(unittest.TestCase):
             states = {row["id"]: row["status"] for row in data["checks"]}
             self.assertEqual(states.pop("S14-BLD-001"), "PASS")
             self.assertEqual(set(states.values()), {"INCONCLUSIVE"})
-            self.assertEqual(len(data["errors"]), 3)
+            self.assertEqual(len(data["errors"]), len(driver.PROFILE["seeds"]))
         with tempfile.TemporaryDirectory() as folder:
             code, result, _ = self.grade(folder, build_status=1)
             data = json.loads(result.read_text())

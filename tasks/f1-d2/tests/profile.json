@@ -1,6 +1,6 @@
 {
   "task": "F1-D2",
-  "profile": "single-host-v3-paired",
+  "profile": "single-host-v3-paired-compact1",
   "roles": [
     "n1",
     "deployer",
@@ -26,7 +26,6 @@
     1162,
     1168,
     1170,
-    1179,
     1240,
     1245,
     1255,
@@ -390,10 +389,6 @@
     {
       "id": "F1-D2-OPS-004",
       "gate": true
-    },
-    {
-      "id": "F1-D2-PUB-001",
-      "gate": false
     }
   ],
   "inputs": [
@@ -498,8 +493,7 @@
       "F1-D2-OPS-001/run-1",
       "F1-D2-OPS-002/run-1",
       "F1-D2-OPS-003/run-1",
-      "F1-D2-OPS-004/run-1",
-      "F1-D2-PUB-001/run-1"
+      "F1-D2-OPS-004/run-1"
     ],
     "cases": [
       {

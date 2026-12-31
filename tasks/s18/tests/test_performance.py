@@ -55,11 +55,12 @@ class PerformanceTest(unittest.TestCase):
         gates = {c["id"] for c in profile["checks"] if c["gate"]}
         self.assertEqual(set(observed), set(schema))
         self.assertTrue(all(row["check"] in gates for row in schema.values()))
-        self.assertEqual(observed["resize_ns"], 290_000_000_000)
-        self.assertEqual(observed["rank_rejoin_ns"], 290_000_000_000)
-        self.assertEqual(observed["start_ns"], 290_000_000_000)
+        self.assertEqual(observed["resize_ns"], 300_000_000_000)
+        self.assertEqual(observed["rank_rejoin_ns"], 300_000_000_000)
+        self.assertEqual(observed["start_ns"], 300_000_000_000)
         self.assertEqual(observed["checkpoint_pause_ns"], 0)
-        self.assertEqual(observed["clean_tokens_per_second"], 29)
+        self.assertEqual(schedule.SEEDS, (17, 43))
+        self.assertEqual(observed["clean_tokens_per_second"], 30)
         for row in evidence["S18-CKP-005"]:
             row["writer_restart_ns"] = None
         self.assertTrue(schema["writer_restart_ns"]["optional"])

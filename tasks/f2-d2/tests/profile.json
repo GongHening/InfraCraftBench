@@ -1,6 +1,6 @@
 {
   "task": "F2-D2",
-  "profile": "single-host-v3-paired",
+  "profile": "single-host-v3-paired-compact1",
   "roles": [
     "n1",
     "deployer",
@@ -23,7 +23,6 @@
     1191,
     1194,
     1198,
-    1215,
     1238,
     1291,
     1337,
@@ -132,10 +131,6 @@
       "gate": true
     },
     {
-      "id": "F2-D2-E2E-001",
-      "gate": true
-    },
-    {
       "id": "F2-D2-E2E-002",
       "gate": true
     },
@@ -233,7 +228,6 @@
       "F2-D2-COMP-009/run-1",
       "F2-D2-COMP-010/run-1",
       "F2-D2-COMP-011/run-1",
-      "F2-D2-E2E-001/run-1",
       "F2-D2-E2E-002/run-1",
       "F2-D2-E2E-003/run-1",
       "F2-D2-FLT-001/run-1",

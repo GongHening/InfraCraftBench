@@ -588,7 +588,7 @@ def configure(grader):
             "FLT-001": faults.prefill_fault, "FLT-002": faults.idle_fault, "FLT-003": faults.interrupted_batch,
             "FLT-004": faults.disconnects, "FLT-005": faults.disconnects, "FLT-006": faults.overload,
             "FLT-007": faults.malformed_clients, "FLT-008": faults.aimed_disconnects, "FLT-009": faults.aimed_disconnects,
-            "FLT-010": faults.aimed_disconnects, "FLT-011": faults.cancellation_storm, "FLT-012": faults.preemption_faults,
+            "FLT-011": faults.cancellation_storm, "FLT-012": faults.preemption_faults,
             "FLT-013": faults.preemption_faults, "FLT-022": faults.generations_go_on, "FLT-023": faults.abandoned_places}.items()},
         "SLO-001": objectives, "SLO-002": objectives, "SLO-003": objectives,
         "OPS-001": faults.shutdown, "OPS-002": deployment, "OPS-003": within_memory(sustained), "OPS-005": faults.shutdown,

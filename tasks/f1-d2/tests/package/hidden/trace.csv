@@ -76,11 +76,6 @@ REQ-F1-DEP-001,s1,MUST,F1-D2-OPS-003,ops,True,1,root/ops,F1-D2:T7
 REQ-F1-OPS-002,s1,MUST,F1-D2-OPS-004,ops,True,1,root/ops,F1-D2:T8b
 REQ-F1-OPS-002,s2,MUST,F1-D2-OPS-004,ops,True,1,root/ops,F1-D2:T8b
 REQ-F1-OPS-001,s1,MUST,F1-D2-OPS-004,ops,True,1,root/ops,F1-D2:T8b
-REQ-F1-API-002,s1,MUST,F1-D2-PUB-001,pub,False,1,root,
-REQ-F1-SEM-002,s1,MUST,F1-D2-PUB-001,pub,False,1,root,
-REQ-F1-SEM-001,s1,MUST,F1-D2-PUB-001,pub,False,1,root,
-REQ-F1-OBS-001,s1,MUST,F1-D2-PUB-001,pub,False,1,root,
-REQ-F1-SLO-002,s1,SHOULD,F1-D2-PUB-001,pub,False,1,root,
 REQ-F1-API-001,s1,MUST,F1-D2-B-LEAF-001,leaf,True,2,root/proto,
 REQ-F1-API-005,s1,MUST,F1-D2-B-LEAF-002,leaf,True,2,root/proto,
 REQ-F1-API-008,s1,MUST,F1-D2-B-LEAF-002,leaf,True,2,root/proto,

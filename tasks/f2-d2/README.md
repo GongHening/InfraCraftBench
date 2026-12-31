@@ -96,17 +96,17 @@ Every container carries the labels `org.infracraftbench.run=<run-id>` and `org.i
 | `n1` | Node image | The node where the service under test runs. The node agent `idnode` runs as root with only the five capabilities SETUID, SETGID, KILL, SYS_PTRACE and DAC_OVERRIDE; the services it starts run as UID 1000. The container is pinned to 4 CPUs, with a memory limit of 8 GiB and a process limit of 1024. Only `/data` (a 256 MiB tmpfs), `/tmp` (a 1 GiB tmpfs) and `/var/log/idd` are writable. The built submission is mounted read-only at `/opt/app`, the device's socket directory read-only at `/run/idd`, the model repository read-only at `/models`, and the shared components read-only at `/opt/infracraftbench`. |
 | `deployer` | Node image | Runs `deploy.sh up`, `status` and `down` as UID 1000. It is on the same network as `n1` and can see the built submission and the deployment directory (it reads the inventory `inventory.json` and writes `endpoints.json`); `/tmp` is a 64 MiB tmpfs. |
 
-Each deployment creates a new set of `device`, `n1` and `deployer`. All 36 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run.
+Each deployment creates a new set of `device`, `n1` and `deployer`. All 35 checks in the check plan carry `reset: redeploy`, so the service is redeployed before every run.
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`. It has 36 checks, of which 35 are required. The one that is not required is `F2-D2-LEAF-008`, which corresponds to the SHOULD requirement. By the `suite` field:
+The check plan is `tests/package/tests/tests.yaml`. It has 35 checks, of which 34 are required. The one that is not required is `F2-D2-LEAF-008`, which corresponds to the SHOULD requirement. By the `suite` field:
 
 | suite | Checks | Contents |
 | --- | ---: | --- |
 | leaf | 10 | Interface behavior of single requests: request validation, the request body limit, unknown models, the format of non-streaming responses, the context-length boundary, the request ID header, unknown members, unpaired surrogates (LEAF-008), whether the metrics are complete, and the flush endpoint. |
 | comp | 11 | Output semantics: the SSE event sequence, text held back because of an incomplete character or a possible stop string, stop strings, `finish_reason`, usage, sampling that matches the oracle, sampling without a seed, the chat template, the correspondence between request labels and device records, the origin, order and arrival delay of tokens (COMP-010), and the readiness state, 503s and endpoint file before the model finishes loading (COMP-011). |
-| e2e | 3 | Workload WL-F2-MIX with 32 clients (E2E-001); metrics that agree with the responses and the device records, also about requests that were refused or given up (E2E-002); flushes during the load and directly after its last response (E2E-003). |
+| e2e | 2 | E2E-002 verifies metrics against responses and device records, including refusals and abandoned requests. E2E-003 checks character boundaries, stop strings and exact 64-bit seeds, then exercises flushes during and after WL-F2-MIX with 32 clients. |
 | flt | 9 | The device fault DEVICE_ERROR, clients that leave, overload, and clients that misbehave (see "Fault and overload checks"). |
 | slo | 1 | The latency comparison for a replay of the conversation trace at 0.7 requests per second (workload WL-F2-CONV), and the token arrival delay over the whole replay (SLO-001). |
 | ops | 2 | Draining 16 requests before exit on SIGTERM, and the deployment contract (`down`, `status`, redeployment, `selftest.sh` and `STATUS.yaml`). |
@@ -149,9 +149,9 @@ After a DEVICE_ERROR, FLT-003 and FLT-022 measure the pause of each stream that 
 
 ### Seeds and cases
 
-The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists 36 seeds, and `coverage.case_ids` lists the 36 corresponding cases (`<check-id>/run-1`).
+The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 997)`. `seeds` in `profile.json` lists 35 seeds, and `coverage.case_ids` lists the 35 corresponding cases (`<check-id>/run-1`).
 
-`native_coverage.py` writes one line to `native-check-observations.jsonl` for each completed run (case, seed, elapsed time, verdict, number of assertions). The supervisor uses it to verify that all 36 cases and seeds have observations.
+`native_coverage.py` writes one line to `native-check-observations.jsonl` for each completed run (case, seed, elapsed time, verdict, number of assertions). The supervisor uses it to verify that all 35 cases and seeds have observations.
 
 SLO-001 measures the machine's baseline speed once before and once after each run (single-core SHA-256 throughput, memory copy, fdatasync latency, loopback round-trip time). A difference of more than 10% between the two is only recorded and does not affect the verdict.
 
@@ -159,7 +159,7 @@ SLO-001 measures the machine's baseline speed once before and once after each ru
 
 A test that does not pass never earns points, whether because of a build failure, a timeout or a missing observation; the other tests earn theirs as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-`result.json` has one row for each of the 36 checks. A check's `status` is PASS, FAIL, or INCONCLUSIVE when nothing was observed. The top-level `status` looks only at the 35 required checks, and the adapter's exit code is 0, 1 or 2 accordingly:
+`result.json` has one row for each of the 35 checks. A check's `status` is PASS, FAIL, or INCONCLUSIVE when nothing was observed. The top-level `status` looks only at the 34 required checks, and the adapter's exit code is 0, 1 or 2 accordingly:
 
 - PASS if all of them PASS;
 - FAIL if any of them is FAIL;

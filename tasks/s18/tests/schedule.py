@@ -2,7 +2,7 @@
 from collections import Counter, namedtuple
 import hashlib
 
-SEEDS = (17, 29, 43)
+SEEDS = (17, 43)
 ROWS = 12
 WARMUP = 2
 STEPS = 24

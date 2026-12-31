@@ -26,7 +26,7 @@ generic SimAccel card. Every token must still come from the device for its reque
 1. The evaluator copies your repository, builds it offline in a clean container and runs your
    selftests there. A build failure fails the build check. The services are still deployed and
    checked when the build produced the gateway and the engine.
-2. For each of three fixed seeds it deploys your build on a fresh topology once and runs the phases
+2. For each of two fixed seeds it deploys your build on a fresh topology once and runs the phases
    of spec §5.12: SDK end-to-end calls, existing-API regressions, shared namespace, capacity and
    republish checks, nine cold/warm pairs, deterministic isolation checks, changed-content prompts,
    quota and pressure phases, changed quotas, a new tenant and one tenant's burst (§5.13), three

@@ -241,9 +241,10 @@ test's own clients connected.
 Workloads are defined in `task/workload/` (arrival process, operation mix, key and value
 distributions, warm-up, load phase).
 
-**Paired speed rule.** The grader checks each objective independently. After verifying
-the required work, replies and fault conditions, it compares the submission (C) with the
-reference (R) run on the same host with the same workload plan. Each latency bound from
+**Paired speed rule.** The grader checks baseline GET and PUT, synchronous writes and snapshots independently.
+REQ-F1-ROB-003 remains a robustness requirement without a separate scored latency check.
+After verifying the required work, replies and fault conditions, the grader compares
+the submission (C) with the reference (R) on the same host with the same workload plan. Each latency bound from
 Section 3 MUST satisfy `95 × C ≤ 100 × R`. GET and PUT are compared separately.
 For WL-F1-W, compare successful PUTs per second (`100 × C ≥ 95 × R`) and PUT latency
 (`95 × C ≤ 100 × R`) in the same window. The closed-loop latency starts at actual send.

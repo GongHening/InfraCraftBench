@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 3
 
 [verifier]
-profile = "single-host-v4-paired"
+profile = "single-host-v4-paired-compact1"
 performance = "inline"
 positive_metrics = ["w_put_ops_s"]
 

@@ -57,17 +57,20 @@ external fault observations. Their local stream checks cannot certify device att
 
 ## Coverage and evidence
 
-Profile `single-host-v2-paired` has 77 cases and 77 checks. All 76 mandatory checks contribute
+Profile `single-host-v2-paired-compact1` has 75 cases and 75 checks. All 74 mandatory checks contribute
 to the [rubric](tests/rubric.json). `F2-D4-LEAF-008` diagnoses the SHOULD rule for unpaired
 surrogates. Each check has one case named `<check-id>:<seed>`. Its seed is 1000 plus the CRC-32 of
 the check ID modulo 997. Each planned case needs its own observation.
+COMP-015 checks one pair at each prefix length of 1024, 1500, 2048 and 2999 tokens,
+with idle intervals of 2, 28, 2 and 28 seconds respectively. All four pairs must pass.
+COMP-017 and E2E-007 exercise the 24-client preemption workload.
 
 | Suite | Checks | Principal evidence |
 | --- | ---: | --- |
 | LEAF | 13 | HTTP validation, authentication order, response shape, metrics, cache state and flush |
-| COMP | 18 | Tokenization, sampling, streaming, usage, preemption, shared prefixes and device work |
+| COMP | 17 | Tokenization, sampling, streaming, usage, preemption, shared prefixes and device work |
 | SUB | 2 | Replica balance and first-token latency under memory pressure |
-| E2E | 10 | Mixed and sustained traffic, cancellation, resource recovery, progress and metrics |
+| E2E | 9 | Mixed and sustained traffic, cancellation, resource recovery, progress and metrics |
 | FLT | 22 | Device errors, disruptive clients, node loss, process kills, slowdowns, pauses and restart |
 | SLO | 5 | Paired conversation, code, prefix and long-context measurements, with correctness gates |
 | OPS | 7 | Deployment, shutdown, overload, memory, prefix use and cluster cache views |

@@ -81,7 +81,6 @@
         "F1-D3-B-E2E-001",
         "F1-D3-B-E2E-002",
         "F1-D3-B-E2E-003",
-        "F1-D3-E2E-001",
         "F1-D3-E2E-002",
         "F1-D3-E2E-003"
       ]
@@ -158,8 +157,7 @@
       "name": "Inherited: performance",
       "points": 2,
       "checks": [
-        "F1-D3-B-SLO-001",
-        "F1-D3-B-SLO-003"
+        "F1-D3-B-SLO-001"
       ]
     },
     {

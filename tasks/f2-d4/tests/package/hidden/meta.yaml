@@ -97,7 +97,6 @@ traps:
   - REQ-F2-PRE-001#s1
   - REQ-F2-SLO-003#s1
   tests:
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
   - F2-D4-SLO-004
   - F2-D4-OPS-007
@@ -158,7 +157,6 @@ traps:
   - REQ-F2-PRE-001#s1
   - REQ-F2-PFX-001#s1
   tests:
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
 - id: F2-D4:T14c
   between:
@@ -242,9 +240,7 @@ traps:
   - REQ-F2-SEM-002#s1
   - REQ-F2-SEM-002#s2
   tests:
-  - F2-D4-COMP-012
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
 - id: F2-D3:T4
   between:
   - root/replica/kv/preempt
@@ -255,7 +251,6 @@ traps:
   reqs:
   - REQ-F2-RES-001#s1
   tests:
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-OPS-003
 - id: F2-D3:T12
@@ -285,8 +280,6 @@ traps:
   - REQ-F2-PRE-001#s1
   - REQ-F2-ERR-001#s1
   tests:
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-OPS-003
 - id: F2-D3:T8
@@ -301,19 +294,6 @@ traps:
   - REQ-F2-OPS-001#s2
   tests:
   - F2-D4-OPS-001
-- id: F2-D3:T6a
-  between:
-  - root/replica/kv/preempt
-  - root/router/ops
-  - device
-  kind: accounting convention
-  inherited: false
-  reqs:
-  - REQ-F2-USG-002#s1
-  - REQ-F2-USG-001#s2
-  tests:
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
 - id: F2-D3:T9
   between:
   - root/router/ops
@@ -433,7 +413,6 @@ traps:
   - F2-D4-COMP-002
   - F2-D4-E2E-001
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
 - id: F2-D2:T13b
   between:
   - root/replica/decode
@@ -722,9 +701,7 @@ calibration:
     F2-D4-SLO-001: 1
     F2-D4-OPS-001: 1
     F2-D4-OPS-002: 1
-    F2-D4-COMP-012: 1
     F2-D4-COMP-013: 1
-    F2-D4-E2E-004: 1
     F2-D4-E2E-005: 1
     F2-D4-E2E-006: 1
     F2-D4-E2E-007: 1

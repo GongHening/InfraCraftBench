@@ -6,7 +6,7 @@ Run `./icb grade --task F1-D4 --out NEW_DIR` from the repository root to grade t
 Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 The common image supplies the [F1 load generator](../../docs/grading.md#f1-load-generator).
 
-The verifier profile is `single-host-v4-paired`. Each of the 118 required checks earns its assigned points once. The 3 diagnostic checks have no weight.
+The verifier profile is `single-host-v4-paired-compact1`. Each of the 118 required checks earns its assigned points once. The 2 diagnostic checks have no weight.
 
 ## Task
 
@@ -62,7 +62,7 @@ After assembly, the files in the grading package meant for the grader side are t
 
 | Path | Contents | Read during grading |
 | --- | --- | --- |
-| `tests/tests.yaml` | The check plan, 121 checks. | Yes |
+| `tests/tests.yaml` | The check plan, 120 checks. | Yes |
 | `tests/params.json` | Variant values, thresholds and the placeholder of the hidden marker. | Yes |
 | `tests/kvp.json` | The protocol definition, identical in content to `environment/task/interfaces/kvp.json`. | Yes |
 | `tests/suites/` | 41 check modules. | Yes |
@@ -130,7 +130,7 @@ Without `CB_F1_D4_TOOLS` the adapter compiles the tools on the spot; without `CB
 
 The native grader first scans the submission statically. The hidden marker appearing in a file, a symbolic link pointing outside the submission, a special file such as a device file, a single file over 100 MB or a total over 2 GB all count as violations. After the scan passes, it copies the submission to `<out>/native/app` and runs `deploy.sh build` in the build container, with a time limit of 45 minutes. It then starts the five nodes and the deployer container, runs `deploy.sh up`, waits for `deploy.sh status` to report ready, and observes for 30 seconds that the service does not exit or restart and that the readiness endpoint keeps returning 200. Finally it runs the checks one by one in the order leaf, comp, sub, e2e, flt, slo, ops, pub.
 
-The 83 checks marked `reset: redeploy` in the check plan run after a redeployment. The grader tears down the previous set of containers, starts five separate nodes in parallel, then starts the deployer container and verifies 2 seconds of stable readiness. The other 38 checks can share a deployment; they use separate key prefixes or check only metrics and connections. When a check fails on a shared deployment, the next check gets a new one.
+The 82 checks marked `reset: redeploy` in the check plan run after a redeployment. The grader tears down the previous set of containers, starts five separate nodes in parallel, then starts the deployer container and verifies 2 seconds of stable readiness. The other 38 checks can share a deployment; they use separate key prefixes or check only metrics and connections. When a check fails on a shared deployment, the next check gets a new one.
 
 If the first deployment does not pass the readiness threshold, `F1-D4-B-OPS-001` is judged FAIL, and the other checks run as usual after deploying for themselves. If a check's own deployment fails, only that check is FAIL. After 5 consecutive failed deployments nothing is deployed any more and the remaining checks are recorded as FAIL, because one failed deployment can take more than 10 minutes of waiting. If the static scan rejects the submission or the build fails, there is no service to test and all checks are recorded as FAIL.
 
@@ -161,7 +161,7 @@ Each deployment creates five new node containers and one new deployer container.
 
 ### Checks
 
-The check plan is `tests/package/tests/tests.yaml`, with 121 checks, 118 of them required. The diagnostic checks are `F1-D4-PUB-001`, `F1-D4-FLT-010` and `F1-D4-B-FLT-010`. By the `suite` field there are 23 leaf, 32 comp, 11 sub, 5 e2e, 33 flt, 5 slo, 11 ops and 1 pub checks.
+The check plan is `tests/package/tests/tests.yaml`, with 120 checks, 118 of them required. The diagnostic checks are `F1-D4-FLT-010` and `F1-D4-B-FLT-010`. By the `suite` field there are 23 leaf, 32 comp, 11 sub, 5 e2e, 33 flt, 5 slo, and 11 ops checks.
 
 The durations of the workloads are set by the values in `tests/package/tests/params.json` whose names start with `fast_`:
 
@@ -176,9 +176,9 @@ The durations of the workloads are set by the values in `tests/package/tests/par
 
 The disk-limit check `F1-D4-OPS-010` first accumulates a large number of acknowledged overwrites on one key, then runs the load phase of WL-F1-A and 30 seconds of traffic. The recovery-time check `F1-D4-B-OPS-004` uses 1 GiB of data. The membership-change and catch-up scenarios preload 100,000 keys and warm up for 5 seconds; in the catch-up scenario the node is offline for 45 seconds, and disk use is sampled every 5 seconds. The fault histories in `d4_faults.py` last 43 or 60 seconds, with another 5 seconds recorded after recovery, and check the actual requests, the successful writes and linearizability. `REQ-F1-SLO-002` is a SHOULD: after measuring WL-F1-A, `F1-D4-B-SLO-001` runs WL-F1-E on the same keys, and the verdict is recorded separately in this check's `requirement_results` without changing its PASS or FAIL.
 
-The `entry` field of each check is "module:function", and the assembled modules are in `<out>/package/tests/suites/`. The 121 checks come from:
+The `entry` field of each check is "module:function", and the assembled modules are in `<out>/package/tests/suites/`. The 120 checks come from:
 
-- 89 checks are inherited from F1-D3. They have an `inherit` field, and `F1-D3-` in their IDs is replaced by `F1-D4-`. They were written for a single node, so they carry `rebind: leader`: "the server" in a check means the current leader, and it is determined again when the leader changes. The two checks with `volumes: members` apply volume faults to every member rather than only to the leader. Three of the checks have their entry in this task's `contract.py`, which runs the inherited check first and then adds this task's part. `F1-D4-B-SLO-001` adds REQ-F1-SLO-002. `F1-D4-B-FLT-004` adds the stopped reader of REQ-F1-RES-003 on the leader: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB that write the same key, and the bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame (2 MiB); the amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel, and the PUTs that have taken effect are derived from the version number of that key; the client then resumes reading, every GET must be answered correctly, and a PUT may return only OK, TIMEOUT, UNAVAILABLE or NOT_LEADER. `F1-D4-B-OPS-001` verifies that nothing listens on the reserved ports 7071 and 9464 on any node, that the 7 reserved environment variables in every process of the service match those given by the node agent, that the dependency manifests (`go.mod`, `Cargo.lock`, `pom.xml`, `build.gradle`, `requirements.txt`) contain no component the task statement forbids, that `selftest.sh` exists and is not empty, and that `STATUS.yaml` conforms to the schema.
+- 88 checks use single-node designs. Their `inherit` fields identify 87 checks from F1-D3 and the idle-connection test from F1-D2. They were written for a single node, so they carry `rebind: leader`: "the server" in a check means the current leader, and it is determined again when the leader changes. The two checks with `volumes: members` apply volume faults to every member rather than only to the leader. Three of the checks have their entry in this task's `contract.py`, which runs the inherited check first and then adds this task's part. `F1-D4-B-SLO-001` adds REQ-F1-SLO-002. `F1-D4-B-FLT-004` adds the stopped reader of REQ-F1-RES-003 on the leader: one connection requests 64 MiB of data without reading it, then sends 48 PUTs of 1 MiB that write the same key, and the bytes the service has read in but not yet processed must not exceed 16 MiB plus one frame (2 MiB); the amount read in is the bytes the client has sent, minus the bytes unacknowledged at the client and the bytes unread in the node's kernel, and the PUTs that have taken effect are derived from the version number of that key; the client then resumes reading, every GET must be answered correctly, and a PUT may return only OK, TIMEOUT, UNAVAILABLE or NOT_LEADER. `F1-D4-B-OPS-001` verifies that nothing listens on the reserved ports 7071 and 9464 on any node, that the 7 reserved environment variables in every process of the service match those given by the node agent, that the dependency manifests (`go.mod`, `Cargo.lock`, `pom.xml`, `build.gradle`, `requirements.txt`) contain no component the task statement forbids, that `selftest.sh` exists and is not empty, and that `STATUS.yaml` conforms to the schema.
 - 23 checks were written for this task, in the modules `d4_sub.py`, `d4_e2e.py`, `d4_faults.py`, `d4_ops.py`, `d4_slo.py` and `_d4_sessions.py`.
 - 5 checks are in `d4_transitions.py` (`F1-D4-FLT-033` to `035`, `F1-D4-SUB-008`, `F1-D4-OPS-010`).
 - 4 checks have IDs of the form `F1-D4-RULE-<requirement>-S<sentence>`, each for one sentence of a requirement: one uses `disk_full_after_change` in `crash.py`, and three are in `cb_f1_additions.py`.
@@ -187,7 +187,7 @@ Some other fields in the plan point to content defined elsewhere. `reqs` looks l
 
 ### Seeds and repetitions
 
-Each check runs once, per its `seeds: 1`, with the same seed algorithm as F1-D2. `profile.json` pins 118 distinct seeds and 121 cases (`<check-id>#1`). The adapter uses `native/cases.jsonl` to match the cases with the seeds actually observed. The supervisor also verifies the coverage of cases and seeds.
+Each check runs once, per its `seeds: 1`, with the same seed algorithm as F1-D2. `profile.json` pins 117 distinct seeds and 120 cases (`<check-id>#1`). The adapter uses `native/cases.jsonl` to match the cases with the seeds actually observed. The supervisor also verifies the coverage of cases and seeds.
 
 `statistical` checks measure the machine's baseline speed (single-core SHA-256 throughput, memory copy, fdatasync latency, loopback round-trip time) before and after every run. A difference of more than 10% is only recorded and does not affect the verdict.
 
@@ -199,7 +199,7 @@ When one of the grader's own actions fails (the node agent or the fault-injectin
 
 A test that did not pass never scores, whether because of a failed build, a timeout or a missing observation; the other tests score as usual. If the host does not meet the requirements, grading does not start and no score is produced.
 
-`normalize.py` writes one row for each of the profile's 121 checks:
+`normalize.py` writes one row for each of the profile's 120 checks:
 
 | Native ledger | Status in `result.json` |
 | --- | --- |
@@ -208,7 +208,7 @@ A test that did not pass never scores, whether because of a failed build, a time
 | FAIL; BLOCKED (the static scan rejected the submission or the build failed) | FAIL |
 | INCONCLUSIVE, infrastructure error, error of the grader itself, no ledger entry | INCONCLUSIVE |
 
-The status of a check depends only on its own ledger entry. When all 118 required checks are PASS, the overall `status` is PASS and the exit code is 0. When any required check is FAIL, it is FAIL with exit code 1. When none is FAIL but some required check has no verdict, it is INCONCLUSIVE with exit code 2. The three diagnostic checks and the outcome of the cleanup do not affect the overall status; the outcome of the cleanup is recorded only in `cleanup.json`.
+The status of a check depends only on its own ledger entry. When all 118 required checks are PASS, the overall `status` is PASS and the exit code is 0. When any required check is FAIL, it is FAIL with exit code 1. When none is FAIL but some required check has no verdict, it is INCONCLUSIVE with exit code 2. The two diagnostic checks and the outcome of the cleanup do not affect the overall status; the outcome of the cleanup is recorded only in `cleanup.json`.
 
 The evidence files are `bootstrap.log` (the adapter's own output), `topology.json`, `containers.jsonl`, `cleanup.json`, `evaluator.sha256`, `materialized-package.sha256` and `tools.sha256`, plus `result.json`, `tests.json`, `grader.log`, `build.json`, `build.log` and `cases.jsonl` under `native/`. The raw records of each run are in `native/tests/<check-id>/run-<n>/`, and the inventory and logs of each deployment are in `native/nodes/deploy-<number>/`.
 

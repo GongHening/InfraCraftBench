@@ -294,14 +294,14 @@ class SeedTests(unittest.TestCase):
     def test_other_native_statuses_stay_with_their_check(self):
         rows = self.run_plan(lambda ctx: None)
         by_id = {row["id"]: row for row in rows}
-        by_id["F1-D4-PUB-001"]["status"] = results.ERROR_INFRA  # a diagnostic
+        by_id["F1-D4-FLT-010"]["status"] = results.ERROR_INFRA  # a diagnostic
         self.assertEqual(self.normalize(rows)[0]["status"], "PASS")
         by_id["F1-D4-SUB-001"]["status"] = results.ERROR_INFRA
         by_id["F1-D4-SUB-002"]["status"] = results.BLOCKED
         result, statuses = self.normalize([row for row in rows if row["id"] != "F1-D4-SUB-003"])
         self.assertEqual((result["status"], result["complete"]), ("FAIL", False))
         self.assertEqual({name: status for name, status in statuses.items() if status != "PASS"},
-                         {"F1-D4-PUB-001": "INCONCLUSIVE", "F1-D4-SUB-001": "INCONCLUSIVE",
+                         {"F1-D4-FLT-010": "INCONCLUSIVE", "F1-D4-SUB-001": "INCONCLUSIVE",
                           "F1-D4-SUB-002": "FAIL", "F1-D4-SUB-003": "INCONCLUSIVE"})
 
     def test_no_native_result_still_gives_every_check_a_row(self):

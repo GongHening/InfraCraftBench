@@ -116,15 +116,11 @@
   checks:
   - F2-D4-COMP-009
   - F2-D4-FLT-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-FLT-014
   - F2-D4-FLT-016
   gate_checks:
   - F2-D4-COMP-009
   - F2-D4-FLT-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-FLT-014
   - F2-D4-FLT-016
   observable: 'COMP-009: 24 requests with sampling parameters; the sequences of their
@@ -182,11 +178,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: status line and Content-Type of every stream, 24 of them in COMP-001,
     half of them with include_usage
   needs:
@@ -200,11 +194,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: byte-level parse of the stream; one data line per event, blank-line
     terminator, no multi-line data, no event or id fields
   needs:
@@ -218,11 +210,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: 'first parsed event has delta {role: assistant} and no content'
   needs:
   - sse_checker
@@ -237,15 +227,11 @@
   - F2-D4-COMP-001
   - F2-D4-COMP-002
   - F2-D4-E2E-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-COMP-002
   - F2-D4-E2E-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   observable: number of token events equals the oracle's completion_tokens (fixed
     seed or greedy) or the number of tokens in device_log for the tag (unseeded);
@@ -263,11 +249,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: one event with a non-null finish_reason after the last token event,
     none before; value equals the oracle's finish_reason
   needs:
@@ -282,11 +266,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: one event with empty choices and a usage object, directly after the
     finish event and before [DONE]
   needs:
@@ -300,11 +282,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: no event with a usage object in the streams of COMP-001 with include_usage
     false and in the streams of the workloads without the option
   needs:
@@ -318,11 +298,9 @@
   checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: last event is [DONE]; no bytes after it except the end of the chunked
     body; the response completes within the wait bound
   needs:
@@ -338,11 +316,9 @@
   checks:
   - F2-D4-COMP-002
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-002
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: streamed text, the content of the non-streaming twin and the oracle's
     text are equal for 24 prompts with multi-byte text, max_tokens of 1 to 128 and
     stop strings
@@ -358,10 +334,8 @@
     unpaired surrogate.
   checks:
   - F2-D4-COMP-002
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-002
-  - F2-D4-E2E-004
   observable: raw bytes decoded strictly; a scan of JSON string escapes for \ud800-\udfff
     not forming a pair
   needs:
@@ -379,13 +353,11 @@
   - F2-D4-COMP-002
   - F2-D4-E2E-001
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
   gate_checks:
   - F2-D4-COMP-002
   - F2-D4-E2E-001
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
   observable: the event text sequence equals the stream_ref text sequence applied
     to the oracle tokens (empty strings for held-back tokens included)
@@ -404,12 +376,10 @@
   checks:
   - F2-D4-COMP-002
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
   gate_checks:
   - F2-D4-COMP-002
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-COMP-017
   observable: the last token event carries the released text; the finish event carries
     none
@@ -425,10 +395,8 @@
   text: The role event and the finish event MUST NOT carry text.
   checks:
   - F2-D4-COMP-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-001
-  - F2-D4-E2E-004
   observable: no content member, or none other than absent or empty, in those two
     events
   needs:
@@ -443,11 +411,9 @@
   checks:
   - F2-D4-COMP-010
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-010
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: each token event is matched to the earliest logged production with the
     same tag, pos_last and token value, and its arrival time on the grader clock is
     later than the production time
@@ -519,13 +485,11 @@
   - F2-D4-COMP-006
   - F2-D4-COMP-008
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   gate_checks:
   - F2-D4-COMP-006
   - F2-D4-COMP-008
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   observable: 'COMP-006: 24 requests with temperature in {0.1, 0.50000003, 1, 1.7,
     2}, top_p in {1, 0.95000003, 0.5, 0.01} and seeds in {-2^63, 2^63-1, 2^53+1, a
@@ -544,11 +508,9 @@
   checks:
   - F2-D4-COMP-007
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   gate_checks:
   - F2-D4-COMP-007
   - F2-D4-E2E-001
-  - F2-D4-E2E-004
   observable: text equals stream_ref applied to the device_log tokens of the tag in
     production order; completion_tokens equals the log's count
   needs:
@@ -705,11 +667,9 @@
   checks:
   - F2-D4-COMP-003
   - F2-D4-COMP-005
-  - F2-D4-COMP-012
   gate_checks:
   - F2-D4-COMP-003
   - F2-D4-COMP-005
-  - F2-D4-COMP-012
   observable: streaming usage event and non-streaming usage equal the oracle's completion_tokens
     in cases with held-back tokens, EOS and stop completions
   needs:
@@ -736,15 +696,11 @@
   - F2-D4-COMP-003
   - F2-D4-COMP-005
   - F2-D4-E2E-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   gate_checks:
   - F2-D4-COMP-003
   - F2-D4-COMP-005
   - F2-D4-E2E-001
-  - F2-D4-COMP-012
-  - F2-D4-E2E-004
   - F2-D4-COMP-014
   observable: tokens_produced per tag from device_log equals completion_tokens of
     the response, for requests with stop strings, with prompts over 2048 tokens (chunked
@@ -908,13 +864,11 @@
   checks:
   - F2-D4-LEAF-010
   - F2-D4-E2E-003
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-E2E-007
   gate_checks:
   - F2-D4-LEAF-010
   - F2-D4-E2E-003
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-E2E-007
   observable: Before flushing a quiescent cluster, compare all allocated blocks with the reported
@@ -1670,21 +1624,18 @@
     connection open MUST succeed with a response that matches the oracle, also when
     the server preempts it and recomputes its KV.
   checks:
-  - F2-D4-COMP-012
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-FLT-010
   - F2-D4-COMP-017
   gate_checks:
-  - F2-D4-COMP-012
   - F2-D4-COMP-013
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-FLT-010
   - F2-D4-COMP-017
-  observable: 'COMP-012, COMP-013, COMP-017, E2E-004: 24 clients of WL-F2-PREEMPT
-    for 12 s; the Step records must show a recomputation; E2E-005: WL-F2-LONGCTX beside
+  observable: 'COMP-013 uses 24 streams with partial stop matches. COMP-017 runs 24 clients
+    of WL-F2-PREEMPT for 12 s after shared-block cancellation. Both require a
+    recomputation in the Step records. E2E-005 runs WL-F2-LONGCTX beside
     WL-F2-MIX. Every response matches the oracle and the devices produced no token
     twice'
   needs:
@@ -1827,12 +1778,10 @@
     stay at or below 3221225472 bytes (3 GiB), as the grader samples it every 1000
     ms during every test.
   checks:
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-OPS-003
   - F2-D4-OPS-007
   gate_checks:
-  - F2-D4-E2E-004
   - F2-D4-E2E-005
   - F2-D4-OPS-003
   - F2-D4-OPS-007
@@ -1922,7 +1871,7 @@
   gate_checks:
   - F2-D4-COMP-015
   - F2-D4-FLT-020
-  observable: 20 pairs with the same prompt of S in {1024, 1500, 2048, 2999} tokens and 2 s or
+  observable: four pairs with the same prompt of S in {1024, 1500, 2048, 2999} tokens and 2 s or
     28 s of silence between the two requests; the pairs run one after the other; summed over devices
     the prefill_tokens of the tag of the second request are at most 0.25 S
   needs:

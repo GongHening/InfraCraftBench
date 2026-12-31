@@ -599,12 +599,22 @@ class Rules(Judged):
     def test_flushes_during_the_load_and_directly_after_it(self):
         order, flushed = [], threading.Event()
         ctx = fake(flush=flushed.set, empty=lambda flush=True: order.append("flush" if flush else "look"), sleep=lambda s: None,
-                   chat=lambda body, verify: order.append("answer"), verify=lambda response: order.append("compare"))
-        with mock.patch.object(inference, "closed", lambda *args: self.assertTrue(flushed.wait(10))), \
-                mock.patch.object(inference, "Workloads") as workload:
+                   chat=lambda body, verify=True: order.append(body if verify else "answer"),
+                   verify=lambda response: order.append("compare"))
+        probes = ["utf8", "stop", "seed"]
+        def load(_ctx, mix, clients, seconds):
+            self.assertEqual(order, probes)
+            self.assertEqual((mix, clients, seconds), ("MIX", 32, 60))
+            self.assertTrue(flushed.wait(10))
+
+        with (mock.patch.object(inference, "utf8_holdback_case", return_value=("utf8", None)),
+              mock.patch.object(inference, "cross_token_stop_case", return_value="stop"),
+              mock.patch.object(inference, "high_seed_case", return_value="seed"),
+              mock.patch.object(inference, "closed", load),
+              mock.patch.object(inference, "Workloads") as workload):
             workload.return_value.sample.return_value = ({}, "bench", [])
             inference.flush_under_load(ctx)
-        self.assertEqual(order, ["answer"] * 32 + ["flush"] + ["compare"] * 32 + ["look"])
+        self.assertEqual(order, probes + ["answer"] * 32 + ["flush"] + ["compare"] * 32 + ["look"])
 
     def test_metrics_exist_before_the_first_request(self):
         plain = "".join(f"# TYPE {name} {kind}\n{sample} 0\n" for name, kind, sample in (

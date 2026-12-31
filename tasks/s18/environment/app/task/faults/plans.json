@@ -1,7 +1,7 @@
 {
   "format": "s18-public-plan-v2",
-  "profile": "single-host-v2.3",
-  "seeds": "three evaluator-chosen seeds per run; public development seeds for local use are 1, 2 and 3",
+  "profile": "single-host-v2.3-compact1",
+  "seeds": "two evaluator-chosen seeds per run. Public development seeds for local use are 1, 2 and 3",
   "notes": "Synthetic evaluation plan. Seed-dependent values are given as formulas of the evaluator seed. Faults are external, one-shot and unannounced. A fault with \"optional\": true is armed but occurs only if the platform makes the request it waits for. Step numbers are zero-based. For each seed the cases run one after another on one deployment.",
   "cases": [
     {

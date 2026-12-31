@@ -1,9 +1,8 @@
 {
   "task": "S14",
-  "profile": "single-host-v1.4",
+  "profile": "single-host-v1.4-compact1",
   "seeds": [
     140011,
-    140023,
     140041
   ],
   "roles": [

@@ -138,7 +138,8 @@ class PerformanceTests(unittest.TestCase):
                 row[name] = i + 1
         reduced = driver.performance_metrics(results)
         self.assertEqual(set(reduced), set(driver.PERFORMANCE))
-        self.assertEqual(reduced["deploy_seconds"], 3)
+        self.assertEqual(driver.PROFILE["seeds"], [140011, 140041])
+        self.assertEqual(reduced["deploy_seconds"], 2)
         rows = results["S14-DEP-001"]
         for value in (None, True, float("nan"), float("inf"), -1):
             rows[0]["deploy_seconds"] = value

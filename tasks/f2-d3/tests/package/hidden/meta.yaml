@@ -29,7 +29,6 @@ traps:
   - F2-D3-E2E-005
   - F2-D3-FLT-008
   - F2-D3-FLT-009
-  - F2-D3-FLT-010
   - F2-D3-FLT-011
 - id: F2-D3:T14b
   between:
@@ -184,16 +183,6 @@ traps:
   - REQ-F2-API-003#s2
   tests:
   - F2-D3-LEAF-005
-- id: F2-D3:T14d
-  between:
-  - root/engine/cancel
-  - root/engine/sched
-  kind: cancellation and cleanup
-  inherited: false
-  reqs:
-  - REQ-F2-CAN-002#s1
-  tests:
-  - F2-D3-FLT-010
 - id: F2-D2:T6a
   between:
   - root/api/ops

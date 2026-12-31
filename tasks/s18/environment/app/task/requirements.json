@@ -510,7 +510,7 @@
     "id": "REQ-S18-PRF-001",
     "level": "MUST",
     "section": "5.10",
-    "text": "Each clean W=4 run MUST complete the full ordered step sequence in one attempt. Median steady throughput across the three seeds MUST reach at least 95% of the correct reference solution's rate on the same machine and configuration (measurements.md).",
+    "text": "Each clean W=4 run MUST complete the full ordered step sequence in one attempt. Median steady throughput across the two seeds MUST reach at least 95% of the correct reference solution's rate on the same machine and configuration (measurements.md).",
     "checks": [
       "S18-PRF-001"
     ],

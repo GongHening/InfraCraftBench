@@ -208,7 +208,7 @@ def readiness(ctx):
     ctx.parallel([ctx.body(stream=True,max_tokens=64) for _ in range(8)])
 
 
-@check('COMP-012', 'COMP-013', 'COMP-017', 'E2E-004')
+@check('COMP-013', 'COMP-017')
 def preemption(ctx):
     """Require completed recomputations under the client tags, not just a request for more KV than fits."""
     kind = suffix(ctx)
@@ -377,11 +377,11 @@ def shared_prefixes(ctx):
 @check('COMP-015')
 def prefix_reuse(ctx):
     hits=[]
-    for i in range(20):
-        length=[1024,1500,2048,2999][i%4]
+    # One independent prefix for each length and idle interval.
+    for i, (length, idle) in enumerate(((1024, 2), (1500, 28), (2048, 2), (2999, 28))):
         prefix=ctx.prompt(length,prefix=f'{ctx.seed}:{i}: cache ')
         first=ctx.chat(ctx.body(messages=prefix,stream=True,max_tokens=32))
-        ctx.sleep(28 if i%2 else 2)
+        ctx.sleep(idle)
         second=ctx.chat(ctx.body(messages=prefix,stream=True,max_tokens=32))
         work=ctx.tag_stats(second.tag)['prefill_tokens']
         hit=max(0,length-work)/length

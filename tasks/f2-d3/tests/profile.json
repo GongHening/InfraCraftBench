@@ -1,6 +1,6 @@
 {
   "task": "F2-D3",
-  "profile": "single-host-v4-paired",
+  "profile": "single-host-v4-paired-compact1",
   "roles": [
     "n1",
     "device",
@@ -197,10 +197,6 @@
       "gate": true
     },
     {
-      "id": "F2-D3-FLT-010",
-      "gate": true
-    },
-    {
       "id": "F2-D3-FLT-011",
       "gate": true
     },
@@ -305,7 +301,6 @@
       "F2-D3-E2E-012/run-1",
       "F2-D3-FLT-008/run-1",
       "F2-D3-FLT-009/run-1",
-      "F2-D3-FLT-010/run-1",
       "F2-D3-FLT-011/run-1",
       "F2-D3-FLT-012/run-1",
       "F2-D3-FLT-013/run-1",

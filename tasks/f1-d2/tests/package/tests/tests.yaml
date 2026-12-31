@@ -613,24 +613,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 120
-- id: F1-D2-PUB-001
-  entry: d2_checks:public_tests
-  suite: pub
-  reqs:
-  - REQ-F1-API-002#s1
-  - REQ-F1-SEM-002#s1
-  - REQ-F1-SEM-001#s1
-  - REQ-F1-OBS-001#s1
-  - REQ-F1-SLO-002#s1
-  layer: 1
-  rdt_node: root
-  traps: []
-  method: binary
-  gate: false
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 600
 - id: F1-D2-B-LEAF-001
   entry: b2_leaf:negotiation
   suite: leaf

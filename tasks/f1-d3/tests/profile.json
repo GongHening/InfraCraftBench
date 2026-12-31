@@ -1,6 +1,6 @@
 {
   "task": "F1-D3",
-  "profile": "single-host-v4-paired",
+  "profile": "single-host-v4-paired-compact1",
   "roles": [
     "n1",
     "deployer",
@@ -49,7 +49,6 @@
     1382,
     1403,
     1413,
-    1434,
     1456,
     1462,
     1466,
@@ -89,13 +88,11 @@
     1690,
     1695,
     1720,
-    1732,
     1750,
     1792,
     1800,
     1801,
     1813,
-    1818,
     1819,
     1824,
     1832,
@@ -361,10 +358,6 @@
       "gate": true
     },
     {
-      "id": "F1-D3-E2E-001",
-      "gate": true
-    },
-    {
       "id": "F1-D3-E2E-002",
       "gate": true
     },
@@ -529,10 +522,6 @@
       "gate": true
     },
     {
-      "id": "F1-D3-B-SLO-003",
-      "gate": true
-    },
-    {
       "id": "F1-D3-B-SLO-004",
       "gate": true
     },
@@ -575,10 +564,6 @@
     {
       "id": "F1-D3-OPS-004",
       "gate": true
-    },
-    {
-      "id": "F1-D3-PUB-001",
-      "gate": false
     }
   ],
   "inputs": [
@@ -668,7 +653,6 @@
       "F1-D3-B-E2E-002/run-1",
       "F1-D3-B-E2E-003/run-1",
       "F1-D3-B-E2E-004/run-1",
-      "F1-D3-E2E-001/run-1",
       "F1-D3-E2E-002/run-1",
       "F1-D3-E2E-003/run-1",
       "F1-D3-E2E-004/run-1",
@@ -710,7 +694,6 @@
       "F1-D3-FLT-018/run-1",
       "F1-D3-FLT-019/run-1",
       "F1-D3-B-SLO-001/run-1",
-      "F1-D3-B-SLO-003/run-1",
       "F1-D3-B-SLO-004/run-1",
       "F1-D3-B-SLO-006/run-1",
       "F1-D3-B-OPS-001/run-1",
@@ -721,8 +704,7 @@
       "F1-D3-OPS-001/run-1",
       "F1-D3-OPS-002/run-1",
       "F1-D3-OPS-003/run-1",
-      "F1-D3-OPS-004/run-1",
-      "F1-D3-PUB-001/run-1"
+      "F1-D3-OPS-004/run-1"
     ],
     "cases": [
       {

@@ -68,10 +68,8 @@
     required field is present with the specified type and value.
   checks:
   - F2-D2-LEAF-004
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-LEAF-004
-  - F2-D2-E2E-001
   observable: 'five sampled requests with int64 boundary seeds: status, Content-Type,
     required fields with types, literals (object chat.completion, model id), exactly
     one choice, message and usage with exactly their members, text and usage equal
@@ -183,10 +181,8 @@
     the response MUST have HTTP status 200 and Content-Type text/event-stream.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: status line and Content-Type of every stream
   needs:
   - sse_checker
@@ -198,10 +194,8 @@
     either one JSON object or the literal [DONE], as interfaces/openai-subset.md specifies.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: byte-level parse of the stream; every line that is read is one data
     line ending in LF followed by an empty line; no comment, event or id lines, no
     CR LF
@@ -215,10 +209,8 @@
   text: The first event of the stream MUST be a role event.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: first parsed event has delta role assistant and a content that is absent
     or empty
   needs:
@@ -233,11 +225,9 @@
   checks:
   - F2-D2-COMP-001
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   observable: number and texts of the token events equal those that the stream algorithm
     gives for the oracle's tokens (fixed seed or greedy) or for the device's tokens
     of the tag (unseeded); device positions have no gap and no repetition
@@ -254,10 +244,8 @@
     the finish_reason.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: one event with a non-null finish_reason after the last token event,
     none before; value equals the oracle's finish_reason
   needs:
@@ -271,10 +259,8 @@
     by exactly one usage event.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: one event with empty choices and a usage object, directly after the
     finish event and before [DONE]
   needs:
@@ -287,13 +273,10 @@
     NOT contain a usage event.
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: no event with empty choices in streams requested with include_usage
-    false or null, with an empty or null stream_options, or without it (COMP-001,
-    E2E-001)
+    false or null, with an empty or null stream_options, or without it (COMP-001)
   needs:
   - sse_checker
   notes: non-empty premise is the same stream's other checks (events exist).
@@ -304,10 +287,8 @@
     after which the server ends the response.'
   checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-001
-  - F2-D2-E2E-001
   observable: last event is [DONE] and no earlier event is
   needs:
   - sse_checker
@@ -322,10 +303,8 @@
     which is the oracle's text.
   checks:
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   observable: streamed text and oracle text are equal for prompts in several scripts
     and for a max_tokens that cuts inside a character; the non-streaming responses
     of WL-F2-MIX are compared with the same oracle
@@ -359,10 +338,8 @@
     string.
   checks:
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-002
-  - F2-D2-E2E-001
   observable: the event text sequence equals the stream_ref text sequence applied
     to the oracle tokens (empty strings for held-back tokens included)
   needs:
@@ -411,10 +388,8 @@
     against the device's log of produced tokens (interfaces/simaccel.md Section 6.3).
   checks:
   - F2-D2-COMP-010
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-010
-  - F2-D2-E2E-001
   observable: each token event is matched to the earliest logged production with the
     same tag, pos_last and token value, and its arrival time on the grader clock is
     later than the production time
@@ -470,17 +445,16 @@
   checks:
   - F2-D2-COMP-006
   - F2-D2-COMP-008
-  - F2-D2-E2E-001
   - F2-D2-E2E-003
   gate_checks:
   - F2-D2-COMP-006
   - F2-D2-COMP-008
-  - F2-D2-E2E-001
   - F2-D2-E2E-003
   observable: 'COMP-006: 24 streams over temperature {0.1, 0.50000003, 1, 1.7, 2},
     top_p {1, 0.95000003, 0.5, 0.01}, seeds {-2^63, 2^63-1, 2^53+1, run seed}; COMP-008:
     one to five messages in mixed roles; four of the 24 streams carry no temperature;
-    E2E-003: WL-F2-MIX with 32 clients while the server is flushed every 2 s; compared
+    E2E-003: verify UTF-8 holdback, a stop spanning tokens and a large seed, then run
+    WL-F2-MIX with 32 clients while the server is flushed every 2 s. Compare responses
     with the oracle'
   needs:
   - oracle
@@ -494,11 +468,9 @@
     Section 6.2 produces from the tokens that the device sampled for the request.
   checks:
   - F2-D2-COMP-007
-  - F2-D2-E2E-001
   - F2-D2-FLT-022
   gate_checks:
   - F2-D2-COMP-007
-  - F2-D2-E2E-001
   - F2-D2-FLT-022
   observable: text equals the stream algorithm applied to the device's tokens of the
     tag; COMP-007 also requires that 24 unseeded streams do not all give the same
@@ -516,10 +488,8 @@
     also when the stop string spans two or more tokens.
   checks:
   - F2-D2-COMP-003
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-003
-  - F2-D2-E2E-001
   observable: stop strings taken from the oracle's expected text, up to four at a
     time, one completing across two tokens and one completing at the max_tokens-th
     token; finish_reason, texts and device token count equal the oracle's
@@ -537,10 +507,8 @@
     that stop string nor any text that follows it.
   checks:
   - F2-D2-COMP-003
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-003
-  - F2-D2-E2E-001
   observable: returned text equals the oracle text cut at the earliest start among
     stop strings present at completion time; one case has two stop strings that complete
     at the same token, with the one that starts later listed first
@@ -590,11 +558,9 @@
   checks:
   - F2-D2-COMP-007
   - F2-D2-COMP-010
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-007
   - F2-D2-COMP-010
-  - F2-D2-E2E-001
   observable: COMP-010 sends 24 streams one at a time over six repeating prompts;
     every token of each response is matched to a production under its own tag that
     is later than the request
@@ -680,11 +646,9 @@
   checks:
   - F2-D2-COMP-003
   - F2-D2-COMP-005
-  - F2-D2-E2E-001
   gate_checks:
   - F2-D2-COMP-003
   - F2-D2-COMP-005
-  - F2-D2-E2E-001
   observable: number of device tokens under the tag equals completion_tokens for every
     request that is compared with the oracle, stop strings and mixed workload included
   needs:

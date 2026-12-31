@@ -50,8 +50,8 @@ reference solution instead, on the same host and under the same load.
 4. **Verdict.** All applicable metrics of a check must pass. The write load of F1-D5 is the exception: it is measured in three windows,
    and throughput and latency must pass together in at least two of them. Several metrics on one check do not multiply its weight.
 
-The metrics of a task, their direction and the check that owns them are in `tests/performance.json`. There are 434 metrics on
-199 checks. F1 and F2 have 47 metrics on 21 checks. S and X have 387 metrics on 178 checks.
+The metrics of a task, their direction and the check that owns them are in `tests/performance.json`. There are 432 metrics on
+198 checks. F1 and F2 have 45 metrics on 20 checks. S and X have 387 metrics on 178 checks.
 
 Special cases:
 
@@ -118,13 +118,13 @@ take part in the same-host comparison.
 
 | Task | Cases | Required checks | Diagnostic checks | Comparable checks |
 | --- | ---: | ---: | ---: | ---: |
-| [F1-D2](../tasks/f1-d2/tests/profile.json) | 77 | 76 | 1 | 2 |
-| [F1-D3](../tasks/f1-d3/tests/profile.json) | 115 | 112 | 3 | 4 |
-| [F1-D4](../tasks/f1-d4/tests/profile.json) | 121 | 118 | 3 | 5 |
+| [F1-D2](../tasks/f1-d2/tests/profile.json) | 76 | 76 | 0 | 2 |
+| [F1-D3](../tasks/f1-d3/tests/profile.json) | 112 | 110 | 2 | 3 |
+| [F1-D4](../tasks/f1-d4/tests/profile.json) | 120 | 118 | 2 | 5 |
 | [F1-D5](../tasks/f1-d5/tests/profile.json) | 61 | 26 | 2 | 1 |
-| [F2-D2](../tasks/f2-d2/tests/profile.json) | 36 | 35 | 1 | 1 |
-| [F2-D3](../tasks/f2-d3/tests/profile.json) | 54 | 53 | 1 | 3 |
-| [F2-D4](../tasks/f2-d4/tests/profile.json) | 77 | 76 | 1 | 5 |
+| [F2-D2](../tasks/f2-d2/tests/profile.json) | 35 | 34 | 1 | 1 |
+| [F2-D3](../tasks/f2-d3/tests/profile.json) | 53 | 52 | 1 | 3 |
+| [F2-D4](../tasks/f2-d4/tests/profile.json) | 75 | 74 | 1 | 5 |
 | [F3-D2](../tasks/f3-d2/tests/profile.json) | 8 | 17 | 0 | 0 |
 | [F3-D3](../tasks/f3-d3/tests/profile.json) | 14 | 24 | 0 | 0 |
 | [S1](../tasks/s1/tests/profile.json) | 18 | 16 | 2 | 9 |
@@ -137,14 +137,14 @@ take part in the same-host comparison.
 | [S12](../tasks/s12/tests/profile.json) | 10383 | 38 | 1 | 18 |
 | [S13](../tasks/s13/tests/profile.json) | 6 | 31 | 3 | 7 |
 | [S14](../tasks/s14/tests/profile.json) | 60 | 35 | 2 | 5 |
-| [S18](../tasks/s18/tests/profile.json) | 55 | 40 | 3 | 9 |
+| [S18](../tasks/s18/tests/profile.json) | 41 | 40 | 3 | 9 |
 | [S19](../tasks/s19/tests/profile.json) | 156 | 38 | 3 | 16 |
 | [S20](../tasks/s20/tests/profile.json) | 14 | 37 | 3 | 11 |
 | [X2](../tasks/x2/tests/profile.json) | 59 | 57 | 2 | 11 |
 | [X3](../tasks/x3/tests/profile.json) | 4 | 38 | 3 | 11 |
 | [X5](../tasks/x5/tests/profile.json) | 6 | 57 | 4 | 18 |
 
-In total there are 1,108 required and 48 diagnostic checks.
+In total there are 1,102 required and 45 diagnostic checks.
 
 ## Versions
 

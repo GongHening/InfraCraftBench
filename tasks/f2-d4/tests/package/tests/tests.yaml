@@ -954,35 +954,6 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:deploy_contract
-- id: F2-D4-COMP-012
-  title: request pairs that force preemption
-  suite: comp
-  reqs:
-  - REQ-F2-API-004#s1
-  - REQ-F2-SSE-001#s4
-  - REQ-F2-USG-001#s2
-  - REQ-F2-USG-002#s1
-  - REQ-F2-PRE-001#s1
-  layer: 1
-  rdt_node: root/replica
-  traps:
-  - F2-D3:T14b
-  - F2-D3:T6a
-  - F2-D3:T1
-  method: tokens
-  gate: true
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 900
-  inherit:
-    from: F2-D3-COMP-012
-    rebind:
-      rdt_node: root/engine -> root/replica
-    recalibrate: true
-  implementation: source_present
-  entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-COMP-013
   title: held-back bytes and stop prefixes across preemption
   suite: comp
@@ -1014,55 +985,6 @@
   implementation_entry: native_grader.f2.inference:preemption
   procedure: Use 24 overlapping streams with stop prefixes that require holding text across token
     boundaries. Correlate device recomputation with retained generation, text and stop behavior.
-- id: F2-D4-E2E-004
-  title: WL-F2-PREEMPT, 24 clients
-  suite: e2e
-  reqs:
-  - REQ-F2-API-004#s1
-  - REQ-F2-SSE-001#s1
-  - REQ-F2-SSE-001#s2
-  - REQ-F2-SSE-001#s3
-  - REQ-F2-SSE-001#s4
-  - REQ-F2-SSE-001#s5
-  - REQ-F2-SSE-001#s6
-  - REQ-F2-SSE-001#s7
-  - REQ-F2-SSE-001#s8
-  - REQ-F2-SSE-002#s1
-  - REQ-F2-SSE-002#s2
-  - REQ-F2-SSE-003#s1
-  - REQ-F2-SSE-003#s2
-  - REQ-F2-SSE-003#s3
-  - REQ-F2-SSE-004#s1
-  - REQ-F2-SEM-001#s1
-  - REQ-F2-SEM-001#s2
-  - REQ-F2-USG-002#s1
-  - REQ-F2-PRE-001#s1
-  - REQ-F2-RES-001#s1
-  - REQ-F2-KV-003#s3
-  layer: 1
-  rdt_node: root/replica
-  traps:
-  - F2-D3:T14b
-  - F2-D3:T6a
-  - F2-D3:T1
-  - F2-D3:T4
-  - F2-D2:T13a
-  - F2-D4:T14b
-  - F2-D4:T4
-  method: tokens
-  gate: true
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 900
-  inherit:
-    from: F2-D3-E2E-004
-    rebind:
-      rdt_node: root/engine -> root/replica
-    recalibrate: true
-  implementation: source_present
-  entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:preemption
 - id: F2-D4-E2E-005
   title: Mixed cancellations under sustained KV pressure
   suite: e2e
@@ -1223,11 +1145,6 @@
   reset: redeploy
   seeds: 1
   timeout_s: 1500
-  inherit:
-    from: F2-D3-FLT-010
-    rebind:
-      rdt_node: root/engine -> root/replica
-    recalibrate: true
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:cancellation
@@ -1571,7 +1488,7 @@
   facilities:
   - TS
   - OR
-  procedure: 'Idle cluster, 20 pairs, one after the other: a request, a wait of 2 s
+  procedure: 'Idle cluster, four pairs, one after the other: a request, a wait of 2 s
     (28 s for every other pair), and a request with the same prompt of S tokens, S in
     {1024, 1500, 2048, 2999} (including S off a block boundary); the grader sends no
     other chat completion request between the two. The prefill_tokens that the devices

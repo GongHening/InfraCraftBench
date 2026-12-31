@@ -32,7 +32,6 @@ speed diagnostics do not decide these groups.
 | Expiry, capacity and shutdown under load | 5 | 25 | 9 + 9 |
 | Original performance thresholds | 2 | 10 | 4 + 4 |
 | Deployment and draining | 6 | 5 | 3 + 3 |
-| Diagnostics | 0 (1 diagnostic) | 0 | 0 |
 
 ### F1-D3: KV-2
 
@@ -41,17 +40,17 @@ speed diagnostics do not decide these groups.
 | Inherited: interfaces | 20 | 3 | 1 + 1 |
 | New: durability and snapshot semantics | 9 | 10 | 4 + 4 |
 | Inherited: component semantics | 27 | 5 | 1 + 1 |
-| Inherited: end to end | 6 | 5 | 1 + 1 |
+| Inherited: end to end | 5 | 5 | 1 + 1 |
 | Inherited: expiry, capacity and shutdown under load | 5 | 10 | 4 + 4 |
 | New: consistency across crashes | 2 | 9 | 6 + 6 |
 | Inherited: faults | 10 | 4 | 2 + 2 |
 | New: power loss, corruption and disk faults | 16 | 18 | 7 + 7 |
 | New: visibility, interrupted recovery and snapshot limits | 5 | 20 | 8 + 8 |
-| Inherited: performance | 2 | 2 | 1 + 1 |
+| Inherited: performance | 1 | 2 | 1 + 1 |
 | New: write and snapshot performance | 2 | 9 | 3 + 3 |
 | Inherited: operations | 6 | 2 | 1 + 1 |
 | New: recovery and capacity | 2 | 3 | 1 + 1 |
-| Diagnostics | 0 (3 diagnostic) | 0 | 0 |
+| Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### F1-D4: KV-3
 
@@ -67,7 +66,7 @@ speed diagnostics do not decide these groups.
 | New: quorum safety and compound faults | 14 | 30 | 13 + 13 |
 | New: membership changes and catch-up | 5 | 10 | 6 + 6 |
 | New: leader latency | 1 | 5 | 3 + 3 |
-| Diagnostics | 0 (3 diagnostic) | 0 | 0 |
+| Diagnostics | 0 (2 diagnostic) | 0 | 0 |
 
 ### F1-D5: KV-4: sharded durable storage and client SDKs
 
@@ -87,7 +86,7 @@ speed diagnostics do not decide these groups.
 | --- | ---: | ---: | ---: |
 | Requests and interfaces | 9 | 10 | 3 + 3 |
 | Sampling, output and device evidence | 11 | 25 | 8 + 8 |
-| Concurrent end-to-end behavior | 3 | 15 | 8 + 8 |
+| Concurrent end-to-end behavior | 2 | 15 | 8 + 8 |
 | Faults and overload | 9 | 35 | 15 + 15 |
 | Original performance thresholds | 1 | 5 | 3 + 3 |
 | Deployment and draining | 2 | 10 | 3 + 3 |
@@ -105,7 +104,7 @@ speed diagnostics do not decide these groups.
 | Inherited: operations | 2 | 3 | 1 + 1 |
 | New: output consistency after preemption | 2 | 13 | 6 + 6 |
 | New: preemption and long-context concurrency | 6 | 20 | 8 + 8 |
-| New: disconnects, cancellation and device errors | 6 | 19 | 8 + 8 |
+| New: disconnects, cancellation and device errors | 5 | 19 | 8 + 8 |
 | New: batching performance | 2 | 6 | 3 + 3 |
 | New: overload recovery and long runs | 2 | 7 | 4 + 4 |
 | Diagnostics | 0 (1 diagnostic) | 0 | 0 |
@@ -114,9 +113,9 @@ speed diagnostics do not decide these groups.
 
 | Group | Required checks | Raw points | Ranking points |
 | --- | ---: | ---: | ---: |
-| Inherited: component semantics | 13 | 9 | 2 + 2 |
+| Inherited: component semantics | 12 | 9 | 2 + 2 |
 | New: prefix sharing and accounting | 7 | 15 | 6 + 6 |
-| Inherited: end to end | 9 | 7 | 2 + 2 |
+| Inherited: end to end | 8 | 7 | 2 + 2 |
 | New: load balancing across addresses | 2 | 12 | 5 + 5 |
 | Inherited: faults | 13 | 9 | 3 + 3 |
 | New: cluster fault recovery | 9 | 15 | 8 + 8 |

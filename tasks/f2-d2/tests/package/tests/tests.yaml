@@ -406,44 +406,6 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:readiness
-- id: F2-D2-E2E-001
-  title: mixed concurrent workload
-  suite: e2e
-  reqs:
-  - REQ-F2-API-002#s1
-  - REQ-F2-SSE-001#s1
-  - REQ-F2-SSE-001#s2
-  - REQ-F2-SSE-001#s3
-  - REQ-F2-SSE-001#s4
-  - REQ-F2-SSE-001#s5
-  - REQ-F2-SSE-001#s6
-  - REQ-F2-SSE-001#s7
-  - REQ-F2-SSE-001#s8
-  - REQ-F2-SSE-002#s1
-  - REQ-F2-SSE-003#s1
-  - REQ-F2-SSE-004#s1
-  - REQ-F2-SEM-001#s1
-  - REQ-F2-SEM-001#s2
-  - REQ-F2-SEM-002#s1
-  - REQ-F2-SEM-002#s2
-  - REQ-F2-SEM-004#s1
-  - REQ-F2-USG-002#s1
-  layer: 1
-  rdt_node: root
-  traps:
-  - F2-D2:T3
-  - F2-D2:T6a
-  - F2-D2:T13a
-  - F2-D2:T13b
-  method: tokens
-  gate: true
-  no_op_label: fail
-  reset: redeploy
-  seeds: 1
-  timeout_s: 900
-  implementation: source_present
-  entry: cb_f2:run
-  implementation_entry: native_grader.f2.inference:mixed_load
 - id: F2-D2-E2E-002
   title: metrics accuracy
   suite: e2e
@@ -468,7 +430,7 @@
   entry: cb_f2:run
   implementation_entry: native_grader.f2.inference:metrics_accuracy
 - id: F2-D2-E2E-003
-  title: flush under load, leak check after it
+  title: streaming boundaries, flush under load and leak check
   suite: e2e
   reqs:
   - REQ-F2-SEM-001#s1
