@@ -1,12 +1,15 @@
 """Offline tests of the check that lets hundreds of thousands of keys expire at one moment, with a few thousand."""
 from contextlib import ExitStack
-import time
+from functools import partial
+from itertools import count
+from threading import Lock, local
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
 from native_grader.context import Inconclusive, TestFailure
 
+import kv_stub
 from kv_stub import Context, Judge
 from _b2_wire import Wire, poll
 import _bulk
@@ -14,12 +17,51 @@ import d2_expiry
 from _probe import INTERVAL_S
 
 
+class ExpiryClock:
+    """Share the TTL schedule across the probe, clients and server. Socket I/O stays real."""
+    def __init__(self):
+        self.lock = Lock()
+        self.now = 0.0
+
+    def monotonic(self):
+        with self.lock:
+            return self.now
+
+    def sleep(self, seconds):
+        with self.lock:
+            self.now += seconds
+
+    def wait_to(self, deadline):
+        with self.lock:
+            self.now = max(self.now, deadline)
+
+    def scan_dead_keys(self, sets):
+        # Give each connection its own window, even if the pool runs the two jobs serially.
+        window = local()
+        window.monotonic = self.monotonic
+        seconds = 0.2
+
+        def scan(job):
+            window.monotonic = count(self.monotonic(), 0.01).__next__
+            return job()
+
+        def run_scans(jobs):
+            counts = _bulk.run_all([partial(scan, job) for job in jobs])
+            self.sleep(seconds)
+            return counts
+
+        with patch.multiple(d2_expiry, time=window, run_all=run_scans):
+            sets.scan_dead_keys(seconds)
+
+
 class SetsTest(unittest.TestCase):
     def check(self, *mistakes, rss=9 << 20, **options):
         """One set of 2000 keys in a store of 8 MiB, from storing it until some of the keys have been written again."""
-        with Context(*mistakes, rss=lambda: rss, capacity=8 << 20, **options) as ctx, \
-                patch.object(_bulk, "RETRY_S", 0.001), patch.multiple(
-                    d2_expiry, LOADED=1, LOADED_BYTES=1040, KEYS=2000, EVERY=20, STORE_S=2.0, WATCHED_S=0.0, PROBED=100):
+        clock = ExpiryClock()
+        with patch.object(kv_stub, "time", clock), patch.multiple(_bulk, time=clock, RETRY_S=0.001), \
+                Context(*mistakes, rss=lambda: rss, capacity=8 << 20, **options) as ctx, \
+                patch.multiple(d2_expiry, time=clock, wait_to=clock.wait_to, LOADED=1, LOADED_BYTES=1040,
+                               KEYS=2000, EVERY=20, STORE_S=2.0, WATCHED_S=0.0, PROBED=100):
             with Wire(ctx) as control:
                 control.put(b"k%015d" % 0, bytes(1024))
                 sets = d2_expiry.Sets(ctx, control)
@@ -29,7 +71,10 @@ class SetsTest(unittest.TestCase):
                     channels = [stack.enter_context(_bulk.Channel(ctx)) for _ in range(d2_expiry.WRITERS)]
                     begin, end = sets.expire(channels, 0)
                     self.assertLess(begin, end)
-                    sets.scan_dead_keys(0.2)
+                    clock.scan_dead_keys(sets)
+                    scans = ctx.notes["scans_of_dead_keys"]
+                    self.assertEqual(len(scans), 2)
+                    self.assertGreater(min(scans), 0)
                 sets.fill_up()
                 with _bulk.Channel(ctx) as channel:
                     sets.write_dead_keys(channel)
@@ -83,13 +128,14 @@ class SetsTest(unittest.TestCase):
 class VersionsTest(unittest.TestCase):
     def check(self, *mistakes, **options):
         """Keys that expire with version 2 are created again, and the power is lost. Returns their versions."""
-        with Context(*mistakes, **options) as ctx, Wire(ctx) as control:
+        clock = ExpiryClock()
+        with patch.object(kv_stub, "time", clock), Context(*mistakes, **options) as ctx, Wire(ctx) as control:
             sets = d2_expiry.Sets(ctx, control)
             sets.dead_twice = [b"x%015d" % i for i in range(20)]
             for key in sets.dead_twice:
                 control.put(key, b"first", ttl=50)
                 control.put(key, b"second", ttl=50)
-            time.sleep(0.5)
+            clock.sleep(0.5)
             versions = sets.start_again()
             ctx.power_loss(torn=True)
             ctx.restart()
